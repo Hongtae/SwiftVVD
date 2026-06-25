@@ -185,6 +185,22 @@ class ViewGraphHost: GraphHost, ViewGraphOwner {
         return displayLink.hasScheduledNextUpdate
     }
 
+    func updateRemovedState(isUnattached: Bool, isHiddenForReuse: Bool) {
+        var state: RemovedState = []
+        if isUnattached {
+            state.insert(.unattached)
+        }
+        if isHiddenForReuse {
+            state.insert(.hiddenForReuse)
+        }
+
+        Update.withLock {
+            Update.begin()
+            defer { Update.end() }
+            removedState = state
+        }
+    }
+
     // The host tracks display scheduling for the may-defer gate
     // without an AppKit or CoreDisplayLink object.
     func startDisplayLink(delay: Double = 0) {
