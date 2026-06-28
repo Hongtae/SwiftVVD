@@ -64,6 +64,7 @@ enum _OpacityEffectSupport {
     private static func displayList(_ source: DisplayList, applyingOpacity opacity: Double) -> DisplayList {
         var result = DisplayList()
         result.debugItems.append(contentsOf: source.debugItems)
+        result.recordInterpolationBounds(source.interpolationBounds)
 
         guard !source.items.isEmpty else { return result }
         guard opacity > 0 else { return result }
