@@ -1146,6 +1146,4 @@ class ViewGraph: ViewGraphHost {
         }
     }
 
-    // TODO: Route input events through GestureGraph.
-    func sendEvents(_ events: [Any], rootNode: ResponderNode, at time: Time) {}
 }
