@@ -970,7 +970,7 @@ final class MatchedGeometryEffectTests: XCTestCase {
         }
     }
 
-    func testNestedTransformAndDisplayTrackMatchedPresentation() throws {
+    func testNestedDisplayTracksPresentationWhileBodyTransformKeepsTargetInput() throws {
         let graph = _AGGraph()
         try _AGGraph.withCurrent(graph) {
             var baseInputs = makeViewInputs(graph: graph)
@@ -1072,7 +1072,7 @@ final class MatchedGeometryEffectTests: XCTestCase {
                 from: .local,
                 points: &points
             )
-            XCTAssertEqual(points[0], contentOrigin)
+            XCTAssertEqual(points[0], CGPoint(x: 300, y: 200))
         }
     }
 
