@@ -1903,6 +1903,7 @@ final class ScrollViewSurfaceTests: XCTestCase {
             "style",
         ])
         XCTAssertEqual(Mirror(reflecting: ScrollIndicatorStyle.automatic).children.map(\.label), ["value"])
+
     }
 
     func testScrollEnvironmentPropertiesStorageAndTransform() {
