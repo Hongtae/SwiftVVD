@@ -6,6 +6,11 @@ import class VVD.GraphicsDeviceContext
 final class SidebarCommandsTests: XCTestCase {
     func testSidebarCommandsFollowActiveRootNavigationOwner() throws {
         let appGraph = AppGraph(app: SidebarCommandsTestApp())
+        var rootEnvironment = EnvironmentValues.tracking()
+        rootEnvironment.defaultFontRenderingMode = .vector()
+        _ = _AGGraph.withCurrent(appGraph.graph) {
+            appGraph.rootEnvironmentAttr.setValue(rootEnvironment)
+        }
         let windowsController = AppWindowsController()
         let previousAppContext = appContext
         appContext = SidebarCommandsTestAppContext(
