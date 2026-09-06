@@ -822,9 +822,6 @@ private final class WindowCommandMenuTestAppContext: AppContext {
     func setResource(data: (any DataProtocol)?, forURL url: URL) {
         resources[url] = data
     }
-
-    func checkWindowActivities() {
-    }
 }
 
 private struct CommandMenuEnvironmentProbeValueKey: EnvironmentKey {
