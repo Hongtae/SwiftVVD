@@ -489,13 +489,14 @@ final class TextFieldInputTests: XCTestCase {
         func replaceAll(with text: String) {
             mounted.responder.performTextEditingCommand(.selectAll)
             Update.dispatchActions()
-            XCTAssertTrue(mounted.controller.handleKeyboardEvent(
+            let handled = mounted.controller.handleKeyboardEvent(
                 event: keyboardEvent(
                     .textInput,
                     window: mounted.controller.testWindow,
                     text: text
                 )
-            ))
+            )
+            XCTAssertTrue(handled)
             Update.dispatchActions()
             renderFrame()
         }
@@ -2438,7 +2439,6 @@ final class TextFieldInputTests: XCTestCase {
         XCTAssertEqual(range.upperBound, model.text.endIndex)
     }
 
-    @MainActor
     func testProductionTextFieldCommandResponderFollowsFocusTransfer() throws {
         let clipboard = TextFieldTestClipboard()
         let previousAppContext = appContext
@@ -2523,7 +2523,6 @@ final class TextFieldInputTests: XCTestCase {
         XCTAssertEqual(model.second, "BRAVO")
     }
 
-    @MainActor
     func testFocusStateStorePreservesInternalAndExternalTextFieldLayers() throws {
         let model = TextFieldFocusStateModel()
         let controller = TextFieldFocusStateHostController(model: model)
@@ -2931,7 +2930,6 @@ private struct TextFieldFocusStateHost: View {
     }
 }
 
-@MainActor
 private final class TextFieldFocusStateHostController: WindowController,
     @unchecked Sendable {
     init(model: TextFieldFocusStateModel) {
@@ -2945,7 +2943,6 @@ private final class TextFieldFocusStateHostController: WindowController,
     }
 }
 
-@MainActor
 private final class TextFieldCommandFocusHostController: WindowController,
     @unchecked Sendable {
     init(model: TextFieldCommandFocusModel) {
