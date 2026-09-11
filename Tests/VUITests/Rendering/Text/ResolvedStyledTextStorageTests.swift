@@ -400,6 +400,23 @@ final class ResolvedStyledTextStorageTests: XCTestCase {
     }
 
     @MainActor
+    func testStyleAndFixedRequestsShareGlyphResourcesAfterResolution() throws {
+        let previousAppContext = appContext
+        appContext = TextResolutionTestAppContext()
+        defer { appContext = previousAppContext }
+        var environment = EnvironmentValues()
+        environment.defaultFontRenderingMode = .vector()
+        let body = VUI.Font.system(.body).resolved(in: environment)
+        let fixed = VUI.Font.system(size: 13).resolved(in: environment)
+        XCTAssertNotEqual(body, fixed)
+        let sceneResources = SceneResources()
+        let first = try XCTUnwrap(body.typeface(forContext: sceneResources, dpi: 72))
+        let second = try XCTUnwrap(fixed.typeface(forContext: sceneResources, dpi: 72))
+        XCTAssertTrue(try XCTUnwrap(first as? VectorTypeface) === XCTUnwrap(second as? VectorTypeface))
+        XCTAssertEqual(sceneResources.cachedTypefaces.count, 1)
+    }
+
+    @MainActor
     func testSystemFontKeepsLogicalMetricsAcrossDisplayScales() throws {
         guard let deviceContext = makeGraphicsDeviceContext(api: .metal) else {
             throw XCTSkip("Metal graphics device unavailable")
