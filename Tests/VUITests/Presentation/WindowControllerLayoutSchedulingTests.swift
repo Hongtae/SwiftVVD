@@ -4561,8 +4561,11 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
             withGC
         )
         let list = try displayList(in: controller)
+        // The switch thumb and transition preview also draw borders.
+        let switchThumbSize = CGSize(width: 18, height: 18)
+        let previewSize = CGSize(width: 430, height: 125)
         let buttonBorders = shapeStrokeBounds(in: list)
-            .filter { abs($0.height - 25) <= 0.5 }
+            .filter { $0.size != switchThumbSize && $0.size != previewSize }
             .sorted {
                 abs($0.minY - $1.minY) > 0.5
                     ? $0.minY < $1.minY
