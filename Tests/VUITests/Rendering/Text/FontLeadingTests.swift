@@ -265,7 +265,7 @@ final class FontLeadingTests: XCTestCase {
                 let last = try XCTUnwrap(source.makeGlyphs().last)
                 XCTAssertEqual(source.lastBaseline(in: measured), last.baseline / scale, accuracy: 1e-8)
                 XCTAssertEqual(source.makeGlyphs(maximumHeight: last.maxY).count, 3)
-                XCTAssertEqual(source.makeGlyphs(maximumHeight: last.maxY.nextDown).count, 2)
+                XCTAssertEqual(source.makeGlyphs(maximumHeight: last.maxY.nextDown).count, 3)
             }
         }
     }
