@@ -343,8 +343,8 @@ final class TextProxyTests: XCTestCase {
                                     at: ViewSize(size)), expectedBaseline, label)
                                 if displayScale == 2 {
                                     let frame = layout.text.frame(in: size, renderer: layout.renderer)
-                                    XCTAssertEqual(frame, CGRect(x: 0, y: content.isEmpty ? 0 : -1,
-                                        width: expectedWidth, height: expectedHeight + (content.isEmpty ? 0 : 1.5)), label)
+                                    XCTAssertEqual(frame, CGRect(x: 0, y: -1,
+                                        width: expectedWidth, height: expectedHeight + 1.5), label)
                                 }
                                 if custom {
                                     let proxy = try XCTUnwrap(capture.proxy)
