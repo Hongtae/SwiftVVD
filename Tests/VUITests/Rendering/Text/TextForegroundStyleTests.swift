@@ -1404,6 +1404,10 @@ final class TextForegroundStyleTests: XCTestCase {
         try checkTransformedDecorationRecordings(TextDecorationTransformFixture.decodeDescenderOrientations(), referenceInk: true)
     }
 
+    func testOrientedDescenderSelectionsPreserveInkAndFreshRecordings() throws {
+        try checkTransformedDecorationRecordings(TextDecorationTransformFixture.decodeDescenderOrientedSelections(), referenceInk: true)
+    }
+
     private func checkTransformedDecorationRecordings(_ fixtures: [TextDecorationTransformFixture],
                                                       referenceInk: Bool = false) throws {
         try withDevice { device in
