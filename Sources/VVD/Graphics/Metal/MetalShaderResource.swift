@@ -111,9 +111,12 @@ extension ShaderResource {
                 assertionFailure("Unsupported buffer type")
             }
 
-            if let binding = bindingMap.first(where: { $0.bufferIndex == binding.index }) {
-                resource.set = binding.set
-                resource.binding = binding.binding
+            if let mapped = bindingMap.first(where: {
+                $0.type == .buffer && ($0.bufferIndex..<($0.bufferIndex + $0.count)).contains(binding.index)
+            }) {
+                resource.set = mapped.set
+                resource.binding = mapped.binding
+                resource.count = mapped.count
                 indexNotFound = false
             }
         case .texture:
@@ -121,16 +124,24 @@ extension ShaderResource {
             if let texture = binding as? MTLTextureBinding {
                 resource.count = texture.arrayLength
             }
-            if let binding = bindingMap.first(where: { $0.textureIndex == binding.index }) {
-                resource.set = binding.set
-                resource.binding = binding.binding
+            if let mapped = bindingMap.first(where: {
+                ($0.type == .texture || $0.type == .textureSampler) &&
+                    ($0.textureIndex..<($0.textureIndex + $0.count)).contains(binding.index)
+            }) {
+                resource.set = mapped.set
+                resource.binding = mapped.binding
+                resource.count = mapped.count
                 indexNotFound = false
             }
         case .sampler:
             resource.type = .sampler
-            if let binding = bindingMap.first(where: { $0.samplerIndex == binding.index }) {
-                resource.set = binding.set
-                resource.binding = binding.binding
+            if let mapped = bindingMap.first(where: {
+                ($0.type == .sampler || $0.type == .textureSampler) &&
+                    ($0.samplerIndex..<($0.samplerIndex + $0.count)).contains(binding.index)
+            }) {
+                resource.set = mapped.set
+                resource.binding = mapped.binding
+                resource.count = mapped.count
                 indexNotFound = false
             }
             break
@@ -170,6 +181,7 @@ func combineShaderResources(_ resources: inout [ShaderResource], resource: Shade
                 assert(resource.type == r.type, "Invalid resource type!")
             }
             r.stages.formUnion(resource.stages)
+            r.count = max(r.count, resource.count)
             resources[i] = r
             return
         }

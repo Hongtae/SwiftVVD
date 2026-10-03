@@ -129,10 +129,8 @@ public func isMainQueue() -> Bool {
     DispatchQueue.isMain
 }
 
-public func isMainThreadOrQueue() -> Bool {
-    Thread.isMainThread || DispatchQueue.isMain
-}
-
+/// Executes the block synchronously when already on the main queue.
+/// Otherwise, dispatches it asynchronously to the main queue.
 public func runOnMainQueue(_ block: @escaping @MainActor () -> Void) {
     if DispatchQueue.isMain {
         MainActor.assumeIsolated {

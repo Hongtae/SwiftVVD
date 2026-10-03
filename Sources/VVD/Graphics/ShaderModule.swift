@@ -25,9 +25,13 @@ public struct ShaderFunctionConstantValue {
 }
 
 public protocol ShaderModule: Sendable {
-    func makeFunction(name: String) -> ShaderFunction?
-    func makeFunction(name: String, constantValues: [ShaderFunctionConstantValue]) -> ShaderFunction?
+    /// Selects an entry point by its original name and execution stage.
+    func makeFunction(name: String, stage: ShaderStage) -> ShaderFunction?
+    func makeFunction(name: String,
+                      stage: ShaderStage,
+                      constantValues: [ShaderFunctionConstantValue]) -> ShaderFunction?
 
-    var functionNames: [String] { get }
+    /// Entry identities; a name may occur more than once with different stages.
+    var functionNames: [(name: String, stage: ShaderStage)] { get }
     var device: GraphicsDevice { get }
 }

@@ -2,7 +2,7 @@
 //  File: Mesh.swift
 //  Author: Hongtae Kim (tiff2766@gmail.com)
 //
-//  Copyright (c) 2022-2024 Hongtae Kim. All rights reserved.
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
 public class Mesh {
@@ -97,7 +97,7 @@ public class Mesh {
         let attributeSemantics = material.shader.inputAttributeSemantics
 
         let attrs: [(semantic: VertexAttributeSemantic, name: String)] = 
-            vertexInputs.filter(\.enabled).map {
+            vertexInputs.map {
                 (semantic: attributeSemantics[$0.location, default: .userDefined],
                  name: $0.name)                
             }
@@ -151,7 +151,6 @@ public class Mesh {
         var attributes: [VertexAttributeDescriptor] = []
         attributes.reserveCapacity(vertexInputs.count)
         for input in vertexInputs {
-            if input.enabled == false { continue }
 
             let semantic = attributeSemantics[input.location, default: .userDefined]
             var bufferIndexAttr: (Int, VertexAttribute)? = nil

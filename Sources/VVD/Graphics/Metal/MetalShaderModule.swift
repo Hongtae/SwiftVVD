@@ -18,6 +18,7 @@ struct MetalResourceBinding: Sendable {
     var samplerIndex: Int
 
     var type: ShaderResourceType
+    var count: Int
 }
 
 struct MetalStageResourceBindingMap: Sendable {
@@ -39,89 +40,80 @@ extension ShaderResourceStructMember {
 }
 
 final class MetalShaderModule: ShaderModule {
+    private struct FunctionKey: Hashable, Sendable {
+        let name: String
+        let stage: ShaderStage
+    }
+
+    struct Entry: Sendable {
+        let function: SPIRVModule.Function
+        let library: MTLLibrary
+        let cleansedName: String
+        let bindings: MetalStageResourceBindingMap
+        let colorAttachmentInputs: [Int]
+    }
 
     let device: GraphicsDevice
-    let library: MTLLibrary
+    let functionNames: [(name: String, stage: ShaderStage)]
+    private let source: SPIRVModule
+    private let entries: [FunctionKey: Entry]
 
-    struct NameConversion {
-        var original: String
-        var cleansed: String
-    }
-
-    let functionNames: [String] // spirv names
-    let functionNameMap: [String: String]   // spirv to msl table
-    let workgroupSize: MTLSize
-
-    let bindings: MetalStageResourceBindingMap
-
-
-    init(device: MetalGraphicsDevice,
-         library: MTLLibrary,
-         names: [NameConversion],
-         workgroupSize: MTLSize,
-         bindings: MetalStageResourceBindingMap) {
+    init(device: MetalGraphicsDevice, source: SPIRVModule, entries: [Entry]) {
         self.device = device
-        self.library = library
-
-        var fnames: [String] = []
-        var fnameMap: [String: String] = [:]
-
-        for nc in names {
-            fnames.append(nc.original)
-            fnameMap[nc.original] = nc.cleansed
-        }
-
-        self.functionNames = fnames
-        self.functionNameMap = fnameMap
-        self.workgroupSize = workgroupSize
-        self.bindings = bindings
-
-        // Check function availability
-        fnames = library.functionNames
-        for nc in names {
-            if fnames.contains(nc.cleansed) == false {
-                Log.err("MTLLibrary function not found: \(nc.cleansed)")
-            }
-        }
+        self.source = source
+        self.functionNames = entries.map { ($0.function.name, $0.function.stage) }
+        self.entries = Dictionary(uniqueKeysWithValues: entries.map {
+            (FunctionKey(name: $0.function.name, stage: $0.function.stage), $0)
+        })
     }
 
-    func makeFunction(name: String) -> ShaderFunction? {
-        if let fname = functionNameMap[name] {
-            if let fn = self.library.makeFunction(name: fname) {
-                return MetalShaderFunction(module: self, function: fn, workgroupSize: workgroupSize, name: name)
-            }
-        }
-        return nil
+    func makeFunction(name: String, stage: ShaderStage) -> ShaderFunction? {
+        makeFunction(name: name, stage: stage, constantValues: [])
     }
 
-    func makeFunction(name: String, constantValues: [ShaderFunctionConstantValue]) -> ShaderFunction? {
+    func makeFunction(name: String, stage: ShaderStage,
+                      constantValues: [ShaderFunctionConstantValue]) -> ShaderFunction? {
+        guard var entry = entries[FunctionKey(name: name, stage: stage)],
+              let size = entry.function.specializedThreadgroupSize(constantValues) else { return nil }
+        if source.hasSpecializedArrayLengths, !constantValues.isEmpty {
+            guard let specialized = source.specializingLayout(constantValues),
+                  let function = specialized.functions.first(where: { $0.name == name && $0.stage == stage }),
+                  let rebuilt = (device as! MetalGraphicsDevice).makeShaderEntry(from: specialized, entry: function) else {
+                return nil
+            }
+            // Array-length constants become compile-time MSL macros. Their
+            // overrides require matching library and resource binding layouts.
+            entry = rebuilt
+        }
+        let workgroupSize = MTLSize(width: size.x, height: size.y, depth: size.z)
         if constantValues.isEmpty {
-            return makeFunction(name: name)
-        }
-
-        if let fname = functionNameMap[name] {
-
-            let fcv = MTLFunctionConstantValues()
-            for value in constantValues {
-                value.data.withUnsafeBytes {
-                    if $0.count >= value.size, value.size >= value.type.size() {
-                        fcv.setConstantValue($0.baseAddress!,
-                                             type: value.type.mtlDataType(),
-                                             index: value.index)
-                    } else {
-                        Log.err("ShaderFunctionConstantValue invalid data! (type:\(value.type), index:\(value.index), size: \(value.size))")
-                    }
-                }
+            guard let function = entry.library.makeFunction(name: entry.cleansedName) else { return nil }
+            if function.functionConstantsDictionary.isEmpty {
+                return MetalShaderFunction(module: self, entry: entry, function: function, workgroupSize: workgroupSize)
             }
-
-            do {
-                let fn = try self.library.makeFunction(name: fname, constantValues: fcv)
-                return MetalShaderFunction(module: self, function: fn, workgroupSize: workgroupSize, name: name)
-            } catch {
-                Log.err("MTLLibrary.makeFunction failed: \(error.localizedDescription)")
+            // Optional constants still require a specialized MTLFunction when
+            // the caller selects their source defaults.
+        }
+        let constants = MTLFunctionConstantValues()
+        for value in constantValues {
+            let valid = value.data.withUnsafeBytes { bytes in
+                guard value.index >= 0, value.type.size() > 0,
+                      bytes.count >= value.size, value.size >= value.type.size() else { return false }
+                constants.setConstantValue(bytes.baseAddress!, type: value.type.mtlDataType(), index: value.index)
+                return true
+            }
+            guard valid else {
+                Log.err("Invalid shader function constant: \(value.index)")
+                return nil
             }
         }
-        return nil
+        do {
+            let function = try entry.library.makeFunction(name: entry.cleansedName, constantValues: constants)
+            return MetalShaderFunction(module: self, entry: entry, function: function, workgroupSize: workgroupSize)
+        } catch {
+            Log.err("MTLLibrary.makeFunction failed: \(error.localizedDescription)")
+            return nil
+        }
     }
 }
 #endif //if ENABLE_METAL

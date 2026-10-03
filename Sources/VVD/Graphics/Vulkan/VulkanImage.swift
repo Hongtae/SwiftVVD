@@ -30,16 +30,88 @@ final class VulkanImage {
         return usage & UInt32(VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT.rawValue) != 0
     }
 
-    private struct LayoutAccessInfo {
+    fileprivate struct LayoutAccessInfo {
         var layout: VkImageLayout
         var accessMask: VkAccessFlags2
         var stageMaskBegin: VkPipelineStageFlags2
         var stageMaskEnd: VkPipelineStageFlags2
         var queueFamilyIndex: UInt32
+        var queue: VulkanCommandQueue? = nil
         var lastUpdatedThread: Platform.ThreadID
     }
     private let layoutLock = NSLock()
     private var layoutInfo: LayoutAccessInfo
+    // A submitted release survives a failed consumer submission. Keep its
+    // matching acquire and signal until a later consumer accepts ownership.
+    private var pendingOwnership: OwnershipTransfer?
+
+    final class OwnershipTransfer {
+        fileprivate let state: LayoutAccessInfo
+        fileprivate let barrier: VkImageMemoryBarrier2
+        private let source: VulkanCommandQueue
+        private let previous: OwnershipTransfer?
+        private(set) var ready: VulkanTimelineSemaphore?
+
+        fileprivate init(state: LayoutAccessInfo, barrier: VkImageMemoryBarrier2,
+                         source: VulkanCommandQueue, previous: OwnershipTransfer?) {
+            self.state = state
+            self.barrier = barrier
+            self.source = source
+            self.previous = previous
+        }
+
+        func submit(image: VulkanImage) -> Bool {
+            guard let commands = source.makeCommandBuffer(),
+                  let semaphore = source.device.makeSemaphore() as? VulkanTimelineSemaphore,
+                  let encoder = commands.makeCopyCommandEncoder() as? VulkanCopyCommandEncoder else { return false }
+            if let previous {
+                guard let ready = previous.ready else { return false }
+                encoder.waitSemaphore(ready.semaphore, value: 1, flags: VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT)
+                var acquire = previous.barrier
+                acquire.srcAccessMask = VK_ACCESS_2_NONE
+                acquire.srcStageMask = VK_PIPELINE_STAGE_2_NONE
+                acquire.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT
+                acquire.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT
+                encoder.callback { VulkanImage.encodeBarrier(acquire, in: $0) }
+            }
+            var release = barrier
+            release.dstAccessMask = VK_ACCESS_2_NONE
+            release.dstStageMask = VK_PIPELINE_STAGE_2_NONE
+            encoder.callback { VulkanImage.encodeBarrier(release, in: $0) }
+            encoder.endEncoding()
+            commands.encodeSignalSemaphore(semaphore, value: 1)
+            commands.addCompletedHandler { [image, previous] _ in
+                withExtendedLifetime((image, previous)) {}
+            }
+            guard commands.commit() else { return false }
+            ready = semaphore
+            return true
+        }
+    }
+
+    static func encodeBarrier(_ barrier: VkImageMemoryBarrier2, in commandBuffer: VkCommandBuffer) {
+        withUnsafePointer(to: barrier) { pointer in
+            var dependency = VkDependencyInfo()
+            dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO
+            dependency.imageMemoryBarrierCount = 1
+            dependency.pImageMemoryBarriers = pointer
+            vkCmdPipelineBarrier2(commandBuffer, &dependency)
+        }
+    }
+
+    func didReleaseOwnership(_ transfer: OwnershipTransfer) {
+        layoutLock.withLock { pendingOwnership = transfer }
+    }
+
+    func didAcquireOwnership() {
+        layoutLock.withLock { pendingOwnership = nil }
+    }
+
+    func recoverReleasedOwnership() {
+        layoutLock.withLock {
+            if let pendingOwnership { layoutInfo = pendingOwnership.state }
+        }
+    }
 
     init(device: VulkanGraphicsDevice, memory: VulkanMemoryBlock, image: VkImage, imageCreateInfo: VkImageCreateInfo) {
         self.device = device
@@ -191,6 +263,11 @@ final class VulkanImage {
 
         self.layoutLock.lock()
         defer { self.layoutLock.unlock() }
+        guard let ownership = VulkanCommandBuffer.imageOwnership else {
+            preconditionFailure("Image transitions require their command submission context.")
+        }
+        let queue = ownership.queue
+        precondition(queueFamilyIndex == queue.family.familyIndex)
 
         var barrier = VkImageMemoryBarrier2()
         barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2
@@ -220,25 +297,51 @@ final class VulkanImage {
 
         barrier.srcStageMask = self.layoutInfo.stageMaskEnd
 
-        if self.layoutInfo.queueFamilyIndex != queueFamilyIndex {
-            if self.layoutInfo.queueFamilyIndex == VK_QUEUE_FAMILY_IGNORED || queueFamilyIndex == VK_QUEUE_FAMILY_IGNORED {
-                barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT
-            } else {
-                barrier.srcQueueFamilyIndex = self.layoutInfo.queueFamilyIndex
-                barrier.dstQueueFamilyIndex = queueFamilyIndex
-            }
-        }
         if barrier.srcStageMask == VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT  {
             barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT
         }
         barrier.dstStageMask = stageBegin
 
-        withUnsafePointer(to: barrier) { pImageMemoryBarriers in
-            var dependencyInfo = VkDependencyInfo()
-            dependencyInfo.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO
-            dependencyInfo.imageMemoryBarrierCount = 1
-            dependencyInfo.pImageMemoryBarriers = pImageMemoryBarriers
-            vkCmdPipelineBarrier2(commandBuffer, &dependencyInfo)
+        let pending = ownership.contains(self) ? nil : pendingOwnership
+        if let pending, pending.state.queueFamilyIndex == queueFamilyIndex {
+            guard let ready = pending.ready else {
+                preconditionFailure("An ownership acquire requires its submitted release.")
+            }
+            var acquire = pending.barrier
+            acquire.srcAccessMask = VK_ACCESS_2_NONE
+            acquire.srcStageMask = VK_PIPELINE_STAGE_2_NONE
+            acquire.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT
+            acquire.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT
+            Self.encodeBarrier(acquire, in: commandBuffer)
+            ownership.acquire(self, waitingFor: ready)
+        }
+        if let source = layoutInfo.queue, source.family.familyIndex != queueFamilyIndex {
+            // Both halves use the same layouts and range. Discarding contents
+            // does not replace the ownership release on the previous family.
+            barrier.oldLayout = layoutInfo.layout
+            barrier.srcQueueFamilyIndex = source.family.familyIndex
+            barrier.dstQueueFamilyIndex = queueFamilyIndex
+            if pending != nil {
+                barrier.srcAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT
+                barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT
+            }
+            var acquiredState = layoutInfo
+            acquiredState.layout = layout
+            acquiredState.accessMask = accessMask
+            acquiredState.stageMaskBegin = stageBegin
+            acquiredState.stageMaskEnd = stageEnd
+            acquiredState.queueFamilyIndex = queueFamilyIndex
+            acquiredState.queue = queue
+            acquiredState.lastUpdatedThread = Platform.currentThreadID()
+            let transfer = OwnershipTransfer(state: acquiredState, barrier: barrier,
+                                             source: source, previous: pending)
+            ownership.transfer(self, using: transfer)
+            var acquire = barrier
+            acquire.srcAccessMask = VK_ACCESS_2_NONE
+            acquire.srcStageMask = VK_PIPELINE_STAGE_2_NONE
+            Self.encodeBarrier(acquire, in: commandBuffer)
+        } else {
+            Self.encodeBarrier(barrier, in: commandBuffer)
         }
 
         let oldLayoutInfo = self.layoutInfo
@@ -247,6 +350,7 @@ final class VulkanImage {
         self.layoutInfo.stageMaskEnd = stageEnd
         self.layoutInfo.accessMask = accessMask
         self.layoutInfo.queueFamilyIndex = queueFamilyIndex
+        self.layoutInfo.queue = queue
         self.layoutInfo.lastUpdatedThread = Platform.currentThreadID()
 
         if let recovery = VulkanCommandBuffer.recovery {

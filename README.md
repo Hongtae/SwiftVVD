@@ -1,6 +1,6 @@
 # Swift-VVD
 
-Cross-Platform Game Engine for swift programming language.
+A cross-platform game engine written in Swift.
 
 - GPGPU Library with Vulkan / Metal
 - Game Physics & Audio
@@ -12,33 +12,41 @@ Cross-Platform Game Engine for swift programming language.
 > ***It is not recommended for products as it is still in a very early stage in development and many features have not been implemented yet.***
 
 ---
-## Things that require pre-installation
+
+## Prerequisites
+
+All platforms require [Git](https://git-scm.com/) with
+[Git LFS](https://git-lfs.com/). Materialize the LFS objects before building;
+they include shader binaries, fonts, and other runtime resources.
+
 * Windows 10 (version 1903 or later) / Windows 11 x64
   * [Swift 6.4 or later](https://www.swift.org/)
-  * [GIT (with LFS)](https://git-scm.com/)
   * [Vulkan SDK](https://vulkan.lunarg.com/)
     * Requires a graphics driver installed that supports Vulkan 1.3 or later.
 
-* Mac
+* macOS
   * [Xcode 27 or later](https://developer.apple.com/xcode/) (Swift 6.4 or later)
   * Deployment targets: macOS 27.0, iOS 27.0, and Mac Catalyst 27.0 or later.
- 
-    > **Note**  
-    > When cloning this project, you must use a **GIT client that supports LFS.**
+  * The default Apple backend is Metal; ordinary builds do not require the
+    Vulkan SDK.
 
 * Linux / WSL2
   * [Vulkan SDK](https://vulkan.lunarg.com/)
     * Requires a graphics driver installed that supports Vulkan 1.3 or later.
   * [Swift 6.4 or later](https://www.swift.org/)
   * [Wayland-1.20 or later (libwayland-dev)](https://wayland.freedesktop.org/)
+  * xkbcommon development headers and library (`libxkbcommon-dev`)
   * [ICU development headers and library (libicu-dev)](https://icu.unicode.org/)
 
-    > **Note**  
-    > Using devcontainer(Docker) is recommended.  
-    > See [devcontainer + Dockerfile](.devcontainer) 
+  > **Note**
+  >
+  > A [devcontainer and Dockerfile](.devcontainer) are provided for development.
+  > Running graphical samples also requires access to a Wayland display and
+  > a compatible Vulkan device from the Linux or WSL2 environment.
 
 
 ## Included External Libraries
+
 - [FreeType](https://freetype.org/)
 - [HarfBuzz](https://harfbuzz.github.io/)
 - [jpeg](https://ijg.org/)
@@ -64,23 +72,26 @@ use the system ICU and Wayland libraries. See
 provenance locations.
 
 ---
+
 ## Build and test
 
 Clone with Git LFS enabled and materialize all LFS objects before building:
 
 ```sh
 git lfs pull
-swift build -c release --product VVD
-swift build -c release --product VUI
-swift build -c release --product VGame
+swift build -c release --target VVD
+swift build -c release --target VUI
+swift build -c release --target VGame
 swift build -c release --product VEditor
 swift test
 swift test -c release
 ```
 
 `VVD`, `VUI`, and `VGame` are library products. `VEditor`, `TestApp1`, and
-`RenderTest` are executable targets. Separate dynamic-library manifests and
-their release commands are documented in
+`RenderTest` are executable targets. Build the samples with
+`swift build -c release --product TestApp1` or
+`swift build -c release --product RenderTest`. Separate dynamic-library
+manifests and their release commands are documented in
 [SharedLibraries/README.md](SharedLibraries/README.md).
 
 `VEditor` currently provides the initial workspace shell: Project Explorer on
@@ -98,19 +109,22 @@ cross-build does not imply a Windows or Linux runtime pass. Use the native
 toolchain and prerequisites listed above for each platform.
 
 ---
+
 ## Samples
-### The UI Framework 
-Declarative UI - Similar to SwiftUI, but also runs on Windows.
-> [!NOTE]  
-> This UI framework is built for game development, not app development, and is designed to work on top of game engines.
+
+### The UI Framework
+
+VUI is a SwiftUI-style declarative UI framework for games, game editors, and
+cross-platform applications, built on VVD's Metal and Vulkan backends.
 
 ![SwiftVVD_UI](https://github.com/user-attachments/assets/d6cecf08-5f82-4cec-b509-7e5965394624)
 <img width="797" alt="SwiftVVD_UI_Mac" src="https://github.com/user-attachments/assets/a19a6c70-a2fa-4727-ace1-1c0696c7f615" />
 
 ### A very simple glTF viewer
-It reads glTF resources and renders with a graphics API similar to Apple's Metal.  
-> [!NOTE]  
-> requires C++ Interoperability for reading glTF
+
+`RenderTest` loads glTF resources with TinyGLTF's C API and renders through VVD's
+Metal or Vulkan backend.
+
 <img width="671" alt="simple glTF" src="https://github.com/user-attachments/assets/0d4571af-0b94-41fb-a611-18de87e0add1" />
 
 

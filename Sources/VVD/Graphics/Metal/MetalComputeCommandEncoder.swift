@@ -98,7 +98,7 @@ final class MetalComputeCommandEncoder: ComputeCommandEncoder {
                                 if bufferOffsets.count > 0 {
                                     let buffers: [MTLBuffer] = bufferOffsets.map { $0.buffer.buffer }
                                     let offsets: [Int] = bufferOffsets.map { $0.offset }
-
+                                    let index = binding.bufferIndex
                                     encoder.setBuffers(buffers,
                                                        offsets: offsets,
                                                        range: index..<(index + bufferOffsets.count))
@@ -109,7 +109,7 @@ final class MetalComputeCommandEncoder: ComputeCommandEncoder {
                             if let textures = textures[binding.binding] {
                                 if textures.count > 0 {
                                     let textures: [MTLTexture] = textures.map { $0.texture }
-
+                                    let index = binding.textureIndex
                                     encoder.setTextures(textures,
                                                         range: index..<(index + textures.count))
                                 }
@@ -119,7 +119,7 @@ final class MetalComputeCommandEncoder: ComputeCommandEncoder {
                             if let samplers = samplers[binding.binding] {
                                 if samplers.count > 0 {
                                     let samplers: [MTLSamplerState] = samplers.map { $0.sampler }
-
+                                    let index = binding.samplerIndex
                                     encoder.setSamplerStates(samplers,
                                                              range: index..<(index + samplers.count))
                                 }

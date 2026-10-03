@@ -2,7 +2,7 @@
 //  File: VulkanRenderCommandEncoder.swift
 //  Author: Hongtae Kim (tiff2766@gmail.com)
 //
-//  Copyright (c) 2022-2025 Hongtae Kim. All rights reserved.
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
 #if ENABLE_VULKAN
@@ -16,6 +16,11 @@ extension VkDynamicState: @retroactive Hashable {}
 final class VulkanRenderCommandEncoder: RenderCommandEncoder {
 
     struct EncodingState {
+        let encoder: Encoder
+        let hasColorAttachmentInputs: Bool
+        var isValid = true
+        var needsDescriptorSetRebind = true
+        var descriptorSets: [Int: VulkanDescriptorSet] = [:]
         var pipelineState: VulkanRenderPipelineState? = nil
         var depthStencilState: VulkanDepthStencilState? = nil
         var imageLayouts: VulkanDescriptorSet.ImageLayoutMap = [:]
@@ -40,6 +45,7 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
 
         var pipelineStateObjects: [VulkanRenderPipelineState] = []
         var descriptorSets: [VulkanDescriptorSet] = []
+        var resolvedDescriptorSets: [VulkanDescriptorSet] = []
         var buffers: [GPUBuffer] = []
         var events: [GPUEvent] = []
         var semaphores: [GPUSemaphore] = []
@@ -100,7 +106,22 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
         }
 
         override func encode(commandBuffer: VkCommandBuffer) -> Bool {
-            var state = EncodingState()
+            // Re-encoding occurs only after completion or failed submission.
+            // Resolved sets reuse captured image layouts and must not enter layout collection.
+            resolvedDescriptorSets.removeAll(keepingCapacity: true)
+            let inputIndices = Set(pipelineStateObjects.flatMap {
+                $0.attachmentInputSets.values.flatMap { $0.colorAttachmentIndices.values }
+            })
+            var state = EncodingState(encoder: self, hasColorAttachmentInputs: !inputIndices.isEmpty)
+            for index in inputIndices {
+                guard let imageView = colorAttachment(at: index),
+                      imageView.type == .type2D,
+                      imageView.sampleCount == 1, imageView.arrayLength == 1 else {
+                    Log.err("Color attachment input \(index) does not match the render pass.")
+                    return false
+                }
+            }
+            let inputImages = Set(inputIndices.compactMap { colorAttachment(at: $0)?.image?.image })
 
             // collect image layout transition
             for ds in self.descriptorSets {
@@ -113,6 +134,11 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
             state.imageLayouts.forEach { (key, value) in
                 let image = value.image
                 let layout = value.layout
+                if inputImages.contains(key) {
+                    Log.err("A color attachment input cannot also be sampled as an ordinary texture in the pass.")
+                    state.isValid = false
+                    return
+                }
                 let accessMask = VulkanImage.commonAccessMask(forLayout: layout)
 
                 image.setLayout(layout,
@@ -123,6 +149,7 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
                                 queueFamilyIndex: self.commandBuffer.queueFamily.familyIndex,
                                 commandBuffer: commandBuffer)
             }
+            if !state.isValid { return false }
 
             // initialize attachment image layouts
             assert(context.colorAttachments.isEmpty == false || context.depthStencilAttachment != nil,
@@ -134,12 +161,16 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
 
             for (colorAttachment, loadOp) in context.colorAttachments {
                 if let image = colorAttachment.image {
+                    let readsInput = inputImages.contains(image.image!)
                     image.setLayout(
-                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        readsInput ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                         discardOldLayout: discardOldLayoutFromLoadOp(loadOp),
-                        accessMask: VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-                        stageBegin: VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                        stageEnd: VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                        accessMask: VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
+                            (readsInput ? VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT : 0),
+                        stageBegin: VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT |
+                            (readsInput ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : 0),
+                        stageEnd: VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT |
+                            (readsInput ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : 0),
                         queueFamilyIndex: self.commandBuffer.queueFamily.familyIndex,
                         commandBuffer: commandBuffer)
                 }
@@ -181,7 +212,17 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
 
             // begin render pass
             var renderingInfo = context.renderingInfo
-            vkCmdBeginRendering(commandBuffer, &renderingInfo)
+            var holder: TemporaryBufferHolder?
+            if !inputIndices.isEmpty {
+                holder = TemporaryBufferHolder(label: "VulkanRenderCommandEncoder.attachmentInputs")
+                var attachments = Array(UnsafeBufferPointer(start: renderingInfo.pColorAttachments,
+                                                            count: Int(renderingInfo.colorAttachmentCount)))
+                for index in inputIndices { attachments[index].imageLayout = VK_IMAGE_LAYOUT_GENERAL }
+                renderingInfo.pColorAttachments = unsafePointerCopy(collection: attachments, holder: holder!)
+            }
+            withExtendedLifetime(holder) {
+                vkCmdBeginRendering(commandBuffer, &renderingInfo)
+            }
 
             // setup dynamic states to default.
             if setDynamicStates.contains(VK_DYNAMIC_STATE_VIEWPORT) == false {
@@ -233,6 +274,7 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
 
             // recording commands
             for cmd in self.commands {
+                if !state.isValid { break }
                 cmd(commandBuffer, &state)
             }
             // end render pass
@@ -243,6 +285,116 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
                 cmd(commandBuffer, &state)
             }
 
+            return state.isValid
+        }
+
+        private func colorAttachment(at index: Int) -> VulkanImageView? {
+            guard index >= 0, index < context.renderingInfo.colorAttachmentCount else { return nil }
+            let view = context.renderingInfo.pColorAttachments[index].imageView
+            return context.colorAttachments.first { $0.0.imageView == view }?.0
+        }
+
+        func prepareResources(_ commandBuffer: VkCommandBuffer, state: inout EncodingState) -> Bool {
+            guard state.isValid else { return false }
+            guard let pipeline = state.pipelineState else { return true }
+
+            if state.needsDescriptorSetRebind {
+                // Bind against the current pipeline definition. Captured sets can
+                // contain extra bindings or come from a previous pipeline layout.
+                for set in pipeline.ordinaryResourceSets.keys.sorted() {
+                    let definition = pipeline.ordinaryResourceSets[set]!
+                    guard let captured = state.descriptorSets[set] else {
+                        Log.err("Missing recorded resource set \(set).")
+                        return false
+                    }
+                    var bindings = definition.layout.bindings.map { VulkanDescriptorBinding(layoutBinding: $0) }
+                    for index in bindings.indices {
+                        var binding = bindings[index]
+                        if let value = captured.bindings.first(where: {
+                            $0.binding == binding.binding && $0.descriptorType == binding.descriptorType
+                        }) {
+                            binding.value = value.value?.prefix(binding.arrayLength)
+                        }
+                        if definition.activeResourceBindings.contains(binding.binding), binding.count < binding.arrayLength {
+                            Log.err("Missing recorded resource at set \(set), binding \(binding.binding).")
+                            return false
+                        }
+                        bindings[index] = binding
+                    }
+                    let descriptor: VulkanDescriptorSet
+                    if captured.layout.isCompatible(with: definition.layout) {
+                        descriptor = captured
+                    } else {
+                        guard let resolved = device.makeDescriptorSet(layout: definition.layout) else {
+                            Log.err("Cannot allocate a pipeline resource descriptor set.")
+                            return false
+                        }
+                        resolved.updateBindings(bindings, imageLayouts: state.imageViewLayouts)
+                        resolvedDescriptorSets.append(resolved)
+                        descriptor = resolved
+                    }
+                    var handle: VkDescriptorSet? = descriptor.descriptorSet
+                    vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout,
+                                            UInt32(set), 1, &handle, 0, nil)
+                }
+                state.needsDescriptorSetRebind = false
+            }
+            guard state.hasColorAttachmentInputs else { return true }
+
+            func resolveBindings(_ definition: VulkanRenderPipelineState.AttachmentInputSet,
+                                 capturedBindings: [VulkanDescriptorBinding]) -> [VulkanDescriptorBinding]? {
+                var bindings = definition.layout.bindings.map { VulkanDescriptorBinding(layoutBinding: $0) }
+                for index in bindings.indices {
+                    var binding = bindings[index]
+                    if binding.descriptorType == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT {
+                        guard let attachmentIndex = definition.colorAttachmentIndices[binding.binding],
+                              let view = colorAttachment(at: attachmentIndex) else { return nil }
+                        binding.value = .textures([view])
+                    } else if let captured = capturedBindings.first(where: {
+                        $0.binding == binding.binding && $0.count > 0 &&
+                        $0.descriptorType == binding.descriptorType
+                    }) {
+                        binding.value = captured.value?.prefix(binding.arrayLength)
+                    } else if definition.activeResourceBindings.contains(binding.binding) {
+                        Log.err("Missing resource alongside a color attachment input.")
+                        return nil
+                    }
+                    bindings[index] = binding
+                }
+                return bindings
+            }
+
+            for (set, definition) in pipeline.attachmentInputSets {
+                guard let bindings = resolveBindings(definition, capturedBindings: state.descriptorSets[set]?.bindings ?? []) else {
+                    return false
+                }
+                let layout = definition.layout
+                guard let descriptor = device.makeDescriptorSet(layout: layout) else {
+                    Log.err("Cannot allocate a color attachment input descriptor set.")
+                    return false
+                }
+                descriptor.updateBindings(bindings, imageLayouts: state.imageViewLayouts)
+                resolvedDescriptorSets.append(descriptor)
+                var handle: VkDescriptorSet? = descriptor.descriptorSet
+                vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout,
+                                        UInt32(set), 1, &handle, 0, nil)
+            }
+            // Framebuffer-local visibility and execution ordering are implicit
+            // for color arguments in MSL and explicit between Vulkan draws.
+            var barrier = VkMemoryBarrier2()
+            barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2
+            barrier.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+            barrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT
+            barrier.dstStageMask = barrier.srcStageMask
+            barrier.dstAccessMask = barrier.srcAccessMask
+            var dependency = VkDependencyInfo()
+            dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO
+            dependency.dependencyFlags = UInt32(VK_DEPENDENCY_BY_REGION_BIT.rawValue)
+            withUnsafePointer(to: &barrier) {
+                dependency.memoryBarrierCount = 1
+                dependency.pMemoryBarriers = $0
+                vkCmdPipelineBarrier2(commandBuffer, &dependency)
+            }
             return true
         }
     }
@@ -313,17 +465,8 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
             self.encoder!.setupCommands.append(preCommand)
 
             let command = { (commandBuffer: VkCommandBuffer, state: inout EncodingState) in
-                if let pipelineState = state.pipelineState {
-                    var ds: VkDescriptorSet? = descriptorSet.descriptorSet
-                    vkCmdBindDescriptorSets(commandBuffer,
-                                            VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                            pipelineState.layout,
-                                            UInt32(index),
-                                            1,
-                                            &ds,
-                                            0,      // dynamic offsets
-                                            nil)
-                }
+                state.descriptorSets[index] = descriptorSet
+                state.needsDescriptorSetRebind = true
             }
             self.encoder!.commands.append(command)
         }
@@ -335,6 +478,7 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
             let command = { (commandBuffer: VkCommandBuffer, state: inout EncodingState) in
                 vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.pipeline)
                 state.pipelineState = pipeline
+                state.needsDescriptorSetRebind = true
             }
             self.encoder!.commands.append(command)
             self.encoder!.pipelineStateObjects.append(pipeline)
@@ -628,6 +772,10 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
             assert(vertexStart >= 0)
             assert(baseInstance >= 0)
             let command = { (commandBuffer: VkCommandBuffer, state: inout EncodingState) in
+                guard state.encoder.prepareResources(commandBuffer, state: &state) else {
+                    state.isValid = false
+                    return
+                }
                 vkCmdDraw(commandBuffer,
                           UInt32(vertexCount),
                           UInt32(instanceCount),
@@ -656,6 +804,10 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
             }
 
             let command = { (commandBuffer: VkCommandBuffer, state: inout EncodingState) in
+                guard state.encoder.prepareResources(commandBuffer, state: &state) else {
+                    state.isValid = false
+                    return
+                }
                 vkCmdBindIndexBuffer(commandBuffer, buffer.buffer, VkDeviceSize(indexBufferOffset), type)
                 vkCmdDrawIndexed(commandBuffer,
                                  UInt32(indexCount),

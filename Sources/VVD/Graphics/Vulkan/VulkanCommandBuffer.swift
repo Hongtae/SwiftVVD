@@ -51,6 +51,7 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
 
     private let commandPool: VkCommandPool
     private var retainedCommandBuffers: [VkCommandBuffer] = []
+    private var retainedImageDependencies: [VulkanTimelineSemaphore] = []
     private var completedHandlers: [CommandBufferHandler] = []
 
     private var _status: CommandBufferStatus
@@ -72,6 +73,7 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
         }
     }
     @TaskLocal static var recovery: Recovery? = nil
+    @TaskLocal static var imageOwnership: VulkanImageOwnership? = nil
 
     init(queue: VulkanCommandQueue, pool: VkCommandPool) {
         self.commandQueue = queue
@@ -383,6 +385,8 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
     @discardableResult
     func commit() -> Bool {
         let device = self.device as! VulkanGraphicsDevice
+        device.submissionLock.lock()
+        defer { device.submissionLock.unlock() }
         
         self.lock.lock()
         defer { self.lock.unlock() }
@@ -402,12 +406,15 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
                 vkFreeCommandBuffers(device.device, commandPool, UInt32(tmp.count), &tmp)
             }
             self.retainedCommandBuffers.removeAll(keepingCapacity: true)
+            self.retainedImageDependencies.removeAll(keepingCapacity: true)
         }
 
         let recovery = Recovery()
+        let ownership = VulkanImageOwnership(queue: self.commandQueue as! VulkanCommandQueue)
         let revertChanges = {
-            recovery.handlers.forEach { $0() }
+            recovery.handlers.reversed().forEach { $0() }
             recovery.handlers.removeAll()
+            ownership.recover()
         }
 
         // for use across multiple submissions
@@ -417,8 +424,9 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
         // for use within a single submission (batch)
         var batchWaitSemaphores: [VkSemaphore: VulkanCommandEncoder.TimelineSemaphoreStageValue] = [:]
         var batchSignalSemaphores: [VkSemaphore: VulkanCommandEncoder.TimelineSemaphoreStageValue] = [:]
+        var pendingWaits = false
 
-        let closeSubmission = {
+        let closeSubmission = { (flushWaits: Bool) in
             var commandBufferSubmitInfos: [VkCommandBufferSubmitInfo] = []
             if commandBuffer != nil {
                 vkEndCommandBuffer(commandBuffer)
@@ -440,7 +448,8 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
                 return merged
             }
 
-            if commandBufferSubmitInfos.isEmpty == false || batchSignal.isEmpty == false {
+            if commandBufferSubmitInfos.isEmpty == false || batchSignal.isEmpty == false ||
+                (flushWaits && pendingWaits) {
                 var submitInfo = VkSubmitInfo2()
                 submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2
 
@@ -488,6 +497,7 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
                 batchWaitSemaphores.removeAll(keepingCapacity: true)
                 batchSignalSemaphores.removeAll(keepingCapacity: true)
                 signalSemaphores.removeAll(keepingCapacity: true)
+                pendingWaits = false
             }
         }
 
@@ -496,18 +506,19 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
             switch encoding {
             case .waitSemaphore(let semaphore):
                 if signalSemaphores.isEmpty == false {
-                    closeSubmission()
+                    closeSubmission(false)
                 }
                 waitSemaphores[semaphore.semaphore] = .init(
                     stages: VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                     value: 0)
+                pendingWaits = true
             case .signalSemaphore(let semaphore):
                 signalSemaphores[semaphore.semaphore] = .init(
                     stages: VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                     value: 0)
             case .waitTimelineSemaphore(let semaphore, let value):
                 if signalSemaphores.isEmpty == false {
-                    closeSubmission()
+                    closeSubmission(false)
                 }
                 if var p = waitSemaphores[semaphore.semaphore] {
                     p.value = max(p.value, value)
@@ -518,6 +529,7 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
                         stages: VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                         value: value)
                 }
+                pendingWaits = true
             case .signalTimelineSemaphore(let semaphore, let value):
                 if var p = signalSemaphores[semaphore.semaphore] {
                     p.value = max(p.value, value)
@@ -530,10 +542,10 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
                 }
             case .encoder(let encoder):
                 if signalSemaphores.isEmpty == false {
-                    closeSubmission()
+                    closeSubmission(false)
                 }
                 if encoder.waitSemaphores.isEmpty == false {
-                    closeSubmission()
+                    closeSubmission(false)
                 }
 
                 assert(signalSemaphores.isEmpty)
@@ -571,8 +583,11 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
                     vkBeginCommandBuffer(commandBuffer, &commandBufferBeginInfo)
                 }
 
-                let result = Self.$recovery.withValue(recovery) {
-                    encoder.encode(commandBuffer: commandBuffer!)
+                ownership.submissionIndex = submitInfos.count
+                let result = Self.$imageOwnership.withValue(ownership) {
+                    Self.$recovery.withValue(recovery) {
+                        encoder.encode(commandBuffer: commandBuffer!)
+                    }
                 }
                 if result == false {
                     Log.err("CommandBuffer commit failed: Encoder error.")
@@ -582,13 +597,19 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
                 }
 
                 if batchSignalSemaphores.isEmpty == false {
-                    closeSubmission()
+                    closeSubmission(false)
                 }
             }
         }
-        closeSubmission()
+        closeSubmission(true)
 
         if submitInfos.isEmpty == false {
+            guard ownership.prepare() else {
+                revertChanges()
+                cleanup()
+                return false
+            }
+            retainedImageDependencies = ownership.addWaits(to: &submitInfos, holder: bufferHolder)
             let commandQueue = self.commandQueue as! VulkanCommandQueue
             let result = commandQueue.submit(submitInfos) {
                 let handlers = self.lock.withLock {
@@ -600,6 +621,7 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
                 handlers.forEach { $0(self) }
             }
             if result {
+                ownership.complete()
                 self._status = .committed
                 return true 
             }

@@ -23,7 +23,10 @@ public struct ShaderFunctionConstant: Sendable {
 }
 
 public protocol ShaderFunction: Sendable {
+    /// Active input attributes for this function.
     var stageInputAttributes: [ShaderAttribute] { get }
+    /// Color attachment slots read by this function.
+    var colorAttachmentInputIndices: [Int] { get }
     var functionConstants: [String: ShaderFunctionConstant] { get }
     var functionName: String { get }
     var stage: ShaderStage { get }

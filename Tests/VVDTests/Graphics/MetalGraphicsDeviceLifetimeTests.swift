@@ -1,4 +1,4 @@
-#if os(macOS) && DEBUG
+#if ENABLE_METAL && os(macOS) && DEBUG
 import Metal
 import XCTest
 @testable import VVD

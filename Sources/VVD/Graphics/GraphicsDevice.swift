@@ -11,7 +11,7 @@ public protocol GraphicsDevice: Sendable {
     var features: GraphicsDeviceFeatures { get }
 
     func makeCommandQueue(flags: CommandQueueFlags) -> CommandQueue?
-    func makeShaderModule(from: Shader) -> ShaderModule?
+    func makeShaderModule(from: SPIRVModule) -> ShaderModule?
     func makeShaderBindingSet(layout: ShaderBindingSetLayout) -> ShaderBindingSet?
 
     func makeRenderPipelineState(descriptor: RenderPipelineDescriptor, reflection: UnsafeMutablePointer<PipelineReflection>?) -> RenderPipelineState?

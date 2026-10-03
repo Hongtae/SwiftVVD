@@ -18,6 +18,16 @@ let arch = {
 #endif
 }()
 
+let applePlatforms: [Platform] = [.macOS, .iOS, .macCatalyst, .tvOS, .watchOS]
+let vulkanPlatforms: [Platform] = [.windows, .linux, .android]
+// Testable imports must see the same Vulkan C declarations as VVD. Otherwise
+// optimized tests can compute a different layout for internal backend types.
+let vulkanPlatformCSettings: [CSetting] = [
+    .define("VK_USE_PLATFORM_WIN32_KHR", .when(platforms: [.windows])),
+    .define("VK_USE_PLATFORM_ANDROID_KHR", .when(platforms: [.android])),
+    .define("VK_USE_PLATFORM_WAYLAND_KHR", .when(platforms: [.linux])),
+]
+
 let package = Package(
     name: "VVD",
     defaultLocalization: "en",
@@ -70,37 +80,37 @@ let package = Package(
                 .product(name: "miniaudio",
                          package: "miniaudio"),
                 .target(name: "Vulkan",
-                        condition: .when(platforms: [.windows, .linux, .android])),
+                        condition: .when(platforms: vulkanPlatforms)),
                 .product(name: "Wayland",
                          package: "Wayland",
                          condition: .when(platforms: [.linux])),
                 ],
             exclude: [],
-            cSettings: [
-                .define("VK_USE_PLATFORM_WIN32_KHR",   .when(platforms:[.windows])),
-                .define("VK_USE_PLATFORM_ANDROID_KHR", .when(platforms:[.android])),
-                .define("VK_USE_PLATFORM_WAYLAND_KHR", .when(platforms:[.linux])),
-            ],
+            cSettings: vulkanPlatformCSettings,
             swiftSettings: [
-                .unsafeFlags(["-enable-library-evolution"]),
                 // App & Window
                 .define("ENABLE_WIN32",     .when(platforms: [.windows])),
                 .define("ENABLE_UIKIT",     .when(platforms: [.iOS, .macCatalyst, .tvOS, .watchOS])),
                 .define("ENABLE_APPKIT",    .when(platforms: [.macOS])),
                 .define("ENABLE_WAYLAND",   .when(platforms: [.linux])),
+
                 // Graphics Device
-                .define("ENABLE_VULKAN",    .when(platforms: [.windows, .linux, .android])),
-                .define("ENABLE_METAL",     .when(platforms: [.iOS, .macOS, .macCatalyst, .tvOS, .watchOS])),
+                .define("ENABLE_VULKAN",    .when(platforms: vulkanPlatforms)),
+                .define("ENABLE_METAL",     .when(platforms: applePlatforms)),
 
                 // Vulkan platforms
                 .define("VK_USE_PLATFORM_WIN32_KHR",   .when(platforms:[.windows])),
                 .define("VK_USE_PLATFORM_ANDROID_KHR", .when(platforms:[.android])),
                 .define("VK_USE_PLATFORM_WAYLAND_KHR", .when(platforms:[.linux])),
+
+                // Enable library evolution to avoid conflicts from modules
+                // imported transitively by UIKit and AppKit.
+                .unsafeFlags(["-enable-library-evolution"], .when(platforms: applePlatforms)),
             ],
             linkerSettings: [
                 .linkedFramework("AppKit",  .when(platforms: [.macOS])),
                 .linkedFramework("UIKit",   .when(platforms: [.iOS, .macCatalyst, .tvOS, .watchOS])),
-                .linkedFramework("Metal",   .when(platforms: [.macOS, .iOS, .macCatalyst, .tvOS, .watchOS])),
+                .linkedFramework("Metal",   .when(platforms: applePlatforms)),
 
                 .linkedLibrary("User32",    .when(platforms: [.windows])),
                 .linkedLibrary("Ole32",     .when(platforms: [.windows])),
@@ -159,6 +169,11 @@ let package = Package(
             name: "VVDTests",
             dependencies: [
                 .target(name: "VVD"),
+            ],
+            cSettings: vulkanPlatformCSettings,
+            swiftSettings: [
+                .define("ENABLE_VULKAN", .when(platforms: vulkanPlatforms)),
+                .define("ENABLE_METAL", .when(platforms: applePlatforms)),
             ]),
         .testTarget(
             name: "VGameTests",
@@ -174,7 +189,8 @@ let package = Package(
             ],
             resources: [
                 .process("Resources")
-            ]),
+            ],
+            cSettings: vulkanPlatformCSettings),
         .testTarget(
             name: "VEditorTests",
             dependencies: [

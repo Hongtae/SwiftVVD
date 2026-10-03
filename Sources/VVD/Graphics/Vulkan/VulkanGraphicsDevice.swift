@@ -52,8 +52,12 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
     }
 
     var extensionProc = VulkanDeviceExtensions()
+    let dynamicRenderingLocalReadSupported: Bool
 
     let queueFamilies: [VulkanQueueFamily]
+    // Layout/ownership snapshots must describe already submitted work before
+    // another queue plans a transfer. This lock never waits for GPU completion.
+    let submissionLock = NSRecursiveLock()
     let deviceMemoryTypes: [VkMemoryType]
     let deviceMemoryHeaps: [VkMemoryHeap]
     private var memoryPools: [VulkanMemoryPool]
@@ -147,6 +151,18 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
             }
         }
 
+        self.dynamicRenderingLocalReadSupported =
+            physicalDevice.hasExtension(VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME) &&
+            physicalDevice.v13Features.dynamicRendering != VK_FALSE &&
+            physicalDevice.v13Features.synchronization2 != VK_FALSE &&
+            physicalDevice.dynamicRenderingLocalReadFeatures.dynamicRenderingLocalRead != VK_FALSE
+        if dynamicRenderingLocalReadSupported && !deviceExtensions.contains(VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME) {
+            deviceExtensions.append(VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME)
+        }
+        if physicalDevice.hasExtension("VK_KHR_portability_subset") && !deviceExtensions.contains("VK_KHR_portability_subset") {
+            deviceExtensions.append("VK_KHR_portability_subset")
+        }
+
         // features
         let enabledFeatures = physicalDevice.features // enable all features supported by a device
         var deviceCreateInfo = VkDeviceCreateInfo()
@@ -168,6 +184,10 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         appendNextChain(&deviceCreateInfo, unsafePointerCopy(from: v11Features, holder: tempHolder))
         appendNextChain(&deviceCreateInfo, unsafePointerCopy(from: v12Features, holder: tempHolder))
         appendNextChain(&deviceCreateInfo, unsafePointerCopy(from: v13Features, holder: tempHolder))
+        if dynamicRenderingLocalReadSupported {
+            let localReadFeatures = physicalDevice.dynamicRenderingLocalReadFeatures
+            appendNextChain(&deviceCreateInfo, unsafePointerCopy(from: localReadFeatures, holder: tempHolder))
+        }
 
         if deviceExtensions.contains(VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME) {
             // VK_EXT_extended_dynamic_state
@@ -408,20 +428,16 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         var pipelineCacheCreateInfo = VkPipelineCacheCreateInfo()
         pipelineCacheCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO
 
-        // load from user-data
-        if let data = UserDefaults.standard.data(forKey: pipelineCacheDataKey) {
-            let length = data.count
-            if length > 0 {
-                let buffer: UnsafeMutablePointer<UInt8> = .allocate(capacity: length)
-                defer { buffer.deallocate() }
-
-                data.copyBytes(to: buffer, count: length)
-                pipelineCacheCreateInfo.initialDataSize = length
-                pipelineCacheCreateInfo.pInitialData = UnsafeRawPointer(buffer)
-            }
-        }
+        let data = UserDefaults.standard.data(forKey: pipelineCacheDataKey) ?? Data()
         var pipelineCache: VkPipelineCache? = nil
-        let err = vkCreatePipelineCache(self.device, &pipelineCacheCreateInfo, self.allocationCallbacks, &pipelineCache)
+        // The driver consumes the cached bytes synchronously. Keep their owner
+        // alive until pipeline-cache creation has returned.
+        let err = data.withUnsafeBytes { bytes in
+            pipelineCacheCreateInfo.initialDataSize = bytes.count
+            pipelineCacheCreateInfo.pInitialData = bytes.isEmpty ? nil : bytes.baseAddress
+            return vkCreatePipelineCache(self.device, &pipelineCacheCreateInfo,
+                                         self.allocationCallbacks, &pipelineCache)
+        }
         if err == VK_SUCCESS {
             self.pipelineCache = pipelineCache
         } else {
@@ -510,37 +526,35 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         return nil
     }
 
-    func makeShaderModule(from shader: Shader) -> ShaderModule? {
+    func makeShaderModule(from shader: SPIRVModule) -> ShaderModule? {
         if shader.validate() == false { return nil }
-
-        let maxPushConstantsSize = self.properties.limits.maxPushConstantsSize
-
-        for layout in shader.pushConstantLayouts {
-            if layout.offset >= maxPushConstantsSize {
-                Log.err("PushConstant offset is out of range. (offset: \(layout.offset), limit: \(maxPushConstantsSize))")
-                return nil
+        for entry in shader.functions {
+            let inputs = entry.attachmentInputs.map { shader.attachmentInputs[$0] }
+            if !inputs.isEmpty {
+                guard dynamicRenderingLocalReadSupported, entry.stage == .fragment,
+                      inputs.allSatisfy({
+                          $0.attachmentIndex >= 0 && $0.count == 1
+                              && !$0.multisampled && $0.dataType == .float
+                      }) else {
+                    Log.err("Unsupported color attachment input declaration.")
+                    return nil
+                }
             }
-            if (layout.offset + layout.size > maxPushConstantsSize) {
-                Log.err("PushConstant range exceeded limit. (offset: \(layout.offset), size: \(layout.size), limit: \(maxPushConstantsSize))")
-                return nil
-            }            
+            for usage in entry.pushConstantUsages {
+                let layout = shader.pushConstantLayouts[usage.layoutIndex]
+                guard layout.size <= properties.limits.maxPushConstantsSize else {
+                    Log.err("PushConstant range exceeds the device limit.")
+                    return nil
+                }
+            }
         }
 
-        let threadWorkgroupSize = shader.threadgroupSize
-        let maxComputeWorkGroupSize = self.properties.limits.maxComputeWorkGroupSize
-        if threadWorkgroupSize.x > maxComputeWorkGroupSize.0 ||
-           threadWorkgroupSize.y > maxComputeWorkGroupSize.1 ||
-           threadWorkgroupSize.z > maxComputeWorkGroupSize.2 {
-            Log.err("Thread-WorkGroup size exceeded limit. Size:(\(threadWorkgroupSize.x), \(threadWorkgroupSize.y), \(threadWorkgroupSize.z)), Limit:(\(maxComputeWorkGroupSize.0), \(maxComputeWorkGroupSize.1), \(maxComputeWorkGroupSize.2))")
-            return nil
-            }
-
         var shaderModule: VkShaderModule? = nil
-        let err: VkResult = shader.spirvData!.withUnsafeBytes {
+        let err: VkResult = shader.spirvData.withUnsafeBufferPointer {
             var shaderModuleCreateInfo = VkShaderModuleCreateInfo()
             shaderModuleCreateInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO
-            shaderModuleCreateInfo.codeSize = $0.count
-            shaderModuleCreateInfo.pCode = $0.baseAddress?.assumingMemoryBound(to: UInt32.self)
+            shaderModuleCreateInfo.codeSize = $0.count * MemoryLayout<UInt32>.stride
+            shaderModuleCreateInfo.pCode = $0.baseAddress
             return vkCreateShaderModule(self.device, &shaderModuleCreateInfo, self.allocationCallbacks, &shaderModule)
         }
         if err != VK_SUCCESS {
@@ -548,12 +562,6 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
             return nil
         }
 
-        switch shader.stage {
-        case .vertex, .fragment, .compute:  break
-        default:
-            Log.warn("Unsupported shader type!")
-            break
-        }
         return VulkanShaderModule(device: self, module: shaderModule!, shader: shader)
     }
 
@@ -589,31 +597,48 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
                 return layoutBinding
             }
 
-            let tempHolder = TemporaryBufferHolder(label: "VulkanGraphicsDevice.makeShaderBindingSet")
-            var descriptorSetLayout: VkDescriptorSetLayout? = nil
-
-            var layoutCreateInfo = VkDescriptorSetLayoutCreateInfo()
-            layoutCreateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO
-            layoutCreateInfo.bindingCount = UInt32(layoutBindings.count)
-            layoutCreateInfo.pBindings = unsafePointerCopy(collection: layoutBindings, holder: tempHolder)
-
-            var layoutSupport = VkDescriptorSetLayoutSupport()
-            layoutSupport.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT
-            vkGetDescriptorSetLayoutSupport(device, &layoutCreateInfo, &layoutSupport)
-            assert(layoutSupport.supported != 0)
-
-            let err = vkCreateDescriptorSetLayout(self.device, &layoutCreateInfo, self.allocationCallbacks, &descriptorSetLayout)
-            if err != VK_SUCCESS {
-                Log.err("vkCreateDescriptorSetLayout failed: \(err)")
-                return nil
-            }
-            return VulkanShaderBindingSet(device: self, layout: descriptorSetLayout!, poolID: poolID, layoutCreateInfo: layoutCreateInfo)
+            guard let setLayout = makeDescriptorSetLayout(layoutBindings: layoutBindings) else { return nil }
+            return VulkanShaderBindingSet(device: self, layout: setLayout)
         }
         return nil
     }
 
+    private func makeDescriptorSetLayout(layoutBindings: [VkDescriptorSetLayoutBinding]) -> VulkanDescriptorSetLayout? {
+        var layout: VkDescriptorSetLayout?
+        let result = layoutBindings.withUnsafeBufferPointer { bindings in
+            var info = VkDescriptorSetLayoutCreateInfo()
+            info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO
+            info.bindingCount = UInt32(bindings.count)
+            info.pBindings = bindings.baseAddress
+
+            var support = VkDescriptorSetLayoutSupport()
+            support.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT
+            vkGetDescriptorSetLayoutSupport(device, &info, &support)
+            assert(support.supported != 0)
+            return vkCreateDescriptorSetLayout(device, &info, allocationCallbacks, &layout)
+        }
+        guard result == VK_SUCCESS, let layout else {
+            Log.err("vkCreateDescriptorSetLayout failed: \(result)")
+            return nil
+        }
+        return VulkanDescriptorSetLayout(device: self, layout: layout, bindings: layoutBindings)
+    }
+
     func makeRenderPipelineState(descriptor desc: RenderPipelineDescriptor,
         reflection: UnsafeMutablePointer<PipelineReflection>?) -> RenderPipelineState? {
+
+        let attachmentInputs = (desc.fragmentFunction as? VulkanShaderFunction)?.attachmentInputs ?? []
+        if !attachmentInputs.isEmpty {
+            guard dynamicRenderingLocalReadSupported, desc.rasterSampleCount == 1,
+                  attachmentInputs.allSatisfy({ input in
+                      desc.colorAttachments.contains {
+                          $0.index == input.attachmentIndex
+                      }
+                  }) else {
+                Log.err("Color attachment inputs require matching single-sample color targets.")
+                return nil
+            }
+        }
 
         var result: VkResult = VK_SUCCESS
 
@@ -667,7 +692,7 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
 
             var shaderStageCreateInfo = VkPipelineShaderStageCreateInfo()
             shaderStageCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO
-            shaderStageCreateInfo.stage = module.stage.vkFlagBits()
+            shaderStageCreateInfo.stage = fn.stage.vkFlagBits()
             shaderStageCreateInfo.module = module.module
             shaderStageCreateInfo.pName = unsafePointerCopy(string: fn.functionName, holder: tempHolder)
             if fn.specializationInfo.mapEntryCount > 0 {
@@ -678,8 +703,10 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         pipelineCreateInfo.stageCount = UInt32(shaderStageCreateInfos.count)
         pipelineCreateInfo.pStages = unsafePointerCopy(collection: shaderStageCreateInfos, holder: tempHolder)
 
+        var descriptorSetLayouts: [VulkanDescriptorSetLayout] = []
         pipelineLayout = makePipelineLayout(
             functions: shaderFunctions,
+            descriptorSetLayouts: &descriptorSetLayouts,
             layoutDefaultStageFlags: VkShaderStageFlags(VK_SHADER_STAGE_ALL.rawValue))
         if pipelineLayout == nil { return nil }
         pipelineCreateInfo.layout = pipelineLayout
@@ -722,6 +749,10 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         case .triangle:         VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
         case .triangleStrip:    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP
         }
+        // Indexed strips reserve the maximum index as a restart marker.
+        inputAssemblyState.primitiveRestartEnable =
+            desc.primitiveTopology == .lineStrip || desc.primitiveTopology == .triangleStrip
+                ? VkBool32(VK_TRUE) : VkBool32(VK_FALSE)
         pipelineCreateInfo.pInputAssemblyState = unsafePointerCopy(from: inputAssemblyState, holder: tempHolder)
 
         // setup viewport
@@ -930,30 +961,28 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
             var maxPushConstantLayoutCount = 0
 
             for fn in shaderFunctions {
-                let fn = fn as! VulkanShaderFunction
-                let module = fn.module
-                maxResourceCount += module.resources.count
-                maxPushConstantLayoutCount += module.pushConstantLayouts.count
+                let function = fn as! VulkanShaderFunction
+                maxResourceCount += function.resources.count
+                maxPushConstantLayoutCount += function.pushConstantLayouts.count
 
-                if module.stage == .vertex {
-                    inputAttributes = module.inputAttributes.filter(\.enabled)
+                if function.stage == .vertex {
+                    inputAttributes = function.stageInputAttributes
                 }
             }
             resources.reserveCapacity(maxResourceCount)
             pushConstantLayouts.reserveCapacity(maxPushConstantLayoutCount)
 
             for fn in shaderFunctions {
-                let fn = fn as! VulkanShaderFunction
-                let module = fn.module
+                let function = fn as! VulkanShaderFunction
 
-                for res in module.resources {
+                for res in function.resources {
                     if res.enabled == false { continue }
 
                     var exist = false
                     for (i, var res2) in resources.enumerated() {
                         if res.set == res2.set && res.binding == res2.binding {
                             assert(res.type == res2.type)
-                            res2.stages.insert(ShaderStageFlags(stage:fn.stage))
+                            res2.stages.insert(ShaderStageFlags(stage: function.stage))
                             resources[i] = res2
                             exist = true
                             break
@@ -961,26 +990,13 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
                     }
                     if exist == false {
                         var res = res
-                        res.stages = ShaderStageFlags(stage: fn.stage)
+                        res.stages = ShaderStageFlags(stage: function.stage)
                         resources.append(res)
                     }
                 }
-                for layout in module.pushConstantLayouts {
-                    var exist = false
-                    for (i, var layout2) in pushConstantLayouts.enumerated() {
-                        if layout.offset == layout2.offset && layout.size == layout2.size {
-                            layout2.stages.insert(ShaderStageFlags(stage: fn.stage))
-                            pushConstantLayouts[i] = layout2
-                            exist = true
-                            break
-                        }
-                    }
-                    if exist == false {
-                        var layout = layout
-                        layout.stages = ShaderStageFlags(stage: fn.stage)
-                        pushConstantLayouts.append(layout)
-                    }
-                }
+                // Equal byte ranges can describe different blocks in different
+                // stages. Preserve each selected entry's layout and stage mask.
+                pushConstantLayouts.append(contentsOf: function.pushConstantLayouts)
             }
 
             reflection.pointee.inputAttributes = inputAttributes
@@ -988,9 +1004,34 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
             reflection.pointee.pushConstantLayouts = pushConstantLayouts
         }
 
+        var activeResourceBindings: [Int: Set<UInt32>] = [:]
+        for function in shaderFunctions {
+            let function = function as! VulkanShaderFunction
+            for resource in function.resources where resource.enabled {
+                activeResourceBindings[resource.set, default: []].insert(UInt32(resource.binding))
+            }
+        }
+
+        var attachmentInputSets: [Int: VulkanRenderPipelineState.AttachmentInputSet] = [:]
+        for (set, inputs) in Dictionary(grouping: attachmentInputs, by: \.set) {
+            attachmentInputSets[set] = VulkanRenderPipelineState.AttachmentInputSet(
+                layout: descriptorSetLayouts[set],
+                colorAttachmentIndices: Dictionary(uniqueKeysWithValues: inputs.map {
+                    (UInt32($0.binding), $0.attachmentIndex)
+                }),
+                activeResourceBindings: activeResourceBindings[set] ?? [])
+        }
+        let ordinaryResourceSets = Dictionary(uniqueKeysWithValues: activeResourceBindings.compactMap { set, bindings in
+            attachmentInputSets[set] == nil
+                ? (set, VulkanRenderPipelineState.ResourceSet(layout: descriptorSetLayouts[set],
+                                                            activeResourceBindings: bindings))
+                : nil
+        })
         pipelineState = VulkanRenderPipelineState(device: self,
                                                   pipeline: pipeline!,
-                                                  layout: pipelineLayout!)
+                                                  layout: pipelineLayout!,
+                                                  ordinaryResourceSets: ordinaryResourceSets,
+                                                  attachmentInputSets: attachmentInputSets)
         return pipelineState
     }
 
@@ -1033,11 +1074,11 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         assert(desc.computeFunction is VulkanShaderFunction)
         let shader = desc.computeFunction as! VulkanShaderFunction
         let module = shader.module //as! VulkanShaderModule
-        assert(module.stage == .compute)
+        assert(shader.stage == .compute)
 
         var shaderStageCreateInfo = VkPipelineShaderStageCreateInfo()
         shaderStageCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO
-        shaderStageCreateInfo.stage = module.stage.vkFlagBits()
+        shaderStageCreateInfo.stage = shader.stage.vkFlagBits()
         shaderStageCreateInfo.module = module.module
         shaderStageCreateInfo.pName = unsafePointerCopy(string: shader.functionName, holder: tempHolder)
         if shader.specializationInfo.mapEntryCount > 0 {
@@ -1046,15 +1087,19 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
 
         pipelineCreateInfo.stage = shaderStageCreateInfo
 
+        var descriptorSetLayouts: [VulkanDescriptorSetLayout] = []
         pipelineLayout = makePipelineLayout(
             functions: [shader],
+            descriptorSetLayouts: &descriptorSetLayouts,
             layoutDefaultStageFlags: VkShaderStageFlags(VK_SHADER_STAGE_ALL.rawValue))
         if pipelineLayout == nil { return nil }
 
         pipelineCreateInfo.layout = pipelineLayout
         assert(pipelineCreateInfo.stage.stage == VK_SHADER_STAGE_COMPUTE_BIT)
 
-        result = vkCreateComputePipelines(self.device, pipelineCache, 1, &pipelineCreateInfo, self.allocationCallbacks, &pipeline)
+        result = withExtendedLifetime(descriptorSetLayouts) {
+            vkCreateComputePipelines(self.device, pipelineCache, 1, &pipelineCreateInfo, self.allocationCallbacks, &pipeline)
+        }
         if result != VK_SUCCESS {
             Log.err("vkCreateComputePipelines failed: \(result)")
             return nil
@@ -1063,9 +1108,9 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         self.savePipelineCache()
 
         if let reflection = reflection {
-            reflection.pointee.inputAttributes = module.inputAttributes
-            reflection.pointee.pushConstantLayouts = module.pushConstantLayouts
-            reflection.pointee.resources = module.resources
+            reflection.pointee.inputAttributes = shader.stageInputAttributes
+            reflection.pointee.pushConstantLayouts = shader.pushConstantLayouts
+            reflection.pointee.resources = shader.resources.filter(\.enabled)
         }
 
         pipelineState = VulkanComputePipelineState(device: self, pipeline: pipeline!, layout: pipelineLayout!)
@@ -1588,7 +1633,8 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         return VulkanTimelineSemaphore(device: self, semaphore: semaphore!)
     }
 
-    func makeDescriptorSet(layout: VkDescriptorSetLayout, poolID: VulkanDescriptorPoolID) -> VulkanDescriptorSet? {
+    func makeDescriptorSet(layout: VulkanDescriptorSetLayout) -> VulkanDescriptorSet? {
+        let poolID = layout.poolID
         if poolID.mask != 0 {
             let index: Int = Int(poolID.hash % UInt32(descriptorPoolChainMaps.count))
 
@@ -1605,10 +1651,11 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
             assert(chain.device === self)
             assert(chain.poolID == poolID)
 
-            if let allocationInfo = chain.allocateDescriptorSet(layout: layout) {
+            if let allocationInfo = chain.allocateDescriptorSet(layout: layout.descriptorSetLayout) {
                 return VulkanDescriptorSet(device: self,
                                            descriptorPool: allocationInfo.descriptorPool,
-                                           descriptorSet: allocationInfo.descriptorSet)
+                                           descriptorSet: allocationInfo.descriptorSet,
+                                           layout: layout)
             }
         }
         return nil
@@ -1656,31 +1703,16 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
     }
 
     private func makePipelineLayout(functions: [ShaderFunction],
-                                    layoutDefaultStageFlags: VkShaderStageFlags) -> VkPipelineLayout? {
-        var descriptorSetLayouts: [VkDescriptorSetLayout?] = []
-        let result = makePipelineLayout(functions: functions,
-            descriptorSetLayouts: &descriptorSetLayouts,
-            layoutDefaultStageFlags: layoutDefaultStageFlags)
-
-        for setLayout in descriptorSetLayouts {
-            assert(setLayout != nil)
-            vkDestroyDescriptorSetLayout(self.device, setLayout, self.allocationCallbacks)
-        }
-        return result
-    }
-
-    private func makePipelineLayout(functions: [ShaderFunction],
-                                    descriptorSetLayouts: inout [VkDescriptorSetLayout?],
+                                    descriptorSetLayouts: inout [VulkanDescriptorSetLayout],
                                     layoutDefaultStageFlags: VkShaderStageFlags) -> VkPipelineLayout? {
         var result: VkResult = VK_SUCCESS
         var numPushConstantRanges = 0
 
         for fn in functions {
             assert(fn is VulkanShaderFunction)
-            let f = fn as! VulkanShaderFunction
-            let module = f.module //as! VulkanShaderModule
+            let function = fn as! VulkanShaderFunction
 
-            numPushConstantRanges += module.pushConstantLayouts.count
+            numPushConstantRanges += function.pushConstantLayouts.count
         }
 
         var pushConstantRanges: [VkPushConstantRange] = []
@@ -1690,13 +1722,12 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         var maxDescriptorSets = 0       // maximum number of sets
 
         for fn in functions {
-            let f = fn as! VulkanShaderFunction
-            let module = f.module //as! VulkanShaderModule
+            let function = fn as! VulkanShaderFunction
 
-            for layout in module.pushConstantLayouts {
+            for layout in function.pushConstantLayouts {
                 if layout.size > 0 {
                     var range = VkPushConstantRange()
-                    range.stageFlags = module.stage.vkFlags()
+                    range.stageFlags = function.stage.vkFlags()
 
                     // VUID-VkGraphicsPipelineCreateInfo-layout-07987                
                     let begin = layout.members.reduce(layout.offset) {
@@ -1714,9 +1745,13 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
             }
 
             // calculate max descriptor bindings a set
-            if module.descriptors.isEmpty == false {
-                maxDescriptorSets = max(maxDescriptorSets, module.descriptors.last!.set + 1)
-                maxDescriptorBindings = max(maxDescriptorBindings, module.descriptors.count)
+            if function.descriptors.isEmpty == false {
+                maxDescriptorSets = max(maxDescriptorSets, function.descriptors.last!.set + 1)
+                maxDescriptorBindings = max(maxDescriptorBindings, function.descriptors.count)
+            }
+            for input in function.attachmentInputs {
+                maxDescriptorSets = max(maxDescriptorSets, input.set + 1)
+                maxDescriptorBindings += 1
             }
         }
 
@@ -1727,10 +1762,9 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         for setIndex in 0..<maxDescriptorSets {
             descriptorBindings.removeAll(keepingCapacity: true)
             for fn in functions {
-                let f = fn as! VulkanShaderFunction
-                let module = f.module //as! VulkanShaderModule
+                let function = fn as! VulkanShaderFunction
 
-                for desc in module.descriptors {
+                for desc in function.descriptors {
                     if desc.set > setIndex { break }
 
                     if desc.set == setIndex {
@@ -1741,7 +1775,7 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
                                 newBinding = false
                                 if b.descriptorType == desc.type.vkType() {
                                     b.descriptorCount = max(b.descriptorCount, UInt32(desc.count))
-                                    b.stageFlags |= module.stage.vkFlags()
+                                    b.stageFlags |= function.stage.vkFlags()
                                     descriptorBindings[i] = b // udpate.
                                 } else {
                                     Log.err("descriptor binding conflict! (set=\(setIndex), binding=\(desc.binding))")
@@ -1754,48 +1788,46 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
                                 binding: UInt32(desc.binding),
                                 descriptorType: desc.type.vkType(),
                                 descriptorCount: UInt32(desc.count),
-                                stageFlags: layoutDefaultStageFlags | module.stage.vkFlags(), 
+                                stageFlags: layoutDefaultStageFlags | function.stage.vkFlags(),
                                 pImmutableSamplers: nil  /* VkSampler* pImmutableSamplers */
                             )
                             descriptorBindings.append(binding)
                         }
                     }
                 }
+                for input in function.attachmentInputs where input.set == setIndex {
+                    guard !descriptorBindings.contains(where: { $0.binding == input.binding }) else {
+                        Log.err("Color attachment input descriptor binding conflict.")
+                        return nil
+                    }
+                    var binding = VkDescriptorSetLayoutBinding()
+                    binding.binding = UInt32(input.binding)
+                    binding.descriptorType = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT
+                    binding.descriptorCount = UInt32(input.count)
+                    binding.stageFlags = UInt32(VK_SHADER_STAGE_FRAGMENT_BIT.rawValue)
+                    descriptorBindings.append(binding)
+                }
             }
             // create descriptor set (setIndex) layout
-            var setLayout: VkDescriptorSetLayout? = nil
-            result = descriptorBindings.withUnsafeBufferPointer {
-                var setLayoutCreateInfo = VkDescriptorSetLayoutCreateInfo()
-                setLayoutCreateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO
-                setLayoutCreateInfo.bindingCount = UInt32($0.count)
-                setLayoutCreateInfo.pBindings = $0.baseAddress
-
-                var layoutSupport = VkDescriptorSetLayoutSupport()
-                layoutSupport.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT
-                vkGetDescriptorSetLayoutSupport(device, &setLayoutCreateInfo, &layoutSupport)
-                assert(layoutSupport.supported != 0)
-
-                return vkCreateDescriptorSetLayout(self.device, &setLayoutCreateInfo, self.allocationCallbacks, &setLayout)
-            }
-            if result != VK_SUCCESS {
-                Log.err("vkCreateDescriptorSetLayout failed: \(result)")
-                return nil
-            }
-            descriptorSetLayouts.append(setLayout!)
+            guard let setLayout = makeDescriptorSetLayout(layoutBindings: descriptorBindings) else { return nil }
+            descriptorSetLayouts.append(setLayout)
             descriptorBindings.removeAll(keepingCapacity: true)
         }
 
         var pipelineLayout: VkPipelineLayout? = nil
-        result = descriptorSetLayouts.withUnsafeBufferPointer {
-            var pipelineLayoutCreateInfo = VkPipelineLayoutCreateInfo()
-            pipelineLayoutCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO
-            pipelineLayoutCreateInfo.setLayoutCount = UInt32($0.count)
-            pipelineLayoutCreateInfo.pSetLayouts = $0.baseAddress
-            return pushConstantRanges.withUnsafeBufferPointer {
-                pipelineLayoutCreateInfo.pushConstantRangeCount = UInt32($0.count)
-                pipelineLayoutCreateInfo.pPushConstantRanges = $0.baseAddress
+        let nativeLayouts: [VkDescriptorSetLayout?] = descriptorSetLayouts.map { $0.descriptorSetLayout }
+        result = withExtendedLifetime(descriptorSetLayouts) {
+            nativeLayouts.withUnsafeBufferPointer {
+                var pipelineLayoutCreateInfo = VkPipelineLayoutCreateInfo()
+                pipelineLayoutCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO
+                pipelineLayoutCreateInfo.setLayoutCount = UInt32($0.count)
+                pipelineLayoutCreateInfo.pSetLayouts = $0.baseAddress
+                return pushConstantRanges.withUnsafeBufferPointer {
+                    pipelineLayoutCreateInfo.pushConstantRangeCount = UInt32($0.count)
+                    pipelineLayoutCreateInfo.pPushConstantRanges = $0.baseAddress
 
-                return vkCreatePipelineLayout(self.device, &pipelineLayoutCreateInfo, self.allocationCallbacks, &pipelineLayout)
+                    return vkCreatePipelineLayout(self.device, &pipelineLayoutCreateInfo, self.allocationCallbacks, &pipelineLayout)
+                }
             }
         }
         if result != VK_SUCCESS {

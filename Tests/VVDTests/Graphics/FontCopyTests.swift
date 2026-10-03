@@ -131,7 +131,7 @@ final class FontCopyTests: XCTestCase {
         let result = copies.withLock { $0 }
         XCTAssertEqual(result.count, 12)
         XCTAssertEqual(Set(result.map(ObjectIdentifier.init)).count, 12)
-        XCTAssertEqual(result.map(\.pointSize).sorted(), (11..<23).map(CGFloat.init))
+        XCTAssertEqual(result.map(\.pointSize).sorted(), (11..<23).map { CGFloat($0) })
         XCTAssertTrue(result.allSatisfy { $0.fontData?.address == result[0].fontData?.address })
         XCTAssertEqual(original.pointSize, 23.375)
     }

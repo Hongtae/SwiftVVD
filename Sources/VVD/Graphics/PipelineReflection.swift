@@ -6,6 +6,7 @@
 //
 
 public struct PipelineReflection: CustomStringConvertible, Sendable {
+    /// Active input attributes for this pipeline.
     public var inputAttributes: [ShaderAttribute] = []
     public var pushConstantLayouts: [ShaderPushConstantLayout] = []
     public var resources: [ShaderResource] = []

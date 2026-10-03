@@ -28,6 +28,7 @@ final class MetalRenderCommandEncoder: RenderCommandEncoder {
         var signalSemaphores: [MetalHashable<MetalSemaphore>: UInt64] = [:]
 
         var pushConstants: [UInt8] = []
+        var colorAttachmentInputs: Set<Int> = []
 
         let renderPassDescriptor: MTLRenderPassDescriptor
 
@@ -38,6 +39,14 @@ final class MetalRenderCommandEncoder: RenderCommandEncoder {
         }
 
         override func encode(_ buffer: MTLCommandBuffer) -> Bool {
+            for index in colorAttachmentInputs {
+                guard let texture = renderPassDescriptor.colorAttachments[index].texture,
+                      texture.textureType == .type2D,
+                      texture.sampleCount == 1, texture.arrayLength == 1 else {
+                    Log.err("Color attachment input \(index) does not match the render pass.")
+                    return false
+                }
+            }
             if let encoder = buffer.makeRenderCommandEncoder(descriptor: self.renderPassDescriptor) {
                 self.waitEvents.forEach {
                     let event: MetalEvent = $0.object
@@ -204,6 +213,7 @@ final class MetalRenderCommandEncoder: RenderCommandEncoder {
 
         if let pipelineState = pipelineState as? MetalRenderPipelineState,
            let encoder = self.encoder {
+            encoder.colorAttachmentInputs.formUnion(pipelineState.colorAttachmentInputs)
 
             if pipelineState.vertexBindings.pushConstantBufferSize > 0 {
                 encoder.pushConstants.reserveCapacity(pipelineState.vertexBindings.pushConstantBufferSize)

@@ -10,14 +10,33 @@ import Foundation
 import Vulkan
 
 final class VulkanRenderPipelineState: RenderPipelineState, @unchecked Sendable {
+    struct ResourceSet {
+        let layout: VulkanDescriptorSetLayout
+        let activeResourceBindings: Set<UInt32>
+    }
+    // Static binding definitions shared by draws using this pipeline.
+    struct AttachmentInputSet {
+        let layout: VulkanDescriptorSetLayout
+        let colorAttachmentIndices: [UInt32: Int]
+        let activeResourceBindings: Set<UInt32>
+    }
+
     let device: GraphicsDevice
     let pipeline: VkPipeline
     let layout: VkPipelineLayout
 
-    init(device: VulkanGraphicsDevice, pipeline: VkPipeline, layout: VkPipelineLayout) {
+    // Ordinary resources retain their complete static layout independently of values.
+    let ordinaryResourceSets: [Int: ResourceSet]
+    let attachmentInputSets: [Int: AttachmentInputSet]
+
+    init(device: VulkanGraphicsDevice, pipeline: VkPipeline, layout: VkPipelineLayout,
+         ordinaryResourceSets: [Int: ResourceSet],
+         attachmentInputSets: [Int: AttachmentInputSet]) {
         self.device = device
         self.pipeline = pipeline
         self.layout = layout
+        self.ordinaryResourceSets = ordinaryResourceSets
+        self.attachmentInputSets = attachmentInputSets
     }
 
     deinit {

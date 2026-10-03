@@ -12,17 +12,42 @@ import Vulkan
 final class VulkanShaderFunction: ShaderFunction, @unchecked Sendable {
     let module: VulkanShaderModule
     var device: GraphicsDevice { self.module.device }
-    var stage: ShaderStage { self.module.stage }
+    let stage: ShaderStage
     let functionName: String
     let functionConstants: [String: ShaderFunctionConstant]
-    var stageInputAttributes: [ShaderAttribute] { self.module.inputAttributes }
+    let stageInputAttributes: [ShaderAttribute]
+    let colorAttachmentInputIndices: [Int]
+    let resources: [ShaderResource]
+    let descriptors: [ShaderDescriptor]
+    let pushConstantLayouts: [ShaderPushConstantLayout]
+    let attachmentInputs: [ShaderAttachmentInput]
 
     let specializationInfo: VkSpecializationInfo
     private let specializationData: UnsafeMutableRawPointer?
 
-    init(module: VulkanShaderModule, name: String, constantValues: [ShaderFunctionConstantValue]) {
+    init(module: VulkanShaderModule, shader: SPIRVModule, entry: SPIRVModule.Function,
+         constantValues: [ShaderFunctionConstantValue]) {
         self.module = module
-        self.functionName = name
+        self.functionName = entry.name
+        self.stage = entry.stage
+        self.stageInputAttributes = entry.inputAttributes.map { shader.inputAttributes[$0] }
+        self.attachmentInputs = entry.attachmentInputs.map { shader.attachmentInputs[$0] }
+        self.colorAttachmentInputIndices = self.attachmentInputs.map(\.attachmentIndex)
+        let activeResources = Set(entry.resources)
+        self.resources = entry.declaredResources.map { index in
+            var resource = shader.resources[index]
+            resource.enabled = activeResources.contains(index)
+            resource.stages = ShaderStageFlags(stage: entry.stage)
+            return resource
+        }
+        self.descriptors = entry.declaredDescriptors.map { shader.descriptors[$0] }
+        self.pushConstantLayouts = entry.pushConstantUsages.map { usage in
+            var layout = shader.pushConstantLayouts[usage.layoutIndex]
+            layout.offset = usage.offset
+            layout.size = usage.size
+            layout.stages = ShaderStageFlags(stage: entry.stage)
+            return layout
+        }
         var specializationData: UnsafeMutableRawPointer? = nil
         var specializationInfo = VkSpecializationInfo()
         self.functionConstants = [:]

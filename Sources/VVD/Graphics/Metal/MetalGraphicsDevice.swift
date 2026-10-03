@@ -8,7 +8,6 @@
 #if ENABLE_METAL
 import Foundation
 import Metal
-private import SPIRV_Cross
 
 final class MetalGraphicsDevice: GraphicsDevice, @unchecked Sendable {
 
@@ -113,244 +112,138 @@ final class MetalGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         return nil
     }
 
-    func makeShaderModule(from shader: Shader) -> ShaderModule? {
-        if let data = shader.spirvData {
-            let stage: SpvExecutionModel
-            switch shader.stage {
-            case .vertex:       stage = SpvExecutionModelVertex
-            case .fragment:     stage = SpvExecutionModelFragment
-            case .compute:      stage = SpvExecutionModelGLCompute
-            default:
-                Log.err("Unsupported shader stage!")
+    func makeShaderModule(from shader: SPIRVModule) -> ShaderModule? {
+        guard shader.validate() else { return nil }
+        var entries: [MetalShaderModule.Entry] = []
+        for function in shader.functions {
+            guard let entry = makeShaderEntry(from: shader, entry: function) else { return nil }
+            entries.append(entry)
+        }
+        return MetalShaderModule(device: self, source: shader, entries: entries)
+    }
+
+    func makeShaderEntry(from shader: SPIRVModule, entry: SPIRVModule.Function) -> MetalShaderModule.Entry? {
+        let resources = entry.declaredResources.map { shader.resources[$0] }
+        let pushConstantLayouts = entry.pushConstantUsages.map { usage in
+            var layout = shader.pushConstantLayouts[usage.layoutIndex]
+            layout.offset = usage.offset
+            layout.size = usage.size
+            layout.stages = ShaderStageFlags(stage: entry.stage)
+            return layout
+        }
+        let attachmentInputs = entry.attachmentInputs.map { shader.attachmentInputs[$0] }
+        if !attachmentInputs.isEmpty {
+            guard entry.stage == .fragment, device.supportsFamily(.apple2),
+                  attachmentInputs.allSatisfy({
+                      $0.attachmentIndex >= 0 && $0.attachmentIndex < 8
+                          && $0.count == 1 && !$0.multisampled
+                          && $0.dataType == .float
+                  }) else {
+                Log.err("Unsupported color attachment input declaration.")
                 return nil
-            }
-
-            var numBuffers = 0
-            var numTextures = 0
-            var numSamplers = 0
-            var bindings1: [spvc_msl_resource_binding] = []
-            var bindings2: [MetalResourceBinding] = []
-
-            bindings1.reserveCapacity(shader.resources.count + 1)
-            bindings2.reserveCapacity(shader.resources.count + 1)
-
-            for res in shader.resources {
-                let b1 = spvc_msl_resource_binding(stage: stage,
-                                                   desc_set: UInt32(res.set),
-                                                   binding: UInt32(res.binding),
-                                                   msl_buffer: UInt32(numBuffers),
-                                                   msl_texture: UInt32(numTextures),
-                                                   msl_sampler: UInt32(numSamplers))
-
-                let b2 = MetalResourceBinding(set: res.set,
-                                              binding: res.binding,
-                                              bufferIndex: numBuffers,
-                                              textureIndex: numTextures,
-                                              samplerIndex: numSamplers,
-                                              type: res.type)
-                bindings1.append(b1)
-                bindings2.append(b2)
-
-                switch res.type {
-                case .buffer:
-                    numBuffers += res.count
-                case .texture:
-                    numTextures += res.count
-                case .sampler:
-                    numSamplers += res.count
-                case .textureSampler:
-                    numSamplers += res.count
-                    numTextures += res.count
-                }
-            }
-            // from spirv_cross_c.h
-            let SPVC_MSL_PUSH_CONSTANT_DESC_SET = ~UInt32(0)
-            let SPVC_MSL_PUSH_CONSTANT_BINDING = UInt32(0)
-
-            if shader.pushConstantLayouts.count > 0 {
-                assert(shader.pushConstantLayouts.count == 1, "There can be only one push constant block!")
-
-                // add push-constant
-                let b1 = spvc_msl_resource_binding(stage: stage,
-                                                   desc_set: SPVC_MSL_PUSH_CONSTANT_DESC_SET,
-                                                   binding: SPVC_MSL_PUSH_CONSTANT_BINDING,
-                                                   msl_buffer: UInt32(numBuffers),
-                                                   msl_texture: UInt32(numTextures),
-                                                   msl_sampler: UInt32(numSamplers))
-
-                let b2 = MetalResourceBinding(set: Int(SPVC_MSL_PUSH_CONSTANT_DESC_SET),
-                                              binding: Int(SPVC_MSL_PUSH_CONSTANT_BINDING),
-                                              bufferIndex: numBuffers,
-                                              textureIndex: numTextures,
-                                              samplerIndex: numSamplers,
-                                              type: .buffer)
-                bindings1.append(b1)
-                bindings2.append(b2)
-
-                numBuffers += 1
-            }
-
-            var spvcContext: spvc_context? = nil
-            if spvc_context_create(&spvcContext) != SPVC_SUCCESS {
-                return nil
-            }
-            defer { spvc_context_destroy(spvcContext) }
-
-            var spvcParsedIR: spvc_parsed_ir? = nil
-            if data.withUnsafeBytes({
-                let spvData = $0.bindMemory(to: UInt32.self)
-                return spvc_context_parse_spirv(spvcContext, spvData.baseAddress, spvData.count, &spvcParsedIR)
-            }) != SPVC_SUCCESS {
-                return nil
-            }
-
-            var spvcCompiler: spvc_compiler? = nil
-            if spvc_context_create_compiler(spvcContext,
-                                            SPVC_BACKEND_MSL,
-                                            spvcParsedIR,
-                                            SPVC_CAPTURE_MODE_TAKE_OWNERSHIP,
-                                            &spvcCompiler) != SPVC_SUCCESS {
-                return nil
-            }
-            for var mslBinding in bindings1 {
-                if spvc_compiler_msl_add_resource_binding(spvcCompiler, &mslBinding) != SPVC_SUCCESS {
-                    return nil
-                }
-            }
-            var spvcEntryPoints: UnsafePointer<spvc_entry_point>? = nil
-            var numSpvcEntryPoints = 0
-            if spvc_compiler_get_entry_points(spvcCompiler, &spvcEntryPoints, &numSpvcEntryPoints) != SPVC_SUCCESS {
-                return nil
-            }
-            if numSpvcEntryPoints == 0 {
-                Log.err("No entry point function!")
-                return nil
-            }
-
-            var spvcCompilerOptions: spvc_compiler_options? = nil
-            if spvc_compiler_create_compiler_options(spvcCompiler, &spvcCompilerOptions) != SPVC_SUCCESS {
-                return nil
-            }
-
-            // spirv_msl.hpp
-            // iOS = 0,
-            // macOS = 1
-#if os(macOS) || targetEnvironment(macCatalyst)
-            spvc_compiler_options_set_uint(spvcCompilerOptions, SPVC_COMPILER_OPTION_MSL_PLATFORM, 1)
-#else
-            spvc_compiler_options_set_uint(spvcCompilerOptions, SPVC_COMPILER_OPTION_MSL_PLATFORM, 0)
-#endif
-            let makeMSLVersion = { (major: UInt32, minor: UInt32, patch: UInt32) in
-                return (major * 10000) + (minor * 100) + patch
-            }
-            spvc_compiler_options_set_uint(spvcCompilerOptions, SPVC_COMPILER_OPTION_MSL_VERSION, makeMSLVersion(3, 2, 0))
-            spvc_compiler_options_set_bool(spvcCompilerOptions, SPVC_COMPILER_OPTION_MSL_ENABLE_POINT_SIZE_BUILTIN, SPVC_TRUE)
-
-            spvc_compiler_install_compiler_options(spvcCompiler, spvcCompilerOptions)
-
-            var compilerOutputSourcePtr: UnsafePointer<CChar>? = nil
-            if spvc_compiler_compile(spvcCompiler, &compilerOutputSourcePtr) != SPVC_SUCCESS {
-                return nil
-            }
-            let mslSource = String(cString: compilerOutputSourcePtr!)
-            //Log.info("MSL Source: \(mslSource)")
-
-            let compileOptions = MTLCompileOptions()
-            compileOptions.mathMode = .fast
-
-            var library: MTLLibrary? = nil
-            do {
-                try library = self.device.makeLibrary(source: mslSource, options: compileOptions)
-            } catch {
-                Log.err("MTLLibrary compile error: \(error)")
-                return nil
-            }
-            if let library = library {
-                Log.info("MTLLibrary: \(library)")
-
-                var entryPoints: UnsafePointer<spvc_entry_point>? = nil
-                var numEntryPoints = 0
-
-                if spvc_compiler_get_entry_points(spvcCompiler, &entryPoints, &numEntryPoints) != SPVC_SUCCESS {
-                    return nil
-                }
-
-                var nameConversions: [MetalShaderModule.NameConversion] = []
-                nameConversions.reserveCapacity(numSpvcEntryPoints)
-                for i in 0..<numEntryPoints {
-                    let ep = entryPoints![i]
-                    let cleansed = spvc_compiler_get_cleansed_entry_point_name(spvcCompiler,
-                                                                               ep.name,
-                                                                               ep.execution_model)!
-
-                    let nameConversion = MetalShaderModule.NameConversion(original: String(cString: ep.name),
-                                                                          cleansed: String(cString: cleansed))
-
-                    nameConversions.append(nameConversion)
-                }
-
-                let workgroupSize = shader.threadgroupSize
-
-                assert(bindings1.count == bindings2.count)
-
-                var bindingMap = MetalStageResourceBindingMap(resourceBindings: [],
-                                                              inputAttributeIndexOffset: 0,
-                                                              pushConstantIndex: Int(SPVC_MSL_PUSH_CONSTANT_DESC_SET),
-                                                              pushConstantOffset: 0,
-                                                              pushConstantSize: 0,
-                                                              pushConstantBufferSize: 0)
-                bindingMap.resourceBindings.reserveCapacity(bindings1.count)
-                for i in 0..<bindings1.count {
-                    let b1 = bindings1[i]
-                    let b2 = bindings2[i]
-
-                    if spvc_compiler_msl_is_resource_used(spvcCompiler, b1.stage, b1.desc_set, b1.binding) != SPVC_FALSE {
-                        if b1.desc_set == SPVC_MSL_PUSH_CONSTANT_DESC_SET &&
-                            b1.binding == SPVC_MSL_PUSH_CONSTANT_BINDING {
-
-                            // Only one push-constant binding is allowed.
-                            assert(bindingMap.pushConstantIndex == SPVC_MSL_PUSH_CONSTANT_DESC_SET)
-                            assert(bindingMap.pushConstantOffset == 0)
-
-                            let layout = shader.pushConstantLayouts[0]
-                            bindingMap.pushConstantIndex = Int(b1.msl_buffer)
-                            // MTLArgument doesn't have an offset, save info for later use. (pipeline-reflection)
-                            bindingMap.pushConstantOffset = layout.offset
-                            bindingMap.pushConstantSize = layout.size
-
-                            var bufferSize = layout.size
-                            var alignment = 1
-
-                            layout.members.forEach {
-                                alignment = max(alignment, $0.mtlAlignment)
-                                bufferSize = max(bufferSize, $0.offset + $0.size)
-                            }
-                            assert(alignment.isPowerOfTwo)
-
-                            bindingMap.pushConstantBufferSize = bufferSize.alignedUp(toMultipleOf: alignment)
-
-                        } else {
-                            bindingMap.resourceBindings.append(b2)
-                        }
-                    }
-                }
-
-                bindingMap.resourceBindings.sort { (a, b) in
-                    if (a.set == b.set) {
-                        return a.binding < b.binding
-                    }
-                    return a.set < b.set
-                }
-                bindingMap.inputAttributeIndexOffset = numBuffers
-                return MetalShaderModule(
-                    device: self, library: library, names: nameConversions,
-                    workgroupSize: MTLSize(width: workgroupSize.x,
-                                           height: workgroupSize.y,
-                                           depth: workgroupSize.z),
-                    bindings: bindingMap)
             }
         }
-        return nil
+        switch entry.stage {
+        case .vertex, .fragment, .compute:
+            break
+        default:
+            Log.err("Unsupported shader stage!")
+            return nil
+        }
+
+        var numBuffers = 0
+        var numTextures = 0
+        var numSamplers = 0
+        var bindings: [MetalResourceBinding] = []
+        bindings.reserveCapacity(resources.count + 1)
+        for resource in resources {
+            bindings.append(MetalResourceBinding(set: resource.set,
+                                                 binding: resource.binding,
+                                                 bufferIndex: numBuffers,
+                                                 textureIndex: numTextures,
+                                                 samplerIndex: numSamplers,
+                                                 type: resource.type,
+                                                 count: resource.count))
+            switch resource.type {
+            case .buffer:
+                numBuffers += resource.count
+            case .texture:
+                numTextures += resource.count
+            case .sampler:
+                numSamplers += resource.count
+            case .textureSampler:
+                numSamplers += resource.count
+                numTextures += resource.count
+            }
+        }
+        let pushConstantDescriptorSet = SPIRVMSLSource.pushConstantDescriptorSet
+        let pushConstantBinding = SPIRVMSLSource.pushConstantBinding
+        if !pushConstantLayouts.isEmpty {
+            assert(pushConstantLayouts.count == 1, "There can be only one push constant block!")
+            bindings.append(MetalResourceBinding(set: pushConstantDescriptorSet,
+                                                 binding: pushConstantBinding,
+                                                 bufferIndex: numBuffers,
+                                                 textureIndex: numTextures,
+                                                 samplerIndex: numSamplers,
+                                                 type: .buffer,
+                                                 count: 1))
+            numBuffers += 1
+        }
+
+        guard let translation = SPIRVMSLSource(words: shader.spirvData, entry: entry, bindings: bindings,
+                                             framebufferFetch: !attachmentInputs.isEmpty) else { return nil }
+        let compileOptions = MTLCompileOptions()
+        compileOptions.languageVersion = .version3_2
+        // Fast math may promote Half exports and remove their rounding.
+        // Honor the entry point's explicit round-to-nearest-even contract.
+        compileOptions.mathMode = translation.roundingModeRTE ? .safe : .fast
+        let library: MTLLibrary
+        do {
+            library = try self.device.makeLibrary(source: translation.source, options: compileOptions)
+        } catch {
+            Log.err("MTLLibrary compile error: \(error)")
+            return nil
+        }
+        Log.info("MTLLibrary: \(library)")
+        let cleansedName = translation.entryPoint
+        guard library.functionNames.contains(cleansedName) else {
+            Log.err("MTLLibrary function not found: \(cleansedName)")
+            return nil
+        }
+
+        var bindingMap = MetalStageResourceBindingMap(resourceBindings: [],
+                                                     inputAttributeIndexOffset: numBuffers,
+                                                     pushConstantIndex: pushConstantDescriptorSet,
+                                                     pushConstantOffset: 0,
+                                                     pushConstantSize: 0,
+                                                     pushConstantBufferSize: 0)
+        bindingMap.resourceBindings.reserveCapacity(bindings.count)
+        for binding in translation.resourceBindings {
+            if binding.set == pushConstantDescriptorSet && binding.binding == pushConstantBinding {
+                // Only one push-constant binding is allowed.
+                assert(bindingMap.pushConstantIndex == pushConstantDescriptorSet)
+                assert(bindingMap.pushConstantOffset == 0)
+                let layout = pushConstantLayouts[0]
+                bindingMap.pushConstantIndex = binding.bufferIndex
+                // MTLArgument has no offset; retain it for pipeline reflection.
+                bindingMap.pushConstantOffset = layout.offset
+                bindingMap.pushConstantSize = layout.size
+                var bufferSize = layout.size
+                var alignment = 1
+                for member in layout.members {
+                    alignment = max(alignment, member.mtlAlignment)
+                    bufferSize = max(bufferSize, member.offset + member.size)
+                }
+                assert(alignment.isPowerOfTwo)
+                bindingMap.pushConstantBufferSize = bufferSize.alignedUp(toMultipleOf: alignment)
+            } else {
+                bindingMap.resourceBindings.append(binding)
+            }
+        }
+        bindingMap.resourceBindings.sort { ($0.set, $0.binding) < ($1.set, $1.binding) }
+        return MetalShaderModule.Entry(function: entry, library: library,
+                                       cleansedName: cleansedName, bindings: bindingMap,
+                                       colorAttachmentInputs: attachmentInputs.map(\.attachmentIndex))
     }
 
     func makeShaderBindingSet(layout: ShaderBindingSetLayout) -> ShaderBindingSet? {
@@ -372,6 +265,24 @@ final class MetalGraphicsDevice: GraphicsDevice, @unchecked Sendable {
             assert(fragmentFunction!.function.functionType == .fragment)
         }
 
+        let colorAttachmentInputs = fragmentFunction?.colorAttachmentInputIndices ?? []
+        if !colorAttachmentInputs.isEmpty {
+            guard descriptor.rasterSampleCount == 1,
+                  colorAttachmentInputs.allSatisfy({ index in
+                      descriptor.colorAttachments.contains {
+                          $0.index == index
+                      }
+                  }) else {
+                Log.err("Color attachment inputs require matching single-sample color targets.")
+                return nil
+            }
+        }
+
+        guard descriptor.colorAttachments.allSatisfy({ $0.pixelFormat.isColorFormat }) else {
+            Log.err("A color attachment requires a color-renderable pixel format.")
+            return nil
+        }
+
         // Create MTLRenderPipelineState object.
         let desc = MTLRenderPipelineDescriptor()
 
@@ -379,7 +290,7 @@ final class MetalGraphicsDevice: GraphicsDevice, @unchecked Sendable {
 
         if let vertexFunction = vertexFunction {
             desc.vertexFunction = vertexFunction.function
-            vertexAttributeOffset = vertexFunction.module.bindings.inputAttributeIndexOffset
+            vertexAttributeOffset = vertexFunction.bindings.inputAttributeIndexOffset
         }
         if let fragmentFunction = fragmentFunction {
             desc.fragmentFunction = fragmentFunction.function
@@ -579,9 +490,8 @@ final class MetalGraphicsDevice: GraphicsDevice, @unchecked Sendable {
                 shaderBindings.append((fragmentFunction, pipelineReflection.fragmentBindings))
             }
             shaderBindings.forEach { (shader, bindings) in
-                let bindingMap = shader.module.bindings
+                let bindingMap = shader.bindings
                 let stage = shader.stage
-                let stageMask = ShaderStageFlags(stage: stage)
 
                 bindings.forEach { binding in
                     if binding.isUsed {
@@ -601,13 +511,8 @@ final class MetalGraphicsDevice: GraphicsDevice, @unchecked Sendable {
                                 assert(bindingMap.pushConstantBufferSize == buffer.bufferDataSize,
                                        "Buffer size mismatch! \(bindingMap.pushConstantBufferSize) != \(buffer.bufferDataSize)")
 
-                                if let index = pushConstants.firstIndex(where: {
-                                    $0.offset == layout.offset && $0.size == layout.size
-                                }) {
-                                    pushConstants[index].stages.formUnion(stageMask)
-                                } else {
-                                    pushConstants.append(layout)
-                                }
+                                // Equal byte ranges can have different stage-specific layouts.
+                                pushConstants.append(layout)
                             } else {
                                 assertionFailure("Unable to cast buffer binding to MTLBufferBinding")
                             }
@@ -643,8 +548,9 @@ final class MetalGraphicsDevice: GraphicsDevice, @unchecked Sendable {
             pipelineState: pipelineState,
             primitiveType: primitiveType,
             triangleFillMode: triangleFillMode,
-            vertexBindings: vertexFunction?.module.bindings,
-            fragmentBindings: fragmentFunction?.module.bindings)
+            vertexBindings: vertexFunction?.bindings,
+            fragmentBindings: fragmentFunction?.bindings,
+            colorAttachmentInputs: colorAttachmentInputs)
     }
 
     func makeComputePipelineState(descriptor: ComputePipelineDescriptor, reflection: UnsafeMutablePointer<PipelineReflection>?) -> ComputePipelineState? {
@@ -683,7 +589,7 @@ final class MetalGraphicsDevice: GraphicsDevice, @unchecked Sendable {
             resources.reserveCapacity(pipelineReflection.bindings.count)
             pushConstants.reserveCapacity(pipelineReflection.bindings.count)
 
-            let bindingMap = computeFunction.module.bindings
+            let bindingMap = computeFunction.bindings
             let stage = computeFunction.stage
             pipelineReflection.bindings.forEach { binding in
                 if binding.isUsed {
@@ -718,8 +624,8 @@ final class MetalGraphicsDevice: GraphicsDevice, @unchecked Sendable {
 
         return MetalComputePipelineState(device: self,
                                          pipelineState: pipelineState,
-                                         workgroupSize: computeFunction.module.workgroupSize,
-                                         bindings: computeFunction.module.bindings)
+                                         workgroupSize: computeFunction.workgroupSize,
+                                         bindings: computeFunction.bindings)
     }
 
     func makeDepthStencilState(descriptor: DepthStencilDescriptor) -> DepthStencilState? {

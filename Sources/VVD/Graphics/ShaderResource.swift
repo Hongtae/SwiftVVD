@@ -263,6 +263,39 @@ extension ShaderStageFlags: CustomStringConvertible {
     }
 }
 
+public struct ShaderAttribute: Sendable {
+    public var name : String
+    public var location : Int
+    public var type : ShaderDataType
+}
+
+public enum ShaderDescriptorType: Sendable {
+    case uniformBuffer
+    case storageBuffer
+    case storageTexture
+    case uniformTexelBuffer // readonly texture 'buffer'
+    case storageTexelBuffer // writable texture 'buffer'
+    case textureSampler     // texture, sampler combined
+    case texture
+    case sampler
+}
+
+public struct ShaderDescriptor: Sendable {
+    public var set : Int
+    public var binding : Int
+    public var count : Int // array size
+    public var type : ShaderDescriptorType
+}
+
+public struct ShaderAttachmentInput: Sendable {
+    public var set: Int
+    public var binding: Int
+    public var attachmentIndex: Int
+    public var dataType: ShaderDataType
+    public var count: Int
+    public var multisampled: Bool
+}
+
 public struct ShaderResourceBuffer: Sendable {
     public var dataType: ShaderDataType
     public var alignment: Int

@@ -2,7 +2,7 @@
 //  File: VulkanPhysicalDevice.swift
 //  Author: Hongtae Kim (tiff2766@gmail.com)
 //
-//  Copyright (c) 2022-2025 Hongtae Kim. All rights reserved.
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
 #if ENABLE_VULKAN
@@ -46,6 +46,7 @@ final class VulkanPhysicalDeviceDescription: CustomStringConvertible {
     private(set) var v11Features: VkPhysicalDeviceVulkan11Features 
     private(set) var v12Features: VkPhysicalDeviceVulkan12Features 
     private(set) var v13Features: VkPhysicalDeviceVulkan13Features
+    private(set) var dynamicRenderingLocalReadFeatures: VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR
     private(set) var extendedDynamicStateFeatures: VkPhysicalDeviceExtendedDynamicStateFeaturesEXT
     private(set) var extendedDynamicState2Features: VkPhysicalDeviceExtendedDynamicState2FeaturesEXT
     private(set) var extendedDynamicState3Features: VkPhysicalDeviceExtendedDynamicState3FeaturesEXT
@@ -109,6 +110,8 @@ final class VulkanPhysicalDeviceDescription: CustomStringConvertible {
         self.v12Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES
         self.v13Features = VkPhysicalDeviceVulkan13Features()
         self.v13Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES
+        self.dynamicRenderingLocalReadFeatures = VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR()
+        self.dynamicRenderingLocalReadFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR
 
         self.extendedDynamicStateFeatures = VkPhysicalDeviceExtendedDynamicStateFeaturesEXT()
         self.extendedDynamicStateFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT
@@ -166,12 +169,39 @@ final class VulkanPhysicalDeviceDescription: CustomStringConvertible {
         vkGetPhysicalDeviceMemoryProperties(device, &memoryProperties)
         self.memory = memoryProperties
 
+        // Enumerate extensions before querying extension-specific features.
+        var extensions: [String: UInt32] = [:]
+        var extCount: UInt32 = 0
+        let err = vkEnumerateDeviceExtensionProperties(device, nil, &extCount, nil)
+        if err == VK_SUCCESS {
+            if extCount > 0 {
+                let rawExtensions: [VkExtensionProperties] = .init(unsafeUninitializedCapacity: Int(extCount)) {
+                    buffer, initializedCount in
+                    vkEnumerateDeviceExtensionProperties(device, nil, &extCount, buffer.baseAddress)
+                    initializedCount = Int(extCount)
+                }
+                extensions.reserveCapacity(rawExtensions.count)
+                for ext in rawExtensions {
+                    let extensionName = withUnsafeBytes(of: ext.extensionName) {
+                        String(cString: $0.baseAddress!.assumingMemoryBound(to: CChar.self))
+                    }
+                    extensions[extensionName] = ext.specVersion
+                }
+            }
+        } else {
+            Log.err("vkEnumerateDeviceExtensionProperties failed:\(err)")
+        }
+        self.extensions = extensions
+
         var features = VkPhysicalDeviceFeatures2()
         features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2
 
         appendNextChain(&features, unsafePointerCopy(from: self.v11Features, holder: tempHolder))
         appendNextChain(&features, unsafePointerCopy(from: self.v12Features, holder: tempHolder))
         appendNextChain(&features, unsafePointerCopy(from: self.v13Features, holder: tempHolder))
+        if self.hasExtension(VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME) {
+            appendNextChain(&features, unsafePointerCopy(from: self.dynamicRenderingLocalReadFeatures, holder: tempHolder))
+        }
         appendNextChain(&features, unsafePointerCopy(from: self.extendedDynamicStateFeatures, holder: tempHolder))
         appendNextChain(&features, unsafePointerCopy(from: self.extendedDynamicState2Features, holder: tempHolder))
         appendNextChain(&features, unsafePointerCopy(from: self.extendedDynamicState3Features, holder: tempHolder))
@@ -191,6 +221,9 @@ final class VulkanPhysicalDeviceDescription: CustomStringConvertible {
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES:
                 self.v13Features = ptr.bindMemory(to: VkPhysicalDeviceVulkan13Features.self, capacity: 1).pointee
                 self.v13Features.pNext = nil
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR:
+                self.dynamicRenderingLocalReadFeatures = ptr.bindMemory(to: VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR.self, capacity: 1).pointee
+                self.dynamicRenderingLocalReadFeatures.pNext = nil
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT:
                 self.extendedDynamicStateFeatures = ptr.bindMemory(to: VkPhysicalDeviceExtendedDynamicStateFeaturesEXT.self, capacity: 1).pointee
                 self.extendedDynamicStateFeatures.pNext = nil
@@ -235,29 +268,6 @@ final class VulkanPhysicalDeviceDescription: CustomStringConvertible {
             } 
         }
 
-        // get list of supported extensions
-        var extensions: [String: UInt32] = [:]
-        var extCount: UInt32 = 0
-        let err = vkEnumerateDeviceExtensionProperties(device, nil, &extCount, nil)
-        if err == VK_SUCCESS {
-            if extCount > 0 {
-                let rawExtensions: [VkExtensionProperties] = .init(unsafeUninitializedCapacity: Int(extCount)) {
-                    buffer, initializedCount in
-                    vkEnumerateDeviceExtensionProperties(device, nil, &extCount, buffer.baseAddress)
-                    initializedCount = Int(extCount)
-                }
-                extensions.reserveCapacity(rawExtensions.count)
-                for ext in rawExtensions {
-                    let extensionName = withUnsafeBytes(of: ext.extensionName) {
-                        String(cString: $0.baseAddress!.assumingMemoryBound(to: CChar.self))
-                    }
-                    extensions[extensionName] = ext.specVersion
-                }
-            }
-        } else {
-            Log.err("vkEnumerateDeviceExtensionProperties failed:\(err)")
-        }
-        self.extensions = extensions
     }
 
     var description: String {

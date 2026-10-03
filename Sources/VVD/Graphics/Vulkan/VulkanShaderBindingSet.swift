@@ -12,344 +12,96 @@ import Vulkan
 
 final class VulkanShaderBindingSet: ShaderBindingSet, @unchecked Sendable {
     let device: GraphicsDevice
-    let descriptorSetLayout: VkDescriptorSetLayout
-    let layoutFlags: VkDescriptorSetLayoutCreateFlags
+    let layout: VulkanDescriptorSetLayout
+    private let bindings: Mutex<[VulkanDescriptorBinding]>
 
-    private let poolID: VulkanDescriptorPoolID
-    
-    typealias DescriptorBinding = VulkanDescriptorSet.Binding    
-    let bindings: Mutex<[DescriptorBinding]>
-
-    init(device: VulkanGraphicsDevice,
-         layout: VkDescriptorSetLayout,
-         poolID: VulkanDescriptorPoolID,
-         layoutCreateInfo: VkDescriptorSetLayoutCreateInfo) {
+    init(device: VulkanGraphicsDevice, layout: VulkanDescriptorSetLayout) {
         self.device = device
-        self.descriptorSetLayout = layout
-        self.poolID = poolID
-        self.layoutFlags = layoutCreateInfo.flags
-
-        let bindings = (0..<Int(layoutCreateInfo.bindingCount)).map {
-            let binding = layoutCreateInfo.pBindings[$0]
-            return DescriptorBinding(layoutBinding: binding)
-        }
-        self.bindings = Mutex(bindings)
-    }
-
-    deinit {
-        let device = self.device as! VulkanGraphicsDevice
-        vkDestroyDescriptorSetLayout(device.device, descriptorSetLayout, device.allocationCallbacks)
+        self.layout = layout
+        self.bindings = Mutex(layout.bindings.map { VulkanDescriptorBinding(layoutBinding: $0) })
     }
 
     func setBuffer(_ buffer: GPUBuffer, offset: Int, length: Int, binding: Int) {
-        self.setBufferArray([BufferBindingInfo(buffer: buffer,
-                                               offset: offset,
-                                               length: length)],
-                            binding:binding)
+        self.setBufferArray([BufferBindingInfo(buffer: buffer, offset: offset, length: length)], binding: binding)
     }
 
     func setBufferArray(_ buffers: [BufferBindingInfo], binding: Int) {
-        if var descriptorBinding = self.findDescriptorBinding(binding) {
-            descriptorBinding.valueSet = false
-            descriptorBinding.bufferInfos = []
-            descriptorBinding.imageInfos = []
-            descriptorBinding.texelBufferViews = []
-            descriptorBinding.bufferViews = []
-            descriptorBinding.imageViews = []
-            descriptorBinding.samplers = []
-
-            let descriptor = descriptorBinding.layoutBinding
-
-            let startingIndex = 0
-            let availableItems = min(buffers.count, Int(descriptor.descriptorCount) - startingIndex)
-            assert(availableItems <= buffers.count)
-
-            var write = VkWriteDescriptorSet()
-            write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET
-            write.dstSet = nil
-            write.dstBinding = descriptor.binding
-            write.dstArrayElement = UInt32(startingIndex)
-            write.descriptorCount = UInt32(availableItems)
-            write.descriptorType = descriptor.descriptorType
-
-            assert(descriptorBinding.bufferInfos.isEmpty)
-            assert(descriptorBinding.texelBufferViews.isEmpty)
-
-            switch descriptor.descriptorType {
+        updateBinding(binding) { value in
+            switch value.descriptorType {
             case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
-                 VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
-                // bufferView (pTexelBufferView)
-                descriptorBinding.texelBufferViews.reserveCapacity(availableItems)
-                for i in 0..<availableItems {
-                    let bufferView = buffers[i].buffer as? VulkanBufferView
-                    assert(bufferView != nil) 
-                    if let bufferView = bufferView {
-                        descriptorBinding.texelBufferViews.append(bufferView.bufferView!)
-                    }
-                }
-            case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                 VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,
+                 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                  VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                  VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
                  VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC:
-                // buffer (pBufferInfo)
-                descriptorBinding.bufferInfos.reserveCapacity(availableItems)
-                for i in 0..<availableItems {
-                    let bufferView = buffers[i].buffer as? VulkanBufferView
-                    let buffer = bufferView?.buffer
-                    assert(buffer != nil)
-                    if let buffer = buffer {
-                        var bufferInfo = VkDescriptorBufferInfo()
-                        bufferInfo.buffer = buffer.buffer
-                        bufferInfo.offset = VkDeviceSize(buffers[i].offset)
-                        bufferInfo.range = VkDeviceSize(buffers[i].length)
-
-                        descriptorBinding.bufferInfos.append(bufferInfo)
-                    }
-                }
+                value.value = .buffers(buffers.prefix(value.arrayLength).map {
+                    VulkanDescriptorBinding.Buffer(view: $0.buffer as! VulkanBufferView,
+                                                   offset: $0.offset, length: $0.length)
+                })
             default:
-                Log.err("Invalid descriptor type!")
-                assertionFailure("Invalid descriptor type!")
-                return
+                Log.err("Invalid buffer descriptor type.")
+                assertionFailure("Invalid buffer descriptor type.")
             }
-
-            // take ownership of resource.
-            descriptorBinding.bufferViews.reserveCapacity(availableItems)
-            for i in 0..<availableItems {
-                if let bufferView = buffers[i].buffer as? VulkanBufferView {
-                    descriptorBinding.bufferViews.append(bufferView)
-                }
-            }
-
-            // update binding!
-            descriptorBinding.write = write
-            descriptorBinding.valueSet = true
-            self.updateDescriptorBinding(descriptorBinding, binding: binding)
         }
     }
 
-    // bind textures
     func setTexture(_ texture: Texture, binding: Int) {
         self.setTextureArray([texture], binding: binding)
     }
 
     func setTextureArray(_ textures: [Texture], binding: Int) {
-        if var descriptorBinding = self.findDescriptorBinding(binding) {
-
-            descriptorBinding.bufferInfos = []
-            descriptorBinding.texelBufferViews = []
-            descriptorBinding.bufferViews = []
-            descriptorBinding.imageViews = []
-
-            let descriptor = descriptorBinding.layoutBinding
-
-            let startingIndex = 0
-            let availableItems = min(textures.count, Int(descriptor.descriptorCount) - startingIndex)
-            assert(availableItems <= textures.count)
-
-            var write = descriptorBinding.write
-            if descriptorBinding.valueSet == false {
-                write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET
-                write.dstSet = nil
-                write.dstBinding = descriptor.binding
-                write.dstArrayElement = UInt32(startingIndex)
-                write.descriptorCount = UInt32(availableItems)  // number of descriptors to update.
-                write.descriptorType = descriptor.descriptorType
-                descriptorBinding.write = write
-                descriptorBinding.valueSet = true
-                descriptorBinding.imageInfos = []
-                descriptorBinding.samplers = []  // clear samplers
-            }
-            write.dstArrayElement = UInt32(startingIndex)
-            write.descriptorCount = UInt32(availableItems)
-
-            let getImageLayout = { (type: VkDescriptorType, pixelFormat: PixelFormat) -> VkImageLayout in
-                var imageLayout: VkImageLayout = VK_IMAGE_LAYOUT_UNDEFINED
-                switch type {
-                case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                     VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
-                    imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
-                    imageLayout = VK_IMAGE_LAYOUT_GENERAL
-                case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT:
-                    imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                default:
-                    imageLayout = VK_IMAGE_LAYOUT_GENERAL
-                }
-                return imageLayout
-            }
-
-            switch descriptor.descriptorType {
-                // pImageInfo
-            case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                 VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+        updateBinding(binding) { value in
+            let views = textures.prefix(value.arrayLength).map { $0 as! VulkanImageView }
+            switch value.descriptorType {
+            case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+                // Texture and sampler setters can arrive independently, in either order.
+                var samplers: [VulkanSampler] = []
+                if case .textureSamplers(_, let captured)? = value.value { samplers = captured }
+                value.value = .textureSamplers(textures: views, samplers: samplers)
+            case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
                  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
                  VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT:
-                    descriptorBinding.imageViews.reserveCapacity(availableItems)
-                    for i in 0..<availableItems {
-                        if i >= descriptorBinding.imageInfos.count {
-                            descriptorBinding.imageInfos.append(VkDescriptorImageInfo())
-                        }
-                        assert(descriptorBinding.imageInfos.count > i)
-
-                        let imageView = textures[i] as? VulkanImageView
-                        assert(imageView != nil)
-
-                        if let imageView = imageView {
-                            let image = imageView.image!
-                            if (descriptor.descriptorType == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) {
-                                if (image.usage & UInt32(VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT.rawValue)) == 0 {
-                                    Log.err("ImageView image does not have usage flag:VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT")
-                                }
-                            }
-
-                            var imageInfo = descriptorBinding.imageInfos[i]
-                            imageInfo.imageView = imageView.imageView
-                            imageInfo.imageLayout = getImageLayout(descriptor.descriptorType, image.pixelFormat)
-                            descriptorBinding.imageInfos[i] = imageInfo
-                            descriptorBinding.imageViews.append(imageView)
-                        }
-                    }
+                value.value = .textures(views)
             default:
-                Log.err("Invalid descriptor type!")
-                assertionFailure("Invalid descriptor type!")
-                return
+                Log.err("Invalid texture descriptor type.")
+                assertionFailure("Invalid texture descriptor type.")
             }
-
-            // update binding!
-            descriptorBinding.write = write
-            descriptorBinding.valueSet = true
-            self.updateDescriptorBinding(descriptorBinding, binding: binding)
         }
     }
 
-    // bind samplers
     func setSamplerState(_ sampler: SamplerState, binding: Int) {
         self.setSamplerStateArray([sampler], binding: binding)
     }
 
     func setSamplerStateArray(_ samplers: [SamplerState], binding: Int) {
-        if var descriptorBinding = self.findDescriptorBinding(binding) {
-
-            descriptorBinding.bufferInfos = []
-            descriptorBinding.texelBufferViews = []
-            descriptorBinding.bufferViews = []
-            descriptorBinding.samplers = []
-
-            let descriptor = descriptorBinding.layoutBinding
-
-            let startingIndex = 0
-            let availableItems = min(samplers.count, Int(descriptor.descriptorCount) - startingIndex)
-            assert(availableItems <= samplers.count)
-
-            var write = descriptorBinding.write
-            if descriptorBinding.valueSet == false {
-                write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET
-                write.dstSet = nil
-                write.dstBinding = descriptor.binding
-                write.dstArrayElement = UInt32(startingIndex)
-                write.descriptorCount = UInt32(availableItems)  // number of descriptors to update.
-                write.descriptorType = descriptor.descriptorType
-                descriptorBinding.write = write
-                descriptorBinding.valueSet = true
-                descriptorBinding.imageInfos = []
-                descriptorBinding.imageViews = []  // clear imageViews
-            }
-            write.dstArrayElement = UInt32(startingIndex)
-            write.descriptorCount = UInt32(availableItems)
-
-            switch descriptor.descriptorType {
-            case VK_DESCRIPTOR_TYPE_SAMPLER,
-                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
-                descriptorBinding.samplers.reserveCapacity(availableItems)
-                for i in 0..<availableItems {
-                    if i >= descriptorBinding.imageInfos.count {
-                        descriptorBinding.imageInfos.append(VkDescriptorImageInfo())
-                    }
-                    assert(descriptorBinding.imageInfos.count > i)
-
-                    let sampler = samplers[i] as? VulkanSampler
-                    assert(sampler != nil)
-                    if let sampler = sampler {
-                        descriptorBinding.imageInfos[i].sampler = sampler.sampler
-                        // take ownership of sampler
-                        descriptorBinding.samplers.append(sampler)
-                    }
-            }
+        updateBinding(binding) { value in
+            let samplers = samplers.prefix(value.arrayLength).map { $0 as! VulkanSampler }
+            switch value.descriptorType {
+            case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+                var textures: [VulkanImageView] = []
+                if case .textureSamplers(let captured, _)? = value.value { textures = captured }
+                value.value = .textureSamplers(textures: textures, samplers: samplers)
+            case VK_DESCRIPTOR_TYPE_SAMPLER:
+                value.value = .samplers(samplers)
             default:
-                Log.err("Invalid descriptor type!")
-                assertionFailure("Invalid descriptor type!")
-                return
+                Log.err("Invalid sampler descriptor type.")
+                assertionFailure("Invalid sampler descriptor type.")
             }
-            
-            // update binding!
-            descriptorBinding.write = write
-            descriptorBinding.valueSet = true
-            self.updateDescriptorBinding(descriptorBinding, binding: binding)
         }
     }
 
     func makeDescriptorSet() -> VulkanDescriptorSet {
+        let values = bindings.withLock { $0 }
         let device = self.device as! VulkanGraphicsDevice
-        let descriptorSet = device.makeDescriptorSet(layout: self.descriptorSetLayout, poolID: self.poolID)!
-        descriptorSet.bindings = self.bindings.withLock { $0 }
-
-        let tempHolder = TemporaryBufferHolder(label: "VulkanShaderBindingSet.makeDescriptorSet")
-
-        var descriptorWrites: [VkWriteDescriptorSet] = []
-        descriptorWrites.reserveCapacity(descriptorSet.bindings.count)
-
-        for i in 0..<descriptorSet.bindings.count {
-            if descriptorSet.bindings[i].valueSet == false { continue }
-
-            descriptorSet.bindings[i].write.dstSet = descriptorSet.descriptorSet
-            
-            let binding = descriptorSet.bindings[i]
-            var write = binding.write
-            if binding.imageInfos.count > 0 {
-                assert(binding.bufferInfos.isEmpty)
-                assert(binding.texelBufferViews.isEmpty)
-
-                write.pImageInfo = unsafePointerCopy(collection: binding.imageInfos, holder: tempHolder)
-            }
-            if binding.bufferInfos.count > 0 {
-                assert(binding.imageInfos.isEmpty)
-                assert(binding.texelBufferViews.isEmpty)
-
-                write.pBufferInfo = unsafePointerCopy(collection: binding.bufferInfos, holder: tempHolder)
-            }
-            if binding.texelBufferViews.count > 0 {
-                assert(binding.imageInfos.isEmpty)
-                assert(binding.bufferInfos.isEmpty)
-
-                write.pTexelBufferView = unsafePointerCopy(collection: binding.texelBufferViews, holder: tempHolder)
-            }
-            descriptorWrites.append(write)
-        }
-
-        assert(descriptorWrites.count > 0)
-
-        vkUpdateDescriptorSets(device.device, UInt32(descriptorWrites.count), &descriptorWrites, 0, nil)
-
+        let descriptorSet = device.makeDescriptorSet(layout: layout)!
+        descriptorSet.updateBindings(values)
         return descriptorSet
     }
 
-    private func findDescriptorBinding(_ binding: Int) -> DescriptorBinding? {
-        let bindings = self.bindings.withLock { $0 }
-        for b in bindings {
-            if b.layoutBinding.binding == binding {
-                return b
-            }
-        }
-        return nil
-    }
-
-    private func updateDescriptorBinding(_ desc: DescriptorBinding, binding: Int) {
-        self.bindings.withLock { bindings in
-            for i in 0..<bindings.count {
-                if bindings[i].layoutBinding.binding == binding {
-                    bindings[i] = desc
-                    break
-                }
+    private func updateBinding(_ binding: Int, _ update: (inout VulkanDescriptorBinding) -> Void) {
+        bindings.withLock { bindings in
+            if let index = bindings.firstIndex(where: { $0.binding == binding }) {
+                update(&bindings[index])
             }
         }
     }

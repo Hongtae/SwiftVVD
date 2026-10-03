@@ -2,7 +2,7 @@
 //  File: VulkanInstance.swift
 //  Author: Hongtae Kim (tiff2766@gmail.com)
 //
-//  Copyright (c) 2022-2025 Hongtae Kim. All rights reserved.
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
 #if ENABLE_VULKAN
@@ -346,6 +346,9 @@ final class VulkanInstance {
 
         var instanceCreateInfo: VkInstanceCreateInfo = VkInstanceCreateInfo()
         instanceCreateInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO
+        if enabledExtensions.contains(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) {
+            instanceCreateInfo.flags |= UInt32(VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR.rawValue)
+        }
         instanceCreateInfo.pApplicationInfo = unsafePointerCopy(from: appInfo, holder: tempHolder)
 
         if enableValidation {

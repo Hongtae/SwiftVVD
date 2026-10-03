@@ -19,18 +19,21 @@ final class MetalRenderPipelineState: RenderPipelineState {
 
     let vertexBindings: MetalStageResourceBindingMap
     let fragmentBindings: MetalStageResourceBindingMap
+    let colorAttachmentInputs: [Int]
 
     init(device: MetalGraphicsDevice,
          pipelineState: MTLRenderPipelineState,
          primitiveType: MTLPrimitiveType,
          triangleFillMode: MTLTriangleFillMode,
          vertexBindings: MetalStageResourceBindingMap?,
-         fragmentBindings: MetalStageResourceBindingMap?) {
+         fragmentBindings: MetalStageResourceBindingMap?,
+         colorAttachmentInputs: [Int] = []) {
         self.device = device
         self.pipelineState = pipelineState
 
         self.primitiveType = primitiveType
         self.triangleFillMode = triangleFillMode
+        self.colorAttachmentInputs = colorAttachmentInputs
 
         self.vertexBindings = vertexBindings ?? MetalStageResourceBindingMap(
             resourceBindings: [],

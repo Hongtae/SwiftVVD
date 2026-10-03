@@ -185,7 +185,12 @@ final class FontCombiningShapingTests: XCTestCase {
                 return GlyphComposer.Glyph(
                     scalar: scalar,
                     sourceIndex: source,
-                    bounds: bounds.applying(CGAffineTransform(scaleX: scale, y: scale)),
+                    bounds: CGRect(
+                        x: bounds.minX * scale,
+                        y: bounds.minY * scale,
+                        width: bounds.maxX * scale - bounds.minX * scale,
+                        height: bounds.maxY * scale - bounds.minY * scale
+                    ),
                     isPresent: true,
                     allowsMarkComposition: font.allowsMarkComposition(at: glyph.index),
                     hasResolvedMarkPosition: glyph.hasResolvedMarkPosition,

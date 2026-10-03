@@ -4,15 +4,15 @@ import VVD
 func loadShader(from path: String, device: GraphicsDevice) -> MaterialShaderMap.Function? {
     Log.debug("loadShader(from: \(path))")
     if let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
-        if let shader = Shader(data: data) {
+        if let shader = SPIRVModule(data: data) {
             if shader.validate() {
                 printShaderReflection(shader)
                 if let module = device.makeShaderModule(from: shader) {
                     let names = module.functionNames
                     if let name = names.first {
-                        if let fn = module.makeFunction(name: name) {
+                        if let fn = module.makeFunction(name: name.name, stage: name.stage) {
                             return MaterialShaderMap.Function(function: fn,
-                                                              descriptors: shader.descriptors)
+                                                              descriptors: shader.functions.first { $0.name == name.name && $0.stage == name.stage }!.declaredDescriptors.map { shader.descriptors[$0] })
                         } else {
                             Log.error("Unable to make shader function with name: \(name) (from path: \(path))")
                         }
@@ -84,21 +84,21 @@ func printShaderResource(_ res: ShaderResource, logLevel: Log.Level = .info) {
 private let lineSeparator1 = "========================================================="
 private let lineSeparator2 = "---------------------------------------------------------"
 
-func printShaderReflection(_ shader: Shader, logLevel: Log.Level = .info) {
+func printShaderReflection(_ shader: SPIRVModule, logLevel: Log.Level = .info) {
     Log.log(level: logLevel, lineSeparator1)
-    Log.log(level: logLevel, "Shader<\(shader.stage).SPIR-V>.inputAttributes: \(shader.inputAttributes.count)")
+    Log.log(level: logLevel, "Shader<\(shader.functions.map(\.stage)).SPIR-V>.inputAttributes: \(shader.inputAttributes.count)")
     shader.inputAttributes.indices.forEach { i in
         let attr = shader.inputAttributes[i]
         Log.log(level: logLevel, "  [in] ShaderAttribute[\(i)]: \"\(attr.name)\" (type: \(attr.type), location: \(attr.location))")
     }
     Log.log(level: logLevel, lineSeparator2)
-    Log.log(level: logLevel, "Shader<\(shader.stage).SPIR-V>.outputAttributes: \(shader.outputAttributes.count)")
+    Log.log(level: logLevel, "Shader<\(shader.functions.map(\.stage)).SPIR-V>.outputAttributes: \(shader.outputAttributes.count)")
     shader.outputAttributes.indices.forEach { i in
         let attr = shader.outputAttributes[i]
         Log.log(level: logLevel, "  [out] ShaderAttribute[\(i)]: \"\(attr.name)\" (type: \(attr.type), location: \(attr.location))")
     }
     Log.log(level: logLevel, lineSeparator2)
-    Log.log(level: logLevel, "Shader<\(shader.stage).SPIR-V>.resources: \(shader.resources.count)")
+    Log.log(level: logLevel, "Shader<\(shader.functions.map(\.stage)).SPIR-V>.resources: \(shader.resources.count)")
     shader.resources.forEach {
         printShaderResource($0, logLevel: logLevel)
     }
