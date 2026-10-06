@@ -287,6 +287,8 @@ extension GraphicsContext {
 
     func draw(_ drawing: TextDrawing, shading: Shading) {
         if recording != nil, record(bounds: drawing.bounds, .text(drawing, shading)) { return }
+        if storage.state.pointee.style != nil, drawWithExtendedFilterInput(bounds: drawing.bounds,
+            content: { $0.draw(drawing, shading: shading) }) { return }
         guard let placement = textDrawingPlacement(frame: drawing.frame, origin: drawing.origin,
             snapOrigin: drawing.snapOrigin, snappingOrigin: drawing.snappingOrigin,
             clipBounds: drawing.clipBounds) else { return }
@@ -302,6 +304,7 @@ extension GraphicsContext {
         case .glyphs, .vectorGlyphs:
             if storage.state.pointee.style == nil,
                storage.state.pointee.maskTexture == nil,
+               storage.state.pointee.clipScissorRect == nil,
                blendMode == .normal, opacity.isFinite, (0...1).contains(opacity),
                case let .color(color) = resolvedDrawingShading(shading, bounds: rect).properties.first {
                 var resolved = color.resolve(in: environment)
@@ -317,19 +320,28 @@ extension GraphicsContext {
         default:
             break
         }
+        var hasDrawnGlyphs = false
         switch drawing.contents {
         case let .background(frame):
             fill(Path(frame.applying(transform)), with: shading)
         case let .vectorGlyphs(paths):
             func drawPath(_ path: Path) {
+                let geometry = glyphContext.pathGeometryScratch.makeGeometry(
+                    path: path,
+                    transform: glyphContext.transform.concatenating(glyphContext.viewTransform),
+                    pathTransform: transform)
+                if glyphContext.isSourceGeometryOutsideDestination(geometry.vertices) { return }
                 guard let pass = glyphContext.beginRenderPass(enableStencil: true,
                     enableMSAA: !environment.disableMSAA) else { return }
-                if let scissor = placement.scissor { pass.encoder.setScissorRect(scissor) }
-                if glyphContext.encodeStencilPathFillCommand(renderPass: pass, path: path, pathTransform: transform) {
+                if let scissor = placement.scissor { pass.encoder.setScissorRect(glyphContext.clippedSourceScissor(scissor)) }
+                if glyphContext.drawingBackend.encodeStencilPathFillCommand(renderPass: pass, geometry: geometry) {
+                    hasDrawnGlyphs = true
                     glyphContext.encodeShadingBoxCommand(renderPass: pass, shading: glyphShading,
                         stencil: .testNonZero, blendState: .opaque, bounds: rect)
                     pass.end()
-                    glyphContext.drawSource()
+                    glyphContext.drawSource(coverage: .fill(path.applying(transform),
+                        FillStyle(antialiased: !environment.disableMSAA),
+                                  scissor: placement.scissor))
                 } else {
                     pass.end()
                 }
@@ -344,39 +356,82 @@ extension GraphicsContext {
                 drawPath(path)
             }
         case let .glyphs(batches):
+            let color: BackendColor
+            if let glyphColor, glyphColor.opacity == 1 {
+                color = Color(glyphColor).backendColor(in: environment)
+            } else {
+                color = .white
+            }
+            let vertices = glyphContext.textVertices(batches: batches, transform: transform, color: color)
+            // The full-target fill must preserve transparent mask pixels. Keep
+            // unknown paints and extended/nonfinite colors on the existing path.
+            if case let .color(color) = glyphShading.properties.first,
+               let constant = color.provider.as(ResolvedColorProvider.self),
+               [constant.color.linearRed, constant.color.linearGreen,
+                constant.color.linearBlue, constant.color.opacity].allSatisfy({ (0...1).contains($0) }),
+               glyphContext.isSourceGeometryOutsideDestination(vertices.flatMap { $0.map(\.position) }) {
+                break
+            }
             if let glyphColor, glyphColor.opacity == 1 {
                 guard let pass = glyphContext.beginRenderPassBackdropTarget() else { return }
-                if let scissor = placement.scissor { pass.encoder.setScissorRect(scissor) }
-                glyphContext.encodeDrawTextCommand(renderPass: pass, batches: batches, transform: transform,
-                    color: Color(glyphColor).backendColor(in: environment), colorGlyphs: false)
+                hasDrawnGlyphs = !vertices.isEmpty
+                if let scissor = placement.scissor { pass.encoder.setScissorRect(glyphContext.clippedSourceScissor(scissor)) }
+                glyphContext.encodeDrawTextCommand(renderPass: pass, batches: batches, vertices: vertices,
+                    colorGlyphs: false)
                 pass.end()
             } else {
                 guard let pass = glyphContext.beginRenderPass(enableStencil: false) else { return }
-                if let scissor = placement.scissor { pass.encoder.setScissorRect(scissor) }
+                hasDrawnGlyphs = !vertices.isEmpty
+                if let scissor = placement.scissor { pass.encoder.setScissorRect(glyphContext.clippedSourceScissor(scissor)) }
                 let coverageBlend: BlendState? = glyphColor == nil ? nil : BlendState(
                     sourceBlendFactor: .one, destinationBlendFactor: .one,
                     blendOperation: .max, writeMask: .alpha)
-                glyphContext.encodeDrawTextCommand(renderPass: pass, batches: batches, transform: transform,
-                    color: .white, colorGlyphs: false, blendState: coverageBlend)
+                glyphContext.encodeDrawTextCommand(renderPass: pass, batches: batches, vertices: vertices,
+                    colorGlyphs: false, blendState: coverageBlend)
                 let fillBlend = glyphColor == nil ? BlendState.multiply : BlendState(
                     sourceRGBBlendFactor: .destinationAlpha, sourceAlphaBlendFactor: .destinationAlpha)
                 glyphContext.encodeShadingBoxCommand(renderPass: pass, shading: glyphShading,
-                    stencil: .ignore, blendState: fillBlend, bounds: rect)
+                    stencil: .ignore, blendState: fillBlend, bounds: rect,
+                    solidColorBounds: glyphContext.bitmapShadingBounds(vertices, color: glyphColor))
                 pass.end()
-                glyphContext.drawSource()
+                glyphContext.drawSource(coverage: .glyphs(batches, vertices, placement.scissor))
             }
         case let .images(batches, attachments):
+            var vertices = textVertices(batches: batches,
+                                        transform: transform,
+                                        color: .white)
             guard let pass = beginRenderPass(enableStencil: false) else { return }
-            if let scissor = placement.scissor { pass.encoder.setScissorRect(scissor) }
-            encodeDrawTextCommand(renderPass: pass, batches: batches, transform: transform,
-                color: .white, colorGlyphs: true)
+            if let scissor = placement.scissor { pass.encoder.setScissorRect(clippedSourceScissor(scissor)) }
+            encodeDrawTextCommand(renderPass: pass,
+                                  batches: batches,
+                                  vertices: vertices,
+                                  colorGlyphs: true)
             for attachment in attachments {
-                encodeDrawTextureCommand(renderPass: pass, texture: attachment.texture,
+                let texture: Texture
+                if let resource = attachment.resource {
+                    guard let ready = resource.texture(for: pass.encoder) else { continue }
+                    texture = ready
+                } else {
+                    texture = attachment.texture
+                }
+                encodeDrawTextureCommand(renderPass: pass, texture: texture,
                     frame: attachment.frame, transform: transform, textureFrame: attachment.textureFrame,
                     textureTransform: .identity, blendState: .opaque, color: .white)
+                if needsSourceCoverage {
+                    let rect = attachment.frame
+                    let mapping = transform.concatenating(self.transform).concatenating(viewTransform)
+                    let points = [CGPoint(x: rect.minX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.minY),
+                        CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.maxX, y: rect.maxY),
+                        CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY)]
+                    vertices.append(points.map {
+                        _Vertex(position: Vector2($0).applying(mapping).float2,
+                                texcoord: (0, 0),
+                                color: (1, 1, 1, 1))
+                    })
+                }
             }
             pass.end()
-            drawSource()
+            drawSource(coverage: .quads(vertices, placement.scissor))
         case let .decoration(decoration):
             var path = Path()
             path.move(to: decoration.start.applying(transform))
@@ -385,7 +440,54 @@ extension GraphicsContext {
             stroke(path, with: shading, style: StrokeStyle(lineWidth: width, lineCap: .butt,
                 dash: decoration.dashPattern(lineWidth: width), dashPhase: decoration.dashPhase * scale))
         }
-        recordContentBounds(rect)
+        switch drawing.contents {
+        case .glyphs, .vectorGlyphs:
+            recordContentBounds(rect, transparent: !hasDrawnGlyphs ||
+                glyphColor?.opacity == 0 || isTransparentNormalSource(glyphShading))
+        case let .images(batches, attachments):
+            recordContentBounds(rect, transparent: batches.isEmpty && attachments.isEmpty)
+        case .background, .decoration:
+            // Their fill/stroke command already classified its contribution.
+            recordContentBounds(rect, transparent: true)
+        }
+    }
+
+    func bitmapShadingBounds(_ batches: [[_Vertex]], color: Color.Resolved?) -> CGRect? {
+        guard let color, color.opacity < 1,
+              [color.linearRed, color.linearGreen, color.linearBlue, color.opacity]
+                .allSatisfy({ (0...1).contains($0) }),
+              viewport.width > 0, viewport.height > 0,
+              [viewport.minX, viewport.minY, viewport.maxX, viewport.maxY]
+                .allSatisfy(\.isFinite) else { return nil }
+        var minX = Float.infinity
+        var minY = Float.infinity
+        var maxX = -Float.infinity
+        var maxY = -Float.infinity
+        for vertices in batches {
+            for vertex in vertices {
+                let (x, y) = vertex.position
+                guard x.isFinite, y.isFinite else { return nil }
+                minX = min(minX, x)
+                minY = min(minY, y)
+                maxX = max(maxX, x)
+                maxY = max(maxY, y)
+            }
+        }
+        guard minX <= maxX, minY <= maxY else { return nil }
+
+        // Bound the complete uploaded coverage group, never its logical frame.
+        // Round outwards in device space and retain a pixel for raster edges.
+        // The source was cleared in full; zero-coverage pixels stay zero without
+        // shading, including hidden RGB. Coverage draws and quantization remain.
+        let x0 = max(viewport.minX, floor((CGFloat(minX) + 1) * viewport.width * 0.5 + viewport.minX) - 1)
+        let x1 = min(viewport.maxX, ceil((CGFloat(maxX) + 1) * viewport.width * 0.5 + viewport.minX) + 1)
+        let y0 = max(viewport.minY, floor((1 - CGFloat(maxY)) * viewport.height * 0.5 + viewport.minY) - 1)
+        let y1 = min(viewport.maxY, ceil((1 - CGFloat(minY)) * viewport.height * 0.5 + viewport.minY) + 1)
+        guard x0 < x1, y0 < y1 else { return nil }
+        return CGRect(x: (x0 - viewport.minX) * 2 / viewport.width - 1,
+            y: 1 - (y1 - viewport.minY) * 2 / viewport.height,
+            width: (x1 - x0) * 2 / viewport.width,
+            height: (y1 - y0) * 2 / viewport.height)
     }
 
     public func resolve(_ text: Text) -> ResolvedText {
@@ -426,25 +528,41 @@ extension GraphicsContext {
         ResolvedTextSource.forEachGlyph(in: lineGlyphs, callback: callback)
     }
 
-    func encodeDrawTextCommand(renderPass: RenderPass,
+    func encodeDrawTextCommand(renderPass: RenderCommandPass,
                                batches: [ResolvedTextSource.Drawing.Batch],
                                transform: CGAffineTransform,
                                color: BackendColor,
                                colorGlyphs: Bool,
                                blendState: BlendState? = nil) {
+        encodeDrawTextCommand(renderPass: renderPass, batches: batches,
+            vertices: textVertices(batches: batches, transform: transform, color: color),
+            colorGlyphs: colorGlyphs, blendState: blendState)
+    }
+
+    func textVertices(batches: [ResolvedTextSource.Drawing.Batch],
+                      transform: CGAffineTransform, color: BackendColor) -> [[_Vertex]] {
         let c = color.float4
         let transform = transform
             .concatenating(self.transform)
             .concatenating(self.viewTransform)
 
-        for batch in batches {
-            let vertices = batch.vertices.map { vertex in
+        return batches.map { batch in
+            batch.vertices.map { vertex in
                 _Vertex(
                     position: Vector2(vertex.position).applying(transform).float2,
                     texcoord: vertex.texcoord,
                     color: c
                 )
             }
+        }
+    }
+
+    func encodeDrawTextCommand(renderPass: RenderCommandPass,
+                               batches: [ResolvedTextSource.Drawing.Batch],
+                               vertices: [[_Vertex]], colorGlyphs: Bool,
+                               blendState: BlendState? = nil) {
+        assert(batches.count == vertices.count)
+        for (batch, vertices) in zip(batches, vertices) {
             let shader: _Shader = colorGlyphs ? .image : .rcImage
             let blendState: BlendState = blendState ?? (colorGlyphs
                 ? .premultipliedAlphaBlend

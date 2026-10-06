@@ -251,17 +251,18 @@ class GraphHost: CustomReflectable {
             var updateSeed: Attribute<UInt32>!
             var transactionSeed: Attribute<UInt32>!
             _AGGraph.withCurrent(graph) {
-                globalSubgraph = AGSubgraph()
+                // A new host owns its inputs even when another host is current.
+                globalSubgraph = AGSubgraph(parent: nil)
                 AGSubgraph.withCurrent(globalSubgraph) {
+                    time = graph.makeInput(value: Time.zero)
+                    environment = graph.makeInput(value: EnvironmentValues())
+                    phase = graph.makeInput(value: _GraphInputs.Phase())
+                    hostPreferenceKeys = graph.makeInput(value: PreferenceKeys())
+                    transaction = graph.makeInput(value: Transaction())
+                    updateSeed = graph.makeInput(value: UInt32.zero)
+                    transactionSeed = graph.makeInput(value: UInt32.zero)
                     rootSubgraph = AGSubgraph()
                 }
-                time = graph.makeInput(value: Time.zero)
-                environment = graph.makeInput(value: EnvironmentValues())
-                phase = graph.makeInput(value: _GraphInputs.Phase())
-                hostPreferenceKeys = graph.makeInput(value: PreferenceKeys())
-                transaction = graph.makeInput(value: Transaction())
-                updateSeed = graph.makeInput(value: UInt32.zero)
-                transactionSeed = graph.makeInput(value: UInt32.zero)
             }
             self.graphRef = graph
             self.globalSubgraph = globalSubgraph

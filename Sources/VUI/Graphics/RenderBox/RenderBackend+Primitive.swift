@@ -1,0 +1,57 @@
+//
+//  File: RenderBackend+Primitive.swift
+//  Author: Hongtae Kim (tiff2766@gmail.com)
+//
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
+//
+
+import Foundation
+import VVD
+
+extension RenderBackend {
+    func encodePrimitiveGroup(renderPass: RenderCommandPass, opacity: Float) {
+        let color: Float4 = (opacity, opacity, opacity, opacity)
+        let tl = _Vertex(position: (-1, 1), texcoord: (0, 0), color: color)
+        let tr = _Vertex(position: (1, 1), texcoord: (0, 0), color: color)
+        let bl = _Vertex(position: (-1, -1), texcoord: (0, 0), color: color)
+        let br = _Vertex(position: (1, -1), texcoord: (0, 0), color: color)
+        encodeDrawCommand(renderPass: renderPass, shader: .primitiveGroup, stencil: .ignore,
+            vertices: [bl, tl, br, br, tl, tr], texture: renderTargets.source, blendState: .premultipliedAlphaBlend)
+    }
+
+    func encodePrimitive(renderPass: RenderCommandPass, primitive: FilledPrimitive,
+                         transform: CGAffineTransform, blendState: BlendState? = nil,
+                         clipBounds: CGRect? = nil, mayDiscardAlpha: Bool = true,
+                         coversMesh: Bool = false, requiresClipCoverage: Bool = false,
+                         coordinates: DrawingCoordinates) -> Bool {
+        let viewTransform = coordinates.viewTransform
+        let viewport = coordinates.viewport
+        let contentOffset = coordinates.contentOffset
+        let contentScaleFactor = coordinates.contentScaleFactor
+        let pixels = CGAffineTransform(translationX: contentOffset.x, y: contentOffset.y)
+            .concatenating(CGAffineTransform(scaleX: contentScaleFactor, y: contentScaleFactor))
+            .concatenating(CGAffineTransform(translationX: viewport.minX, y: viewport.minY))
+        let pixelTransform = CGAffineTransform(scaleX: CGFloat(primitive.aspect), y: 1)
+            .concatenating(transform).concatenating(pixels)
+        var pixelClip = clipBounds.map { $0.applying(pixels) } ?? viewport
+        if requiresClipCoverage {
+            // Mask geometry receives the same integer domain as its scissor.
+            pixelClip = pixelClip.integral
+        }
+        pixelClip = pixelClip.intersection(viewport)
+        guard var lowering = primitive.lowering(pixelTransform: pixelTransform,
+            clipBounds: pixelClip, mayDiscardAlpha: mayDiscardAlpha,
+            requiresClipCoverage: requiresClipCoverage) else { return false }
+        // Empty draw bounds consume the command without submitting geometry.
+        // Keep semantic bounds and the original signed primitive intact.
+        if lowering.drawBounds.isEmpty { return true }
+        if requiresClipCoverage {
+            lowering.pixelTransform = pixelTransform
+        }
+        let matrix = CGAffineTransform(scaleX: CGFloat(primitive.aspect), y: 1)
+            .concatenating(transform).concatenating(viewTransform)
+        let draw = RBPrimitiveColorDraw(lowering: lowering, color: primitive.color,
+            transform: matrix, viewport: viewport, inverted: primitive.inverted, coversMesh: coversMesh)
+        return draw.encode(in: renderPass, backend: self, blendState: blendState)
+    }
+}

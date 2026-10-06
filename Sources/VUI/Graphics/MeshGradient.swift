@@ -155,6 +155,13 @@ public struct MeshGradient: ShapeStyle, Equatable, Sendable {
     }
 
     public func _apply(to shape: inout _ShapeStyle_Shape) {
+        if case let .resolveStyle(name, levels) = shape.operation, shape.bounds == nil {
+            guard let level = levels.first else { return }
+            var style = _ShapeStyle_Pack.Style(.paint(_AnyResolvedPaint(resolvePaint(in: shape.environment))))
+            style.opacity = shape.opacity(at: level)
+            shape.storeStyle(style, name: name, level: level)
+            return
+        }
         shape.resolvedShading = .meshGradient(self)
     }
 

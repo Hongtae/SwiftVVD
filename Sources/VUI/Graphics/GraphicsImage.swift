@@ -12,8 +12,8 @@ import VVD
 struct GraphicsImage: Equatable {
     enum Contents: Equatable {
         case texture(ImageTexture)
-        indirect case vectorGlyph(ResolvedVectorSymbol)
-        indirect case vectorLayer(SVGImageContents)
+        indirect case vectorGlyph(SymbolImageContents)
+        indirect case vectorLayer(VectorImageLayer)
     }
 
     var contents: Contents?
@@ -65,20 +65,37 @@ struct GraphicsImage: Equatable {
 
 extension GraphicsImage {
     init(texture: Texture?, scale: CGFloat, orientation: Image.Orientation = .up) {
-        let resource = texture.map(ImageTexture.init)
+        let resource = texture.map { ImageTexture($0) }
         self.init(contents: resource.map(Contents.texture), scale: scale,
                   unrotatedPixelSize: resource?.pixelSize ?? .zero,
                   orientation: orientation)
     }
 
     init(symbol: ResolvedVectorSymbol) {
-        self.init(contents: .vectorGlyph(symbol), scale: 1 / symbol.intrinsicScale,
+        self.init(contents: .vectorGlyph(SymbolImageContents(symbol: symbol)), scale: 1 / symbol.intrinsicScale,
                   unrotatedPixelSize: symbol.viewport.size)
     }
 
-    init(svg: SVG) {
-        self.init(contents: .vectorLayer(SVGImageContents(svg)), scale: 1,
-                  unrotatedPixelSize: svg.intrinsicSize ?? svg.viewBox.size)
+    init(symbol: ResolvedVectorSymbol, scale: CGFloat) {
+        self.init(contents: .vectorGlyph(SymbolImageContents(symbol: symbol)), scale: scale,
+                  unrotatedPixelSize: symbol.viewport.size * (symbol.intrinsicScale * scale))
+    }
+
+    init(glyph: SymbolGlyph, variableValue: Double?, catalog: SymbolAssetCatalog, location: Image.Location,
+         flipsRightToLeft: Bool = false, resolutionContext: ImageResolutionContext? = nil) {
+        let contents = SymbolImageContents(glyph: glyph, variableValue: variableValue, catalog: catalog,
+                                          location: location,
+                                          flipsRightToLeft: flipsRightToLeft, resolutionContext: resolutionContext)
+        let size = contents.animator?.alignmentRect.size ??
+            (contents.symbol.viewport.size * contents.symbol.intrinsicScale)
+        self.init(contents: .vectorGlyph(contents), scale: glyph.scale,
+                  unrotatedPixelSize: size * glyph.scale)
+    }
+
+    init(svg: SVG, scale: CGFloat = 1) {
+        let layer = VectorImageLayer(SVGImageContents(svg))
+        self.init(contents: .vectorLayer(layer), scale: scale,
+                  unrotatedPixelSize: layer.size * scale)
     }
 
     var texture: Texture? {
@@ -87,21 +104,28 @@ extension GraphicsImage {
     }
 
     var symbol: ResolvedVectorSymbol? {
-        guard case let .vectorGlyph(symbol) = contents else { return nil }
-        return symbol
+        guard case let .vectorGlyph(contents) = contents else { return nil }
+        return contents.symbol
     }
 
     var svg: SVG? {
         guard case let .vectorLayer(resource) = contents else { return nil }
-        return resource.svg
+        return (resource.contents as? SVGImageContents)?.document
     }
 
     var vectorID: ObjectIdentifier? {
         guard case let .vectorLayer(resource) = contents else { return nil }
-        return ObjectIdentifier(resource)
+        return ObjectIdentifier(resource.contents)
     }
 
     var styleResolverMode: _ShapeStyle_ResolverMode {
+        if case let .vectorGlyph(contents) = contents, let animator = contents.animator {
+            let mask = animator.styleMask
+            var levels: UInt16 = mask & 1 == 0 ? 0 : 1
+            for style in 5...8 where mask & (1 << style) != 0 { levels = UInt16(style - 3) }
+            return _ShapeStyle_ResolverMode(foregroundLevels: levels,
+                options: levels > 1 ? .foregroundPalette : [])
+        }
         if let symbol {
             let levels = UInt16(clamping: (symbol.layers.map(\.semanticLevel).max() ?? 0) + 1)
             return _ShapeStyle_ResolverMode(
@@ -123,41 +147,76 @@ extension GraphicsImage {
         case .rightMirrored: CGAffineTransform(a: 0, b: -1, c: -1, d: 0, tx: 1, ty: 1)
         }
     }
+
+    func renderedSize(at size: CGSize) -> CGSize? {
+        if let resizingInfo,
+           resizingInfo.mode == .tile || resizingInfo.capInsets != EdgeInsets() { return nil }
+        let unrotatedSize = orientation.rawValue < Image.Orientation.left.rawValue
+            ? size : CGSize(width: size.height, height: size.width)
+        let originalSize = scale == 0 ? .zero : unrotatedPixelSize * (1 / scale)
+        return unrotatedSize == originalSize ? nil : unrotatedSize
+    }
+
+    func render(at size: CGSize, prefersMask: Bool, in context: GraphicsContext) -> ImageTexture? {
+        guard size.width > 0, size.height > 0 else { return nil }
+        switch contents {
+        case let .texture(resource): return resource
+        case let .vectorLayer(layer):
+            let size = renderedSize(at: size) ?? (scale == 0 ? .zero : unrotatedPixelSize * (1 / scale))
+            return layer.image(size: size, imageScale: scale, prefersMask: prefersMask, in: context)
+        case let .vectorGlyph(contents):
+            return contents.image(at: renderedSize(at: size), imageScale: scale, in: context)
+        case nil: return nil
+        }
+    }
+
 }
 
 // GPU lifetime is shared independently of an image's mutable value metadata.
 final class ImageTexture: AppLifetimeResource, @unchecked Sendable, Equatable {
-    private let storage: Mutex<Texture?>
+    private let storage: Mutex<(texture: Texture?, ready: GPUSemaphore?, producer: CommandQueue?)>
     let pixelSize: CGSize
     let identity: ObjectIdentifier
 
-    init(_ texture: Texture) {
-        self.storage = Mutex(texture)
+    init(_ texture: Texture, ready: GPUSemaphore? = nil, producer: CommandQueue? = nil) {
+        self.storage = Mutex((texture, ready, producer))
         self.pixelSize = CGSize(width: texture.width, height: texture.height)
         self.identity = ObjectIdentifier(texture)
         super.init()
     }
 
-    var texture: Texture? { storage.withLock { $0 } }
+    var texture: Texture? { storage.withLock { $0.texture } }
+
+    func texture(for encoder: CommandEncoder) -> Texture? {
+        texture(for: encoder.commandBuffer)
+    }
+
+    func texture(for commandBuffer: CommandBuffer) -> Texture? {
+        let state = storage.withLock { $0 }
+        guard let texture = state.texture,
+              texture.device as AnyObject === commandBuffer.device as AnyObject else { return nil }
+        if let ready = state.ready,
+           state.producer as AnyObject? !== commandBuffer.commandQueue as AnyObject {
+            // Submit the dependency ahead of this still-uncommitted buffer.
+            // This works before encoder creation and while a pass is open.
+            guard let dependency = commandBuffer.commandQueue.makeCommandBuffer() else { return nil }
+            dependency.encodeWaitSemaphore(ready, value: 1)
+            guard dependency.commit() else { return nil }
+        }
+        return texture
+    }
+
+    func completeProduction() {
+        storage.withLock { $0.ready = nil; $0.producer = nil }
+    }
 
     override func purgeResources(reason: ResourcePurgeReason) {
         if reason == .appTermination {
-            storage.withLock { $0 = nil }
+            storage.withLock { $0 = (nil, nil, nil) }
         }
     }
 
     static func == (lhs: ImageTexture, rhs: ImageTexture) -> Bool {
         lhs.identity == rhs.identity
-    }
-}
-
-// The SVG document remains immutable while recorded drawings share its owner.
-final class SVGImageContents: Equatable {
-    let svg: SVG
-
-    init(_ svg: SVG) { self.svg = svg }
-
-    static func == (lhs: SVGImageContents, rhs: SVGImageContents) -> Bool {
-        lhs === rhs || lhs.svg == rhs.svg
     }
 }

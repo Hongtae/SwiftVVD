@@ -1,0 +1,341 @@
+//
+//  File: GraphicsContext+ShadowInput.swift
+//  Author: Hongtae Kim (tiff2766@gmail.com)
+//
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
+//
+
+import Foundation
+import VVD
+
+extension GraphicsContext {
+    func drawWithSampledShadowInput(
+        bounds: CGRect, minimumScale: Float, imageStyle: FillStyle? = nil,
+        content: (GraphicsContext) -> Void
+    ) -> Bool {
+        let styles = storage.state.pointee.style?.executionStyles ?? []
+        guard recording == nil, !drawingBackend.hasExtendedFilterInput,
+              styles.count == 1,
+              let shadow = styles[0] as? RBDisplayList.ShadowStyle,
+              shadow.options.subtracting([.shadowAbove, .shadowOnly, .disablesGroup, .invertsAlpha]).isEmpty,
+              shadow.filterOptions.subtracting(.linearColor).isEmpty,
+              (0...27).contains(shadow.blendMode.rawValue),
+              blendMode == .normal,
+              shadow.radius.isFinite, shadow.radius >= 0,
+              shadow.offset.x.isFinite, shadow.offset.y.isFinite,
+              colorFormat == .rgba8Unorm || drawingBackend.discardsColor,
+              RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
+              opacity.isFinite, opacity > 0, opacity <= 1,
+              !bounds.isNull, !bounds.isEmpty, !bounds.isInfinite,
+              RBDisplayList.Style.isFiniteInvertible(transform),
+              RBDisplayList.Style.isFiniteInvertible(viewTransform),
+              RBDisplayList.Style.isFiniteInvertible(shadow.transform)
+        else { return false }
+        let shadowOnly = shadow.options.contains(.shadowOnly)
+        let shadowAbove = shadow.options.contains(.shadowAbove)
+        let inverted = shadow.options.contains(.invertsAlpha)
+        let grouped = shadow.options.intersection([.shadowOnly, .disablesGroup]).isEmpty
+        let shadowBlend = grouped
+            ? (shadowAbove ? shadow.blendMode : shadow.blendMode.blendingIntoZero)
+            : .normal
+        if grouped, !shadowAbove, shadowBlend == .clear {
+            var foreground = self
+            foreground.copyOnWrite()
+            foreground.storage.state.pointee.style = nil
+            foreground.deviceClipBoundingRect = deviceClipBoundingRect.intersection(shadow.clipBoundingRect)
+            if let foreground = foreground.resolvingClips(shadow.clipValues + recordedClipValues,
+                primitiveBounds: bounds.applying(transform), solidFillCoverage: true) {
+                content(foreground)
+            }
+            return true
+        }
+        let axes = RBDisplayList.Style.axisScales(shadow.transform)
+        let density = (axes.x + axes.y) * 0.5 * Float(contentScaleFactor)
+        let blur = RBFilter.GaussianBlur(radius: shadow.radius, options: [])
+        let layerScale = blur.layerScale(density, minimum: minimumScale)
+        let layerRadii = axes * (Float(contentScaleFactor) * layerScale * shadow.radius)
+        // The layer chooses its density before the transformed Gaussian
+        // normalizes its largest axis for the filter input.
+        let transformsLayer = shadow.offset != .zero || drawingBackend.copiesLayerContents
+            || drawingBackend.discardsColor
+        let filterScale = transformsLayer ? min(1, 5.25 / max(layerRadii.x, layerRadii.y)) : 1
+        let scale = layerScale * filterScale
+        guard scale.isFinite, scale > 0, scale <= 1 else { return false }
+        let worldToPixels = viewTransform.concatenating(CGAffineTransform(
+            a: viewport.width * 0.5, b: 0,
+            c: 0, d: -viewport.height * 0.5,
+            tx: viewport.midX, ty: viewport.midY))
+        let worldToInput = scale == 1 ? worldToPixels : worldToPixels.concatenating(
+            CGAffineTransform(scaleX: CGFloat(scale), y: CGFloat(scale)))
+        let offset = CGPoint(
+            x: shadow.transform.a * shadow.offset.x + shadow.transform.c * shadow.offset.y,
+            y: shadow.transform.b * shadow.offset.x + shadow.transform.d * shadow.offset.y)
+        let pixelOffset = CGPoint(
+            x: worldToInput.a * offset.x + worldToInput.c * offset.y,
+            y: worldToInput.b * offset.x + worldToInput.d * offset.y)
+        let source = bounds.applying(transform).applying(worldToInput)
+            .offsetBy(dx: pixelOffset.x, dy: pixelOffset.y)
+        let radii = layerRadii * filterScale
+        let margin = SIMD2((radii.x * 2.8).rounded(.up), (radii.y * 2.8).rounded(.up))
+        let outputBounds = source.insetBy(dx: -CGFloat(margin.x), dy: -CGFloat(margin.y))
+        // A directly consumed alpha task has a transparent outer border.
+        // Its requested output remains inside that allocation.
+        let receiving = inverted && shadowOnly && drawingBackend.discardsColor
+            ? viewport.insetBy(dx: 1, dy: 1) : viewport
+        let clip = shadow.clipBoundingRect.applying(worldToInput).intersection(
+            receiving.applying(CGAffineTransform(scaleX: CGFloat(scale), y: CGFloat(scale))))
+        let finiteOutput = outputBounds.integral.intersection(clip.integral)
+        let output = inverted ? clip.integral : finiteOutput
+        guard !output.isNull, !output.isEmpty else { return false }
+        let outputWorld = output.applying(worldToInput.inverted())
+        let shadowOutput = outputWorld.applying(worldToPixels)
+        let foregroundBounds = bounds.applying(transform).applying(worldToPixels)
+        let boundedByForeground = grouped && shadowAbove &&
+            [.clear, .sourceIn, .sourceAtop, .destinationIn, .destinationOut].contains(shadow.blendMode)
+        let groupOutput = (boundedByForeground ? foregroundBounds : shadowOnly ? shadowOutput : shadowOutput
+            .union(foregroundBounds)).integral
+            .intersection(shadow.clipBoundingRect.applying(worldToPixels).intersection(viewport).integral)
+        let requiredSource = source.intersection(
+            output.insetBy(dx: -CGFloat(margin.x), dy: -CGFloat(margin.y)))
+        var extent = requiredSource.union(finiteOutput.intersection(outputBounds)
+            .insetBy(dx: -1.5, dy: -1.5)).integral
+        // Alpha inversion contributes outside the finite source. Preserve that
+        // receiving domain without expanding its filter support a second time.
+        if inverted { extent = extent.union(output) }
+        let boundedInverseInput = inverted && shadow.radius == 0 &&
+            boundedByForeground && !drawingBackend.discardsColor
+        if boundedInverseInput {
+            extent = groupOutput
+        }
+        if scale != 1 || (shadowOnly && drawingBackend.discardsColor) {
+            // A shadow used directly as alpha owns its filter-input border.
+            // A paired group instead keeps the border on its outer alpha task.
+            extent = extent.insetBy(dx: -1, dy: -1)
+        }
+        if inverted || shadow.radius > 0, scale == 1,
+           shadow.blendMode.requiresSourceCoverage,
+           !grouped || shadowAbove,
+           !(shadowOnly && drawingBackend.discardsColor) {
+            // Independently sampled destructive paint owns a transparent
+            // input border. Its pixel origin also fixes coverage derivatives.
+            extent = extent.insetBy(dx: -1, dy: -1)
+        }
+        guard [extent.minX, extent.minY, extent.width, extent.height].allSatisfy(\.isFinite),
+              extent.width > 0, extent.height > 0,
+              extent.width < CGFloat(Int32.max), extent.height < CGFloat(Int32.max)
+        else { return false }
+
+        func drawUngroupedForeground() {
+            var foreground = self
+            foreground.copyOnWrite()
+            foreground.storage.state.pointee.style = nil
+            foreground.deviceClipBoundingRect = deviceClipBoundingRect.intersection(shadow.clipBoundingRect)
+            if let foreground = foreground.resolvingClips(shadow.clipValues + recordedClipValues,
+                primitiveBounds: bounds.applying(transform), solidFillCoverage: true) {
+                content(foreground)
+            }
+        }
+        if !grouped, !shadowOnly, shadowAbove { drawUngroupedForeground() }
+        let directImageBlend = shadow.radius == 0 && !inverted &&
+            canCompositeImagePrimitive(blendMode: shadow.blendMode) &&
+            shadow.clips.isEmpty && recordedClips.isEmpty &&
+            maskTexture === deviceResources.defaultMaskTexture &&
+            storage.state.pointee.clipScissorRect == nil
+        let directShadingBlend = shadow.radius == 0 && !inverted &&
+            imageStyle == nil && shadow.blendMode == .colorDodge &&
+            shadow.clips.isEmpty && !recordedClips.isEmpty
+        let directPaintBlend = directImageBlend || directShadingBlend
+        if directPaintBlend, !grouped {
+            var shifted = self
+            shifted.copyOnWrite()
+            shifted.storage.state.pointee.style = nil
+            shifted.blendMode = shadow.blendMode
+            shifted.contentOffset = CGPoint(x: contentOffset.x + offset.x, y: contentOffset.y + offset.y)
+            shifted.viewTransform = CGAffineTransform(translationX: offset.x, y: offset.y)
+                .concatenating(viewTransform)
+            let color = Color(shadow.color.resolved).backendColor(in: environment)
+            var matrix = ColorMatrix.zero
+            matrix.r5 = Float(color.r)
+            matrix.g5 = Float(color.g)
+            matrix.b5 = Float(color.b)
+            matrix.a4 = Float(color.a)
+            shifted.addFilter(.colorMatrix(matrix), options: [], usesDefaultColorSpace: true)
+            content(shifted)
+            if !shadowOnly, !shadowAbove { drawUngroupedForeground() }
+            recordContentBounds(bounds)
+            return true
+        }
+        // Independent destructive paint remains in the receiving pass's
+        // coordinate basis; a folded inverse group owns the cropped target.
+        let croppedInverseGroup = boundedInverseInput && shadow.blendMode.mayDiscardAlpha
+        let groupExtent = croppedInverseGroup ||
+            (grouped && !shadowAbove && shadow.radius == 0 && !drawingBackend.discardsColor &&
+                shadow.blendMode.requiresSourceCoverage) ? groupOutput : viewport
+        guard var group = makeLayerContext(pixelExtent: groupExtent,
+            discardsColor: drawingBackend.discardsColor,
+            colorFormat: !grouped && shadow.blendMode != .normal && scale != 1 ? .rgba16Float : nil)
+        else { return true }
+        group.transform = transform
+        group.opacity = 1
+        group.receiveClip(storage.state.pointee.clip)
+        var shadowReceiver = group
+        var shadowPaintExtent = group.viewport
+        if grouped, shadowAbove, shadow.radius == 0, !inverted,
+           shadow.blendMode.requiresSourceCoverage, !drawingBackend.discardsColor,
+           let imageStyle,
+           var primitive = FilledPrimitive(path: Path(bounds), color: .init(red: 1, green: 1, blue: 1)) {
+            primitive.rect = bounds
+            primitive.isAntialiased = imageStyle.isAntialiased
+            let pixels = transform.concatenating(
+                CGAffineTransform(translationX: offset.x, y: offset.y))
+                .concatenating(worldToPixels)
+            if let lowering = primitive.lowering(pixelTransform: pixels,
+                clipBounds: shadow.clipBoundingRect.applying(worldToPixels).intersection(viewport)) {
+                let draw = lowering.drawBounds
+                shadowPaintExtent = CGRect(x: CGFloat(draw.origin.x) - groupExtent.minX,
+                    y: CGFloat(draw.origin.y) - groupExtent.minY,
+                    width: CGFloat(draw.size.x), height: CGFloat(draw.size.y))
+            }
+        }
+        if shadowBlend != .normal && !directPaintBlend {
+            guard var paint = group.makeLayerContext(pixelExtent: shadowPaintExtent,
+                discardsColor: drawingBackend.discardsColor, colorFormat: scale != 1 ? .rgba16Float : nil)
+            else { return true }
+            paint.transform = transform
+            paint.receiveClip(storage.state.pointee.clip)
+            shadowReceiver = paint
+        }
+        let color = Color(shadow.color.resolved).backendColor(in: environment)
+        var matrix = ColorMatrix.zero
+        matrix.r5 = Float(color.r)
+        matrix.g5 = Float(color.g)
+        matrix.b5 = Float(color.b)
+        matrix.a4 = inverted ? -Float(color.a) : Float(color.a)
+        matrix.a5 = inverted ? Float(color.a) : 0
+        if grouped, shadowAbove { content(group) }
+        if shadow.radius == 0 && !inverted {
+            // A zero-radius shadow is another paint in the same group. Its
+            // color function precedes coverage without a Gaussian input.
+            var shifted = shadowReceiver
+            if directPaintBlend { shifted.blendMode = shadowBlend }
+            shifted.contentOffset = CGPoint(x: shadowReceiver.contentOffset.x + offset.x,
+                                            y: shadowReceiver.contentOffset.y + offset.y)
+            shifted.viewTransform = CGAffineTransform(translationX: offset.x, y: offset.y)
+                .concatenating(shadowReceiver.viewTransform)
+            shifted.addFilter(.colorMatrix(matrix), options: [], usesDefaultColorSpace: true)
+            content(shifted)
+        } else {
+            // Shifting the raster basis samples the source at its final shadow
+            // position. Translating a finished texture resamples its edge alpha.
+            guard var input = makeLayerContext(pixelExtent:
+                extent.offsetBy(dx: -pixelOffset.x, dy: -pixelOffset.y),
+                pixelScale: CGFloat(scale),
+                discardsColor: drawingBackend.discardsColor)
+            else { return true }
+            input.transform = transform
+            input.opacity = 1
+            input.receiveClip(storage.state.pointee.clip)
+            input.drawingBackend.hasExtendedFilterInput = true
+            content(input)
+            input.drawingBackend.prepareSampledShadowInput()
+            // Reduced receiving samples neighboring texels outside its ROI.
+            // Keep the complete filtered input until that resampling finishes.
+            if shadow.radius > 0 {
+                input.applyBlur(radii: radii, options: [], outputBounds: scale == 1
+                    ? outputWorld.offsetBy(dx: -offset.x, dy: -offset.y) : nil)
+            }
+            let shadowTexture: Texture
+            if scale != 1 {
+                guard let colored = input.makeLayerContext(pixelExtent: input.viewport,
+                    discardsColor: drawingBackend.discardsColor) else { return true }
+                guard colored.drawingBackend.drawShadowColor(input.sourceTexture,
+                    viewport: colored.viewport,
+                    frame: extent.offsetBy(dx: -pixelOffset.x, dy: -pixelOffset.y)
+                        .applying(worldToInput.inverted()),
+                    viewTransform: colored.viewTransform, textureFrame: input.viewport,
+                    matrix: matrix, blendState: .opaque) else { return true }
+                shadowTexture = colored.backdrop
+            } else { shadowTexture = input.sourceTexture }
+            let scissor = shadowReceiver.filterScissorRect(bounds: outputWorld)
+            let encoded: Bool
+            if scale != 1 {
+                encoded = shadowReceiver.drawingBackend.drawShadowTexture(shadowTexture,
+                    viewport: shadowReceiver.viewport,
+                    frame: extent.applying(worldToInput.inverted()),
+                    transform: CGAffineTransform.identity.concatenating(.identity)
+                        .concatenating(shadowReceiver.viewTransform),
+                    textureFrame: input.viewport, scissor: scissor,
+                    quadraticSamplingBounds:
+                        output.offsetBy(dx: -extent.minX, dy: -extent.minY).insetBy(dx: -0.5, dy: -0.5))
+            } else {
+                encoded = shadowReceiver.drawingBackend.drawShadowColor(shadowTexture,
+                    viewport: shadowReceiver.viewport,
+                    frame: extent.applying(worldToPixels.inverted()),
+                    viewTransform: shadowReceiver.viewTransform, textureFrame: input.viewport,
+                    matrix: matrix, blendState: .premultipliedAlphaBlend, scissor: scissor)
+            }
+            guard encoded else { return true }
+        }
+        if shadowBlend != .normal && !directPaintBlend {
+            var shadowTexture = shadowReceiver.backdrop
+            if shadowPaintExtent != group.viewport {
+                guard let expanded = group.makeLayerContext(pixelExtent: group.viewport)
+                else { return true }
+                guard expanded.drawingBackend.copyTexture(shadowTexture, to: expanded.backdrop,
+                    viewport: expanded.viewport,
+                    frame: shadowPaintExtent.offsetBy(dx: groupExtent.minX, dy: groupExtent.minY)
+                        .applying(worldToPixels.inverted()),
+                    transform: CGAffineTransform.identity.concatenating(expanded.transform)
+                        .concatenating(expanded.viewTransform),
+                    textureFrame: shadowReceiver.viewport, loadAction: .load) else { return true }
+                shadowTexture = expanded.backdrop
+            }
+            guard group.drawingBackend.compose(viewport: group.viewport, source: shadowTexture,
+                blendMode: shadowBlend, opacity: 1, coverage: nil,
+                preservesZeroAlphaColor: false, normalizesSource: false) else { return true }
+        }
+        // Grouped paint consumes opacity after both items. Ungrouped paint
+        // keeps each item's opacity and the requested foreground order.
+        if grouped, !shadowAbove { content(group) }
+
+        var receiver = self
+        receiver.transform = .identity
+        receiver.deviceClipBoundingRect = deviceClipBoundingRect.intersection(shadow.clipBoundingRect)
+        guard let receiver = receiver.resolvingClips(shadow.clipValues,
+            primitiveBounds: groupOutput.applying(worldToPixels.inverted()), solidFillCoverage: true)
+        else { return true }
+        let itemOpacity = Float(Float16(Float(opacity)))
+        if !grouped, shadow.blendMode != .normal, receiver.maskTexture === receiver.deviceResources.defaultMaskTexture,
+           receiver.storage.state.pointee.clipScissorRect == nil {
+            // Nonlinear blending consumes the prepared paint before normalized
+            // storage. Keep its fractional channels through that composition.
+            guard receiver.drawingBackend.compose(viewport: receiver.viewport,
+                source: group.backdrop, blendMode: shadow.blendMode,
+                opacity: Double(itemOpacity), coverage: nil,
+                preservesZeroAlphaColor: false, normalizesSource: false) else { return true }
+            if !shadowOnly, !shadowAbove { drawUngroupedForeground() }
+            recordContentBounds(bounds)
+            return true
+        }
+        let groupScissor = receiver.filterScissorRect(bounds: groupOutput.applying(worldToPixels.inverted()))
+        let copied = receiver.drawingBackend.copyTexture(group.backdrop,
+            to: receiver.sourceTexture, viewport: receiver.viewport,
+            frame: groupExtent.applying(worldToPixels.inverted()),
+            transform: CGAffineTransform.identity.concatenating(receiver.transform)
+                .concatenating(receiver.viewTransform),
+            textureFrame: group.viewport, scissor: groupScissor)
+        guard copied, receiver.applyMaskToSource() else { return true }
+        if !grouped, shadow.blendMode != .normal {
+            guard receiver.applyBlendMode(blendMode: shadow.blendMode,
+                opacity: Double(itemOpacity), applyMask: false) else { return true }
+        } else {
+            guard receiver.drawingBackend.drawShadowGroup(viewport: receiver.viewport,
+                scissor: groupScissor, opacity: itemOpacity) else { return true }
+        }
+        receiver.drawingBackend.resetShadowSource(viewport: receiver.viewport,
+            scissor: receiver.sourceScissorRect)
+        if !grouped, !shadowOnly, !shadowAbove { drawUngroupedForeground() }
+        recordContentBounds(bounds)
+        return true
+    }
+}

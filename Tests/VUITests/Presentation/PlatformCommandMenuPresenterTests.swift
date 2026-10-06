@@ -235,6 +235,122 @@ final class PlatformCommandMenuPresenterTests: XCTestCase {
         )
     }
 
+    func testSnapshotImageResolutionDoesNotBorrowFrameResources() throws {
+        let device = try makeGraphicsTestDeviceContext()
+        let provider = MenuImageResolutionObserver()
+        var item = PlatformItemList.Item()
+        item.namedResolvedImage = VUI.Image(provider: provider)
+        var environment = EnvironmentValues()
+        environment.displayScale = 3
+        environment.colorScheme = .dark
+        let output = try menuImage(item, device: device, environment: environment)
+        XCTAssertNil(output)
+        XCTAssertEqual(provider.calls, 1)
+        XCTAssertTrue(provider.wasRecording)
+        XCTAssertFalse(provider.hadBackend)
+        XCTAssertEqual(provider.displayScale, 3)
+        XCTAssertEqual(provider.contentScale, 2)
+        XCTAssertEqual(provider.colorScheme, .dark)
+        XCTAssertNil(provider.storage)
+    }
+
+    func testSnapshotImagesPreserveCompletePixelsAndFit() throws {
+        let device = try makeGraphicsTestDeviceContext()
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = SceneResources()
+        resources.contentScaleFactor = 2
+        let bounds = CGRect(x: 0, y: 0, width: 32, height: 32)
+        var environment = EnvironmentValues()
+        environment.displayScale = 3
+        environment.colorScheme = .dark
+        let resolver = GraphicsContext(recording: RBDisplayList(viewport: bounds),
+            environment: environment, inputs: .init(sceneResources: resources,
+                viewport: bounds, contentScaleFactor: 2, resourceCommandQueue: queue))
+        let texture = try XCTUnwrap(VVD.Image(width: 2, height: 2, pixelFormat: .rgba8,
+            data: Data([255, 0, 0, 255, 0, 255, 0, 255,
+                        0, 0, 255, 255, 255, 255, 255, 255])).makeTexture(commandQueue: queue))
+        var items: [PlatformItemList.Item] = []
+        for index in 0..<6 {
+            var item = PlatformItemList.Item()
+            let image = VUI.Image(decorative: texture, scale: index == 3 ? 0.0625 : 1,
+                                  orientation: index == 4 ? .right : .up)
+            item.resolvedImage = resolver.resolveImageDrawing(image)
+            if index == 1 { item.tint = .green }
+            if index == 2 {
+                item.resolvedImage?.shading = .linearGradient(Gradient(colors: [.red, .blue]),
+                    startPoint: .zero, endPoint: CGPoint(x: 16, y: 16))
+            }
+            if index == 5 { item.resolvedImage?.image.scale = 0 }
+            items.append(item)
+        }
+        var generated = PlatformItemList.Item()
+        generated.namedResolvedImage = VUI.Image(size: CGSize(width: 40, height: 7)) { child in
+            XCTAssertNil(child.storage.backend)
+            XCTAssertEqual(child.environment.displayScale, 3)
+            XCTAssertEqual(child.environment.colorScheme, .dark)
+            child.fill(Path(CGRect(x: 0, y: 0, width: 40, height: 7)), with: .color(.red))
+            child.fill(Path(CGRect(x: 8, y: 1, width: 20, height: 4)), with: .color(.blue))
+        }
+        items.append(generated)
+        var symbol = PlatformItemList.Item()
+        symbol.namedResolvedImage = VUI.Image(systemName: "play")
+        symbol.tint = .blue
+        items.append(symbol)
+        items.append(PlatformItemList.Item())
+        for (index, item) in items.enumerated() {
+            let actual = try menuImage(item, device: device, environment: environment)
+            var resolved = item.namedResolvedImage.map(resolver.resolveImageDrawing) ?? item.resolvedImage
+            if let tint = item.tint { resolved?.shading = .color(tint) }
+            guard let resolved, resolved.size.width.isFinite, resolved.size.height.isFinite,
+                  resolved.size.width > 0, resolved.size.height > 0 else {
+                XCTAssertNil(actual, "Input \(index)")
+                continue
+            }
+            let commands = try XCTUnwrap(queue.makeCommandBuffer())
+            let receiver = try XCTUnwrap(GraphicsContext(sceneResources: resources,
+                environment: environment, viewport: bounds, contentOffset: .zero,
+                contentScaleFactor: 2, resolution: bounds.size, commandBuffer: commands))
+            let factor = min(1, 16 / max(resolved.size.width, resolved.size.height))
+            let size = resolved.size * factor
+            receiver.clear(with: .clear)
+            receiver.draw(resolved, in: CGRect(x: (16 - size.width) / 2, y: (16 - size.height) / 2,
+                                               width: size.width, height: size.height))
+            // Reading backdrop finishes encoding before submission.
+            let target = receiver.backdrop
+            let done = expectation(description: "Menu reference completed")
+            commands.addCompletedHandler { _ in done.fulfill() }
+            XCTAssertTrue(commands.commit())
+            wait(for: [done], timeout: 10)
+            let expected = try readGraphicsRGBA8(target, device: device)
+            let image = try XCTUnwrap(actual, "Input \(index)")
+            XCTAssertEqual(image.width, 32)
+            XCTAssertEqual(image.height, 32)
+            XCTAssertEqual(image.pixelFormat, .rgba8)
+            XCTAssertTrue(Array(image.data) == expected, "Complete pixels for input \(index)")
+            if let directory = ProcessInfo.processInfo.environment["VUI_MENU_IMAGE_CAPTURE_DIRECTORY"] {
+                let url = URL(fileURLWithPath: directory)
+                try image.data.write(to: url.appendingPathComponent("menu-\(index).rgba"))
+                try Data(expected).write(to: url.appendingPathComponent("reference-\(index).rgba"))
+            }
+        }
+    }
+
+    private func menuImage(_ item: PlatformItemList.Item, device: GraphicsDeviceContext,
+                           environment: EnvironmentValues) throws -> VVD.Image? {
+        let input = PendingWindowMenuSnapshot(
+            menus: [PendingWindowMenu(id: "commands.image", title: "Image", role: .custom,
+                                      items: PlatformItemList(items: [item]))],
+            environment: environment,
+            actionDispatcher: PlatformCommandMenuActionDispatcher(owner: WindowController(
+                content: EmptyView(), scene: WindowKey(namespace: .app, sceneID: SceneID(Self.self)))))
+        let snapshot = try XCTUnwrap(WindowMenuSnapshotBuilder.build(input, graphicsDevice: device.device))
+        guard case let .item(rendered) = try XCTUnwrap(snapshot.menus.first?.elements.first) else {
+            XCTFail("Expected image item")
+            return nil
+        }
+        return rendered.image
+    }
+
     @MainActor
     func testControllerRefreshReturnsThroughTheRootUpdateLane() async throws {
         let controller = WindowController(
@@ -414,5 +530,26 @@ private extension MainMenuItem.Identifier {
             fatalError("Expected a custom menu identifier")
         }
         return id
+    }
+}
+
+private final class MenuImageResolutionObserver: AnyImageProviderBox, @unchecked Sendable {
+    var calls = 0
+    var wasRecording = false
+    var hadBackend = false
+    var displayScale: CGFloat = 0
+    var contentScale: CGFloat = 0
+    var colorScheme: ColorScheme = .light
+    weak var storage: GraphicsContext.Storage?
+
+    override func resolveImage(in context: GraphicsContext) -> VUI.Image.Resolved {
+        calls += 1
+        wasRecording = context.recording != nil
+        hadBackend = context.storage.backend != nil
+        displayScale = context.environment.displayScale
+        contentScale = context.contentScaleFactor
+        colorScheme = context.environment.colorScheme
+        storage = context.storage
+        return VUI.Image.Resolved(image: GraphicsImage(texture: nil, scale: 1), decorative: true)
     }
 }

@@ -1,0 +1,302 @@
+[
+  {
+    "source": [
+      0.0,
+      0.0,
+      31.0,
+      29.0
+    ],
+    "destination": [
+      0.0,
+      0.0,
+      31.0,
+      29.0
+    ],
+    "layerScale": 0.0,
+    "origin": [
+      0,
+      0
+    ],
+    "inputOrigin": [
+      0,
+      0
+    ],
+    "output": [
+      0,
+      0,
+      31,
+      29
+    ],
+    "taskSize": [
+      31,
+      29
+    ],
+    "textureSize": [
+      31,
+      29
+    ],
+    "targetSize": [
+      31,
+      29
+    ],
+    "flags": [
+      0,
+      0
+    ],
+    "affine": [
+      0.5,
+      -0.0,
+      0.0,
+      -0.5,
+      0.5,
+      0.5
+    ],
+    "sampling": [
+      0.016129031777381897,
+      0.017241377383470535,
+      0.9838709831237793,
+      0.9827585220336914
+    ],
+    "sampler": 1,
+    "shaderState": [
+      68224071,
+      131072
+    ],
+    "depth": 2.0,
+    "alpha": 0.7001953125,
+    "hashes": [
+      "6d4e6fffdffde51400efe717c1a3680f96bf291ab40f61558d93b13ccebf5f47",
+      "25480795a82650bc902b9c6270e1f957bfb67cb42390d19e81f04e52e9694d88"
+    ],
+    "rgba8Hashes": [
+      "6d4e6fffdffde51400efe717c1a3680f96bf291ab40f61558d93b13ccebf5f47",
+      "6d4e6fffdffde51400efe717c1a3680f96bf291ab40f61558d93b13ccebf5f47"
+    ],
+    "pixels": []
+  },
+  {
+    "source": [
+      0.0,
+      0.0,
+      31.0,
+      29.0
+    ],
+    "destination": [
+      0.0,
+      0.0,
+      31.0,
+      29.0
+    ],
+    "layerScale": 0.0,
+    "origin": [
+      0,
+      0
+    ],
+    "inputOrigin": [
+      0,
+      0
+    ],
+    "output": [
+      0,
+      0,
+      31,
+      29
+    ],
+    "taskSize": [
+      31,
+      29
+    ],
+    "textureSize": [
+      31,
+      29
+    ],
+    "targetSize": [
+      31,
+      29
+    ],
+    "flags": [
+      0,
+      0
+    ],
+    "affine": [
+      0.5,
+      -0.0,
+      0.0,
+      -0.5,
+      0.5,
+      0.5
+    ],
+    "sampling": [
+      0.016129031777381897,
+      0.017241377383470535,
+      0.9838709831237793,
+      0.9827585220336914
+    ],
+    "sampler": 1,
+    "shaderState": [
+      68224071,
+      131072
+    ],
+    "depth": 2.0,
+    "alpha": 0.7001953125,
+    "hashes": [
+      "7f34120f4ff8adf7f88f4365e0d5a56dd8c9550cba8960214a716b63db4afdf7",
+      "dd29f137d773098eac029b89c8fe15dc6d62c85b4f8188be2aa3af86ce8b8892"
+    ],
+    "rgba8Hashes": [
+      "7f34120f4ff8adf7f88f4365e0d5a56dd8c9550cba8960214a716b63db4afdf7",
+      "7f34120f4ff8adf7f88f4365e0d5a56dd8c9550cba8960214a716b63db4afdf7"
+    ],
+    "pixels": []
+  },
+  {
+    "source": [
+      0.0,
+      0.0,
+      62.0,
+      58.0
+    ],
+    "destination": [
+      0.0,
+      0.0,
+      62.0,
+      58.0
+    ],
+    "layerScale": 0.0,
+    "origin": [
+      0,
+      0
+    ],
+    "inputOrigin": [
+      0,
+      0
+    ],
+    "output": [
+      0,
+      0,
+      62,
+      58
+    ],
+    "taskSize": [
+      62,
+      58
+    ],
+    "textureSize": [
+      62,
+      58
+    ],
+    "targetSize": [
+      62,
+      58
+    ],
+    "flags": [
+      0,
+      0
+    ],
+    "affine": [
+      0.5,
+      -0.0,
+      0.0,
+      -0.5,
+      0.5,
+      0.5
+    ],
+    "sampling": [
+      0.008064515888690948,
+      0.008620688691735268,
+      0.9919354915618896,
+      0.9913792014122009
+    ],
+    "sampler": 1,
+    "shaderState": [
+      68224071,
+      131072
+    ],
+    "depth": 2.0,
+    "alpha": 0.7001953125,
+    "hashes": [
+      "562f3c994ecbdcaaad84c899bae0834381d273086cbd0614cbbf6f22b971d9f9",
+      "98577ec32aff05f2d5a565fb4429d246dd3a6ef0f680bfd48c88961b6470b0a8"
+    ],
+    "rgba8Hashes": [
+      "562f3c994ecbdcaaad84c899bae0834381d273086cbd0614cbbf6f22b971d9f9",
+      "562f3c994ecbdcaaad84c899bae0834381d273086cbd0614cbbf6f22b971d9f9"
+    ],
+    "pixels": []
+  },
+  {
+    "source": [
+      0.0,
+      0.0,
+      62.0,
+      58.0
+    ],
+    "destination": [
+      0.0,
+      0.0,
+      62.0,
+      58.0
+    ],
+    "layerScale": 0.0,
+    "origin": [
+      0,
+      0
+    ],
+    "inputOrigin": [
+      0,
+      0
+    ],
+    "output": [
+      0,
+      0,
+      62,
+      58
+    ],
+    "taskSize": [
+      62,
+      58
+    ],
+    "textureSize": [
+      62,
+      58
+    ],
+    "targetSize": [
+      62,
+      58
+    ],
+    "flags": [
+      0,
+      0
+    ],
+    "affine": [
+      0.5,
+      -0.0,
+      0.0,
+      -0.5,
+      0.5,
+      0.5
+    ],
+    "sampling": [
+      0.008064515888690948,
+      0.008620688691735268,
+      0.9919354915618896,
+      0.9913792014122009
+    ],
+    "sampler": 1,
+    "shaderState": [
+      68224071,
+      131072
+    ],
+    "depth": 2.0,
+    "alpha": 0.7001953125,
+    "hashes": [
+      "3a66d8b78376826b971a904e5f50022b9be2f9795b471a0bc4666460a591ab68",
+      "0e930b12888166e5d5e13de4225fd5a1254c1c65adc05cfafa9ae0557d4e9f7d"
+    ],
+    "rgba8Hashes": [
+      "3a66d8b78376826b971a904e5f50022b9be2f9795b471a0bc4666460a591ab68",
+      "3a66d8b78376826b971a904e5f50022b9be2f9795b471a0bc4666460a591ab68"
+    ],
+    "pixels": []
+  }
+]

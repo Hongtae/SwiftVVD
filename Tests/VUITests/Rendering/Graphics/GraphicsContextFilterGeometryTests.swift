@@ -6,13 +6,13 @@ import VVD
 private typealias ProjectionTransform = VUI.ProjectionTransform
 
 private func projectionConstantBytes(_ transform: ProjectionTransform) -> [UInt8] {
-    // The shader matrix uses three 16-byte vectors, not the host CGFloat layout.
+    // Three 16-byte matrix vectors are followed by the sampling selector.
     let components: [Float32] = [
         Float32(transform.m11), Float32(transform.m12), Float32(transform.m13), 0,
         Float32(transform.m21), Float32(transform.m22), Float32(transform.m23), 0,
         Float32(transform.m31), Float32(transform.m32), Float32(transform.m33), 0,
     ]
-    return components.withUnsafeBytes { Array($0) }
+    return components.withUnsafeBytes { Array($0) } + [0, 0, 0, 0]
 }
 
 final class GraphicsContextFilterGeometryTests: XCTestCase {
@@ -106,6 +106,38 @@ final class GraphicsContextFilterGeometryTests: XCTestCase {
             resolution: CGSize(width: 32, height: 32), commandBuffer: commands))
     }
 
+    func testNeutralColorFiltersPreservePlacementWithOffsetsAndViewports() throws {
+        let device = try makeDeviceContext()
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resolution = CGSize(width: 32, height: 32)
+        for viewport in [CGRect(origin: .zero, size: resolution), CGRect(x: 3, y: 5, width: 24, height: 20)] {
+            for scale in [CGFloat(1), 2] {
+                for offset in [CGPoint.zero, CGPoint(x: 4, y: -2), CGPoint(x: -4, y: 3)] {
+                    var reference: [UInt8]?
+                    let filters: [GraphicsContext.Filter?] = [nil, .colorMatrix(.identity), .colorMultiply(.white)]
+                    for filter in filters {
+                        let commands = try XCTUnwrap(queue.makeCommandBuffer())
+                        var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
+                            environment: .init(), viewport: viewport, contentOffset: offset,
+                            contentScaleFactor: scale, resolution: resolution, commandBuffer: commands))
+                        context.clear(with: .clear)
+                        if let filter { context.addFilter(filter) }
+                        context.fill(Path(CGRect(x: 6, y: 4, width: 4, height: 4)),
+                                     with: .color(.red), style: .init(antialiased: false))
+                        try waitForCompletion(commands)
+                        let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
+                        if let reference {
+                            XCTAssertEqual(pixels, reference, "viewport=\(viewport), scale=\(scale), offset=\(offset)")
+                        } else {
+                            XCTAssertTrue(pixels.contains(255))
+                            reference = pixels
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func waitForCompletion(_ commands: CommandBuffer) throws {
         let condition = NSCondition()
         var completed = false
@@ -162,7 +194,7 @@ final class GraphicsContextFilterGeometryTests: XCTestCase {
     }
 
     private func encode(
-        _ operation: Operation, context: GraphicsContext, renderPass: GraphicsContext.RenderPass,
+        _ operation: Operation, context: GraphicsContext, renderPass: RenderCommandPass,
         texture: Texture, frame: CGRect, textureFrame: CGRect,
         blend: BlendState = .opaque, color: BackendColor, reference: Bool
     ) -> Bool {
@@ -182,7 +214,7 @@ final class GraphicsContextFilterGeometryTests: XCTestCase {
                 texture: texture, textureFrame: textureFrame,
                 projectionTransform: projection, blendState: blend, color: color)
             }
-            return context.encodeProjectionTransformFilter(renderPass: renderPass,
+            return context.drawingBackend.encodeProjectionTransformFilter(renderPass: renderPass,
                 texture: texture, textureFrame: textureFrame,
                 projectionTransform: projection, blendState: blend, color: color)
         case let .blur(radius, pass):
@@ -191,9 +223,9 @@ final class GraphicsContextFilterGeometryTests: XCTestCase {
                 texture: texture, textureFrame: textureFrame,
                 radius: radius, options: [], blurPass: pass, blendState: blend, color: color)
             }
-            return context.encodeBlurFilter(renderPass: renderPass,
+            return context.drawingBackend.encodeBlurFilter(renderPass: renderPass,
                 texture: texture, textureFrame: textureFrame,
-                radius: radius, options: [], blurPass: pass, blendState: blend, color: color)
+                variance: Float(radius) * Float(radius) - 0.001, options: [], blurPass: pass, blendState: blend, color: color)
         }
     }
 
@@ -202,7 +234,7 @@ final class GraphicsContextFilterGeometryTests: XCTestCase {
         frame: CGRect, textureFrame: CGRect, color: BackendColor, reference: Bool
     ) -> Snapshot {
         let encoder = CaptureEncoder()
-        let pass = GraphicsContext.RenderPass(
+        let pass = RenderCommandPass(
             encoder: encoder,
             descriptor: RenderPassDescriptor(colorAttachments: [
                 .init(renderTarget: context.sourceTexture)
@@ -268,7 +300,9 @@ final class GraphicsContextFilterGeometryTests: XCTestCase {
         matrix.g3 = 0.75
         matrix.b5 = -0.0
         matrix.a4 = 0.375
-        let constants = withUnsafeBytes(of: matrix) { Array($0) }
+        // The final word disables rasterized-layer input conversion.
+        let constants = withUnsafeBytes(of: matrix) { Array($0) } + [0, 0, 0, 0]
+        XCTAssertEqual(constants.count, 84)
         for transform in transforms {
             context.viewTransform = transform
             for frame in frames {
@@ -304,14 +338,21 @@ final class GraphicsContextFilterGeometryTests: XCTestCase {
         ]
         var cases: [(Operation, [UInt8])] = projections.map { projection in
             let constants = projectionConstantBytes(projection)
-            XCTAssertEqual(constants.count, 48)
+            XCTAssertEqual(constants.count, 52)
             return (.projection(projection), constants)
         }
-        for radius: CGFloat in [-0.0, 0.375, 2.5, .nan, .infinity] {
-            for pass in 0..<6 {
-                let parameters: [Float] = [17, 31, pass % 2 == 0 ? Float(radius) : 0,
-                                          pass % 2 == 0 ? 0 : Float(radius)]
-                cases.append((.blur(radius, pass), parameters.withUnsafeBytes { Array($0) }))
+        for radius: CGFloat in [0.375, 2.5] {
+            var cached = RBFilter.NarrowBlurKernel()
+            let kernel = cached.get(Float(radius) * Float(radius) - 0.001)
+            for pass in 0..<2 {
+                let parameters = (0..<8).map { kernel.offsets[$0] } +
+                    (0..<8).map { kernel.weights[$0] } +
+                    [17, 31, pass % 2 == 0 ? 1 : 0, pass % 2 == 0 ? 0 : 1]
+                let flags = [kernel.pairCount, UInt32(0)]
+                let constants = parameters.withUnsafeBytes { Array($0) } +
+                    flags.withUnsafeBytes { Array($0) } +
+                    Array(repeating: UInt8(0), count: 12)
+                cases.append((.blur(radius, pass), constants))
             }
         }
         for (operation, constants) in cases {
@@ -445,7 +486,7 @@ final class GraphicsContextFilterGeometryTests: XCTestCase {
 }
 
 private extension GraphicsContext {
-    func referenceProjectionTransformFilter(renderPass: RenderPass,
+    func referenceProjectionTransformFilter(renderPass: RenderCommandPass,
                                          texture: Texture,
                                          textureFrame: CGRect,
                                          projectionTransform: ProjectionTransform,
@@ -471,17 +512,17 @@ private extension GraphicsContext {
             makeVertex( 1,  1, uvMaxX, uvMinY), // right top
         ]
 
-        guard let renderState = pipeline.renderState(
+        guard let renderState = deviceResources.renderState(
             shader: .filterProjectionTransform,
             colorFormat: renderPass.colorFormat,
             depthFormat: renderPass.depthFormat,
             blendState: blendState,
             sampleCount: renderPass.sampleCount) else {
-            Log.err("GraphicsContext error: pipeline.renderState failed.")
+            Log.err("GraphicsContext error: deviceResources.renderState failed.")
             return false
         }
-        guard let depthState = pipeline.depthStencilState(.ignore) else {
-            Log.err("GraphicsContext error: pipeline.depthStencilState failed.")
+        guard let depthState = deviceResources.depthStencilState(.ignore) else {
+            Log.err("GraphicsContext error: deviceResources.depthStencilState failed.")
             return false
         }
         guard let vertexBuffer = self.makeBuffer(vertices) else {
@@ -513,7 +554,7 @@ private extension GraphicsContext {
         return true
     }
 
-    func referenceColorMatrixFilter(renderPass: RenderPass,
+    func referenceColorMatrixFilter(renderPass: RenderCommandPass,
                                  frame: CGRect,
                                  texture: Texture,
                                  textureFrame: CGRect,
@@ -541,17 +582,17 @@ private extension GraphicsContext {
             makeVertex(frame.maxX, frame.minY, uvMaxX, uvMinY), // right top
         ]
 
-        guard let renderState = pipeline.renderState(
+        guard let renderState = deviceResources.renderState(
             shader: .filterColorMatrix,
             colorFormat: renderPass.colorFormat,
             depthFormat: renderPass.depthFormat,
             blendState: blendState,
             sampleCount: renderPass.sampleCount) else {
-            Log.err("GraphicsContext error: pipeline.renderState failed.")
+            Log.err("GraphicsContext error: deviceResources.renderState failed.")
             return false
         }
-        guard let depthState = pipeline.depthStencilState(.ignore) else {
-            Log.err("GraphicsContext error: pipeline.depthStencilState failed.")
+        guard let depthState = deviceResources.depthStencilState(.ignore) else {
+            Log.err("GraphicsContext error: deviceResources.depthStencilState failed.")
             return false
         }
         guard let vertexBuffer = self.makeBuffer(vertices) else {
@@ -566,9 +607,8 @@ private extension GraphicsContext {
         self.bindingSet1.setTexture(texture, binding: 0)
         encoder.setResource(self.bindingSet1, index: 0)
 
-        withUnsafeBytes(of: colorMatrix) {
-            encoder.pushConstant(stages: .fragment, offset: 0, data: $0)
-        }
+        let constants = withUnsafeBytes(of: colorMatrix) { Array($0) } + [0, 0, 0, 0]
+        encoder.pushConstant(stages: .fragment, offset: 0, data: constants)
         encoder.setCullMode(.none)
         encoder.setVertexBuffer(
             vertexBuffer.buffer,
@@ -582,7 +622,7 @@ private extension GraphicsContext {
         return true
     }
 
-    func referenceBlurFilter(renderPass: RenderPass,
+    func referenceBlurFilter(renderPass: RenderCommandPass,
                           texture: Texture,
                           textureFrame: CGRect,
                           radius: CGFloat,
@@ -590,16 +630,19 @@ private extension GraphicsContext {
                           blurPass: Int,
                           blendState: BlendState,
                           color: BackendColor) -> Bool {
-        struct PushConstant {
-            var resolution: Float2
-            var direction: Float2
-        }
-        let radius = Float(radius)
-        let blurDirection = blurPass % 2 == 0 ? (radius, 0) : (0, radius)
-        let blurParameters = PushConstant(
-                            resolution: (Float(texture.width),
-                                         Float(texture.height)),
-                            direction: blurDirection)
+        // This writer retains the old vertex construction to check corner reuse.
+        // Separate tests check kernel coefficients and output pixels.
+        var cached = RBFilter.NarrowBlurKernel()
+        let kernel = cached.get(Float(radius) * Float(radius) - 0.001)
+        let parameters = (0..<8).map { kernel.offsets[$0] } +
+            (0..<8).map { kernel.weights[$0] } +
+            [Float(texture.width), Float(texture.height),
+             blurPass % 2 == 0 ? 1 : 0, blurPass % 2 == 0 ? 0 : 1]
+        let flags = [kernel.pairCount, UInt32(0)]
+        // These reference draws have no padded receiving-origin displacement
+        // and use the uploaded texture coordinates (pixel sample scale zero).
+        let blurParameters = parameters.withUnsafeBytes { Array($0) } +
+            flags.withUnsafeBytes { Array($0) } + Array(repeating: UInt8(0), count: 12)
 
         let invW = 1.0 / CGFloat(texture.width)
         let invH = 1.0 / CGFloat(texture.height)
@@ -619,17 +662,17 @@ private extension GraphicsContext {
             makeVertex( 1,  1, uvMaxX, uvMinY), // right top
         ]
 
-        guard let renderState = pipeline.renderState(
+        guard let renderState = deviceResources.renderState(
             shader: .filterBlur,
             colorFormat: renderPass.colorFormat,
             depthFormat: renderPass.depthFormat,
             blendState: blendState,
             sampleCount: renderPass.sampleCount) else {
-            Log.err("GraphicsContext error: pipeline.renderState failed.")
+            Log.err("GraphicsContext error: deviceResources.renderState failed.")
             return false
         }
-        guard let depthState = pipeline.depthStencilState(.ignore) else {
-            Log.err("GraphicsContext error: pipeline.depthStencilState failed.")
+        guard let depthState = deviceResources.depthStencilState(.ignore) else {
+            Log.err("GraphicsContext error: deviceResources.depthStencilState failed.")
             return false
         }
         guard let vertexBuffer = self.makeBuffer(vertices) else {
@@ -641,12 +684,18 @@ private extension GraphicsContext {
         encoder.setRenderPipelineState(renderState)
         encoder.setDepthStencilState(depthState)
 
-        self.bindingSet1.setTexture(texture, binding: 0)
-        encoder.setResource(self.bindingSet1, index: 0)
+        guard let bindings = commandBuffer.device.makeShaderBindingSet(
+            layout: ShaderBindingSetLayout(bindings: [
+                ShaderBinding(binding: 0, type: .textureSampler, arrayLength: 1),
+                ShaderBinding(binding: 1, type: .storageBuffer, arrayLength: 1)
+            ])) else { return false }
+        bindings.setSamplerState(deviceResources.pixelSampler, binding: 0)
+        bindings.setTexture(texture, binding: 0)
+        let noise = deviceResources.gradientNoiseBuffer
+        bindings.setBuffer(noise, offset: 0, length: noise.length, binding: 1)
+        encoder.setResource(bindings, index: 0)
 
-        withUnsafeBytes(of: blurParameters) {
-            encoder.pushConstant(stages: .fragment, offset: 0, data: $0)
-        }
+        encoder.pushConstant(stages: .fragment, offset: 0, data: blurParameters)
         encoder.setCullMode(.none)
         encoder.setVertexBuffer(
             vertexBuffer.buffer,

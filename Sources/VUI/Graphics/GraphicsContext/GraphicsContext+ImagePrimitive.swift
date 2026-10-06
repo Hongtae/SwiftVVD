@@ -1,0 +1,174 @@
+//
+//  File: GraphicsContext+ImagePrimitive.swift
+//  Author: Hongtae Kim (tiff2766@gmail.com)
+//
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
+//
+
+import Foundation
+import VVD
+
+extension GraphicsContext {
+    // Image coordinates and rectangle distance have independent interpolants.
+    // Clip composition also needs coverage outside the image's original frame.
+    func encodeImagePrimitive(renderPass: RenderCommandPass,
+                              image: ImageDrawing,
+                              source: Texture,
+                              rect: CGRect,
+                              style: FillStyle,
+                              color: BackendColor,
+                              clipOpacity: Float? = nil,
+                              inverse: Bool = false,
+                              usesImageAlpha: Bool? = nil,
+                              compositing: BlendMode? = nil) -> Bool {
+        guard var primitive = FilledPrimitive(
+            path: Path(rect), color: .init(red: 1, green: 1, blue: 1))
+        else { return false }
+        // Image geometry retains the authored dimensions, including their signs.
+        primitive.rect = rect
+        primitive.isAntialiased = style.isAntialiased
+        let pixels = CGAffineTransform(
+            translationX: contentOffset.x, y: contentOffset.y)
+            .concatenating(CGAffineTransform(
+                scaleX: contentScaleFactor, y: contentScaleFactor))
+            .concatenating(CGAffineTransform(
+                translationX: viewport.minX, y: viewport.minY))
+        let pixelTransform = transform.concatenating(pixels)
+        var clip = deviceClipBoundingRect.applying(pixels).intersection(viewport)
+        if clipOpacity != nil && !inverse {
+            clip = clip.intersection(rect.applying(pixelTransform).integral)
+        }
+        if clipOpacity != nil {
+            // Coverage geometry uses the same integer domain as its scissor.
+            clip = clip.integral
+        }
+        guard !clip.isEmpty,
+              let lowering = primitive.lowering(
+                pixelTransform: pixelTransform,
+                clipBounds: clip,
+                mayDiscardAlpha: clipOpacity == nil,
+                requiresClipCoverage: clipOpacity != nil),
+              !lowering.drawBounds.isEmpty
+        else { return false }
+        let matrix = transform.concatenating(viewTransform)
+        let origin = Vector2(lowering.frame.minX, lowering.frame.minY)
+            .applying(matrix).float2
+        let axisX = SIMD2(Float(lowering.frame.width * matrix.a),
+                          Float(lowering.frame.width * matrix.b))
+        let axisY = SIMD2(Float(lowering.frame.height * matrix.c),
+                          Float(lowering.frame.height * matrix.d))
+        let imageMatrix = imagePaintTransform(RBFill.Image.imageTransform(image.image, in: rect))
+        let unitWidth = lowering.expandedWidth * lowering.reciprocalHeight
+        func vertex(_ x: Float, _ y: Float) -> _Vertex {
+            let px = origin.0.addingProduct(y, axisY.x).addingProduct(x, axisX.x)
+            let py = origin.1.addingProduct(y, axisY.y).addingProduct(x, axisX.y)
+            let u = Float(imageMatrix.tx)
+                .addingProduct(py, Float(imageMatrix.c))
+                .addingProduct(px, Float(imageMatrix.a))
+            let v = Float(imageMatrix.ty)
+                .addingProduct(py, Float(imageMatrix.d))
+                .addingProduct(px, Float(imageMatrix.b))
+            return _Vertex(position: (px, py),
+                           texcoord: ((x - 0.5) * unitWidth, y - 0.5),
+                           color: (u, v, 0, 0))
+        }
+        let vertices = [vertex(1, 0), vertex(0, 0), vertex(1, 1), vertex(0, 1)]
+        let softwareCompositing = compositing != nil && compositing != .normal
+        guard let state = deviceResources.renderState(
+            shader: softwareCompositing ? .imagePrimitiveBlend : .imagePrimitive,
+            colorFormat: renderPass.colorFormat,
+            depthFormat: renderPass.depthFormat,
+            blendState: compositing == .normal ? .premultipliedAlphaBlend : .opaque,
+            sampleCount: renderPass.sampleCount),
+              let depth = deviceResources.depthStencilState(.ignore),
+              let buffer = makeBuffer(vertices)
+        else { return false }
+        let encoder = renderPass.encoder
+        encoder.setRenderPipelineState(state)
+        encoder.setDepthStencilState(depth)
+        let bindings = softwareCompositing ? bindingSet2 : bindingSet1
+        bindings.setSamplerState(
+            image.image.interpolation == .none
+            ? deviceResources.nearestSampler : deviceResources.defaultSampler,
+            binding: 0)
+        defer {
+            bindings.setSamplerState(deviceResources.defaultSampler, binding: 0)
+        }
+        bindings.setTexture(source, binding: 0)
+        if softwareCompositing { bindings.setTexture(backdrop, binding: 1) }
+        encoder.setResource(bindings, index: 0)
+        var mapping = ImageTextureMapping(image: image, frame: rect)
+        if let usesImageAlpha { mapping.usesImageAlpha = usesImageAlpha ? 1 : 0 }
+        var tint = clipOpacity.map { BackendColor($0, $0, $0, $0) } ?? color
+        if compositing != nil {
+            let alpha = Float16(opacity)
+            tint = BackendColor(Float(Float16(tint.r) * alpha), Float(Float16(tint.g) * alpha),
+                                Float(Float16(tint.b) * alpha), Float(Float16(tint.a) * alpha))
+        }
+        let flags: UInt32 = (style.isAntialiased ? 1 : 0)
+            | (clipOpacity != nil ? 2 : 0) | (inverse ? 4 : 0)
+            | (compositing.map { UInt32($0.rawValue) << 8 } ?? 0)
+        let constants = (tint.float4, lowering.edges.x, lowering.edges.y,
+                         lowering.kind, flags)
+        if clipOpacity != nil {
+            let minX = floor(clip.minX)
+            let minY = floor(clip.minY)
+            encoder.setScissorRect(ScissorRect(
+                x: Int(minX), y: Int(minY),
+                width: Int(ceil(clip.maxX) - minX),
+                height: Int(ceil(clip.maxY) - minY)))
+        }
+        withUnsafeBytes(of: mapping) {
+            encoder.pushConstant(stages: .fragment, offset: 0, data: $0)
+        }
+        withUnsafeBytes(of: constants) {
+            encoder.pushConstant(stages: .fragment, offset: 80, data: $0)
+        }
+        encoder.setCullMode(.none)
+        encoder.setVertexBuffer(buffer.buffer, offset: buffer.offset, index: 0)
+        encoder.draw(vertexStart: 0,
+                     vertexCount: vertices.count,
+                     instanceCount: 1,
+                     baseInstance: 0)
+        return true
+    }
+
+    func canCompositeImagePrimitive(blendMode: BlendMode) -> Bool {
+        if drawingBackend.discardsColor {
+            return [.plusDarker, .plusLighter].contains(blendMode)
+        }
+        return [.colorDodge, .colorBurn, .softLight, .saturation, .sourceAtop,
+                .destinationOver, .plusDarker].contains(blendMode)
+    }
+
+    func drawCompositedImage(_ image: ImageDrawing, rect: CGRect,
+                             style: FillStyle, paint: RBFill.Image?) -> Bool {
+        guard recording == nil, storage.state.pointee.style == nil,
+              (blendMode == .normal && !drawingBackend.discardsColor)
+                || canCompositeImagePrimitive(blendMode: blendMode),
+              maskTexture === deviceResources.defaultMaskTexture,
+              storage.state.pointee.clipScissorRect == nil, recordedClips.isEmpty,
+              (colorFormat == .rgba8Unorm || drawingBackend.discardsColor),
+              RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
+              (0...1).contains(opacity), rect.width > 0, rect.height > 0,
+              case let .texture(resource) = image.image.contents,
+              let pass = blendMode == .normal
+                ? beginRenderPassBackdropTarget() : beginRenderPassCompositionTarget()
+        else { return false }
+        defer { pass.end() }
+        guard let source = resource.texture(for: pass.encoder),
+              blendMode == .normal || drawingBackend.encodeBlendTexturesCommand(renderPass: pass,
+                source: backdrop, backdrop: backdrop,
+                textureFrame: viewport, blendMode: .copy, color: .white),
+              encodeImagePrimitive(renderPass: pass, image: image, source: source,
+                rect: rect, style: style, color: paint.map {
+                    let tint = $0.prepareTint(in: .sRGB)
+                    return BackendColor(tint.x, tint.y, tint.z, tint.w)
+                } ?? image.premultipliedTintColor(in: environment),
+                usesImageAlpha: paint?.usesImageAlpha, compositing: blendMode)
+        else { return true }
+        if blendMode != .normal { renderTargets.switchCompositedToBackdrop() }
+        recordContentBounds(rect)
+        return true
+    }
+}

@@ -11,6 +11,40 @@ import VVD
 
 /// Resource metadata scoped to one bundle's declared font files.
 final class FontResourceCatalog: Sendable {
+    // Shared by resource values and metadata snapshots without retaining either.
+    // Availability belongs to this catalog's immutable resource lifetime.
+    final class ResourceState: Sendable {
+        private struct State {
+            var available: Bool?
+            var rejectedFaces: Set<Int> = []
+        }
+
+        let url: URL
+        private let state = Mutex(State())
+
+        init(url: URL) { self.url = url }
+
+        func isAvailable(for index: Int) -> Bool {
+            state.withLock {
+                if $0.available == nil {
+                    $0.available = FileManager.default.fileExists(atPath: url.path)
+                }
+                return $0.available == true && !$0.rejectedFaces.contains(index)
+            }
+        }
+
+        func isRejected(_ index: Int) -> Bool {
+            state.withLock { $0.available == false || $0.rejectedFaces.contains(index) }
+        }
+
+        func didReadMetadata() {
+            state.withLock { if $0.available == nil { $0.available = true } }
+        }
+
+        func rejectFile() { state.withLock { $0.available = false } }
+        func rejectFace(_ index: Int) { state.withLock { _ = $0.rejectedFaces.insert(index) } }
+    }
+
     enum NameKind: Hashable, Sendable {
         case postScript
         case family
@@ -47,10 +81,12 @@ final class FontResourceCatalog: Sendable {
 
     private final class Source: Sendable {
         let url: URL
+        let resourceState: ResourceState
         private let faces = Mutex<[Int: Face?]>([:])
 
         init(url: URL) {
             self.url = url
+            self.resourceState = ResourceState(url: url)
         }
 
         func face(at index: Int) -> Face? {
@@ -59,9 +95,15 @@ final class FontResourceCatalog: Sendable {
                 if let cached = faces[index] {
                     return cached
                 }
+                guard !resourceState.isRejected(index) else { return nil }
                 let face = VVD.Font.resourceMetadata(path: url.path, faceIndex: index).map {
-                    Face(resource: BundledFontResource(url: url, faceIndex: index),
+                    Face(resource: BundledFontResource(url: url, faceIndex: index, state: resourceState),
                          metadata: $0.metadata, featureCatalog: $0.features)
+                }
+                if face != nil {
+                    resourceState.didReadMetadata()
+                } else {
+                    resourceState.rejectFace(index)
                 }
                 // Cache failures as well; bundle resources do not change in place.
                 faces[index] = .some(face)
@@ -102,10 +144,10 @@ final class FontResourceCatalog: Sendable {
 
     func resource(file: String, index: Int) -> BundledFontResource? {
         guard (0...0xffff).contains(index), let source = sources[file],
-              FileManager.default.fileExists(atPath: source.url.path) else {
+              source.resourceState.isAvailable(for: index) else {
             return nil
         }
-        return BundledFontResource(url: source.url, faceIndex: index)
+        return BundledFontResource(url: source.url, faceIndex: index, state: source.resourceState)
     }
 
     /// Collection members are distinct from the named instances in each snapshot.

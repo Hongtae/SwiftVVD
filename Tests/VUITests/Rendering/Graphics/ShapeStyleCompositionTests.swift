@@ -370,8 +370,7 @@ final class ShapeStyleCompositionTests: XCTestCase {
         commands.addCompletedHandler { _ in done.fulfill() }
         XCTAssertTrue(commands.commit())
         wait(for: [done], timeout: 15)
-        let buffer = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
-        return Array(UnsafeRawBufferPointer(start: try XCTUnwrap(buffer.contents()), count: 96 * 80 * 4))
+        return try readGraphicsRGBA8(context.backdrop, device: device)
         #else
         throw XCTSkip("Metal is required for this rendering boundary")
         #endif

@@ -23,6 +23,9 @@ extension GraphicsContext {
         final class Shared {
             let list: RBDisplayList
             var symbols: GraphicsContextSymbols?
+            let shape = RBShape()
+            let fill = RBFill()
+            var _fillStyle: AnyShapeStyleBox?
             let _environment: EnvironmentValues
             let colorSpace: RBColorSpace
 
@@ -31,13 +34,86 @@ extension GraphicsContext {
                 self._environment = environment
                 self.colorSpace = list.defaultColorSpace
             }
+
+            func setShading(_ shading: Shading, in context: GraphicsContext) -> Shading {
+                switch shading.storage {
+                case .backdrop, .resolved(.backdrop):
+                    return shading
+                case let .gradient(value, geometry, options):
+                    if case let .gradient(gradient) = value, gradient.stops.count <= 1 {
+                        setColor(gradient.stops.first?.color ?? .clear, in: context.environment)
+                        if case let .color(color) = fill.contents {
+                            // Preserve the receiving geometry while carrying the
+                            // color already selected by the shared builder.
+                            let resolved = ResolvedGradient(
+                                stops: [.init(color: color.base, location: 0)],
+                                colorSpace: .device, headroom: color.headroom)
+                            return Shading(storage: .resolved(.gradient(resolved, geometry, options)))
+                        }
+                        return fill.shading
+                    }
+                    var gradient = value.resolve(in: context.environment)
+                    if case .gradient = value {
+                        gradient.colorSpace = .device
+                    } else if gradient.stops.isEmpty {
+                        // An empty provider does not invoke a paint setter.
+                        return fill.shading
+                    }
+                    if gradient.stops.count <= 1, let color = gradient.constantColor {
+                        setColor(color)
+                        // Snapshot resolved components while retaining the
+                        // gradient geometry used to select a line receiver.
+                        return Shading(storage: .resolved(.gradient(gradient, geometry, options)))
+                    } else {
+                        fill.setGradient(gradient, geometry: geometry, options: options)
+                        _fillStyle = nil
+                    }
+                    return fill.shading
+                case let .resolved(.gradient(gradient, geometry, options)):
+                    if let color = gradient.constantColor {
+                        setColor(color)
+                    } else {
+                        fill.setGradient(gradient, geometry: geometry, options: options)
+                        _fillStyle = nil
+                    }
+                    return shading
+                case let .color(color):
+                    setColor(color, in: context.environment)
+                case .shader, .resolved(.shader):
+                    // Shader preparation replaces paint without changing the
+                    // last Color provider. A later identity hit uses this paint.
+                    fill.contents = shading.resolve(in: context.storage, levels: 1)
+                case let .resolved(value):
+                    fill.contents = value
+                    _fillStyle = nil
+                default:
+                    fill.contents = shading.resolve(in: context.storage, levels: 1)
+                    _fillStyle = nil
+                }
+                return fill.shading
+            }
+
+            func setColor(_ color: Color, in environment: EnvironmentValues) {
+                guard _fillStyle !== color.provider else { return }
+                fill.setColor(color.resolveHDR(in: environment))
+                _fillStyle = color.provider
+            }
+
+            func setColor(_ color: Color.ResolvedHDR) {
+                fill.setColor(color)
+                _fillStyle = nil
+            }
         }
 
         let shared: Shared
         let state: RBDrawingState
+        // Backend layer targets keep separate command lists even when their
+        // preparation resources are shared. Retain the borrowed state's list
+        // independently of Shared's original destination.
+        let destinationList: RBDisplayList
         // Execution resources belong to live contexts, not retained list contents.
         let inputs: DrawingInputs
-        let backend: DrawingBackend?
+        let backend: RenderBackend?
         var environmentOverride: EnvironmentValues?
         var opacity: Float = 1
         var blendMode: RBBlendMode = .normal
@@ -45,9 +121,10 @@ extension GraphicsContext {
         let ownsState: Bool
 
         init(shared: Shared, state: RBDrawingState, inputs: DrawingInputs,
-             backend: DrawingBackend?, ownsState: Bool) {
+             backend: RenderBackend?, ownsState: Bool) {
             self.shared = shared
             self.state = state
+            self.destinationList = state.pointee.list
             self.inputs = inputs
             self.backend = backend
             self.ownsState = ownsState
@@ -58,10 +135,21 @@ extension GraphicsContext {
         }
     }
 
+    init(storage: Storage) {
+        self.storage = storage
+    }
+
     init(displayList: RBDisplayList, inputs: DrawingInputs,
-         backend: DrawingBackend?, environment: EnvironmentValues) {
+         backend: RenderBackend?, environment: EnvironmentValues,
+         sharingResourcesFrom source: Storage? = nil) {
+        let shared: Storage.Shared
+        if let source, source.shared.colorSpace == displayList.defaultColorSpace {
+            shared = source.shared
+        } else {
+            shared = Storage.Shared(list: displayList, environment: environment)
+        }
         storage = Storage(
-            shared: Storage.Shared(list: displayList, environment: environment),
+            shared: shared,
             state: displayList.drawingState,
             inputs: inputs,
             backend: backend,
@@ -97,15 +185,20 @@ extension GraphicsContext {
     }
 
     var recording: RBDisplayList? {
-        storage.state.pointee.isRecording ? storage.shared.list : nil
+        storage.state.pointee.isRecording ? storage.destinationList : nil
     }
 
-    var recordedClips: [DrawingClip] {
-        get { storage.state.pointee.recordedClips }
-        _modify {
-            copyOnWrite()
-            yield &storage.state.pointee.recordedClips
-        }
+    var recordedClips: [DrawingClip] { storage.state.pointee.recordedClips }
+    var recordedClipValues: [RBDisplayList.Clip] { storage.state.pointee.recordedClipValues }
+
+    mutating func receiveClip(_ clip: RBDisplayList.ClipNode?) {
+        copyOnWrite()
+        storage.state.pointee.receiveClip(clip)
+    }
+
+    mutating func pushClip(_ clip: DrawingClip) {
+        copyOnWrite()
+        storage.state.pointee.push(clip)
     }
 
     var filters: [(Filter, FilterOptions)] {
@@ -113,10 +206,12 @@ extension GraphicsContext {
     }
 
     var maskTexture: Texture {
-        get { storage.state.pointee.maskTexture ?? drawingBackend.pipeline.defaultMaskTexture }
+        get { storage.state.pointee.maskTexture ?? drawingBackend.deviceResources.defaultMaskTexture }
         set {
             copyOnWrite()
             storage.state.pointee.maskTexture = newValue
+            storage.state.pointee.maskCoverageRect = nil
+            storage.state.pointee.clipScissorRect = nil
         }
     }
 
@@ -146,7 +241,7 @@ extension GraphicsContext {
     }
 
     var contentBoundsState: ContentBoundsState { storage.state.pointee.contentBoundsState }
-    var drawingBackend: DrawingBackend {
+    var drawingBackend: RenderBackend {
         guard let backend = storage.backend else {
             preconditionFailure("A recording context cannot encode GPU commands.")
         }
@@ -161,45 +256,15 @@ extension GraphicsContext {
         }
         return queue
     }
-    var renderTargets: RenderTargets { drawingBackend.renderTargets }
+    var renderTargets: RenderTargetSet { drawingBackend.renderTargets }
     var commandBuffer: CommandBuffer { drawingBackend.commandBuffer }
-    var pipeline: GraphicsPipelineStates { drawingBackend.pipeline }
-    var uploadBufferArena: UploadBufferArena { drawingBackend.uploadBufferArena }
+    var deviceResources: RenderDeviceResources { drawingBackend.deviceResources }
+    var uploadBufferArena: RenderUploadBufferArena { drawingBackend.uploadBufferArena }
     var pathGeometryScratch: StencilPathGeometryScratch { drawingBackend.pathGeometryScratch }
     var bindingSet1: ShaderBindingSet { drawingBackend.bindingSet1 }
     var bindingSet2: ShaderBindingSet { drawingBackend.bindingSet2 }
 
-    // GPU encoding resources have a separate lifetime from value-state copies.
-    // A new render target needs its own bindings; copies within that target
-    // continue using the same arena and encoder resources.
-    final class DrawingBackend {
-        let renderTargets: RenderTargets
-        let commandBuffer: CommandBuffer
-        let pipeline: GraphicsPipelineStates
-        let uploadBufferArena: UploadBufferArena
-        let pathGeometryScratch: StencilPathGeometryScratch
-        let bindingSet1: ShaderBindingSet
-        let bindingSet2: ShaderBindingSet
 
-        init?(renderTargets: RenderTargets,
-              commandBuffer: CommandBuffer, uploadBufferArena: UploadBufferArena?,
-              pathGeometryScratch: StencilPathGeometryScratch?) {
-            guard let pipeline = GraphicsPipelineStates.sharedInstance(
-                commandQueue: commandBuffer.commandQueue
-            ), let bindingSet1 = pipeline.makeBindingSet1(),
-               let bindingSet2 = pipeline.makeBindingSet2() else {
-                Log.error("Failed to create drawing backend bindings.")
-                return nil
-            }
-            self.renderTargets = renderTargets
-            self.commandBuffer = commandBuffer
-            self.pipeline = pipeline
-            self.uploadBufferArena = uploadBufferArena ?? UploadBufferArena(device: commandBuffer.device)
-            self.pathGeometryScratch = pathGeometryScratch ?? StencilPathGeometryScratch()
-            self.bindingSet1 = bindingSet1
-            self.bindingSet2 = bindingSet2
-        }
-    }
 }
 
 @available(*, unavailable)

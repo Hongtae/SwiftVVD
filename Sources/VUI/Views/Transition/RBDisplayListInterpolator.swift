@@ -1399,7 +1399,7 @@ final class RBDisplayListInterpolator: NSObject, NSCopying {
                 to: targetShader,
                 progress: progress
               ),
-              let shader = mixedShader.shader,
+              mixedShader.rbShader != nil,
               let path = interpolatedPath(
                 from: sourceShape.path,
                 to: targetShape.path,
@@ -1430,7 +1430,7 @@ final class RBDisplayListInterpolator: NSObject, NSCopying {
         var content = sourceContent
         content.value = .shape(DisplayList.Content.ShapeValue(
             path: path,
-            shading: .shader(shader, bounds: .null),
+            shading: .init(storage: .resolved(.shader(mixedShader, .null))),
             fillStyle: sourceShape.fillStyle,
             strokeStyle: sourceShape.strokeStyle,
             transform: transform,
@@ -1455,8 +1455,8 @@ final class RBDisplayListInterpolator: NSObject, NSCopying {
         to target: Shader.ResolvedShader,
         progress: CGFloat
     ) -> Shader.ResolvedShader? {
-        guard let sourceValue = source.shader,
-              let targetValue = target.shader,
+        guard let sourceValue = source.rbShader,
+              let targetValue = target.rbShader,
               sourceValue.function == targetValue.function,
               source.options == target.options,
               source.maxSampleOffset == target.maxSampleOffset,
@@ -1475,33 +1475,17 @@ final class RBDisplayListInterpolator: NSObject, NSCopying {
     }
 
     private static func shaderArgumentsAreInterpolationCompatible(
-        _ source: [Shader.Argument],
-        _ target: [Shader.Argument]
+        _ source: [RBCustomShader.Value],
+        _ target: [RBCustomShader.Value]
     ) -> Bool {
         guard source.count == target.count else { return false }
         return zip(source, target).allSatisfy { source, target in
-            switch (source.storage, target.storage) {
-            case (.float, .float),
-                 (.float2, .float2),
-                 (.float3, .float3),
-                 (.float4, .float4),
-                 (.boundsRect, .boundsRect):
-                return true
-            case let (.floatArray(source), .floatArray(target)):
-                return source.count == target.count
-            case (.color, .color),
-                 (.resolvedColor, .resolvedColor),
-                 (.color, .resolvedColor),
-                 (.resolvedColor, .color):
-                return true
-            case let (.colorArray(source), .colorArray(target)):
-                return source.count == target.count
-            case let (.image(source), .image(target)):
-                return source == target
-            case let (.data(source), .data(target)):
-                return source == target
-            default:
-                return false
+            guard source.type == target.type, source.count == target.count,
+                  source.flags == target.flags, source.colorSpace == target.colorSpace,
+                  source.headroom == target.headroom else { return false }
+            switch source.type {
+            case .float, .float2, .float3, .float4, .color, .boundsRect: return true
+            case .data, .image: return source == target
             }
         }
     }
@@ -2272,6 +2256,10 @@ final class RBDisplayListInterpolator: NSObject, NSCopying {
         case let .color(value):
             return value == color
         case let .style(style):
+            if let erased = style as? AnyShapeStyle,
+               let box = erased.storage.box as? AnyColorBox {
+                return Color(box) == color
+            }
             return (style as? Color) == color
         default:
             return false

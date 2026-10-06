@@ -1,0 +1,64 @@
+OpCapability Shader
+OpCapability Float16
+OpCapability StorageBuffer16BitAccess
+OpExtension "SPV_KHR_16bit_storage"
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "pointer_transport" %out %pc %storage
+OpExecutionMode %main OriginUpperLeft
+OpName %storage "_color_values"
+OpName %pc "constants"
+OpMemberName %Constants 0 "_argument0Count"
+OpDecorate %Array ArrayStride 8
+OpDecorate %Buffer Block
+OpMemberDecorate %Buffer 0 Offset 0
+OpDecorate %storage DescriptorSet 2
+OpDecorate %storage Binding 0
+OpDecorate %Constants Block
+OpMemberDecorate %Constants 0 Offset 0
+OpDecorate %out Location 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%float4 = OpTypeVector %float 4
+%half = OpTypeFloat 16
+%half4 = OpTypeVector %half 4
+%uint = OpTypeInt 32 0
+%zero = OpConstant %uint 0
+%Constants = OpTypeStruct %uint
+%ptrConstants = OpTypePointer PushConstant %Constants
+%ptrCount = OpTypePointer PushConstant %uint
+%ptrOut = OpTypePointer Output %float4
+%Array = OpTypeRuntimeArray %half4
+%Buffer = OpTypeStruct %Array
+%ptrBuffer = OpTypePointer StorageBuffer %Buffer
+%ptrElement = OpTypePointer StorageBuffer %half4
+%pc = OpVariable %ptrConstants PushConstant
+%storage = OpVariable %ptrBuffer StorageBuffer
+%out = OpVariable %ptrOut Output
+%oneHalf = OpConstant %half 1
+%eighth = OpConstant %half 0.125
+%quarter = OpConstant %half 0.25
+%sixtyFour = OpConstant %half 64
+%fiveTwelve = OpConstant %half 512
+%mask = OpConstant %uint 255
+%eight = OpConstant %uint 8
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%countAddress = OpAccessChain %ptrCount %pc %zero
+%count = OpLoad %uint %countAddress
+%countHalf = OpConvertUToF %half %count
+%blue = OpFDiv %half %countHalf %sixtyFour
+%address = OpAccessChain %ptrElement %storage %zero %zero
+%value = OpLoad %half4 %address
+%halves = OpCopyObject %half4 %value
+%redHalf = OpCompositeExtract %half %halves 0
+%greenHalf = OpCompositeExtract %half %halves 1
+%greenScaled = OpFMul %half %greenHalf %quarter
+%green = OpFAdd %half %eighth %greenScaled
+%redScaled = OpFMul %half %redHalf %quarter
+%red = OpFAdd %half %eighth %redScaled
+%colorHalf = OpCompositeConstruct %half4 %red %green %blue %oneHalf
+%color = OpFConvert %float4 %colorHalf
+OpStore %out %color
+OpReturn
+OpFunctionEnd

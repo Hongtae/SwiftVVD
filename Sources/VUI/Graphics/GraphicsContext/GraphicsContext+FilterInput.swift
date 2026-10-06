@@ -1,0 +1,267 @@
+//
+//  File: GraphicsContext+FilterInput.swift
+//  Author: Hongtae Kim (tiff2766@gmail.com)
+//
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
+//
+
+import Foundation
+import VVD
+
+extension GraphicsContext {
+    // Construct commands with the public drawing state, then let the receiving
+    // Builder consume supported Styles before the raster execution adapter.
+    func drawWithPreparedStyle(includingColorMatrix: Bool = false,
+                               content: (GraphicsContext) -> Void) -> Bool {
+        guard recording == nil,
+              storage.destinationList.builder.canPrepare(storage.state.pointee.style,
+                  blendMode: blendMode, includingColorMatrix: includingColorMatrix)
+        else { return false }
+        var recorder = recordingContext(size: resolution / contentScaleFactor,
+                                        sharingResourcesFrom: storage)
+        recorder.transform = transform
+        recorder.opacity = opacity
+        recorder.blendMode = blendMode
+        recorder.deviceClipBoundingRect = deviceClipBoundingRect
+        recorder.storage.state.pointee.style = storage.state.pointee.style
+        recorder.storage.state.pointee.clip = storage.state.pointee.clip
+        content(recorder)
+        let contents = recorder.recording!.moveContents()
+
+        // The retained commands now own these values. Replay into a neutral
+        // receiver so opacity, coordinates and clips are applied once.
+        var receiver = self
+        receiver.copyOnWrite()
+        receiver.transform = .identity
+        receiver.opacity = 1
+        receiver.blendMode = .normal
+        // The public state exposes the required input region after adding
+        // filters. Prepared commands return to the outermost output domain.
+        if let outer = storage.state.pointee.style?.executionStyles.last {
+            receiver.deviceClipBoundingRect = outer.clipBoundingRect
+        }
+        receiver.storage.state.pointee.style = nil
+        receiver.storage.state.pointee.clip = nil
+        receiver.storage.state.pointee.maskTexture = nil
+        receiver.storage.state.pointee.maskCoverageRect = nil
+        receiver.storage.state.pointee.clipScissorRect = nil
+        if storage.state.pointee.style is RBDisplayList.ColorMatrixStyle {
+            guard let source = contents.contents else { return true }
+            return storage.destinationList.builder.drawPreparedCommands(source, in: receiver)
+        }
+        contents.draw(in: receiver)
+        return true
+    }
+
+    // A filter can move source pixels into the destination from outside its
+    // viewport. Preserve those inputs in a draw-local target before filtering;
+    // copies of the drawing state never retain this expanded backend.
+    func drawWithExtendedFilterInput(
+        bounds: CGRect, minimumScale: Float? = nil,
+        requiresInputLayer: Bool = false,
+        content: (GraphicsContext) -> Void
+    ) -> Bool {
+        guard recording == nil, !drawingBackend.hasExtendedFilterInput,
+              let style = storage.state.pointee.style,
+              !bounds.isNull, !bounds.isEmpty, !bounds.isInfinite,
+              RBDisplayList.Style.isFiniteInvertible(transform),
+              RBDisplayList.Style.isFiniteInvertible(viewTransform) else { return false }
+        if drawWithPreparedStyle(content: content) { return true }
+        let styles = style.executionStyles.filter { !$0.isIdentityColorFilter }
+        if let minimumScale, let first = styles.first,
+            let blur = first as? RBDisplayList.FilterStyle<RBFilter.GaussianBlur>,
+            styles.count > 1
+        {
+            // Compatible Gaussian filters share a layer. Combine variances
+            // only when no intervening clip, transform or color-space boundary
+            // changes their input. The layer scale is selected before append.
+            var combined = blur.filter
+            let axes = RBDisplayList.Style.axisScales(blur.transform)
+            let density = (axes.x + axes.y) * 0.5 * Float(contentScaleFactor)
+            var scale = combined.layerScale(density, minimum: minimumScale)
+            var compatible = true
+            for index in styles.indices.dropFirst() {
+                guard let next = styles[index] as? RBDisplayList.FilterStyle<RBFilter.GaussianBlur>,
+                      styles[index - 1].clip == nil,
+                      next.transform == blur.transform,
+                      next.filterOptions == blur.filterOptions,
+                      next.filter.radius.isFinite, next.filter.radius >= 0.25,
+                      combined.append(next.filter), combined.radius.isFinite
+                else {
+                    compatible = false
+                    break
+                }
+                scale = min(scale, next.filter.layerScale(density, minimum: minimumScale))
+            }
+            if compatible, let outer = styles.last,
+               blur.filter.radius.isFinite, blur.filter.radius >= 0.25 {
+                let merged = RBDisplayList.FilterStyle(builder: storage.destinationList.builder, filter: combined,
+                    transform: outer.transform, hasClip: outer.hasClip,
+                    filterOptions: outer.filterOptions)
+                merged.clip = outer.clip
+                merged.clipBoundingRect = outer.clipBoundingRect
+                storage.destinationList.builder.heap.ownObject(merged)
+                if drawWithBlurInput(bounds: bounds, style: merged,
+                    minimumScale: minimumScale, layerScale: scale,
+                    requiresInputLayer: requiresInputLayer, content: content) {
+                    return true
+                }
+                // Appending is independent of whether the input needs a new
+                // target. Execute the merged node without changing the
+                // published chain when the existing target already fits.
+                var context = self
+                context.copyOnWrite()
+                context.storage.state.pointee.style = merged
+                content(context)
+                return true
+            }
+        }
+        if let minimumScale, styles.count == 1,
+            let blur = styles[0]
+                as? RBDisplayList.FilterStyle<RBFilter.GaussianBlur>,
+            blur.filter.radius.isFinite, blur.filter.radius >= 0.25,
+            drawWithBlurInput(
+                bounds: bounds, style: blur, minimumScale: minimumScale,
+                requiresInputLayer: requiresInputLayer,
+                content: content)
+        {
+            return true
+        }
+        guard styles.contains(where: {
+            switch $0.executionFilter.style {
+            case .shadow, .blur, .projectionTransform: true
+            case let .shader(shader, _): !shader.options.contains(.colorFilter)
+            case let .resolvedShader(_, options, _): !options.contains(.colorFilter)
+            default: false
+            }
+        }) else { return false }
+        let clipToPixels = CGAffineTransform(
+            a: viewport.width * 0.5, b: 0,
+            c: 0, d: -viewport.height * 0.5, tx: viewport.midX, ty: viewport.midY)
+        let worldToPixels = viewTransform.concatenating(clipToPixels)
+        let worldBounds = bounds.applying(transform)
+        let sourcePixels = worldBounds.applying(worldToPixels)
+        guard [sourcePixels.minX, sourcePixels.minY, sourcePixels.maxX, sourcePixels.maxY]
+            .allSatisfy(\.isFinite) else { return false }
+
+        let limit = viewport.applying(worldToPixels.inverted())
+        if styles.count == 1, styles[0] is RBDisplayList.CustomEffectStyle {
+            // A finite sampled input needs padding around its own crop, not
+            // around every transparent pixel of the receiving viewport.
+            let input = worldBounds.intersection(deviceClipBoundingRect)
+            let padded = input.applying(worldToPixels).integral.insetBy(dx: -1, dy: -1)
+            let output = Self.filteredContentBounds(input, styles: styles, limit: limit)
+                .applying(worldToPixels)
+            if viewport.contains(padded.union(output)) { return false }
+        }
+        // Work backwards from the receiving region. A source outside these
+        // dependencies cannot contribute, regardless of its geometric size.
+        var inputs = [CGRect](repeating: .null, count: styles.count)
+        var receiving = limit
+        for index in styles.indices.reversed() {
+            let style = styles[index]
+            guard RBDisplayList.Style.isFiniteInvertible(style.transform) else { return false }
+            let output = receiving.intersection(style.clipBoundingRect)
+            let local = output.applying(style.transform.inverted())
+            receiving = Self.filterInputBounds(local, filter: style.executionFilter)
+                .applying(style.transform)
+            inputs[index] = receiving
+        }
+        var filtered = worldBounds.intersection(receiving)
+        var required = filtered
+        if !filtered.isNull, !filtered.isEmpty {
+            // Transparent inputs are required too: dropping this padding
+            // replaces off-source blur samples with clamped edge texels.
+            for input in inputs { required = required.union(input) }
+        }
+        for index in styles.indices {
+            filtered = Self.filteredContentBounds(filtered,
+                styles: [styles[index]], limit: limit)
+            let receiving = index + 1 < inputs.count ? inputs[index + 1] : limit
+            filtered = filtered.intersection(receiving)
+            required = required.union(filtered)
+        }
+        let requested = required.applying(worldToPixels).union(viewport)
+        guard !viewport.contains(requested) else { return false }
+        let extent = CGRect(x: floor(requested.minX), y: floor(requested.minY),
+            width: ceil(requested.maxX) - floor(requested.minX),
+            height: ceil(requested.maxY) - floor(requested.minY))
+        guard [extent.minX, extent.minY, extent.width, extent.height].allSatisfy(\.isFinite),
+              extent.width > 0, extent.height > 0,
+              extent.width < CGFloat(Int32.max), extent.height < CGFloat(Int32.max) else {
+            Log.error("GraphicsContext filter input extent is invalid.")
+            return true
+        }
+        let offset = CGPoint(x: (viewport.minX - extent.minX) / contentScaleFactor,
+                             y: (viewport.minY - extent.minY) / contentScaleFactor)
+        guard let backend = drawingBackend.makeChild(resolution: extent.size, colorFormat: colorFormat),
+              var expanded = GraphicsContext(sceneResources: sceneResources,
+                                              environment: environment,
+                                              viewport: CGRect(origin: .zero, size: extent.size),
+                                              contentOffset: contentOffset + offset,
+                                              contentScaleFactor: contentScaleFactor,
+                                              backend: backend)
+        else {
+            Log.error("GraphicsContext could not allocate the extended filter input.")
+            return true
+        }
+        let pixelsToClip = CGAffineTransform(translationX: -extent.minX, y: -extent.minY)
+            .concatenating(CGAffineTransform(a: 2 / extent.width, b: 0, c: 0,
+                                             d: -2 / extent.height, tx: -1, ty: 1))
+        expanded.viewTransform = worldToPixels.concatenating(pixelsToClip)
+        expanded.transform = transform
+        expanded.deviceClipBoundingRect = deviceClipBoundingRect
+        expanded.opacity = opacity
+        expanded.blendMode = blendMode
+        expanded.symbols = symbols
+        expanded.storage.state.pointee.style = style
+        // The input now fits. Avoid reevaluating its bounds after floating-point
+        // normalization, which can place an edge just beyond the expanded target.
+        expanded.drawingBackend.hasExtendedFilterInput = true
+        if styles.count == 1, styles[0] is RBDisplayList.CustomEffectStyle,
+           viewport.origin == .zero, viewport.size == resolution {
+            expanded.drawingBackend.customFilterReceiver = RenderBackend.FilterReceiver(
+                viewport: viewport,
+                viewTransform: viewTransform, contentOffset: contentOffset,
+                fragmentOutputOffset: drawingBackend.fragmentOutputOffset)
+        }
+        expanded.drawingBackend.fragmentOutputOffset = drawingBackend.fragmentOutputOffset +
+            CGPoint(x: extent.minX - viewport.minX, y: extent.minY - viewport.minY)
+        expanded.drawingBackend.copiesLayerContents = drawingBackend.copiesLayerContents
+
+        let frame = CGRect(origin: -contentOffset, size: viewport.size / contentScaleFactor)
+        guard expanded.drawingBackend.copyTexture(backdrop, to: expanded.renderTargets.backdrop,
+            viewport: expanded.viewport, frame: frame,
+            transform: CGAffineTransform.identity.concatenating(expanded.viewTransform),
+            textureFrame: viewport) else { return true }
+
+        if !recordedClips.isEmpty {
+            guard let clipped = expanded.resolvingClips(recordedClipValues) else { return true }
+            expanded = clipped
+        } else if let mask = storage.state.pointee.maskTexture {
+            guard let texture = expanded.drawingBackend.copyMask(mask,
+                viewport: expanded.viewport, frame: frame,
+                transform: CGAffineTransform.identity.concatenating(expanded.viewTransform),
+                textureFrame: viewport) else { return true }
+            expanded.maskTexture = texture
+        }
+        if recordedClips.isEmpty {
+            expanded.storage.state.pointee.clipScissorRect = storage.state.pointee.clipScissorRect?
+                .offsetBy(dx: -extent.minX, dy: -extent.minY)
+        }
+        content(expanded)
+        let texture = expanded.backdrop
+        if expanded.colorFormat == .rgba16Float && !preserveExtendedColor() { return true }
+
+        if drawingBackend.publishBackdrop(texture,
+            viewport: viewport, frame: frame,
+            transform: CGAffineTransform.identity.concatenating(viewTransform),
+            textureFrame: viewport.offsetBy(dx: -extent.minX, dy: -extent.minY)) {
+            contentBoundsState.bounds = contentBoundsState.bounds.union(expanded.contentBoundsState.bounds)
+            contentBoundsState.compositableBounds = contentBoundsState.compositableBounds.union(expanded.contentBoundsState.compositableBounds)
+            contentBoundsState.hasCompositableContent = contentBoundsState.hasCompositableContent ||
+                expanded.contentBoundsState.hasCompositableContent
+        }
+        return true
+    }
+}

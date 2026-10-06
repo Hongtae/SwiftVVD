@@ -54,11 +54,23 @@ var defaultItalicFontURL: URL? {
 struct BundledFontResource: Hashable, Sendable {
     let url: URL
     let faceIndex: Int
+    let state: FontResourceCatalog.ResourceState?
 
-    init(url: URL, faceIndex: Int = 0) {
+    init(url: URL, faceIndex: Int = 0, state: FontResourceCatalog.ResourceState? = nil) {
         precondition(faceIndex >= 0, "The font face index must not be negative.")
         self.url = url
         self.faceIndex = faceIndex
+        self.state = state
+    }
+
+    // Resource identity is independent of the catalog's validation state.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.url == rhs.url && lhs.faceIndex == rhs.faceIndex
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(url)
+        hasher.combine(faceIndex)
     }
 }
 
@@ -352,6 +364,7 @@ struct BundledFontProvider: TypefaceProvider {
     ) -> Typeface? {
         precondition(dpi > 0, "The font DPI must be positive.")
         let contentScaleFactor = CGFloat(dpi) / CGFloat(defaultDPI)
+        guard resource.state?.isAvailable(for: resource.faceIndex) != false else { return nil }
         var data = context.resourceData(forURL: resource.url)
         if data == nil {
             do {
@@ -362,11 +375,16 @@ struct BundledFontProvider: TypefaceProvider {
                     context.setResource(data: data, forURL: resource.url)
                 }
             } catch {
+                resource.state?.rejectFile()
                 Log.error("Error on loading data: \(error)")
             }
         }
-        guard let data,
-              let metadata = VVD.Font.metadata(data: data, faceIndex: resource.faceIndex) else { return nil }
+        guard let data else { return nil }
+        guard let metadata = VVD.Font.metadata(data: data, faceIndex: resource.faceIndex) else {
+            resource.state?.rejectFace(resource.faceIndex)
+            return nil
+        }
+        resource.state?.didReadMetadata()
         let requested = Dictionary(uniqueKeysWithValues: variations.map { ($0.tag, $0.value) })
         guard requested.values.allSatisfy(\.isFinite) else { return nil }
         let resolved = opticalConstruction?.resolved ?? resolvedVariation ?? FontVariationSelection(metadata: metadata, instanceIndex: instanceIndex)

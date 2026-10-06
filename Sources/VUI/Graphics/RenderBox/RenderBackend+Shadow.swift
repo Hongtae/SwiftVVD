@@ -1,0 +1,156 @@
+//
+//  File: RenderBackend+Shadow.swift
+//  Author: Hongtae Kim (tiff2766@gmail.com)
+//
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
+//
+
+import Foundation
+import VVD
+
+extension RenderBackend {
+    // Fully resolved draw operands; no drawing state or environment is retained.
+    enum ShadowSource {
+        case primitive(FilledPrimitive, transform: CGAffineTransform,
+                       clipBounds: CGRect?, mayDiscardAlpha: Bool)
+        case image(frame: CGRect, textureFrame: CGRect,
+                   colorMatrix: ColorMatrix, inverted: Bool)
+    }
+
+    func makeShadowSource(_ source: ShadowSource, coordinates: DrawingCoordinates) -> Bool {
+        guard let pass = beginRenderPass(viewport: coordinates.viewport,
+            renderTarget: renderTargets.temporary, loadAction: .clear,
+            clearColor: .clear, useStencil: false, useMSAA: false) else { return false }
+        let encoded: Bool
+        switch source {
+        case let .primitive(primitive, transform, clipBounds, mayDiscardAlpha):
+            encoded = encodePrimitive(renderPass: pass, primitive: primitive,
+                transform: transform, clipBounds: clipBounds,
+                mayDiscardAlpha: mayDiscardAlpha, coordinates: coordinates)
+        case let .image(frame, textureFrame, colorMatrix, inverted):
+            let sampler = inverted ? commandBuffer.device.makeSamplerState(descriptor:
+                SamplerDescriptor(addressModeU: .clampToZero, addressModeV: .clampToZero,
+                    minFilter: .linear, magFilter: .linear)) : nil
+            if inverted && sampler == nil {
+                pass.end()
+                return false
+            }
+            encoded = encodeColorMatrixFilter(renderPass: pass,
+                frame: frame, viewTransform: coordinates.viewTransform,
+                texture: renderTargets.source, textureFrame: textureFrame,
+                colorMatrix: colorMatrix, blendState: .opaque, color: .white,
+                sampler: sampler)
+        }
+        pass.end()
+        guard encoded else { return false }
+        // Preserve the foreground in temporary until grouping or both
+        // independent branches have consumed it.
+        renderTargets.switchTemporaryToSource()
+        return true
+    }
+
+    func composeShadowGroup(blendMode: GraphicsContext.BlendMode,
+                            shadowAbove: Bool, coordinates: DrawingCoordinates) {
+        let viewport = coordinates.viewport
+        // The first item of an isolated group blends against transparency.
+        if !shadowAbove, blendMode != .normal {
+            guard blendIntoEmptyGroup(blendMode: blendMode, viewport: viewport) else {
+                finishShadowComposition()
+                return
+            }
+        }
+        renderTargets.switchTemporaryToBackdrop()
+        // source: shadow, backdrop: foreground, temporary: parent backdrop.
+        if !shadowAbove { renderTargets.switchSourceToBackdrop() }
+        let groupBlend: GraphicsContext.BlendMode = shadowAbove ? blendMode : .normal
+        let coverage = groupBlend.requiresSourceCoverage
+            ? makeSourceCoverage(.viewport, antialiased: false, coordinates: coordinates) : nil
+        let encoded = (!groupBlend.requiresSourceCoverage || coverage != nil)
+            && compose(viewport: viewport, blendMode: groupBlend, opacity: 1,
+                       coverage: coverage, preservesZeroAlphaColor: false,
+                       normalizesSource: false)
+        if !encoded {
+            // A failed pass never publishes its target. Undo the item-order
+            // exchange before restoring the parent and original foreground.
+            if !shadowAbove { renderTargets.switchSourceToBackdrop() }
+        }
+        renderTargets.switchTemporaryToBackdrop()
+        finishShadowComposition()
+    }
+
+    func finishShadowComposition() {
+        renderTargets.switchTemporaryToSource()
+    }
+
+    func isolateFilterBranchInputs() -> Bool {
+        // Both retained branch inputs must stay outside scratch rotation while
+        // the first branch traverses the remaining filters.
+        guard let scratch = commandBuffer.device.makeTexture(descriptor: TextureDescriptor(
+            textureType: .type2D, pixelFormat: renderTargets.colorFormat,
+            width: renderTargets.width, height: renderTargets.height,
+            usage: [.renderTarget, .sampled, .copySource])) else { return false }
+        renderTargets.temporary = scratch
+        return true
+    }
+
+    func selectFilterSource(_ texture: Texture) {
+        if renderTargets.temporary === texture {
+            renderTargets.switchTemporaryToSource()
+        } else {
+            renderTargets.source = texture
+        }
+    }
+
+    func prepareSampledShadowInput() {
+        finish()
+        renderTargets.switchSourceToBackdrop()
+    }
+
+    func drawShadowColor(_ texture: Texture, viewport: CGRect, frame: CGRect,
+                         viewTransform: CGAffineTransform, textureFrame: CGRect,
+                         matrix: ColorMatrix, blendState: BlendState,
+                         scissor: ScissorRect? = nil) -> Bool {
+        guard let pass = beginRenderPass(viewport: viewport,
+            renderTarget: renderTargets.backdrop, loadAction: .load,
+            clearColor: .clear, useStencil: false, useMSAA: false) else { return false }
+        defer { pass.end() }
+        if let scissor { pass.encoder.setScissorRect(scissor) }
+        return encodeColorMatrixFilter(renderPass: pass, frame: frame,
+            viewTransform: viewTransform, texture: texture, textureFrame: textureFrame,
+            colorMatrix: matrix, blendState: blendState, color: .white,
+            halfAlphaTransform: true)
+    }
+
+    func drawShadowTexture(_ texture: Texture, viewport: CGRect, frame: CGRect,
+                           transform: CGAffineTransform, textureFrame: CGRect,
+                           scissor: ScissorRect, quadraticSamplingBounds: CGRect) -> Bool {
+        guard let pass = beginRenderPass(viewport: viewport,
+            renderTarget: renderTargets.backdrop, loadAction: .load,
+            clearColor: .clear, useStencil: false, useMSAA: false) else { return false }
+        defer { pass.end() }
+        pass.encoder.setScissorRect(scissor)
+        return encodeTexture(renderPass: pass, texture: texture, frame: frame,
+            transform: transform, textureFrame: textureFrame,
+            blendState: .premultipliedAlphaBlend, color: .white,
+            quadraticSamplingBounds: quadraticSamplingBounds)
+    }
+
+    func drawShadowGroup(viewport: CGRect, scissor: ScissorRect, opacity: Float) -> Bool {
+        guard let pass = beginRenderPass(viewport: viewport,
+            renderTarget: renderTargets.backdrop, loadAction: .load,
+            clearColor: .clear, useStencil: false, useMSAA: false) else { return false }
+        pass.encoder.setScissorRect(scissor)
+        encodePrimitiveGroup(renderPass: pass, opacity: opacity)
+        pass.end()
+        return true
+    }
+
+    func resetShadowSource(viewport: CGRect, scissor: ScissorRect?) {
+        if let pass = beginRenderPass(viewport: viewport,
+            renderTarget: renderTargets.source, loadAction: .clear,
+            clearColor: .clear, useStencil: false, useMSAA: false) {
+            if let scissor { pass.encoder.setScissorRect(scissor) }
+            pass.end()
+        }
+    }
+}

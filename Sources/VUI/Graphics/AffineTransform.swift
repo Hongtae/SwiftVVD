@@ -129,32 +129,75 @@ extension AffineTransform {
 
 extension CGPoint {
     public func applying(_ t: AffineTransform) -> CGPoint {
-        let x = self.x * t.a + self.y * t.c + t.tx
-        let y = self.x * t.b + self.y * t.d + t.ty
+        let x = (t.c * self.y).addingProduct(t.a, self.x) + t.tx
+        let y = (t.d * self.y).addingProduct(t.b, self.x) + t.ty
         return CGPoint(x: x, y: y)
     }
 }
 
 extension CGSize {
     public func applying(_ t: AffineTransform) -> CGSize {
-        let w = self.width * t.a + self.height * t.c
-        let h = self.width * t.b + self.height * t.d
+        let w = (t.c * self.height).addingProduct(t.a, self.width)
+        let h = (t.d * self.height).addingProduct(t.b, self.width)
         return CGSize(width: w, height: h)
     }
 }
 
 extension CGRect {
     public func applying(_ t: AffineTransform) -> CGRect {
-        let pts = [
-            CGPoint(x: self.minX, y: self.minY).applying(t),
-            CGPoint(x: self.minX, y: self.maxY).applying(t),
-            CGPoint(x: self.maxX, y: self.minY).applying(t),
-            CGPoint(x: self.maxX, y: self.maxY).applying(t),
-        ]
-        let minX = pts.min { a, b in a.x < b.x }!.x
-        let maxX = pts.max { a, b in a.x < b.x }!.x
-        let minY = pts.min { a, b in a.y < b.y }!.y
-        let maxY = pts.max { a, b in a.y < b.y }!.y
-        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        // These rectangles carry sentinel semantics, not transformable points.
+        // Compare stored components; standardized equality also accepts
+        // reversed extents that still need transformation.
+        let infinite = CGRect.infinite
+        if isNull || (origin == infinite.origin && size == infinite.size) {
+            return self
+        }
+
+        var origin = self.origin
+        var size = self.size
+        if size.width < 0 || size.height < 0 {
+            origin.x += CGFloat.minimum(size.width, 0)
+            origin.y += CGFloat.minimum(size.height, 0)
+            size.width = abs(size.width)
+            size.height = abs(size.height)
+        }
+        let opposite = CGPoint(
+            x: origin.x + size.width, y: origin.y + size.height)
+        let diagonal = t.b == 0 && t.c == 0
+        var transform = t
+        if diagonal {
+            transform.b = 0
+            transform.c = 0
+        }
+
+        let first = origin.applying(transform)
+        var minX = first.x
+        var maxX = first.x
+        var minY = first.y
+        var maxY = first.y
+
+        // Ordered comparisons leave existing bounds intact for NaN candidates.
+        func include(_ point: CGPoint) {
+            if point.x < minX {
+                minX = point.x
+            } else if point.x > maxX {
+                maxX = point.x
+            }
+            if point.y < minY {
+                minY = point.y
+            } else if point.y > maxY {
+                maxY = point.y
+            }
+        }
+
+        if diagonal {
+            include(opposite.applying(transform))
+        } else {
+            include(CGPoint(x: opposite.x, y: origin.y).applying(transform))
+            include(opposite.applying(transform))
+            include(CGPoint(x: origin.x, y: opposite.y).applying(transform))
+        }
+        return CGRect(
+            x: minX, y: minY, width: maxX - minX, height: maxY - minY)
     }
 }

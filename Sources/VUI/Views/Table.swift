@@ -273,6 +273,28 @@ private func sendableTableKeyPath<Root, Value>(
     )
 }
 
+private struct LocalizedStandardStringComparator: SortComparator {
+    var order: SortOrder = .forward
+
+    func compare(_ lhs: String, _ rhs: String) -> ComparisonResult {
+        let result = lhs.localizedStandardCompare(rhs)
+        return order == .forward ? result : ComparisonResult(rawValue: -result.rawValue)!
+    }
+}
+
+private func defaultTableKeyPathComparator<Root, Value: Comparable>(
+    _ keyPath: KeyPath<Root, Value>
+) -> KeyPathComparator<Root> {
+    // The default String ordering must include localization and numeric comparison.
+    if Value.self is String.Type {
+        return KeyPathComparator(
+            sendableTableKeyPath(keyPath as! KeyPath<Root, String>),
+            comparator: LocalizedStandardStringComparator()
+        )
+    }
+    return KeyPathComparator(sendableTableKeyPath(keyPath))
+}
+
 struct AnyTableColumnCustomization {
     var perColumnState:
         [TableColumnCustomizationID: TableColumnCustomizationEntry]
@@ -534,7 +556,7 @@ extension TableColumn where
     ) where Value: Comparable {
         self.init(
             titleKey,
-            sortUsing: KeyPathComparator(sendableTableKeyPath(value)),
+            sortUsing: defaultTableKeyPathComparator(value),
             content: content
         )
     }
@@ -547,7 +569,7 @@ extension TableColumn where
     ) where S: StringProtocol, Value: Comparable {
         self.init(
             title,
-            sortUsing: KeyPathComparator(sendableTableKeyPath(value)),
+            sortUsing: defaultTableKeyPathComparator(value),
             content: content
         )
     }
@@ -560,7 +582,7 @@ extension TableColumn where
     ) where Value: Comparable {
         self.init(
             titleResource,
-            sortUsing: KeyPathComparator(sendableTableKeyPath(value)),
+            sortUsing: defaultTableKeyPathComparator(value),
             content: content
         )
     }
@@ -572,7 +594,7 @@ extension TableColumn where
     ) where Value: Comparable {
         self.init(
             text,
-            sortUsing: KeyPathComparator(sendableTableKeyPath(value)),
+            sortUsing: defaultTableKeyPathComparator(value),
             content: content
         )
     }
@@ -599,10 +621,42 @@ extension TableColumn where
     Content == Text,
     Label == Text
 {
+    @_disfavoredOverload
+    public init(
+        _ titleKey: LocalizedStringKey,
+        value: KeyPath<RowValue, String>
+    ) {
+        self.init(titleKey, value: value) { Text($0[keyPath: value]) }
+    }
+
+    @_disfavoredOverload
+    public init<S>(
+        _ title: S,
+        value: KeyPath<RowValue, String>
+    ) where S: StringProtocol {
+        self.init(title, value: value) { Text($0[keyPath: value]) }
+    }
+
+    @_disfavoredOverload
+    public init(
+        _ titleResource: LocalizedStringResource,
+        value: KeyPath<RowValue, String>
+    ) {
+        self.init(titleResource, value: value) { Text($0[keyPath: value]) }
+    }
+
+    @_disfavoredOverload
+    public init(
+        _ text: Text,
+        value: KeyPath<RowValue, String>
+    ) {
+        self.init(text, value: value) { Text($0[keyPath: value]) }
+    }
+
     public init(
         _ titleKey: LocalizedStringKey,
         value: KeyPath<RowValue, String>,
-        comparator: String.StandardComparator = .localizedStandard
+        comparator: String.StandardComparator
     ) {
         self.init(
             titleKey,
@@ -617,7 +671,7 @@ extension TableColumn where
     public init<S>(
         _ title: S,
         value: KeyPath<RowValue, String>,
-        comparator: String.StandardComparator = .localizedStandard
+        comparator: String.StandardComparator
     ) where S: StringProtocol {
         self.init(
             Text(title),
@@ -634,7 +688,7 @@ extension TableColumn where
     public init(
         _ titleResource: LocalizedStringResource,
         value: KeyPath<RowValue, String>,
-        comparator: String.StandardComparator = .localizedStandard
+        comparator: String.StandardComparator
     ) {
         self.init(
             Text(titleResource),
@@ -650,7 +704,7 @@ extension TableColumn where
     public init(
         _ text: Text,
         value: KeyPath<RowValue, String>,
-        comparator: String.StandardComparator = .localizedStandard
+        comparator: String.StandardComparator
     ) {
         self.init(
             text,

@@ -24,7 +24,7 @@ final class GraphicsDeviceFeatureMask: GraphicsDevice, @unchecked Sendable {
         base.makeCommandQueue(flags: flags).map { Queue(base: $0, owner: self) }
     }
 
-    func makeShaderModule(from shader: VVD.Shader) -> ShaderModule? {
+    func makeShaderModule(from shader: VVD.SPIRVModule) -> ShaderModule? {
         lock.lock()
         outputs[shader.name] = shader.outputAttributes.map(\.type)
         lock.unlock()
@@ -104,7 +104,11 @@ final class GraphicsDeviceFeatureMask: GraphicsDevice, @unchecked Sendable {
             base.encodeSignalSemaphore(semaphore, value: value)
         }
         func addCompletedHandler(_ handler: @escaping CommandBufferHandler) {
-            base.addCompletedHandler { [self] _ in handler(self) }
+            // The base buffer retains completion handlers between submissions.
+            // Retaining this wrapper here would form a buffer/handler cycle.
+            base.addCompletedHandler { [weak self, queue] buffer in
+                handler(self ?? Buffer(base: buffer, queue: queue))
+            }
         }
         @discardableResult func commit() -> Bool { base.commit() }
     }

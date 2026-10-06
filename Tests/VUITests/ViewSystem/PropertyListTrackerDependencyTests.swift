@@ -1,3 +1,5 @@
+import Dispatch
+import VVD
 import XCTest
 @testable import VUI
 
@@ -10,6 +12,43 @@ private struct TrackerDependencyStatusKey: EnvironmentKey {
 }
 
 final class PropertyListTrackerDependencyTests: XCTestCase {
+    func testReciprocalTrackerUnionsCompleteAndPreserveBothReadSets() {
+        var list = PropertyList()
+        list[EnvironmentPropertyKey<TrackerDependencyNameKey>.self] = "name"
+        list[EnvironmentPropertyKey<TrackerDependencyStatusKey>.self] = "status"
+        let left = _PropertyListTracker(), right = _PropertyListTracker()
+        left.initializeValues(from: list)
+        right.initializeValues(from: list)
+        _ = left.value(list, for: EnvironmentPropertyKey<TrackerDependencyNameKey>.self)
+        _ = right.value(list, for: EnvironmentPropertyKey<TrackerDependencyStatusKey>.self)
+        let trackers = UnsafeSendableBox((left, right))
+        let group = DispatchGroup(), start = DispatchSemaphore(value: 0)
+        for reverse in [false, true] {
+            group.enter()
+            DispatchQueue.global().async {
+                start.wait()
+                let pair = trackers.value
+                for _ in 0..<10_000 {
+                    if reverse { pair.0.formUnion(pair.1) }
+                    else { pair.1.formUnion(pair.0) }
+                }
+                group.leave()
+            }
+        }
+        start.signal()
+        start.signal()
+        guard group.wait(timeout: .now() + 5) == .success else {
+            return XCTFail("Reciprocal dependency propagation must finish without a lock cycle")
+        }
+        var changedName = list, changedStatus = list
+        changedName[EnvironmentPropertyKey<TrackerDependencyNameKey>.self] = "changed"
+        changedStatus[EnvironmentPropertyKey<TrackerDependencyStatusKey>.self] = "changed"
+        for tracker in [left, right] {
+            XCTAssertTrue(tracker.hasDifferentUsedValues(changedName))
+            XCTAssertTrue(tracker.hasDifferentUsedValues(changedStatus))
+        }
+    }
+
     func testTrackedEnvironmentSetterInvalidatesOnlyWrittenKey() {
         var list = PropertyList()
         list[EnvironmentPropertyKey<TrackerDependencyNameKey>.self] = "source"
@@ -86,7 +125,7 @@ final class PropertyListTrackerDependencyTests: XCTestCase {
         XCTAssertTrue(mergedValues.tracker!.hasDifferentUsedValues(changedList))
     }
 
-    func testTrackerUnionNoopsWhenTrackedIDsMatch() {
+    func testTrackerUnionMergesReadsWhenTrackedIDsMatch() {
         var list = PropertyList()
         list[EnvironmentPropertyKey<TrackerDependencyNameKey>.self] = "source"
         let source = _PropertyListTracker()
@@ -100,10 +139,10 @@ final class PropertyListTrackerDependencyTests: XCTestCase {
         var changed = list
         changed[EnvironmentPropertyKey<TrackerDependencyNameKey>.self] = "changed"
 
-        XCTAssertFalse(destination.hasDifferentUsedValues(changed))
+        XCTAssertTrue(destination.hasDifferentUsedValues(changed))
     }
 
-    func testEnvironmentAddDependenciesCopiesSourceTrackerReads() {
+    func testEnvironmentAddDependenciesFromAnotherListMarksTrackedDestinationDirty() {
         var sourceList = PropertyList()
         sourceList[EnvironmentPropertyKey<TrackerDependencyNameKey>.self] = "source"
         let sourceTracker = _PropertyListTracker()
@@ -117,7 +156,8 @@ final class PropertyListTrackerDependencyTests: XCTestCase {
 
         destinationValues.addDependencies(from: sourceTracker)
 
-        XCTAssertFalse(destinationTracker.hasDifferentUsedValues(sourceList))
+        XCTAssertTrue(destinationTracker.hasDifferentUsedValues(sourceList))
+        XCTAssertTrue(destinationTracker.hasDifferentUsedValues(destinationList))
 
         var changedSourceList = sourceList
         changedSourceList[EnvironmentPropertyKey<TrackerDependencyNameKey>.self] = "changed"
@@ -144,7 +184,7 @@ final class PropertyListTrackerDependencyTests: XCTestCase {
         changedSourceList[EnvironmentPropertyKey<TrackerDependencyStatusKey>.self] = "unrelated"
 
         XCTAssertTrue(destinationTracker.hasDifferentUsedValues(changedSourceList))
-        XCTAssertFalse(destinationTracker.hasDifferentUsedValues(destinationList))
+        XCTAssertTrue(destinationTracker.hasDifferentUsedValues(destinationList))
     }
 
     func testEnvironmentAddDependenciesWithoutDestinationTrackerIsNoop() {

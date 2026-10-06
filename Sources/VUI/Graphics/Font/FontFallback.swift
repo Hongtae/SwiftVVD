@@ -14,6 +14,8 @@ import Synchronization
 final class TerminalFallbackTypeface: Typeface {
     let base: Typeface
 
+    func resolveIfNeeded() -> Bool { base.resolveIfNeeded() }
+
     init(_ base: Typeface) {
         self.base = base
     }
@@ -111,6 +113,8 @@ final class TerminalFallbackTypeface: Typeface {
 }
 
 final class ShapingFeatureTypeface: Typeface {
+    func resolveIfNeeded() -> Bool { base.resolveIfNeeded() }
+
     private struct Selection: Sendable {
         let catalog: VVD.FontFeatures
         let settings: [VVD.FontFeatures.Setting]
@@ -301,7 +305,7 @@ final class DeferredTypeface: Typeface {
     private let state = Mutex(State())
     let identifier: String
     let isEmojiFallback: Bool
-    var hasColorGlyphs: Bool { resolved.hasColorGlyphs }
+    var hasColorGlyphs: Bool { resolved?.hasColorGlyphs ?? false }
 
     init(
         font: Font,
@@ -317,7 +321,9 @@ final class DeferredTypeface: Typeface {
         self.isEmojiFallback = isEmojiFallback
     }
 
-    private var resolved: Typeface {
+    func resolveIfNeeded() -> Bool { resolved != nil }
+
+    private var resolved: Typeface? {
         state.withLock { state in
             if let resolved = state.resolved {
                 return resolved
@@ -326,44 +332,53 @@ final class DeferredTypeface: Typeface {
                 forContext: context,
                 dpi: dpi
             ) else {
-                fatalError("Unable to load bundled font: \(identifier)")
+                // Resource failures are remembered by the catalog. Other failures
+                // can recover when the device or request becomes usable.
+                return nil
             }
             state.resolved = resolved
             return resolved
         }
     }
 
+    private var requiredMetrics: Typeface {
+        guard let resolved else {
+            preconditionFailure("Resolve a usable font candidate before requesting metrics: \(identifier)")
+        }
+        return resolved
+    }
+
     func glyph(for scalar: UnicodeScalar) -> TypefaceGlyph? {
-        resolved.glyph(for: scalar)
+        resolved?.glyph(for: scalar)
     }
 
     func glyph(at index: UInt32) -> TypefaceGlyph? {
-        resolved.glyph(at: index)
+        resolved?.glyph(at: index)
     }
 
     func glyphMetrics(for scalar: UnicodeScalar) -> TypefaceGlyphMetrics? {
-        resolved.glyphMetrics(for: scalar)
+        resolved?.glyphMetrics(for: scalar)
     }
 
     func glyphMetrics(at index: UInt32) -> TypefaceGlyphMetrics? {
-        resolved.glyphMetrics(at: index)
+        resolved?.glyphMetrics(at: index)
     }
 
-    func glyphBounds(at index: UInt32) -> CGRect? { resolved.glyphBounds(at: index) }
+    func glyphBounds(at index: UInt32) -> CGRect? { resolved?.glyphBounds(at: index) }
     func allowsMarkComposition(at index: UInt32) -> Bool {
-        resolved.allowsMarkComposition(at: index)
+        resolved?.allowsMarkComposition(at: index) ?? false
     }
-    func glyphOutline(at index: UInt32) -> Path? { resolved.glyphOutline(at: index) }
+    func glyphOutline(at index: UInt32) -> Path? { resolved?.glyphOutline(at: index) }
 
     func kernAdvance(
         left: UnicodeScalar,
         right: UnicodeScalar
     ) -> CGPoint {
-        resolved.kernAdvance(left: left, right: right)
+        requiredMetrics.kernAdvance(left: left, right: right)
     }
 
     func hasGlyph(for scalar: UnicodeScalar) -> Bool {
-        resolved.hasGlyph(for: scalar)
+        resolved?.hasGlyph(for: scalar) ?? false
     }
 
     func shape(
@@ -378,7 +393,7 @@ final class DeferredTypeface: Typeface {
         allowsLeadingMarkBase: Bool,
         characterInput: VVD.CharacterComposer.Input?
     ) -> TypefaceShapedText? {
-        resolved.shape(
+        resolved?.shape(
             text,
             direction: direction,
             language: language,
@@ -392,20 +407,20 @@ final class DeferredTypeface: Typeface {
         )
     }
 
-    var selectedFont: SelectedFont? { resolved.selectedFont }
-    var featureCatalog: VVD.FontFeatures? { resolved.featureCatalog }
-    var lineHeight: CGFloat { resolved.lineHeight }
-    var ascender: CGFloat { resolved.ascender }
-    var descender: CGFloat { resolved.descender }
+    var selectedFont: SelectedFont? { resolved?.selectedFont }
+    var featureCatalog: VVD.FontFeatures? { resolved?.featureCatalog }
+    var lineHeight: CGFloat { requiredMetrics.lineHeight }
+    var ascender: CGFloat { requiredMetrics.ascender }
+    var descender: CGFloat { requiredMetrics.descender }
     var decorationMetrics: TypefaceDecorationMetrics? {
-        resolved.decorationMetrics
+        requiredMetrics.decorationMetrics
     }
-    var resolvedMetrics: ResolvedFontMetrics { resolved.resolvedMetrics }
+    var resolvedMetrics: ResolvedFontMetrics { requiredMetrics.resolvedMetrics }
     var glyphCompositionMetrics: VVD.GlyphComposer.Metrics? {
-        resolved.glyphCompositionMetrics
+        resolved?.glyphCompositionMetrics
     }
-    var designMetrics: TypefaceDesignMetrics? { resolved.designMetrics }
-    var outsetAttributes: FontOutsetAttributes? { resolved.outsetAttributes }
+    var designMetrics: TypefaceDesignMetrics? { resolved?.designMetrics }
+    var outsetAttributes: FontOutsetAttributes? { resolved?.outsetAttributes }
 
     func isEqual(to other: any Typeface) -> Bool {
         guard let other = other as? DeferredTypeface else { return false }
@@ -447,7 +462,7 @@ struct TypefaceCascade {
                 ? (ordinaryFaces[index] as? ShapingFeatureTypeface)?.fontLanguage : nil
         }
         let primary = primaryIndex.flatMap { index -> Typeface? in
-            guard ordinaryFaces.indices.contains(index) else { return nil }
+            guard ordinaryFaces.indices.contains(index), ordinaryFaces[index].resolveIfNeeded() else { return nil }
             return applyingShapingFeatures(ordinaryFaces[index], isPrimary: true,
                 language: language, flags: SelectedFont.constructionFlags(language: language))
         }
@@ -462,8 +477,8 @@ struct TypefaceCascade {
             return applyingShapingFeatures(face, isPrimary: false, language: language,
                 flags: flags, retainsDescriptorAttributes: request & 8 == 0)
         }
-        let ordinaryFaces = ordinaryFaces.enumerated().map { index, face in
-            index == primaryIndex ? primary! : fallback(face, isDefault: defaultFallbackIndices.contains(index))
+        let ordinaryFaces = ordinaryFaces.enumerated().compactMap { index, face in
+            index == primaryIndex ? primary : fallback(face, isDefault: defaultFallbackIndices.contains(index))
         }
         guard let missingGlyphFace else { return ordinaryFaces }
         return ordinaryFaces + [TerminalFallbackTypeface(

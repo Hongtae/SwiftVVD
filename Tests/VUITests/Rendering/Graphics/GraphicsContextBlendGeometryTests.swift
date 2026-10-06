@@ -13,6 +13,7 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
         var drawCount = 0
         var resourceCount = 0
         var pipelineCount = 0
+        var pipelineState: RenderPipelineState?
         var uploadCount = 0
 
         func endEncoding() { isCompleted = true }
@@ -23,7 +24,10 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
         func setResource(_ resource: ShaderBindingSet, index: Int) { resourceCount += 1 }
         func setViewport(_ viewport: Viewport) {}
         func setScissorRect(_ rect: ScissorRect) {}
-        func setRenderPipelineState(_ state: RenderPipelineState) { pipelineCount += 1 }
+        func setRenderPipelineState(_ state: RenderPipelineState) {
+            pipelineCount += 1
+            pipelineState = state
+        }
         func setVertexBuffer(_ buffer: GPUBuffer, offset: Int, index: Int) {
             uploadCount += 1
             XCTAssertEqual(index, 0)
@@ -107,7 +111,7 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
         color: BackendColor, reference: Bool
     ) -> [UInt32] {
         let encoder = CaptureEncoder()
-        let pass = GraphicsContext.RenderPass(
+        let pass = RenderCommandPass(
             encoder: encoder, descriptor: RenderPassDescriptor(colorAttachments: [
                 .init(renderTarget: context.sourceTexture)
             ]), sampleCount: 1)
@@ -115,7 +119,7 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
             ? context.referenceBlendTexturesCommand(
                 renderPass: pass, source: source, backdrop: backdrop,
                 textureFrame: textureFrame, blendMode: blendMode, color: color)
-            : context.encodeBlendTexturesCommand(
+            : context.drawingBackend.encodeBlendTexturesCommand(
                 renderPass: pass, source: source, backdrop: backdrop,
                 textureFrame: textureFrame, blendMode: blendMode, color: color)
         pass.end()
@@ -150,6 +154,7 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
         ]
         let colors: [BackendColor] = [
             .white, .init(0.25, 0.5, 0.75, 0.375),
+            .init(Double(1).nextDown, Double(1).nextUp, 1, 1),
             .init(-0.0, 1.5, -2.5, 0.125), .init(.nan, -.infinity, .infinity, -0.0)
         ]
         for pair in pairs {
@@ -165,6 +170,54 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
                             textureFrame: frame, blendMode: .init(rawValue: rawValue),
                             color: color, reference: false)
                         XCTAssertEqual(actual, expected)
+                    }
+                }
+            }
+        }
+    }
+
+    func testBlendQuadPreservesUVBitsAcrossFloatingPointBoundaries() throws {
+        let device = try makeDeviceContext()
+        let context = try makeContext(device)
+        let pairs = try [(1, 1), (7, 13), (17, 31)].map {
+            try makeTexturePair(device.device, width: $0.0, height: $0.1)
+        }
+        let bits: [UInt64] = [
+            0, 1, 0x000F_FFFF_FFFF_FFFF, 0x0010_0000_0000_0000,
+            Double(Float.leastNonzeroMagnitude).nextDown.bitPattern,
+            Double(Float.leastNonzeroMagnitude).bitPattern,
+            Double(Float.leastNonzeroMagnitude).nextUp.bitPattern,
+            Double(Float.leastNormalMagnitude).nextDown.bitPattern,
+            Double(Float.leastNormalMagnitude).bitPattern,
+            Double(Float.leastNormalMagnitude).nextUp.bitPattern,
+            Double(1).nextDown.bitPattern, Double(1).bitPattern,
+            Double(1).nextUp.bitPattern,
+            Double(Float(1).nextDown).bitPattern, Double(Float(1).nextUp).bitPattern,
+            Double(Float.greatestFiniteMagnitude).nextDown.bitPattern,
+            Double(Float.greatestFiniteMagnitude).bitPattern,
+            Double(Float.greatestFiniteMagnitude).nextUp.bitPattern,
+            Double.greatestFiniteMagnitude.bitPattern, Double.infinity.bitPattern,
+            0x7FF0_0000_0000_0001, 0x7FF0_0000_1000_0000, 0x7FF4_0000_0000_0000,
+            0x7FF8_0000_0000_0001, 0x7FFF_FFFF_FFFF_FFFF
+        ]
+        // Nonfinite frames exercise CPU upload bits only; no GPU draw is submitted.
+        // The independent reference keeps the original vector conversion route.
+        for pair in pairs {
+            for magnitude in bits {
+                for sign in [UInt64(0), UInt64(1) << 63] {
+                    let value = Double(bitPattern: magnitude | sign)
+                    let opposite = Double(bitPattern: magnitude | (sign ^ (UInt64(1) << 63)))
+                    for extent in [0.375, -0.375] {
+                        let frame = CGRect(x: value, y: opposite, width: extent, height: -extent)
+                        let expected = capture(
+                            context: context, source: pair[0], backdrop: pair[1],
+                            textureFrame: frame, blendMode: .normal, color: .white,
+                            reference: true)
+                        let actual = capture(
+                            context: context, source: pair[0], backdrop: pair[1],
+                            textureFrame: frame, blendMode: .normal, color: .white,
+                            reference: false)
+                        XCTAssertEqual(actual, expected, "Frame bits: \(String(magnitude | sign, radix: 16))")
                     }
                 }
             }
@@ -207,7 +260,7 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
                 let source = DimensionTexture(base: context.sourceTexture, size: (3, 7, 1))
                 let backdrop = DimensionTexture(base: context.sourceTexture, size: size)
                 let encoder = CaptureEncoder()
-                let pass = GraphicsContext.RenderPass(
+                let pass = RenderCommandPass(
                     encoder: encoder, descriptor: RenderPassDescriptor(colorAttachments: [
                         .init(renderTarget: context.sourceTexture)
                     ]), sampleCount: 1)
@@ -215,7 +268,7 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
                     ? context.referenceBlendTexturesCommand(
                         renderPass: pass, source: source, backdrop: backdrop,
                         textureFrame: .zero, blendMode: .normal, color: .white)
-                    : context.encodeBlendTexturesCommand(
+                    : context.drawingBackend.encodeBlendTexturesCommand(
                         renderPass: pass, source: source, backdrop: backdrop,
                         textureFrame: .zero, blendMode: .normal, color: .white)
                 pass.end()
@@ -226,6 +279,103 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
                 XCTAssertEqual(encoder.uploadCount, 0)
                 XCTAssertEqual(encoder.pipelineCount, 0)
                 XCTAssertEqual(encoder.resourceCount, 0)
+            }
+        }
+    }
+
+    func testNormalBlendKeepsModulationAndSelectsExtendedInputPipeline() throws {
+        let device = try makeDeviceContext()
+        let context = try makeContext(device)
+        func texture(_ format: PixelFormat) throws -> Texture {
+            try XCTUnwrap(device.device.makeTexture(descriptor: .init(
+                textureType: .type2D, pixelFormat: format, width: 32, height: 32,
+                usage: [.sampled, .renderTarget])))
+        }
+        let rgba8 = try texture(.rgba8Unorm)
+        let tints: [BackendColor] = [
+            .clear, .init(white: 0.375, opacity: 0.375),
+            .init(Double(Float(1).nextDown), 1, 1, 1),
+            .init(1, Double(Float(1).nextDown), 1, 1),
+            .init(1, 1, Double(Float(1).nextDown), 1),
+            .init(1, 1, 1, Double(Float(1).nextDown)),
+            .init(Double(Float(1).nextUp), 1, 1, 1),
+            .init(1, Double(Float(1).nextUp), 1, 1),
+            .init(1, 1, Double(Float(1).nextUp), 1),
+            .init(1, 1, 1, Double(Float(1).nextUp)),
+            .init(.nan, 1, 1, 1), .init(1, 1, 1, .infinity)
+        ]
+        var controls: [(Texture, Texture, Texture, BackendColor, _Shader)] = tints.map {
+            (rgba8, rgba8, rgba8, $0, .blendNormal)
+        }
+        for format: PixelFormat in [.rgba8Unorm_srgb, .bgra8Unorm] {
+            let other = try texture(format)
+            controls += [(other, rgba8, rgba8, .white, .blendNormal),
+                         (rgba8, other, rgba8, .white, .blendNormal),
+                         (rgba8, rgba8, other, .white, .blendNormal)]
+        }
+        let extended = try texture(.rgba16Float)
+        // Extended inputs must retain signed and hidden RGB. A float output
+        // alone does not change the semantics of two normalized inputs.
+        controls += [(extended, rgba8, rgba8, .white, .blendNormalExtended),
+                     (rgba8, extended, rgba8, .white, .blendNormalExtended),
+                     (rgba8, rgba8, extended, .white, .blendNormal)]
+        for (source, backdrop, target, tint, shader) in controls {
+            let encoder = CaptureEncoder()
+            let pass = RenderCommandPass(encoder: encoder,
+                descriptor: RenderPassDescriptor(colorAttachments: [.init(renderTarget: target)]),
+                sampleCount: 1)
+            XCTAssertTrue(context.drawingBackend.encodeBlendTexturesCommand(renderPass: pass,
+                source: source, backdrop: backdrop, textureFrame: context.viewport,
+                blendMode: .normal, color: tint))
+            pass.end()
+            let expected = try XCTUnwrap(context.deviceResources.renderState(shader: shader,
+                colorFormat: target.pixelFormat, depthFormat: .invalid,
+                blendState: .opaque, sampleCount: 1))
+            XCTAssertTrue((try XCTUnwrap(encoder.pipelineState) as AnyObject) === (expected as AnyObject))
+            XCTAssertEqual(encoder.drawCount, 1)
+            XCTAssertEqual(encoder.resourceCount, 1)
+        }
+    }
+
+    func testUnitRGBA8NormalBlendSelectsTransparentTexelPipeline() throws {
+        let device = try makeDeviceContext()
+        let context = try makeContext(device)
+        let textures = try makeTexturePair(device.device, width: 32, height: 32)
+        // Pipeline admission uses the uploaded Float values, including values
+        // that round to one from either side of the Double representation.
+        let tints: [BackendColor] = [
+            .white,
+            .init(Double(1).nextDown, 1, 1, 1),
+            .init(1, Double(1).nextDown, 1, 1),
+            .init(1, 1, Double(1).nextDown, 1),
+            .init(1, 1, 1, Double(1).nextDown),
+            .init(Double(1).nextUp, 1, 1, 1),
+            .init(1, Double(1).nextUp, 1, 1),
+            .init(1, 1, Double(1).nextUp, 1),
+            .init(1, 1, 1, Double(1).nextUp)
+        ]
+        for samples in [1, 4] {
+            for tint in tints {
+                let encoder = CaptureEncoder()
+                let pass = RenderCommandPass(encoder: encoder,
+                    descriptor: RenderPassDescriptor(colorAttachments: [.init(renderTarget: context.sourceTexture)]),
+                    sampleCount: samples)
+                XCTAssertTrue(context.drawingBackend.encodeBlendTexturesCommand(renderPass: pass,
+                    source: textures[0], backdrop: textures[1], textureFrame: context.viewport,
+                    blendMode: .normal, color: tint))
+                pass.end()
+                let specialized = try XCTUnwrap(context.deviceResources.renderState(shader: .blendNormalZeroAlpha,
+                    colorFormat: .rgba8Unorm, depthFormat: .invalid,
+                    blendState: .opaque, sampleCount: samples))
+                XCTAssertTrue((try XCTUnwrap(encoder.pipelineState) as AnyObject) === (specialized as AnyObject))
+                XCTAssertEqual(encoder.drawCount, 1)
+                XCTAssertEqual(encoder.resourceCount, 1)
+                for vertex in encoder.vertices {
+                    XCTAssertEqual(vertex.color.0.bitPattern, Float(1).bitPattern)
+                    XCTAssertEqual(vertex.color.1.bitPattern, Float(1).bitPattern)
+                    XCTAssertEqual(vertex.color.2.bitPattern, Float(1).bitPattern)
+                    XCTAssertEqual(vertex.color.3.bitPattern, Float(1).bitPattern)
+                }
             }
         }
     }
@@ -310,7 +460,7 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
                 ? context.referenceBlendTexturesCommand(
                     renderPass: pass, source: source, backdrop: backdrop,
                     textureFrame: frame, blendMode: blendMode, color: tint)
-                : context.encodeBlendTexturesCommand(
+                : context.drawingBackend.encodeBlendTexturesCommand(
                     renderPass: pass, source: source, backdrop: backdrop,
                     textureFrame: frame, blendMode: blendMode, color: tint)
             XCTAssertTrue(result)
@@ -359,8 +509,10 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
     }
 }
 
-private extension GraphicsContext {
-    func referenceBlendTexturesCommand(renderPass: RenderPass,
+// The original encoder explicitly selects the original shaders, independently
+// of any bounded production shader selection.
+extension GraphicsContext {
+    func referenceBlendTexturesCommand(renderPass: RenderCommandPass,
                                     source: Texture,
                                     backdrop: Texture,
                                     textureFrame: CGRect,
@@ -426,17 +578,17 @@ private extension GraphicsContext {
             makeVertex( 1,  1, u2, v1)
         ]
 
-        guard let renderState = pipeline.renderState(
+        guard let renderState = deviceResources.renderState(
             shader: shader,
             colorFormat: renderPass.colorFormat,
             depthFormat: renderPass.depthFormat,
             blendState: .opaque,
             sampleCount: renderPass.sampleCount) else {
-            Log.err("GraphicsContext error: pipeline.renderState failed.")
+            Log.err("GraphicsContext error: deviceResources.renderState failed.")
             return false
         }
-        guard let depthState = pipeline.depthStencilState(.ignore) else {
-            Log.err("GraphicsContext error: pipeline.depthStencilState failed.")
+        guard let depthState = deviceResources.depthStencilState(.ignore) else {
+            Log.err("GraphicsContext error: deviceResources.depthStencilState failed.")
             return false
         }
         guard let vertexBuffer = self.makeBuffer(vertices) else {
@@ -450,6 +602,10 @@ private extension GraphicsContext {
         self.bindingSet2.setTexture(source, binding: 0)
         self.bindingSet2.setTexture(backdrop, binding: 1)
         encoder.setResource(self.bindingSet2, index: 0)
+        if blendMode.requiresSourceCoverage {
+            self.bindingSet1.setTexture(deviceResources.defaultMaskTexture, binding: 0)
+            encoder.setResource(self.bindingSet1, index: 1)
+        }
 
         encoder.setCullMode(.none)
         encoder.setVertexBuffer(

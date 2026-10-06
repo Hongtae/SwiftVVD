@@ -1,0 +1,123 @@
+//
+//  File: RBPrimitiveColorDraw.swift
+//  Author: Hongtae Kim (tiff2766@gmail.com)
+//
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
+//
+
+import Foundation
+import VVD
+
+// Backend vertex/uniform/index representation. Coverage and paint remain
+// separate semantic owners; this value owns no drawing state or GPU resource.
+struct RBPrimitiveColorDraw {
+    let shader: _Shader
+    let vertices: [_Vertex]
+    let constants: Data
+    let hasInnerMesh: Bool
+    let bounds: CGRect
+
+    init(lowering: RBCoverage.Primitive.Lowering, color: SIMD4<Float>,
+         transform matrix: CGAffineTransform, viewport: CGRect,
+         inverted: Bool = false, coversMesh: Bool = false) {
+        // Float words keep the uniform layout portable without requiring
+        // native 16-bit storage support from the graphics device.
+        let hardCoverage = lowering.mode == 1 && !inverted
+        let smoothStrokeCoverage = lowering.mode == 0 && lowering.strokeRadius > 0 && !inverted
+        let constants: (Float, Float, Float, Float, Float, Float, Float, UInt32, UInt32, Float) = (
+            lowering.edges.x, lowering.edges.y,
+            lowering.cornerRadii.x, lowering.cornerRadii.y,
+            lowering.cornerRadii.z, lowering.cornerRadii.w,
+            lowering.distanceScale, coversMesh ? 1 : lowering.kind, lowering.mode,
+            lowering.strokeRadius)
+        // The plane payload contains only its transform and paint. Geometry
+        // alpha belongs to the distance-coverage payload, not to plane paint.
+        let alpha = coversMesh || lowering.kind == 1 ? 1 : lowering.alpha
+        let color = color * SIMD4(repeating: alpha)
+        let roundedColor = SIMD4(Float(Float16(color.x)), Float(Float16(color.y)),
+                                Float(Float16(color.z)), Float(Float16(color.w)))
+        let origin: Float2
+        let axisX: Float2
+        let axisY: Float2
+        if let matrix = lowering.pixelTransform {
+            let sx = Float(2 / viewport.width), sy = Float(-2 / viewport.height)
+            let x = Float(matrix.tx.addingProduct(matrix.a, lowering.frame.origin.x)
+                .addingProduct(matrix.c, lowering.frame.origin.y)) - Float(viewport.minX)
+            let y = Float(matrix.ty.addingProduct(matrix.b, lowering.frame.origin.x)
+                .addingProduct(matrix.d, lowering.frame.origin.y)) - Float(viewport.minY)
+            origin = (Float(-1).addingProduct(x, sx), Float(1).addingProduct(y, sy))
+            axisX = (Float(lowering.frame.size.width * matrix.a) * sx,
+                     Float(lowering.frame.size.width * matrix.b) * sy)
+            axisY = (Float(lowering.frame.size.height * matrix.c) * sx,
+                     Float(lowering.frame.size.height * matrix.d) * sy)
+        } else {
+            origin = Vector2(lowering.frame.origin.x, lowering.frame.origin.y).applying(matrix).float2
+            axisX = (Float(lowering.frame.size.width * matrix.a), Float(lowering.frame.size.width * matrix.b))
+            axisY = (Float(lowering.frame.size.height * matrix.c), Float(lowering.frame.size.height * matrix.d))
+        }
+        let makeVertex = { (x: Float, y: Float, u: Float, v: Float) in
+            _Vertex(position: (origin.0.addingProduct(y, axisY.0).addingProduct(x, axisX.0),
+                               origin.1.addingProduct(y, axisY.1).addingProduct(x, axisX.1)),
+                texcoord: (u, v), color: (roundedColor.x, roundedColor.y, roundedColor.z, roundedColor.w))
+        }
+        let unitWidth = lowering.expandedWidth * lowering.reciprocalHeight
+        let halfWidth = unitWidth * 0.5
+        let tl = makeVertex(0, 0, -halfWidth, -0.5)
+        let tr = makeVertex(1, 0, halfWidth, -0.5)
+        let bl = makeVertex(0, 1, -halfWidth, 0.5)
+        let br = makeVertex(1, 1, halfWidth, 0.5)
+        var vertices = [tl, tr, br, bl]
+        if lowering.innerInsets != .zero {
+            let topLeft = lowering.innerInsets.x
+            let topRight = lowering.innerInsets.y
+            let bottomRight = lowering.innerInsets.z
+            let bottomLeft = lowering.innerInsets.w
+            vertices += [
+                makeVertex(topLeft / unitWidth, topLeft,
+                           -halfWidth + topLeft, -0.5 + topLeft),
+                makeVertex(1 - topRight / unitWidth, topRight,
+                           halfWidth - topRight, -0.5 + topRight),
+                makeVertex(1 - bottomRight / unitWidth, 1 - bottomRight,
+                           halfWidth - bottomRight, 0.5 - bottomRight),
+                makeVertex(bottomLeft / unitWidth, 1 - bottomLeft,
+                           -halfWidth + bottomLeft, 0.5 - bottomLeft),
+            ]
+        }
+        self.vertices = vertices
+        self.shader = inverted ? .primitiveColorInverse :
+            hardCoverage ? .primitiveColorHard :
+            smoothStrokeCoverage ? .primitiveColorStroke : .primitiveColor
+        self.constants = withUnsafeBytes(of: constants) { bytes in
+            Data(hardCoverage || smoothStrokeCoverage ? bytes : UnsafeRawBufferPointer(rebasing: bytes.prefix(36)))
+        }
+        self.hasInnerMesh = !lowering.extraIndices.isEmpty
+        self.bounds = CGRect(x: Int(lowering.drawBounds.origin.x), y: Int(lowering.drawBounds.origin.y),
+                             width: Int(lowering.drawBounds.size.x), height: Int(lowering.drawBounds.size.y))
+    }
+
+    func encode(in pass: RenderCommandPass, backend: RenderBackend,
+                blendState: BlendState? = nil) -> Bool {
+        let blend = blendState ?? (backend.deviceResources.primitiveOutputUsesFloat16
+            ? .premultipliedAlphaBlend : .opaque)
+        guard let pipelineState = backend.deviceResources.renderState(shader: shader,
+                  colorFormat: pass.colorFormat, depthFormat: pass.depthFormat,
+                  blendState: blend, sampleCount: pass.sampleCount),
+              let depth = backend.deviceResources.depthStencilState(.ignore),
+              let vertexBuffer = backend.uploadBufferArena.copy(vertices) else { return false }
+        let frame = backend.renderFrame
+        let indexDraws = frame.device.primitiveIndexDraws(hasInnerMesh: hasInnerMesh)
+        for draw in indexDraws { _ = frame.bufferID(draw.region.resource) }
+        let encoder = pass.encoder
+        encoder.setRenderPipelineState(pipelineState)
+        encoder.setDepthStencilState(depth)
+        encoder.pushConstant(stages: .fragment, offset: 0, data: constants)
+        encoder.setCullMode(.none)
+        encoder.setVertexBuffer(vertexBuffer.buffer, offset: vertexBuffer.offset, index: 0)
+        for draw in indexDraws {
+            encoder.drawIndexed(indexCount: draw.count, indexType: .uint16,
+                indexBuffer: draw.region.buffer, indexBufferOffset: draw.region.offset,
+                instanceCount: 1, baseVertex: 0, baseInstance: 0)
+        }
+        return true
+    }
+}

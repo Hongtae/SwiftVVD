@@ -27,6 +27,7 @@ let package = Package(
             ],
             resources: [
                 .copy("Resources/Fonts"),
+                .copy("Resources/Data"),
                 .copy("Resources/Shaders/SPIRV"),
                 .copy("Resources/Symbols"),
                 .copy("Resources/Presets"),

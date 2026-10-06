@@ -1,0 +1,166 @@
+//
+//  File: RBFill+Gradient.swift
+//  Author: Hongtae Kim (tiff2766@gmail.com)
+//
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
+//
+
+import Foundation
+
+extension RBShader {
+    struct GradientGlobals {
+        // The geometry and color unions have unused lanes. Initialize those
+        // lanes for portable transport without giving them semantic meaning.
+        var geometry = [Float](repeating: 0, count: 9)
+        var color = Data(count: 20)
+
+        var data: Data {
+            var bytes = geometry.withUnsafeBytes { Data($0) }
+            bytes.append(color)
+            return bytes
+        }
+    }
+}
+
+extension RBFill.Gradient {
+    func setGradient(_ globals: inout RBShader.GradientGlobals, transform: RBAffineTransform,
+                     alpha: Float, in pass: RBRenderPass, params: RBRenderParams) -> Bool {
+        guard setGradientColor(&globals.color, alpha: alpha, in: pass, params: params) else { return false }
+        setGradientGeometry(&globals.geometry, transform: transform, in: pass)
+        return true
+    }
+
+    private func setGradientColor(_ globals: inout Data, alpha: Float,
+                                  in pass: RBRenderPass, params: RBRenderParams) -> Bool {
+        precondition(stopStorage.count >= 2)
+        let interpolation: RBColorSpace = options.contains(.linearColor) ? .linearSRGB : colorSpace
+        let colors = stopStorage.map { stop -> SIMD4<Float16> in
+            var color = RBFill.Color(value: RecordedColor(SIMD4<Float>(stop.color), colorSpace: colorSpace))
+            color.convert(to: interpolation, usingHalfTransfer: true)
+            var result = SIMD4<Float16>(color.value.components)
+            result.w = Float16(Float(stop.color.w) * alpha)
+            for i in 0..<3 { result[i] *= result.w }
+            return result
+        }
+        func store<T>(_ value: T, at offset: Int) {
+            withUnsafeBytes(of: value) { globals.replaceSubrange(offset..<(offset + $0.count), with: $0) }
+        }
+        let count = colors.count
+        if isUniform && count == 2 {
+            store(colors[0], at: 0)
+            store(colors[1], at: 8)
+            store(Float16(1), at: 16)
+        } else {
+            var bytes: Data
+            if isUniform {
+                bytes = (colors + [colors[count - 1]]).withUnsafeBytes { Data($0) }
+                store(Float16(count - 1), at: 16)
+            } else {
+                bytes = Data(count: max(108, count * 16))
+                for i in 0..<count {
+                    let location = stopStorage[i].location
+                    let next = i + 1 < count ? stopStorage[i + 1].location : 1
+                    let scale = 1 / (next - location)
+                    let coefficients: [Float16] = [Float16(scale), Float16(-location * scale), 1]
+                    coefficients.withUnsafeBytes { bytes.replaceSubrange(i * 16..<(i * 16 + 6), with: $0) }
+                    withUnsafeBytes(of: colors[i]) { bytes.replaceSubrange((i * 16 + 8)..<(i * 16 + 16), with: $0) }
+                }
+            }
+            guard let region = bytes.withUnsafeBytes({ params.uploadBufferArena.copy($0, alignment: 2) }) else { return false }
+            pass.bufferBindings[3] = .init(identifier: pass.frame.bufferID(region.resource),
+                offset: region.offset, length: region.size)
+        }
+        store(UInt16(count - 1), at: 18)
+        return true
+    }
+
+    private func setGradientGeometry(_ globals: inout [Float], transform receiving: RBAffineTransform,
+                                     in pass: RBRenderPass) {
+        var inverse = transform.map { $0.pointee * receiving } ?? receiving
+        precondition(inverse.invert())
+        switch geometry {
+        case let .axial(start, end):
+            let dx = Float(end.x) - Float(start.x), dy = Float(end.y) - Float(start.y)
+            let length = Self.refinedInverseLength(dx * dx + dy * dy)
+            let x = (dx * length) * length, y = (dy * length) * length
+            inverse.origin -= SIMD2(Double(Float(start.x)), Double(Float(start.y)))
+            inverse = inverse * RBAffineTransform(x: SIMD2(Double(x), Double(-y)),
+                y: SIMD2(Double(y), Double(x)), origin: .zero)
+        case let .radial(center, start, end):
+            inverse.origin -= SIMD2(Double(Float(center.x)), Double(Float(center.y)))
+            var difference = Float(start) - Float(end)
+            if abs(difference) < 1 / 128 { difference = difference.sign == .minus ? -1 / 128 : 1 / 128 }
+            globals[6] = -1 / difference
+            globals[7] = Float(start) / difference
+        case let .conic(center, angle):
+            inverse.origin -= SIMD2(Double(Float(center.x)), Double(Float(center.y)))
+            let reciprocal: Float = 0.15915493667125702
+            let turn: Float = -6.2831854820251465
+            var radians = Float(angle.radians)
+            radians = radians.addingProduct(floor(radians * reciprocal), turn)
+            if radians > 3.1415927410125732 { radians += turn }
+            globals[6] = radians * -reciprocal
+            globals[7] = radians
+        default: preconditionFailure("Gradient geometry requires its specialized preparation.")
+        }
+        let width = Double(pass.viewport.width) * 0.5, height = Double(pass.viewport.height) * 0.5
+        globals[0] = Float(inverse.x.x * width)
+        globals[1] = Float(inverse.x.y * width)
+        globals[2] = Float(inverse.y.x * -height)
+        globals[3] = Float(inverse.y.y * -height)
+        globals[4] = Float((inverse.x.x * width + inverse.origin.x).addingProduct(inverse.y.x, height))
+        globals[5] = Float((inverse.x.y * width + inverse.origin.y).addingProduct(inverse.y.y, height))
+    }
+
+    func setFillState(_ state: inout UInt32, alpha: Float) {
+        let wrap: UInt32 = options.contains(.mirror) ? 2 : options.contains(.repeat) ? 1 : 0
+        let kind: UInt32
+        switch geometry {
+        case .axial: kind = wrap
+        case .radial: kind = 3 + wrap
+        case .conic: kind = 6
+        default: preconditionFailure("Gradient geometry requires its specialized state.")
+        }
+        var fill = kind << 3
+        if !isUniform { fill |= stopStorage.count <= 6 ? 128 : 256 }
+        else if stopStorage.count > 2 { fill |= 384 }
+        if options.contains(.linearColor) {
+            fill |= 1
+            if alpha == 1 && isOpaque { fill |= 2 }
+        }
+        state = (state & 0xffff) | (fill << 16)
+    }
+
+    private static func refinedInverseLength(_ squared: Float) -> Float {
+        guard squared.isNormal, squared > 0 else { return 1 / squared.squareRoot() }
+        let bits = squared.bitPattern
+        let exponent = Int((bits >> 23) & 255), fraction = bits & 0x7fffff
+        let odd = exponent & 1 != 0
+        let bin = odd ? 128 + Int(fraction >> 16) : 256 + Int(fraction >> 15)
+        let midpoint = odd ? (Double(bin) + 0.5) / 512 : (Double(bin & ~1) + 1) / 512
+        let mantissa = UInt32((256 / midpoint.squareRoot()).rounded()) - 256
+        var result = Float(bitPattern: UInt32((380 - exponent) / 2) << 23 | mantissa << 15)
+        for _ in 0..<2 { result *= Float(3).addingProduct(-squared, result * result) * 0.5 }
+        return result
+    }
+}
+
+extension RBFill.Gradient {
+    var canPrepareGeometry: Bool {
+        switch geometry {
+        case let .axial(start, end):
+            let dx = Float(end.x) - Float(start.x), dy = Float(end.y) - Float(start.y)
+            let squared = dx * dx + dy * dy
+            guard squared.isFinite, squared > 0,
+                  Float(start.x).isFinite, Float(start.y).isFinite else { return false }
+        case let .radial(center, start, end):
+            guard [Float(center.x), Float(center.y), Float(start), Float(end), Float(start) - Float(end)]
+                .allSatisfy(\.isFinite) else { return false }
+        case let .conic(center, angle):
+            guard [Float(center.x), Float(center.y), Float(angle.radians)]
+                .allSatisfy(\.isFinite) else { return false }
+        default: return false
+        }
+        return true
+    }
+}

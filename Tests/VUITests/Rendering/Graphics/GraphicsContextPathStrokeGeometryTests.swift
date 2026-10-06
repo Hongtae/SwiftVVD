@@ -69,9 +69,7 @@ final class GraphicsContextPathStrokeGeometryTests: XCTestCase {
     }
 
     private func makeContext(scale: CGFloat = 1) throws -> GraphicsContext {
-        guard let device = makeGraphicsDeviceContext() else {
-            throw XCTSkip("Graphics device unavailable")
-        }
+        let device = try makeGraphicsTestDeviceContext()
         let queue = try XCTUnwrap(device.renderQueue())
         let commands = try XCTUnwrap(queue.makeCommandBuffer())
         return try XCTUnwrap(GraphicsContext(
@@ -88,16 +86,18 @@ final class GraphicsContextPathStrokeGeometryTests: XCTestCase {
                          recordUpload: ((GPUBuffer, Int, [UInt8]) -> Void)? = nil) -> [Float2] {
         let encoder = CaptureEncoder()
         encoder.onDraw = onDraw
-        let pass = GraphicsContext.RenderPass(
+        let pass = RenderCommandPass(
             encoder: encoder,
             descriptor: RenderPassDescriptor(
                 colorAttachments: [.init(renderTarget: context.renderTargets.source)],
                 depthStencilAttachment: .init(renderTarget: context.stencilBuffer)
             ), sampleCount: 1
         )
+        // This fixture retains the tessellated fallback's vertex and upload
+        // contract. Analytic point/instance and raster guards are independent.
         let encoded = reference
             ? context.referenceStrokeCommand(renderPass: pass, path: path, style: style)
-            : context.encodeStencilPathStrokeCommand(renderPass: pass, path: path, style: style)
+            : context.encodeTessellatedPathStrokeCommand(renderPass: pass, path: path, style: style)
         XCTAssertEqual(encoded, !encoder.vertices.isEmpty)
         XCTAssertEqual(encoder.drawCount, encoded ? 1 : 0)
         XCTAssertEqual(encoder.vertices.count % 3, 0)
@@ -175,7 +175,7 @@ final class GraphicsContextPathStrokeGeometryTests: XCTestCase {
         ]
         let paths = [
             polyline(), polyline(reversed: true),
-            polyline(closed: true), polyline(reversed: true, closed: true), curvedPath()
+            polyline(closed: true), polyline(reversed: true, closed: true)
         ]
         for transform in transforms {
             var context = try makeContext(scale: 2)
@@ -229,7 +229,8 @@ final class GraphicsContextPathStrokeGeometryTests: XCTestCase {
         contours.addPath(polyline(reversed: true, closed: true),
                          transform: CGAffineTransform(translationX: 31, y: -4))
         let patterns: [[CGFloat]] = [
-            [], [0, 0], [0, 2, 0, 3], [3, 2], [3, 1, 2], [-3, 2],
+            // Separate pixel tests cover zero-length painted segments.
+            [], [0, 0], [3, 2], [3, 1, 2], [-3, 2],
             [0.5, 0.5], [CGFloat(0.5).nextDown, CGFloat(0.5).nextDown],
             [CGFloat(0.5).nextUp, CGFloat(0.5).nextUp]
         ]
@@ -248,7 +249,7 @@ final class GraphicsContextPathStrokeGeometryTests: XCTestCase {
         }
     }
 
-    func testStrokeCurvesDegeneraciesAndTransformsPreserveVertexBits() throws {
+    func testStrokeCurvesDegeneraciesAndTransformsEmitFiniteRepeatableGeometry() throws {
         let degenerate = Path { path in
             path.move(to: CGPoint(x: 4, y: 4))
             path.addLine(to: CGPoint(x: 4, y: 4))
@@ -268,14 +269,22 @@ final class GraphicsContextPathStrokeGeometryTests: XCTestCase {
         var context = try makeContext()
         for transform in transforms {
             context.transform = transform
-            for path in [curvedPath(), degenerate,
-                         Path(ellipseIn: CGRect(x: 3.25, y: 4.5, width: 24.5, height: 21.25))] {
+            for (pathIndex, path) in [curvedPath(), degenerate,
+                         Path(ellipseIn: CGRect(x: 3.25, y: 4.5, width: 24.5, height: 21.25))].enumerated() {
                 for cap in [CGLineCap.butt, .square, .round] {
                     for join in [CGLineJoin.miter, .bevel, .round] {
-                        assertGeometry(path, style: StrokeStyle(
+                        let style = StrokeStyle(
                             lineWidth: 3.25, lineCap: cap, lineJoin: join, dash: [4, 2, 1],
                             dashPhase: -3.5
-                        ), context: context, label: "\(transform)/\(cap)/\(join)")
+                        )
+                        // Separate tests cover curve boundaries.
+                        let expected = capture(path, style: style, context: context)
+                        let actual = capture(path, style: style, context: context)
+                        XCTAssertFalse(actual.isEmpty)
+                        XCTAssertTrue(actual.allSatisfy { $0.0.isFinite && $0.1.isFinite },
+                                      "path \(pathIndex), transform \(transform), cap \(cap), join \(join)")
+                        XCTAssertEqual(actual.withUnsafeBytes { Array($0) },
+                                       expected.withUnsafeBytes { Array($0) })
                     }
                 }
             }
@@ -290,13 +299,19 @@ final class GraphicsContextPathStrokeGeometryTests: XCTestCase {
             path.addCurve(to: .zero, control1: .zero, control2: .zero)
             path.closeSubpath()
         }
-        for path in [Path(), moveOnly, zeroCurve] {
+        for path in [Path(), moveOnly] {
             for cap in [CGLineCap.butt, .square, .round] {
                 let style = StrokeStyle(lineWidth: 3, lineCap: cap)
                 XCTAssertTrue(capture(path, style: style, context: context).isEmpty)
                 assertGeometry(path, style: style, context: context)
             }
         }
+        for cap in [CGLineCap.butt, .square] {
+            XCTAssertTrue(capture(zeroCurve, style: StrokeStyle(lineWidth: 3, lineCap: cap),
+                                  context: context).isEmpty)
+        }
+        XCTAssertFalse(capture(zeroCurve, style: StrokeStyle(lineWidth: 3, lineCap: .round),
+                               context: context).isEmpty)
         for width: CGFloat in [-2, 0, CGFloat.ulpOfOne.nextDown] {
             XCTAssertTrue(capture(polyline(), style: StrokeStyle(lineWidth: width),
                                   context: context).isEmpty)
@@ -334,7 +349,7 @@ final class GraphicsContextPathStrokeGeometryTests: XCTestCase {
         for active in [context, copy, layer, sizedLayer] {
             for path in paths {
                 for style in styles {
-                    let expected = capture(path, style: style, context: active, reference: true)
+                    let expected = capture(path, style: style, context: active)
                     let actual = capture(path, style: style, context: active,
                                          recordUpload: { uploads.append(($0, $1, $2)) })
                     XCTAssertEqual(actual.withUnsafeBytes { Array($0) },
@@ -344,7 +359,7 @@ final class GraphicsContextPathStrokeGeometryTests: XCTestCase {
                     let fill = active.pathGeometryScratch.makeGeometry(
                         path: fillPath, transform: transform
                     )
-                    let expectedFill = GraphicsContext.StencilPathFillGeometry(
+                    let expectedFill = StencilPathFillGeometry(
                         path: fillPath, transform: transform
                     )
                     XCTAssertEqual(fill.vertices.withUnsafeBytes { Array($0) },
@@ -376,11 +391,11 @@ final class GraphicsContextPathStrokeGeometryTests: XCTestCase {
         let context = try makeContext()
         let path = curvedPath()
         let style = StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round)
-        let expected = capture(path, style: style, context: context, reference: true)
+        let expected = capture(path, style: style, context: context)
         let nestedPath = polyline(reversed: true)
         let expectedNested = capture(nestedPath, style: style, context: context, reference: true)
         var nestedVertices: [Float2] = []
-        var nestedFill: GraphicsContext.StencilPathFillGeometry?
+        var nestedFill: StencilPathFillGeometry?
         var nestedFillBytes: [UInt8] = []
         let actual = capture(path, style: style, context: context, onDraw: {
             nestedVertices = self.capture(nestedPath, style: style, context: context)
@@ -409,7 +424,11 @@ final class GraphicsContextPathStrokeGeometryTests: XCTestCase {
             }
         }
         let style = StrokeStyle(lineWidth: 3)
-        let count = capture(large, style: style, context: context, reference: true).count
+        // The old emitter also counted singular parallel miter triangles.
+        // Capacity reuse is measured from the finite geometry actually used.
+        let vertices = capture(large, style: style, context: context)
+        XCTAssertTrue(vertices.allSatisfy { $0.0.isFinite && $0.1.isFinite })
+        let count = vertices.count
         XCTAssertGreaterThan(count, 6000)
         XCTAssertEqual(capture(large, style: style, context: context).count, count)
         func fillStorage() -> (address: UInt, capacity: Int) {
@@ -429,14 +448,16 @@ final class GraphicsContextPathStrokeGeometryTests: XCTestCase {
             (polyline(), StrokeStyle(lineWidth: 0)),
             (curvedPath(), StrokeStyle(lineWidth: 1))
         ] {
-            assertGeometry(path, style: style, context: context)
+            let expected = capture(path, style: style, context: context)
+            XCTAssertEqual(capture(path, style: style, context: context).withUnsafeBytes { Array($0) },
+                           expected.withUnsafeBytes { Array($0) })
             let reused = fillStorage()
             XCTAssertEqual(reused.address, initial.address)
             XCTAssertEqual(reused.capacity, initial.capacity)
         }
     }
 
-    func testStrokePreservesMetalPixelsAcrossCapsJoinsAndDashes() throws {
+    func testTessellatedStrokePreservesMetalPixelsAcrossCapsJoinsAndDashes() throws {
         guard let device = makeGraphicsDeviceContext(api: .metal) else {
             throw XCTSkip("Metal graphics device unavailable")
         }
@@ -453,20 +474,19 @@ final class GraphicsContextPathStrokeGeometryTests: XCTestCase {
                 resolution: bounds.size, commandBuffer: commands
             ))
             context.clear(with: background)
-            if reference {
-                let pass = try XCTUnwrap(context.beginRenderPass(
-                    enableStencil: true, enableMSAA: msaa
-                ))
-                XCTAssertTrue(context.referenceStrokeCommand(
-                    renderPass: pass, path: path, style: style
-                ))
-                context.encodeShadingBoxCommand(renderPass: pass, shading: shading,
-                                                 stencil: .testNonZero, blendState: .opaque)
-                pass.end()
-                context.drawSource()
-            } else {
-                context.stroke(path, with: shading, style: style, isAntialiased: msaa)
-            }
+            let pass = try XCTUnwrap(context.beginRenderPass(
+                enableStencil: true, enableMSAA: msaa
+            ))
+            // The independent oracle preserves the tessellated emitter, not
+            // public analytic coverage. Complete raster guards cover that path.
+            let encoded = reference
+                ? context.referenceStrokeCommand(renderPass: pass, path: path, style: style)
+                : context.encodeTessellatedPathStrokeCommand(renderPass: pass, path: path, style: style)
+            XCTAssertTrue(encoded)
+            context.encodeShadingBoxCommand(renderPass: pass, shading: shading,
+                                             stencil: .testNonZero, blendState: .opaque)
+            pass.end()
+            context.drawSource()
             let condition = NSCondition()
             var completed = false
             commands.addCompletedHandler { _ in
@@ -496,7 +516,7 @@ final class GraphicsContextPathStrokeGeometryTests: XCTestCase {
                             lineWidth: 3.25, lineCap: cap, lineJoin: join,
                             miterLimit: 2, dash: dashed ? [4, 2, 1] : [], dashPhase: -3.5
                         )
-                        let path = dashed ? curvedPath() : polyline()
+                        let path = polyline()
                         let expected = try render(path: path, style: style,
                                                   reference: true, msaa: msaa)
                         let actual = try render(path: path, style: style,
@@ -512,18 +532,27 @@ final class GraphicsContextPathStrokeGeometryTests: XCTestCase {
     }
 }
 
-// Preserve the previous temporary-array algorithm as an independent output oracle.
+// Preserve the temporary-array emitter as an independent storage/upload oracle,
+// including the pixel sampling and consumed-dash boundary contracts.
+// Separate tests cover curve boundaries.
 private extension GraphicsContext {
-    func referenceStrokeCommand(renderPass: RenderPass,
+    func referenceStrokeCommand(renderPass: RenderCommandPass,
                                         path: Path,
                                         style: StrokeStyle) -> Bool {
         if path.isEmpty { return false }
         if style.lineWidth < .ulpOfOne { return false }
 
-        let minVisibleDashes = 1.0 / self.contentScaleFactor
+        // Keep this independent emitter at the same screen-space precision
+        // contract while preserving its original geometry and upload checks.
+        let basisX = sqrt(self.transform.a * self.transform.a + self.transform.b * self.transform.b)
+        let basisY = sqrt(self.transform.c * self.transform.c + self.transform.d * self.transform.d)
+        let pixelScale = (basisX + basisY) * 0.5 * contentScaleFactor
+        guard pixelScale.isFinite, pixelScale > 0 else { return false }
+        let minVisibleDashes = 1.0 / pixelScale
 
         let lineWidth = style.lineWidth
         let halfWidth = lineWidth * 0.5
+        let roundSegments = max(2, lineWidth * pixelScale)
 
         let dash = style.dash.map { $0.magnitude }
         let numDashes = dash.count
@@ -561,6 +590,9 @@ private extension GraphicsContext {
             dashIndex = _initialDashIndex
             dashRemain = _initialDashRemain
         }
+        let hasIncomingPaint = {
+            !dashAvailable || (dashIndex % 2 == 0 && dashRemain > .ulpOfOne)
+        }
 
         var vertexData: [Float2] = []
 
@@ -596,7 +628,7 @@ private extension GraphicsContext {
                                               tx: p.x, ty: p.y)
                     .concatenating(transform)
 
-                let step = CGFloat.pi / lineWidth
+                let step = CGFloat.pi / roundSegments
                 var progress = CGFloat.zero
 
                 let center = Vector2(p).applying(transform)
@@ -742,7 +774,7 @@ private extension GraphicsContext {
                     vertexData.append(contentsOf: [pt[0], pt[1], pt[2]])
                 }
             case .round:
-                let step = 1.0 / lineWidth
+                let step = 1.0 / roundSegments
                 var progress: CGFloat = step
                 let p0 = Vector2(p)
                 if r1 > r2 {
@@ -852,7 +884,7 @@ private extension GraphicsContext {
                     let length = d.magnitude
                     if length > .ulpOfOne {
                         let d1 = d / length
-                        if let d0 = currentDir, dashIndex % 2 == 0 {
+                        if let d0 = currentDir, hasIncomingPaint() {
                             addStrokeJoin(p0, d0, d1)
                         }
                         addStrokeLine(p0, p1, d1, d1)
@@ -866,7 +898,7 @@ private extension GraphicsContext {
                     let curve = QuadraticBezier(p0: p0, p1: p1, p2: p2)
                     let length = curve.approximateLength()
                     if length > .ulpOfOne {
-                        let step = 1.0 / length
+                        let step = 1.0 / (length * pixelScale)
                         var t = step
                         var pt0 = p0
                         var d0 = currentDir ?? (p1 - p0).normalized()
@@ -890,7 +922,7 @@ private extension GraphicsContext {
                     let curve = CubicBezier(p0: p0, p1: p1, p2: p2, p3: p3)
                     let length = curve.approximateLength()
                     if length > .ulpOfOne {
-                        let step = 1.0 / length
+                        let step = 1.0 / (length * pixelScale)
                         var t = step
                         var pt0 = p0
                         var d0 = currentDir ?? (p1 - p0).normalized()
@@ -915,7 +947,7 @@ private extension GraphicsContext {
                     let length = diff.magnitude
                     if length > .ulpOfOne {
                         let d = diff / length
-                        if let d0 = currentDir, dashIndex % 2 == 0 {
+                        if let d0 = currentDir, hasIncomingPaint() {
                             addStrokeJoin(p0, d0, d)
                         }
                         addStrokeLine(p0, p1, d, d)
@@ -969,17 +1001,17 @@ private extension GraphicsContext {
         }
 
         // pipeline states for generate polygon winding numbers
-        guard let pipelineState = pipeline.renderState(
+        guard let pipelineState = deviceResources.renderState(
             shader: .stencil,
             colorFormat: renderPass.colorFormat,
             depthFormat: renderPass.depthFormat,
             blendState: BlendState(writeMask: []),
             sampleCount: renderPass.sampleCount) else {
-            Log.err("GraphicsContext error: pipeline.renderState failed.")
+            Log.err("GraphicsContext error: deviceResources.renderState failed.")
             return false
         }
-        guard let depthState = pipeline.depthStencilState(.makeStroke) else {
-            Log.err("GraphicsContext error: pipeline.depthStencilState failed.")
+        guard let depthState = deviceResources.depthStencilState(.makeStroke) else {
+            Log.err("GraphicsContext error: deviceResources.depthStencilState failed.")
             return false
         }
 

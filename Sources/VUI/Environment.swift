@@ -52,10 +52,8 @@ protocol DerivedEnvironmentKey {
 }
 
 struct DerivedEnvironmentPropertyKey<K: DerivedEnvironmentKey>: DerivedPropertyKey {
-    static func value(in plist: PropertyList) -> K.Value {
-        // The outer tracker observes the aggregate value, not each input read
-        // performed while computing it.
-        K.value(in: EnvironmentValues(plist))
+    static func value(in plist: PropertyList, tracker: PropertyList.Tracker?) -> K.Value {
+        K.value(in: EnvironmentValues(plist, tracker: tracker))
     }
 }
 

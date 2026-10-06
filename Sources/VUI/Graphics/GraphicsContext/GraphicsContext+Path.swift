@@ -17,222 +17,31 @@ private func _premultipliedVertexColor(_ color: BackendColor) -> Float4 {
             alpha)
 }
 
-@inline(__always)
-private func _pathElement(
-    _ element: Path.Element,
-    applying transform: CGAffineTransform
-) -> Path.Element {
-    switch element {
-    case .move(let point):
-        .move(to: point.applying(transform))
-    case .line(let point):
-        .line(to: point.applying(transform))
-    case .quadCurve(let point, let control):
-        .quadCurve(
-            to: point.applying(transform),
-            control: control.applying(transform)
-        )
-    case .curve(let point, let control1, let control2):
-        .curve(
-            to: point.applying(transform),
-            control1: control1.applying(transform),
-            control2: control2.applying(transform)
-        )
-    case .closeSubpath:
-        .closeSubpath
-    }
-}
-
-private struct StencilPathFillGeometryBuilder {
-    let transform: CGAffineTransform
-
-    var vertices: [Float2] = []
-    var triangleIndices: [GraphicsContext.StencilPathFillGeometry.TriangleIndices] = []
-
-    private var initialPoint: CGPoint?
-    private var currentPoint: CGPoint?
-    private var contourStart = 0
-    private var centerX: Scalar = 0
-    private var centerY: Scalar = 0
-
-    init(transform: CGAffineTransform) {
-        self.transform = transform
-    }
-
-    mutating func build(path: Path, pathTransform: CGAffineTransform?) {
-        if let pathTransform, !pathTransform.isIdentity {
-            path.forEach {
-                append(_pathElement($0, applying: pathTransform))
-            }
-        } else {
-            path.forEach { append($0) }
-        }
-        finish()
-    }
-
-    mutating func append(_ element: Path.Element) {
-        switch element {
-        case .move(let to):
-            finishContour()
-            initialPoint = to
-            currentPoint = to
-
-        case .line(let p1):
-            if let p0 = currentPoint {
-                if contourStart == vertices.count {
-                    appendVertex(p0)
-                }
-                appendVertex(p1)
-            }
-            currentPoint = p1
-
-        case .quadCurve(let p2, let p1):
-            if let p0 = currentPoint {
-                let curve = QuadraticBezier(p0: p0, p1: p1, p2: p2)
-                let length = curve.approximateLength()
-                if length > .ulpOfOne {
-                    if contourStart == vertices.count {
-                        appendVertex(p0)
-                    }
-                    let step = 1.0 / length
-                    var t = step
-                    while t < 1.0 {
-                        appendVertex(curve.interpolate(t))
-                        t += step
-                    }
-                    appendVertex(p2)
-                }
-            }
-            currentPoint = p2
-
-        case .curve(let p3, let p1, let p2):
-            if let p0 = currentPoint {
-                let curve = CubicBezier(p0: p0, p1: p1, p2: p2, p3: p3)
-                let length = curve.approximateLength()
-                if length > .ulpOfOne {
-                    if contourStart == vertices.count {
-                        appendVertex(p0)
-                    }
-                    let step = 1.0 / length
-                    var t = step
-                    while t < 1.0 {
-                        appendVertex(curve.interpolate(t))
-                        t += step
-                    }
-                    appendVertex(p3)
-                }
-            }
-            currentPoint = p3
-
-        case .closeSubpath:
-            finishContour()
-            currentPoint = initialPoint
-        }
-    }
-
-    mutating func finish() {
-        finishContour()
-    }
-
-    private mutating func appendVertex(_ point: CGPoint) {
-        let point = point.applying(transform)
-        vertices.append((Float32(point.x), Float32(point.y)))
-        centerX += point.x
-        centerY += point.y
-    }
-
-    private mutating func finishContour() {
-        let count = vertices.count - contourStart
-        guard count >= 2 else {
-            if count > 0 {
-                vertices.removeLast(count)
-            }
-            contourStart = vertices.count
-            centerX = 0
-            centerY = 0
-            return
-        }
-
-        let baseIndex = UInt32(contourStart)
-        let pivotIndex = UInt32(vertices.count)
-        let inverseCount = Scalar(1) / Scalar(count)
-        vertices.append((
-            Float32(centerX * inverseCount),
-            Float32(centerY * inverseCount)
-        ))
-
-        var index = baseIndex + 1
-        while index < pivotIndex {
-            triangleIndices.append((index - 1, index, pivotIndex))
-            index += 1
-        }
-        triangleIndices.append((pivotIndex - 1, baseIndex, pivotIndex))
-
-        contourStart = vertices.count
-        centerX = 0
-        centerY = 0
-    }
-}
-
 extension GraphicsContext {
-    struct StencilPathFillGeometry {
-        typealias TriangleIndices = (UInt32, UInt32, UInt32)
-
-        let vertices: [Float2]
-        let triangleIndices: [TriangleIndices]
-
-        var indexCount: Int { triangleIndices.count * 3 }
-
-        init(
-            path: Path,
-            transform: CGAffineTransform,
-            pathTransform: CGAffineTransform? = nil
-        ) {
-            var builder = StencilPathFillGeometryBuilder(transform: transform)
-            builder.build(path: path, pathTransform: pathTransform)
-            self.init(vertices: builder.vertices, triangleIndices: builder.triangleIndices)
+    // Copies own their value metadata. Resolved resources are published before
+    // handoff; providers and resource caches supply their own synchronization.
+    public struct Shading: @unchecked Sendable {
+        var supportsColorOperations: Bool {
+            guard properties.count == 1 else { return false }
+            return switch properties[0] {
+            case .color, .linearGradient, .radialGradient, .conicGradient, .meshGradient,
+                 .gradient, .resolved(.gradient), .resolved(.fillGradient), .resolved(.meshGradient),
+                 .resolved(.fillColor): true
+            default: false
+            }
         }
-
-        fileprivate init(vertices: [Float2], triangleIndices: [TriangleIndices]) {
-            // The triangle array is uploaded directly as tightly packed indices.
-            precondition(
-                MemoryLayout<TriangleIndices>.stride == MemoryLayout<UInt32>.stride * 3
-            )
-            self.vertices = vertices
-            self.triangleIndices = triangleIndices
+        var resolvedColorInput: SIMD4<Float>? {
+            if case let .resolved(.fillColor(paint)) = storage {
+                let value = paint.value.resolved
+                return SIMD4(value.red, value.green, value.blue, value.opacity)
+            }
+            guard properties.count == 1, case let .color(color) = properties[0],
+                  let provider = color.provider.as(ResolvedColorProvider.self) else { return nil }
+            let value = provider.color
+            return SIMD4(value.red, value.green, value.blue, value.opacity)
         }
-    }
-
-    final class StencilPathGeometryScratch {
-        fileprivate var vertices: [Float2] = []
-        private var triangleIndices: [StencilPathFillGeometry.TriangleIndices] = []
-
-        func makeGeometry(
-            path: Path,
-            transform: CGAffineTransform,
-            pathTransform: CGAffineTransform? = nil
-        ) -> StencilPathFillGeometry {
-            var builder = StencilPathFillGeometryBuilder(transform: transform)
-            // Move storage into the builder before clearing it. A retained geometry
-            // snapshot stays independent through ordinary Array copy-on-write.
-            swap(&vertices, &builder.vertices)
-            swap(&triangleIndices, &builder.triangleIndices)
-            builder.vertices.removeAll(keepingCapacity: true)
-            builder.triangleIndices.removeAll(keepingCapacity: true)
-            builder.build(path: path, pathTransform: pathTransform)
-
-            let geometry = StencilPathFillGeometry(
-                vertices: builder.vertices,
-                triangleIndices: builder.triangleIndices
-            )
-            swap(&vertices, &builder.vertices)
-            swap(&triangleIndices, &builder.triangleIndices)
-            return geometry
-        }
-    }
-
-    public struct Shading {
         enum Property {
+            case backdrop(Color.ResolvedHDR)
             case foreground
             case color(color: Color)
             case style(style: any ShapeStyle)
@@ -243,30 +52,94 @@ extension GraphicsContext {
             case shader(shader: Shader, bounds: CGRect)
             case meshGradient(mesh: MeshGradient)
             case resolvedPaint(paint: AnyResolvedPaint, bounds: CGRect?, opacity: Float)
+            case resolved(ResolvedShading)
+            case gradient(EitherGradient, GradientGeometry, GradientOptions)
         }
-        let properties: [Property]
+        var storage: Storage
+
+        // Backend consumers inspect a projection of the typed carrier. Resource
+        // ownership and palette nesting live in Storage and ResolvedShading.
+        var properties: [Property] {
+            switch storage {
+            case let .backdrop(color): return [.backdrop(color)]
+            case .foreground: return [.foreground]
+            case let .color(color): return [.color(color: color)]
+            case let .sRGBColor(color): return [.color(color: Color(color.resolved))]
+            case let .style(style): return [.style(style: style)]
+            case let .shader(shader, bounds): return [.shader(shader: shader, bounds: bounds)]
+            case let .meshGradient(mesh): return [.meshGradient(mesh: mesh)]
+            case let .tiledImage(image, origin, sourceRect, scale):
+                return [.tiledImage(image: image, origin: origin, sourceRect: sourceRect, scale: scale)]
+            case let .levels(levels): return levels.compactMap { $0.properties.first }
+            case let .resolved(shading): return shading.properties
+            case let .gradient(gradient, geometry, options):
+                if case let .gradient(value) = gradient {
+                    switch geometry {
+                    case let .axial(start, end):
+                        return [.linearGradient(gradient: value, startPoint: start, endPoint: end, options: options)]
+                    case let .radial(center, start, end):
+                        return [.radialGradient(gradient: value, center: center, startRadius: start, endRadius: end, options: options)]
+                    case let .conic(center, angle):
+                        return [.conicGradient(gradient: value, center: center, angle: angle, options: options)]
+                    default: break
+                    }
+                }
+                return [.gradient(gradient, geometry, options)]
+            }
+        }
 
         init(property: Property) {
-            self.properties = [property]
+            switch property {
+            case let .backdrop(color): storage = .backdrop(color)
+            case .foreground: storage = .foreground
+            case let .color(color): storage = .color(color)
+            case let .style(style): storage = .style(AnyShapeStyle(style))
+            case let .linearGradient(gradient, start, end, options):
+                storage = .gradient(.gradient(gradient), .axial(start, end), options)
+            case let .radialGradient(gradient, center, start, end, options):
+                storage = .gradient(.gradient(gradient), .radial(center, start, end), options)
+            case let .conicGradient(gradient, center, angle, options):
+                storage = .gradient(.gradient(gradient), .conic(center, angle), options)
+            case let .tiledImage(image, origin, sourceRect, scale):
+                storage = .tiledImage(image, origin, sourceRect, scale)
+            case let .shader(shader, bounds): storage = .shader(shader, bounds)
+            case let .meshGradient(mesh): storage = .meshGradient(mesh)
+            case let .resolvedPaint(paint, _, opacity):
+                var style = _ShapeStyle_Pack.Style(.paint(paint))
+                style.opacity = opacity
+                storage = .resolved(.style(style))
+            case let .resolved(shading): storage = .resolved(shading)
+            case let .gradient(gradient, geometry, options):
+                storage = .gradient(gradient, geometry, options)
+            }
         }
+        init(storage: Storage) { self.storage = storage }
         init(palette: [Shading]) {
-            self.properties = palette.flatMap { $0.properties }
+            self.storage = .levels(palette)
         }
 
-        public static var backdrop: Shading     { .color(.black) }
+        public static var backdrop: Shading     { .init(storage: .backdrop(ResolvedShading.clearColor)) }
         public static var foreground: Shading   { .init(property: .foreground) }
 
         public static func palette(_ array: [Shading]) -> Shading {
-            Shading(palette: array)
+            precondition(!array.isEmpty, "A shading palette requires at least one level.")
+            return Shading(palette: array)
         }
         public static func color(_ color: Color) -> Shading {
             Shading(property: .color(color: color))
         }
         public static func color(_ colorSpace: Color.RGBColorSpace = .sRGB, red: Double, green: Double, blue: Double, opacity: Double = 1) -> Shading {
-            color(Color(colorSpace, red: red, green: green, blue: blue, opacity: opacity))
+            if colorSpace == .sRGB {
+                return Shading(storage: .sRGBColor(RBColor(red: Float(red), green: Float(green),
+                    blue: Float(blue), alpha: Float(opacity))))
+            }
+            let color = Color.Resolved(colorSpace: colorSpace, red: Float(red),
+                green: Float(green), blue: Float(blue), opacity: Float(opacity))
+            return Shading(storage: .sRGBColor(RBColor(red: color.red, green: color.green,
+                blue: color.blue, alpha: color.opacity)))
         }
         public static func color(_ colorSpace: Color.RGBColorSpace = .sRGB, white: Double, opacity: Double = 1) -> Shading {
-            color(Color(colorSpace, white: white, opacity: opacity))
+            color(colorSpace, red: white, green: white, blue: white, opacity: opacity)
         }
         public static func style<S>(_ style: S) -> Shading where S: ShapeStyle {
             Shading(property: .style(style: style))
@@ -274,11 +147,37 @@ extension GraphicsContext {
         public static func linearGradient(_ gradient: Gradient, startPoint: CGPoint, endPoint: CGPoint, options: GradientOptions = GradientOptions()) -> Shading {
             Shading(property: .linearGradient(gradient: gradient, startPoint: startPoint, endPoint: endPoint, options: options))
         }
+        public static func linearGradient(_ gradient: AnyGradient, startPoint: CGPoint, endPoint: CGPoint, options: GradientOptions = GradientOptions()) -> Shading {
+            Shading(storage: .gradient(.anyGradient(gradient), .axial(startPoint, endPoint), options))
+        }
         public static func radialGradient(_ gradient: Gradient, center: CGPoint, startRadius: CGFloat, endRadius: CGFloat, options: GradientOptions = GradientOptions()) -> Shading {
             Shading(property: .radialGradient(gradient: gradient, center: center, startRadius: startRadius, endRadius: endRadius, options: options))
         }
+        public static func radialGradient(_ gradient: Gradient,
+                                          startCenter: CGPoint, startRadius: CGFloat,
+                                          endCenter: CGPoint, endRadius: CGFloat,
+                                          options: GradientOptions = GradientOptions()) -> Shading {
+            Shading(storage: .gradient(.gradient(gradient),
+                                      .radial2(startCenter, startRadius, endCenter, endRadius), options))
+        }
+        public static func radialGradient(_ gradient: AnyGradient,
+                                          center: CGPoint, startRadius: CGFloat, endRadius: CGFloat,
+                                          options: GradientOptions = GradientOptions()) -> Shading {
+            Shading(storage: .gradient(.anyGradient(gradient), .radial(center, startRadius, endRadius), options))
+        }
+        public static func radialGradient(_ gradient: AnyGradient,
+                                          startCenter: CGPoint, startRadius: CGFloat,
+                                          endCenter: CGPoint, endRadius: CGFloat,
+                                          options: GradientOptions = GradientOptions()) -> Shading {
+            Shading(storage: .gradient(.anyGradient(gradient),
+                                      .radial2(startCenter, startRadius, endCenter, endRadius), options))
+        }
         public static func conicGradient(_ gradient: Gradient, center: CGPoint, angle: Angle = Angle(), options: GradientOptions = GradientOptions()) -> Shading {
             Shading(property: .conicGradient(gradient: gradient, center: center, angle: angle, options: options))
+        }
+        public static func conicGradient(_ gradient: AnyGradient, center: CGPoint,
+                                         angle: Angle = Angle(), options: GradientOptions = GradientOptions()) -> Shading {
+            Shading(storage: .gradient(.anyGradient(gradient), .conic(center, angle), options))
         }
         public static func tiledImage(_ image: Image, origin: CGPoint = .zero, sourceRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1), scale: CGFloat = 1) -> Shading {
             Shading(property: .tiledImage(image: image, origin: origin, sourceRect: sourceRect, scale: scale))
@@ -292,7 +191,7 @@ extension GraphicsContext {
     }
 
     public func resolve(_ shading: Shading) -> Shading {
-        shading
+        Shading(storage: .resolved(shading.resolve(in: storage, levels: 256) ?? .color(ResolvedShading.clearColor)))
     }
 
     public struct GradientOptions: OptionSet, Sendable {
@@ -306,11 +205,232 @@ extension GraphicsContext {
 
     public func fill(_ path: Path, with shading: Shading, style: FillStyle = FillStyle()) {
         if shading.properties.isEmpty { return }
-        if recording != nil, record(bounds: path.boundingBoxOfPath, .fill(path, shading, style)) { return }
+        storage.shared.shape.setRenderingMode(style: style, shapeDistance: storage.shapeDistance)
+        var shading = shading
+        if let resolvedStyle = pathStyle(&shading) {
+            resolvedStyle.draw(path, style: .fill(style), in: self, bounds: nil)
+            return
+        }
+        shading = storage.shared.setShading(shading, in: self)
+        drawPreparedFill(path, shading: shading, style: style)
+    }
+
+    // Item-local paint already has its geometry compensation. Executing it
+    // must not republish that paint into the frontend's shared preparation.
+    func drawPreparedFill(_ path: Path, shading: Shading, style: FillStyle) {
+        if shading.properties.isEmpty { return }
+        if recording != nil, record(bounds: path.boundingBoxOfPath,
+                                    .fill(path, shading, style)) {
+            return
+        }
+        if case let .backdrop(color) = shading.properties.first {
+            drawBackdrop(color, coverage: .fill(path, style), bounds: path.boundingBoxOfPath)
+            return
+        }
+        if storage.state.pointee.style is RBDisplayList.ColorMatrixStyle,
+           RBCoverage.Primitive(path: path) != nil,
+           shading.properties.count == 1, case .color = shading.properties[0],
+           drawWithPreparedStyle(includingColorMatrix: true, content: {
+               $0.fill(path, with: shading, style: style)
+           }) { return }
+        if drawCustomRoot(path, shading: shading, style: style) { return }
+        if drawPathRoot(path, shading: shading, style: style) { return }
+        // Geometry reduction retains its paint basis independently. Consume
+        // the resulting coverage before rebuilding only the retained clips.
+        if storage.state.pointee.style == nil, blendMode == .normal,
+           opacity.isFinite, (0...1).contains(opacity), colorFormat == .rgba8Unorm,
+           RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
+           RBDisplayList.Style.isFiniteInvertible(transform),
+           RBDisplayList.Style.isFiniteInvertible(viewTransform),
+           shading.properties.count == 1,
+           var primitive = FilledPrimitive(path: path, color: Color.white.resolve(in: environment)),
+           let custom = lineStrokeShader(shading) {
+            primitive.isAntialiased = style.isAntialiased
+            let shader = custom.resolve(self)
+            let paintBounds = custom.bounds.isNull ? path.boundingBoxOfPath : custom.bounds
+            let item = RBDisplayList.GenericItem(coverage: primitive.coverage,
+                fill: RBFill.Custom(closure: shader.closure, bounds: RBRect(paintBounds),
+                    flags: shader.options.contains(.dithersColor) ? 1 : 0),
+                transform: transform, clip: storage.state.pointee.clip)
+            item.simplify(using: storage.destinationList.builder)
+            let bounds = item.coverage.bounds(transform: item.transform).cgRect
+            if bounds.isEmpty { return }
+            if var receiver = resolvingClips(item.clip, primitiveBounds: bounds) {
+                receiver.transform = item.transform
+                primitive.coverage = item.coverage
+                if let pass = receiver.beginRenderPass(enableStencil: false, enableMSAA: false) {
+                    let encoded = receiver.encodeCustomShaderShadingCommand(renderPass: pass,
+                        shader: shader, boundingRect: paintBounds, stencil: .ignore,
+                        blendState: .opaque, primitive: primitive, customFill: item.fill)
+                    pass.end()
+                    if encoded {
+                        receiver.drawSource(coverage: .primitive(primitive, coversMesh: !style.isAntialiased))
+                        recordContentBounds(path.boundingBoxOfPath)
+                        return
+                    }
+                }
+            }
+        }
+        // Custom paint and filters retain hard rectangular
+        // clips as invocation scissors, scoped to this draw's copied state.
+        if !style.isAntialiased, case .rect = path.storage,
+           storage.state.pointee.maskTexture != nil,
+           !recordedClips.isEmpty {
+            let usesCustomPaint = shading.properties.contains {
+                switch $0 {
+                case .shader, .resolved(.shader): return true
+                default: return false
+                }
+            }
+            let usesCustomColor = storage.state.pointee.style?.executionStyles.first is
+                RBDisplayList.FilterStyle<RBFilter.Custom>
+            let usesCustomEffect = storage.state.pointee.style?.executionStyles.first is
+                RBDisplayList.CustomEffectStyle
+            if usesCustomPaint || usesCustomColor || usesCustomEffect,
+               let context = resolvingClips(recordedClipValues, roundingRectangles: true),
+               context.storage.state.pointee.maskTexture == nil {
+                context.fill(path, with: shading, style: style)
+                return
+            }
+        }
+        if drawThresholdLayer(path, shading: shading, fillStyle: style) {
+            recordContentBounds(path.boundingBoxOfPath)
+            return
+        }
+        finish()
+        if isSourceBoundsOutsideDestination(path.boundingBoxOfPath) {
+            recordContentBounds(path.boundingBoxOfPath)
+            return
+        }
+        if drawWithGradientColorFunctions(shading: shading, content: {
+            $0.fill(path, with: $1, style: style)
+        }) { return }
+        if drawWithSolidColorFunctions(path: path, shading: shading, content: {
+            $0.fill(path, with: $1, style: style)
+        }) { return }
+        func drawSampledPrimitiveShadow() -> Bool {
+            let styles = storage.state.pointee.style?.executionStyles ?? []
+            guard recording == nil, !drawingBackend.hasExtendedFilterInput,
+                  styles.count == 1,
+                  let shadow = styles[0] as? RBDisplayList.ShadowStyle,
+                  shadow.supportsColorOperations, shadow.options.isEmpty,
+                  shadow.radius > 0,
+                  blendMode == .normal, colorFormat == .rgba8Unorm,
+                  RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
+                  storage.state.pointee.maskTexture == nil,
+                  storage.state.pointee.clipScissorRect == nil,
+                  recordedClips.isEmpty, !style.isEOFilled, style.isAntialiased,
+                  opacity.isFinite, opacity > 0, opacity <= 1,
+                  RBDisplayList.Style.isFiniteInvertible(transform),
+                  RBDisplayList.Style.isFiniteInvertible(viewTransform),
+                  shading.properties.count == 1,
+                  case let .color(color) = shading.properties[0],
+                  var source = FilledPrimitive(path: path, color: color.resolve(in: environment)),
+                  source.aspect != 1 else { return false }
+            source.isAntialiased = true
+            let groupOpacity = Float(Float16(Float(opacity)))
+            guard groupOpacity > 0 else { return false }
+            func drawPair(in destination: GraphicsContext) -> Bool {
+                let worldToPixels = destination.viewTransform.concatenating(
+                    CGAffineTransform(a: destination.viewport.width * 0.5, b: 0,
+                        c: 0, d: -destination.viewport.height * 0.5,
+                        tx: destination.viewport.midX, ty: destination.viewport.midY))
+                let offset = CGPoint(
+                    x: shadow.transform.a * shadow.offset.x + shadow.transform.c * shadow.offset.y,
+                    y: shadow.transform.b * shadow.offset.x + shadow.transform.d * shadow.offset.y)
+                let pixelOffset = CGPoint(x: worldToPixels.a * offset.x + worldToPixels.c * offset.y,
+                                          y: worldToPixels.b * offset.x + worldToPixels.d * offset.y)
+                guard var input = destination.makeLayerContext(pixelExtent:
+                    destination.viewport.offsetBy(dx: -pixelOffset.x, dy: -pixelOffset.y)) else { return false }
+                input.transform = transform
+                input.opacity = 1
+                input.blendMode = .normal
+                let inputStyle = RBDisplayList.FilterStyle(builder: input.storage.destinationList.builder,
+                    filter: RBFilter.GaussianBlur(radius: shadow.radius, options: []),
+                    transform: shadow.transform, hasClip: false, filterOptions: shadow.filterOptions)
+                input.storage.state.pointee.installPreparedStyle(inputStyle)
+                var sourceEncoded = false
+                func drawInput(_ context: GraphicsContext) {
+                    guard let pass = context.beginRenderPass(enableStencil: false) else { return }
+                    sourceEncoded = context.encodePrimitive(renderPass: pass, primitive: source,
+                        transform: transform, blendState: .opaque, mayDiscardAlpha: false)
+                    pass.end()
+                    if sourceEncoded { context.drawSource(coverage: .primitive(source)) }
+                }
+                if !input.drawWithExtendedFilterInput(bounds: path.boundingBoxOfPath,
+                    minimumScale: 0, content: drawInput) {
+                    drawInput(input)
+                }
+                guard sourceEncoded else { return false }
+                input.finish()
+                let color = Color(shadow.color.resolved).backendColor(in: environment)
+                var matrix = ColorMatrix.zero
+                matrix.r5 = Float(color.r)
+                matrix.g5 = Float(color.g)
+                matrix.b5 = Float(color.b)
+                matrix.a4 = Float(color.a)
+                var receiver = destination
+                receiver.transform = .identity
+                guard let shadowPass = receiver.beginRenderPass(viewport: receiver.viewport,
+                    renderTarget: receiver.backdrop, loadAction: .load, clearColor: .clear,
+                    useStencil: false, useMSAA: false) else { return false }
+                let frame = CGRect(origin: -receiver.contentOffset,
+                                   size: receiver.viewport.size / receiver.contentScaleFactor)
+                let shadowEncoded = receiver.encodeColorMatrixFilter(renderPass: shadowPass,
+                    frame: frame, texture: input.backdrop, textureFrame: input.viewport,
+                    colorMatrix: matrix, blendState: .premultipliedAlphaBlend, color: .white)
+                shadowPass.end()
+                guard shadowEncoded else { return false }
+                // The foreground keeps the receiving layer's raster basis;
+                // copying the expanded filter source changes its edge coverage.
+                guard let pass = destination.beginRenderPass(viewport: destination.viewport,
+                    renderTarget: destination.backdrop, loadAction: .load, clearColor: .clear,
+                    useStencil: false, useMSAA: false) else { return false }
+                let encoded = destination.encodePrimitive(renderPass: pass, primitive: source,
+                    transform: transform, blendState: .premultipliedAlphaBlend)
+                pass.end()
+                return encoded
+            }
+            if groupOpacity == 1 {
+                _ = drawPair(in: self)
+                return true
+            }
+            guard var group = makeLayerContext(pixelExtent: viewport) else { return true }
+            group.transform = transform
+            guard drawPair(in: group), let copy = beginRenderPass(enableStencil: false) else { return true }
+            let frame = CGRect(origin: -contentOffset, size: viewport.size / contentScaleFactor)
+            var receiver = self
+            receiver.transform = .identity
+            let copied = receiver.encodeDrawTextureCommand(renderPass: copy, texture: group.backdrop,
+                frame: frame, transform: .identity, textureFrame: group.viewport,
+                blendState: .opaque, color: .white)
+            copy.end()
+            guard copied, let output = beginRenderPassBackdropTarget() else { return true }
+            drawingBackend.encodePrimitiveGroup(renderPass: output, opacity: groupOpacity)
+            output.end()
+            if let reset = beginRenderPass(enableStencil: false) { reset.end() }
+            return true
+        }
+        if drawSampledPrimitiveShadow() {
+            recordContentBounds(path.boundingBoxOfPath)
+            return
+        }
+        if storage.state.pointee.style != nil,
+            drawWithExtendedFilterInput(
+                bounds: path.boundingBoxOfPath,
+                minimumScale: style.isAntialiased ? 0 : 1,
+                content: { $0.fill(path, with: shading, style: style) })
+        {
+            return
+        }
+        guard prepareColorFilterInput() else { return }
+
+        if drawPrimitiveRoot(path, shading: shading, style: style) { return }
 
         if let plane = SolidColorPlane(path: path, shading: shading, style: style, context: self) {
             plane.draw(in: self)
-            recordContentBounds(path.boundingBoxOfPath)
+            recordContentBounds(path.boundingBoxOfPath,
+                                transparent: plane.primitive.color.w == 0)
             return
         }
 
@@ -324,55 +444,640 @@ extension GraphicsContext {
                 let encoded = encodePrimitive(renderPass: renderPass, primitive: primitive, transform: transform)
                 renderPass.end()
                 if encoded {
-                    drawSource(primitive: primitive)
+                    let alpha = primitive.color.w
+                    let color = alpha == 0 ? SIMD4<Float>.zero : SIMD4(
+                        primitive.color.x / alpha, primitive.color.y / alpha, primitive.color.z / alpha, alpha)
+                    drawSource(primitive: primitive, colorOperations: true, colorInput: color)
                     recordContentBounds(path.boundingBoxOfPath)
                     return
                 }
             }
         }
 
+        // Retained shader inputs use analytic hard coverage even at a curved
+        // boundary. An ellipse is a radial primitive with a separate x aspect.
+        func drawHardShaderEllipse() -> Bool {
+            guard !style.isEOFilled, !style.isAntialiased, case .ellipse = path.storage,
+                  blendMode == .normal, RBDisplayList.Style.isFiniteInvertible(transform),
+                  drawingBackend.copiesLayerContents ||
+                    storage.state.pointee.style?.executionStyles.first.map({
+                        $0 is RBDisplayList.FilterStyle<RBFilter.Custom> || $0 is RBDisplayList.CustomEffectStyle
+                    }) == true,
+                  shading.properties.count == 1, case let .color(color) = shading.properties[0],
+                  var primitive = FilledPrimitive(path: path, color: color.resolve(in: environment)) else { return false }
+            primitive.isAntialiased = false
+            var input = self
+            let cropped = storage.state.pointee.style != nil
+            if cropped {
+                let pixels = viewTransform.concatenating(CGAffineTransform(
+                    a: viewport.width * 0.5, b: 0, c: 0, d: -viewport.height * 0.5,
+                    tx: viewport.midX, ty: viewport.midY))
+                let bounds = path.boundingBoxOfPath.applying(transform).intersection(deviceClipBoundingRect)
+                let extent = bounds.applying(pixels).integral.insetBy(dx: -1, dy: -1)
+                guard !bounds.isNull, !bounds.isEmpty,
+                      [extent.minX, extent.minY, extent.width, extent.height].allSatisfy(\.isFinite),
+                      extent.width > 0, extent.height > 0,
+                      extent.width < CGFloat(Int32.max), extent.height < CGFloat(Int32.max),
+                      var layer = makeLayerContext(pixelExtent: extent) else { return false }
+                layer.transform = transform
+                guard let clipped = layer.resolvingClips(recordedClipValues) else { return false }
+                input = clipped
+            }
+            guard let pass = input.beginRenderPass(enableStencil: false, enableMSAA: false) else { return false }
+            let encoded = input.encodePrimitive(renderPass: pass, primitive: primitive, transform: transform)
+            pass.end()
+            if encoded {
+                if cropped {
+                    guard input.applyMaskToSource(),
+                          let output = beginRenderPass(enableStencil: false) else { return false }
+                    let copied = encodeDrawTextureCommand(renderPass: output, texture: input.sourceTexture,
+                        frame: CGRect(origin: -input.contentOffset, size: input.viewport.size / contentScaleFactor),
+                        transform: .identity, textureFrame: input.viewport, blendState: .opaque, color: .white)
+                    output.end()
+                    guard copied else { return false }
+                }
+                let alpha = primitive.color.w
+                let color = alpha == 0 ? SIMD4<Float>.zero : SIMD4(
+                    primitive.color.x / alpha, primitive.color.y / alpha, primitive.color.z / alpha, alpha)
+                drawSource(colorOperations: true, colorInput: color,
+                           sourceBounds: path.boundingBoxOfPath.applying(transform))
+                recordContentBounds(path.boundingBoxOfPath, transparent: alpha == 0)
+                return true
+            }
+            return false
+        }
+        if drawHardShaderEllipse() { return }
+
+        var geometry: StencilPathFillGeometry?
+        var resolvedShading: Shading?
+        var primitiveItem: RBDisplayList.GenericItem<RBCoverage.Primitive, RBFill.Color>?
+        let receiving: GraphicsContext?
+        if storage.state.pointee.style == nil, (blendMode == .normal || blendMode == .copy),
+           opacity.isFinite, (0...1).contains(opacity),
+           colorFormat == .rgba8Unorm, !recordedClips.isEmpty,
+           maskTexture !== deviceResources.defaultMaskTexture || storage.state.pointee.clipScissorRect != nil,
+           RBDisplayList.Style.isFiniteInvertible(transform),
+           shading.properties.count == 1, case let .color(color) = shading.properties[0] {
+            var clips = recordedClipValues
+            var bounds = path.boundingBoxOfPath.applying(transform)
+            if RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
+               var coverage = RBCoverage.Primitive(path: path) {
+                coverage.mode = style.isAntialiased ? 0 : 1
+                let item = RBDisplayList.GenericItem(
+                    coverage: coverage,
+                    fill: RBFill.Color(value: RecordedColor(color.resolve(in: environment))),
+                    transform: transform,
+                    clip: RBDisplayList.CachedTransform(builder: storage.destinationList.builder)
+                        .transformClip(storage.state.pointee.clip))
+                item.simplify(using: storage.destinationList.builder)
+                primitiveItem = item
+                clips = item.clip?.values ?? []
+                bounds = item.coverage.bounds(transform: item.transform).cgRect
+            }
+            var output: GraphicsContext?
+            if let primitiveItem {
+                output = resolvingClips(primitiveItem.clip, primitiveBounds: bounds)
+            } else {
+                output = resolvingClips(clips, primitiveBounds: bounds, solidFillCoverage: true)
+            }
+            if let primitiveItem { output?.transform = primitiveItem.transform }
+            receiving = output
+        } else { receiving = nil }
+        let drawsUnmaskedFiniteFill = opacity.isFinite &&
+            (0...1).contains(opacity) &&
+            ((storage.state.pointee.maskTexture == nil && recordedClips.isEmpty) || receiving != nil) &&
+            RBDisplayList.Style.isFiniteInvertible(transform)
+        let drawsNormalPrimitive = blendMode == .normal && drawsUnmaskedFiniteFill
+        let drawsDestructivePath = (blendMode == .copy || blendMode == .destinationIn) &&
+            filters.isEmpty && drawsUnmaskedFiniteFill
+        let drawsReplacementPrimitive = (blendMode == .copy || blendMode == .clear) &&
+            filters.isEmpty && drawsUnmaskedFiniteFill && colorFormat == .rgba8Unorm
+        let drawsHardReplacement = !style.isAntialiased && drawsReplacementPrimitive
+        let drawsHardDestinationIn = !style.isAntialiased && blendMode == .destinationIn &&
+            filters.isEmpty && drawsUnmaskedFiniteFill && colorFormat == .rgba8Unorm
+        // A fill rule changes compound coverage, not a single known primitive.
+        if needsSourceCoverage || drawsNormalPrimitive,
+           (filters.isEmpty || drawsNormalPrimitive),
+           (!style.isEOFilled || drawsNormalPrimitive || drawsDestructivePath || drawsReplacementPrimitive),
+           (style.isAntialiased || drawsHardReplacement || drawsHardDestinationIn || drawsNormalPrimitive),
+           (colorFormat == .rgba8Unorm || colorFormat == .rgba16Float),
+           RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
+           shading.properties.count == 1,
+           case let .color(color) = shading.properties[0] {
+            let resolvedColor = primitiveItem?.fill.value.resolved ?? color.resolve(in: environment)
+            if var primitive = FilledPrimitive(path: path, color: resolvedColor),
+               primitive.aspect == 1 || drawsReplacementPrimitive || drawsNormalPrimitive ||
+                (style.isAntialiased && drawsDestructivePath) {
+                primitive.isAntialiased = style.isAntialiased
+                if let primitiveItem { primitive.coverage = primitiveItem.coverage }
+                if let pass = (receiving ?? self).beginRenderPass(enableStencil: false, enableMSAA: false) {
+                    let encoded = encodePrimitive(renderPass: pass,
+                                                  primitive: primitive,
+                                                  transform: primitiveItem?.transform ?? transform,
+                                                  blendState: .opaque,
+                                                  mayDiscardAlpha: false)
+                    pass.end()
+                    if encoded {
+                        // Hard replacement and destination-in cover the expanded
+                        // mesh, including transparent corners outside the shape.
+                        (receiving ?? self).drawSource(coverage: .primitive(
+                            primitive, coversMesh: drawsHardReplacement || drawsHardDestinationIn),
+                            colorOperations: true,
+                            colorInput: SIMD4(resolvedColor.red, resolvedColor.green,
+                                              resolvedColor.blue, resolvedColor.opacity))
+                        recordContentBounds(path.boundingBoxOfPath)
+                        return
+                    }
+                }
+            }
+        }
+        if drawsNormalPrimitive || drawsReplacementPrimitive || drawsDestructivePath,
+           filters.isEmpty, colorFormat == .rgba8Unorm,
+           RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
+           shading.properties.count == 1,
+           var primitive = FilledPrimitive(path: path, color: Color.white.resolve(in: environment)),
+           let image = lineStrokeImage(shading) {
+            primitive.isAntialiased = style.isAntialiased
+            if let pass = beginRenderPass(enableStencil: false, enableMSAA: false) {
+                let encoded = encodeRepeatedImage(renderPass: pass, image: image.image,
+                    origin: image.origin, sourceRect: image.sourceRect, scale: image.scale,
+                    stencil: .ignore, blendState: .opaque, primitive: primitive, imagePaint: image.paint)
+                pass.end()
+                if encoded {
+                    drawSource(coverage: .primitive(primitive, coversMesh: !style.isAntialiased))
+                    recordContentBounds(path.boundingBoxOfPath)
+                    return
+                }
+            }
+        }
+        if drawsNormalPrimitive || drawsReplacementPrimitive,
+           filters.isEmpty, colorFormat == .rgba8Unorm,
+           RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
+           shading.properties.count == 1,
+           var primitive = FilledPrimitive(path: path, color: Color.white.resolve(in: environment)),
+           let gradient = lineStrokeGradient(shading) {
+            primitive.isAntialiased = style.isAntialiased
+            if let pass = beginRenderPass(enableStencil: false, enableMSAA: false) {
+                let encoded = encodeGradient(renderPass: pass, gradient: gradient.gradient,
+                    geometry: gradient.geometry, options: gradient.options, stencil: .ignore,
+                    blendState: .opaque, bounds: .null, primitive: primitive,
+                    constantColor: gradient.constantColor)
+                pass.end()
+                if encoded {
+                    drawSource(coverage: .primitive(primitive, coversMesh: drawsHardReplacement),
+                               colorOperations: shading.supportsColorOperations,
+                               colorInput: shading.resolvedColorInput)
+                    recordContentBounds(path.boundingBoxOfPath)
+                    return
+                }
+            }
+        }
+        let usesPathCoverage: Bool
+        var usesGradientPathCoverage = false
+        var gradientPlaneBounds: CGRect?
+        var drawsPathCoverage = drawsNormalPrimitive || drawsDestructivePath || drawsReplacementPrimitive
+        switch shading.properties.first {
+        case .color?:
+            usesPathCoverage = true
+        case .linearGradient?, .radialGradient?, .conicGradient?:
+            usesGradientPathCoverage = true
+            drawsPathCoverage = drawsNormalPrimitive || drawsReplacementPrimitive
+            if case .path = path.storage { usesPathCoverage = drawsPathCoverage }
+            else { usesPathCoverage = false }
+        case let .gradient(_, geometry, _)?, let .resolved(.gradient(_, geometry, _))?,
+             let .resolved(.fillGradient(_, geometry, _))?:
+            switch geometry {
+            case .axial, .radial, .radial2, .conic:
+                usesGradientPathCoverage = true
+                drawsPathCoverage = drawsNormalPrimitive || drawsReplacementPrimitive
+                if case .path = path.storage { usesPathCoverage = drawsPathCoverage }
+                else { usesPathCoverage = false }
+            default: usesPathCoverage = false
+            }
+        default: usesPathCoverage = false
+        }
+        if drawsPathCoverage, (style.isAntialiased || usesGradientPathCoverage),
+           (colorFormat == .rgba8Unorm || colorFormat == .rgba16Float),
+           shading.properties.count == 1,
+           usesPathCoverage {
+            let clipToPixels = CGAffineTransform(
+                a: viewport.width * 0.5, b: 0,
+                c: 0, d: -viewport.height * 0.5,
+                tx: viewport.midX, ty: viewport.midY)
+            let pixels = transform.concatenating(viewTransform)
+                .concatenating(clipToPixels)
+            let clip = CGRect(origin: .zero, size: resolution)
+            if let buffer = RBPathAccumulator.buffer(for: path, transform: pixels,
+                                                      clip: clip) {
+                if usesGradientPathCoverage {
+                    let bounds = RBBounds(RBRect(buffer.bounds.intersection(clip)))
+                    gradientPlaneBounds = CGRect(x: CGFloat(bounds.origin.x) - 1,
+                                                 y: CGFloat(bounds.origin.y) - 1,
+                                                 width: CGFloat(bounds.size.x) + 2,
+                                                 height: CGFloat(bounds.size.y) + 2)
+                }
+                if style.isAntialiased,
+                   let mask = RBPathMaskRenderer(context: self).renderCoverage(
+                       buffer, style: style, inverse: false, opacity: 1),
+                   let pass = (receiving ?? self).beginRenderPass(enableStencil: false) {
+                    let resolved = resolvedDrawingShading(shading, bounds: path.boundingBoxOfPath)
+                    var masked = self
+                    masked.maskTexture = mask
+                    if let plane = gradientPlaneBounds,
+                       let gradient = lineStrokeGradient(resolved) {
+                        masked.encodeGradient(renderPass: pass, gradient: gradient.gradient,
+                            geometry: gradient.geometry, options: gradient.options,
+                            stencil: .ignore, blendState: .opaque, bounds: .null,
+                            planeBounds: plane, constantColor: gradient.constantColor)
+                    } else {
+                        masked.encodeShadingBoxCommand(renderPass: pass,
+                                                       resolvedShading: resolved,
+                                                       stencil: .ignore,
+                                                       blendState: .opaque,
+                                                       bounds: path.boundingBoxOfPath,
+                                                       coversViewport: true)
+                    }
+                    pass.end()
+                    guard masked.applyMaskToSource() else { return }
+                    (receiving ?? self).drawSource(coverage: .fill(path, style, mask: mask),
+                               colorOperations: resolved.supportsColorOperations,
+                               colorInput: resolved.resolvedColorInput)
+                    recordContentBounds(path.boundingBoxOfPath,
+                                        transparent: isTransparentNormalSource(resolved))
+                    return
+                }
+            }
+        }
+        // Prepare geometry before resolving paint so empty fills keep their
+        // evaluation boundary. Reuse both values if a source pass is still needed.
+        if storage.state.pointee.style == nil, blendMode == .normal,
+           opacity.isFinite, (0...1).contains(opacity), colorFormat == .rgba8Unorm,
+           viewport.origin == .zero, viewport.size == resolution, !path.isEmpty {
+            let prepared = pathGeometryScratch.makeGeometry(
+                path: path,
+                transform: transform.concatenating(viewTransform),
+                viewport: viewport)
+            geometry = prepared
+            if prepared.vertices.count >= 3, !prepared.triangleIndices.isEmpty {
+                let resolved = resolvedDrawingShading(shading, bounds: path.boundingBoxOfPath)
+                resolvedShading = resolved
+                if case let .color(color) = resolved.properties.first,
+                   let constant = color.provider.as(ResolvedColorProvider.self),
+                   [constant.color.linearRed, constant.color.linearGreen,
+                    constant.color.linearBlue].allSatisfy({ (0...1).contains($0) }),
+                   (0...1).contains(constant.color.opacity) {
+                    if constant.color.opacity == 0, compositeTransparentSource() {
+                        recordContentBounds(path.boundingBoxOfPath,
+                                            transparent: true)
+                        return
+                    }
+                    if !style.isEOFilled, drawSolidRoundedSource(path: path,
+                        geometry: prepared, color: color,
+                        antialiased: !environment.disableMSAA && style.isAntialiased) {
+                        drawSource()
+                        recordContentBounds(path.boundingBoxOfPath)
+                        return
+                    }
+                }
+            }
+        }
+
         let isAntialiased = self.environment.disableMSAA == false && style.isAntialiased
         if let renderPass = self.beginRenderPass(enableStencil: true, enableMSAA: isAntialiased) {
-            if self.encodeStencilPathFillCommand(renderPass: renderPass,
-                                                 path: path) {
-
+            let encoded = if let geometry {
+                drawingBackend.encodeStencilPathFillCommand(renderPass: renderPass,
+                                                            geometry: geometry)
+            } else {
+                encodeStencilPathFillCommand(renderPass: renderPass,
+                                             path: path)
+            }
+            if encoded {
+                let resolved = resolvedShading ?? resolvedDrawingShading(shading, bounds: path.boundingBoxOfPath)
                 let stencil: _Stencil = style.isEOFilled ? .testEven : .testNonZero
-                self.encodeShadingBoxCommand(renderPass: renderPass,
-                                             shading: shading,
-                                             stencil: stencil,
-                                             blendState: .opaque,
-                                             bounds: path.boundingBoxOfPath)
+                let shaderGeometryBounds: CGRect?
+                if !style.isAntialiased, case .rect = path.storage {
+                    shaderGeometryBounds = path.boundingBoxOfPath
+                } else {
+                    shaderGeometryBounds = nil
+                }
+                if let plane = gradientPlaneBounds,
+                   let gradient = lineStrokeGradient(resolved) {
+                    encodeGradient(renderPass: renderPass, gradient: gradient.gradient,
+                        geometry: gradient.geometry, options: gradient.options,
+                        stencil: stencil, blendState: .opaque, bounds: .null,
+                        planeBounds: plane, constantColor: gradient.constantColor)
+                } else {
+                    encodeShadingBoxCommand(renderPass: renderPass,
+                                            resolvedShading: resolved,
+                                            stencil: stencil,
+                                            blendState: .opaque,
+                                            bounds: path.boundingBoxOfPath,
+                                            shaderGeometryBounds: shaderGeometryBounds)
+                }
                 renderPass.end()
-                self.drawSource()
-                self.recordContentBounds(path.boundingBoxOfPath)
+                self.drawSource(coverage: .fill(path, style),
+                                colorOperations: resolved.supportsColorOperations,
+                                colorInput: resolved.resolvedColorInput)
+                self.recordContentBounds(path.boundingBoxOfPath,
+                                         transparent: isTransparentNormalSource(resolved))
             } else {
                 renderPass.end()
             }
         }
     }
 
+    private func compositeTransparentSource() -> Bool {
+        // A zero source still requires full normal composition to normalize
+        // hidden destination RGB and preserve quantization and target exchange.
+        guard let pass = beginRenderPassCompositionTarget() else { return false }
+        let encoded = drawingBackend.encodeZeroSourceCompositionCommand(renderPass: pass,
+                                                         backdrop: backdrop,
+                                                         textureFrame: viewport)
+        pass.end()
+        if encoded { renderTargets.switchCompositedToBackdrop() }
+        return encoded
+    }
+
+    private func drawSolidRoundedSource(path: Path, geometry: StencilPathFillGeometry,
+                                        color: Color, antialiased: Bool) -> Bool {
+        guard case let .roundedRect(shape) = path.storage, shape.style == .circular,
+              let cornerSize = shape.radii.cornerSize else { return false }
+        let width = cornerSize.width, height = cornerSize.height
+        guard width.isFinite, height.isFinite, width > 0, height > 0,
+              width <= shape.rect.width * 0.5, height <= shape.rect.height * 0.5,
+              RBDisplayList.Style.isFiniteInvertible(transform.concatenating(viewTransform)),
+              geometry.vertices.allSatisfy({ $0.0.isFinite && $0.1.isFinite }) else { return false }
+
+        // A single convex contour needs coverage, not accumulated winding.
+        // Keep the original fan and reject any opposing triangles introduced
+        // by conversion to the uploaded vertex representation.
+        var positive = false
+        var negative = false
+        for triangle in geometry.triangleIndices {
+            let a = geometry.vertices[Int(triangle.0)]
+            let b = geometry.vertices[Int(triangle.1)]
+            let c = geometry.vertices[Int(triangle.2)]
+            let cross = (Double(b.0) - Double(a.0)) * (Double(c.1) - Double(a.1))
+                - (Double(b.1) - Double(a.1)) * (Double(c.0) - Double(a.0))
+            positive = positive || cross > 0
+            negative = negative || cross < 0
+            if positive && negative { return false }
+        }
+        guard positive || negative else { return false }
+        let color = _premultipliedVertexColor(color.backendColor(in: environment))
+        let vertices = geometry.vertices.map {
+            _Vertex(position: $0, texcoord: (0, 0), color: color)
+        }
+        // Keep per-sample color storage and resolve before normal composition.
+        guard let vertexBuffer = makeBuffer(vertices),
+              let indexBuffer = makeBuffer(geometry.triangleIndices),
+              let pass = beginRenderPass(enableStencil: false, enableMSAA: antialiased) else { return false }
+        defer { pass.end() }
+        guard let state = deviceResources.renderState(shader: .solidColor,
+                                               colorFormat: pass.colorFormat,
+                                               depthFormat: pass.depthFormat,
+                                               blendState: .opaque,
+                                               sampleCount: pass.sampleCount),
+            let depth = deviceResources.depthStencilState(.ignore) else { return false }
+        pass.encoder.setRenderPipelineState(state)
+        pass.encoder.setDepthStencilState(depth)
+        pass.encoder.setCullMode(.none)
+        pass.encoder.setVertexBuffer(vertexBuffer.buffer, offset: vertexBuffer.offset, index: 0)
+        pass.encoder.drawIndexed(indexCount: geometry.indexCount,
+                                 indexType: .uint32,
+                                 indexBuffer: indexBuffer.buffer,
+                                 indexBufferOffset: indexBuffer.offset,
+                                 instanceCount: 1,
+                                 baseVertex: 0,
+                                 baseInstance: 0)
+        return true
+    }
+
     public func stroke(_ path: Path, with shading: Shading, style: StrokeStyle, isAntialiased: Bool) {
+        stroke(path, with: shading, style: style, isAntialiased: isAntialiased,
+               primitiveIsAntialiased: storage.shared.shape.isAntialiased)
+    }
+
+    func stroke(_ path: Path, with shading: Shading, style: StrokeStyle,
+                isAntialiased: Bool, primitiveIsAntialiased: Bool,
+                preparesShading: Bool = true) {
         if shading.properties.isEmpty { return }
         let halfWidth = style.lineWidth * 0.5
-        if recording != nil, record(bounds: path.boundingBoxOfPath.insetBy(dx: -halfWidth, dy: -halfWidth),
-                                    .stroke(path, shading, style, isAntialiased: isAntialiased)) { return }
-        
+        // Selection and offscreen inputs must include caps and joins, not just
+        // the centerline. Dash subdivision does not narrow this geometry bound.
+        var boundsStyle = style
+        boundsStyle.dash = []
+        boundsStyle.dashPhase = 0
+        let strokeBounds = path.boundingBoxOfPath.insetBy(dx: -halfWidth, dy: -halfWidth)
+            .union(path.strokedPath(boundsStyle).boundingBoxOfPath)
+        var shading = shading
+        if isAntialiased, let resolvedStyle = pathStyle(&shading) {
+            resolvedStyle.draw(path, style: .stroke(style), in: self, bounds: nil)
+            return
+        }
+        if preparesShading { shading = storage.shared.setShading(shading, in: self) }
+        if shading.properties.isEmpty { return }
+        if recording != nil, record(bounds: strokeBounds,
+                                    .stroke(path, shading, style, isAntialiased: isAntialiased,
+                                            primitiveIsAntialiased: primitiveIsAntialiased)) { return }
+        if drawStrokeRoot(path, shading: shading, style: style, isAntialiased: isAntialiased,
+                          primitiveIsAntialiased: primitiveIsAntialiased, bounds: strokeBounds) { return }
+        if isAntialiased, drawSmoothStroke(path, style: style, shading: shading) {
+            recordContentBounds(strokeBounds, transparent: isTransparentNormalSource(shading))
+            return
+        }
+        if drawWithGradientColorFunctions(shading: shading, content: {
+            $0.stroke(path, with: $1, style: style, isAntialiased: isAntialiased,
+                      primitiveIsAntialiased: primitiveIsAntialiased)
+        }) { return }
+        if case let .backdrop(color) = shading.properties.first {
+            drawBackdrop(color, coverage: .stroke(path, style, antialiased: isAntialiased),
+                bounds: strokeBounds)
+            return
+        }
+        if storage.state.pointee.style != nil,
+           isSourceBoundsOutsideDestination(strokeBounds) {
+            return
+        }
+        let imageLine = !isAntialiased && FilledPrimitive.StrokeLine(path: path, style: style)
+            .map { $0.length > 0.00001 } == true ? lineStrokeImage(shading) : nil
+        let shaderLine = !isAntialiased && FilledPrimitive.StrokeLine(path: path, style: style)
+            .map { $0.length > 0.00001 } == true ? lineStrokeShader(shading) : nil
+        let needsLineInput = imageLine != nil || shaderLine != nil
+        if storage.state.pointee.style != nil, drawWithExtendedFilterInput(bounds: strokeBounds,
+            minimumScale: needsLineInput ? 1 : nil, requiresInputLayer: needsLineInput,
+            content: { $0.stroke(path, with: shading, style: style, isAntialiased: isAntialiased,
+                                  primitiveIsAntialiased: primitiveIsAntialiased) }) { return }
+        guard prepareColorFilterInput() else { return }
+
+        if !isAntialiased, let gradient = lineStrokeGradient(shading),
+           var primitive = FilledPrimitive(stroke: path, style: style,
+                                           color: Color.white.resolve(in: environment)),
+           let line = primitive.strokeLine, line.length > 0.00001 {
+            guard var output = recordedClips.isEmpty ? self
+                : resolvingClips(recordedClipValues, roundingRectangles: true,
+                                 primitiveBounds: strokeBounds.applying(transform)) else { return }
+            if output.storage.state.pointee.maskTexture != nil {
+                let pixels = viewTransform.concatenating(CGAffineTransform(
+                    a: viewport.width * 0.5, b: 0, c: 0, d: -viewport.height * 0.5,
+                    tx: viewport.midX, ty: viewport.midY))
+                let bounds = strokeBounds.applying(transform)
+                    .intersection(output.deviceClipBoundingRect).applying(pixels).integral
+                    .intersection(viewport)
+                guard !bounds.isNull, !bounds.isEmpty else { return }
+                output.copyOnWrite()
+                output.storage.state.pointee.clipScissorRect =
+                    output.storage.state.pointee.clipScissorRect.map { $0.intersection(bounds) } ?? bounds
+            }
+            // Rectangular clips remain a draw-scoped scissor. A mask instead
+            // retains analytic edge coverage even for the hard line entry.
+            primitive.isAntialiased = output.storage.state.pointee.maskTexture != nil &&
+                output.recordedClips.contains {
+                    if case let .path(path, style, options) = $0.contents,
+                       style.isAntialiased, !options.contains(.inverse) {
+                        switch path.storage {
+                        case .rect, .ellipse: return true
+                        default: break
+                        }
+                    }
+                    return false
+                }
+            // A hard plane with opaque paint replaces its mesh domain even
+            // when minimum-width geometry attenuates its output alpha. Keep
+            // that receiving path separate from source-over composition.
+            let replacesPlane = line.cap != .round && !gradient.gradient.stops.isEmpty &&
+                gradient.gradient.stops.allSatisfy { Float16($0.color.opacity) == 1 } &&
+                opacity == 1 && blendMode == .normal &&
+                output.storage.state.pointee.style == nil &&
+                output.storage.state.pointee.maskTexture == nil
+            let pass = replacesPlane ? output.beginRenderPassBackdropTarget()
+                : output.beginRenderPass(enableStencil: false, enableMSAA: false)
+            guard let pass else { return }
+            if replacesPlane {
+                pass.encoder.setScissorRect(output.clippedSourceScissor(ScissorRect(
+                    x: Int(viewport.minX), y: Int(viewport.minY),
+                    width: Int(viewport.width), height: Int(viewport.height))))
+            }
+            let encoded = output.encodeGradient(renderPass: pass, gradient: gradient.gradient,
+                geometry: gradient.geometry, options: gradient.options, stencil: .ignore,
+                blendState: .opaque, bounds: .null, primitive: primitive,
+                constantColor: gradient.constantColor)
+            pass.end()
+            if encoded {
+                if !replacesPlane {
+                    output.drawSource(coverage: .primitive(primitive, coversMesh: !primitive.isAntialiased),
+                               colorOperations: shading.supportsColorOperations,
+                               colorInput: shading.resolvedColorInput,
+                               sourceBounds: strokeBounds.applying(transform))
+                }
+                recordContentBounds(strokeBounds, transparent: isTransparentNormalSource(shading))
+                return
+            }
+        }
+
+        if !isAntialiased, let image = imageLine,
+           var primitive = FilledPrimitive(stroke: path, style: style,
+                                           color: Color.white.resolve(in: environment)),
+           let line = primitive.strokeLine, line.length > 0.00001,
+           let output = recordedClips.isEmpty ? self
+                : resolvingClips(recordedClipValues, roundingRectangles: true,
+                                 primitiveBounds: strokeBounds.applying(transform)),
+           output.storage.state.pointee.maskTexture == nil,
+           let pass = output.beginRenderPass(enableStencil: false, enableMSAA: false) {
+            primitive.isAntialiased = primitiveIsAntialiased
+            let encoded = output.encodeRepeatedImage(renderPass: pass, image: image.image,
+                origin: image.origin, sourceRect: image.sourceRect, scale: image.scale,
+                stencil: .ignore, blendState: .opaque, primitive: primitive, imagePaint: image.paint)
+            pass.end()
+            if encoded {
+                output.drawSource(coverage: .primitive(primitive, coversMesh: !primitive.isAntialiased),
+                    sourceBounds: strokeBounds.applying(transform))
+                recordContentBounds(strokeBounds, transparent: false)
+                return
+            }
+        }
+
+        if !isAntialiased, let shader = shaderLine,
+           var primitive = FilledPrimitive(stroke: path, style: style,
+                                           color: Color.white.resolve(in: environment)),
+           var output = recordedClips.isEmpty ? self
+                : resolvingClips(recordedClipValues, roundingRectangles: true,
+                                 primitiveBounds: strokeBounds.applying(transform),
+                                 customLineCoverage: true) {
+            let hasMask = output.storage.state.pointee.maskTexture != nil
+            if hasMask {
+                let pixels = viewTransform.concatenating(CGAffineTransform(
+                    a: viewport.width * 0.5, b: 0, c: 0, d: -viewport.height * 0.5,
+                    tx: viewport.midX, ty: viewport.midY))
+                let bounds = strokeBounds.applying(transform)
+                    .intersection(output.deviceClipBoundingRect).applying(pixels).integral
+                    .intersection(viewport)
+                guard !bounds.isNull, !bounds.isEmpty else { return }
+                output.copyOnWrite()
+                output.storage.state.pointee.clipScissorRect =
+                    output.storage.state.pointee.clipScissorRect.map { $0.intersection(bounds) } ?? bounds
+            }
+            // The source shape selected this mode before clip preparation.
+            // Removing a covering inverse clip must not reset the line mode.
+            primitive.isAntialiased = primitiveIsAntialiased
+            guard let pass = output.beginRenderPass(enableStencil: false, enableMSAA: false) else { return }
+            let encoded = output.encodeCustomShaderShadingCommand(
+                renderPass: pass, shader: shader.resolve(output),
+                boundingRect: shader.bounds.isNull ? path.boundingBoxOfPath : shader.bounds,
+                stencil: .ignore, blendState: .opaque, primitive: primitive)
+            pass.end()
+            if encoded {
+                // Smooth line coverage preserves the receiving mesh's uncovered pixels.
+                output.drawSource(coverage: .primitive(primitive,
+                                                     coversMesh: !hasMask && !primitive.isAntialiased,
+                                                     includesPlaneAlpha: hasMask),
+                    sourceBounds: strokeBounds.applying(transform))
+                recordContentBounds(strokeBounds, transparent: false)
+                return
+            }
+        }
+
+        if !isAntialiased, shading.properties.count == 1,
+           case let .color(color) = shading.properties[0],
+           var primitive = FilledPrimitive(stroke: path, style: style,
+                                           color: color.resolve(in: environment)),
+           let pass = beginRenderPass(enableStencil: false, enableMSAA: false) {
+            // Preserve the mode selected before replayed clips or offscreen
+            // inputs prepare another path in the shared scratch shape.
+            primitive.isAntialiased = primitive.isAntialiased && primitiveIsAntialiased
+            let encoded = encodePrimitive(renderPass: pass, primitive: primitive,
+                                          transform: transform, blendState: .opaque)
+            pass.end()
+            if encoded {
+                let alpha = primitive.color.w
+                let color = alpha == 0 ? SIMD4<Float>.zero : SIMD4(
+                    primitive.color.x / alpha, primitive.color.y / alpha, primitive.color.z / alpha, alpha)
+                drawSource(coverage: .primitive(primitive, coversMesh: !primitive.isAntialiased),
+                           colorOperations: true, colorInput: color,
+                           sourceBounds: strokeBounds.applying(transform))
+                recordContentBounds(strokeBounds,
+                                     transparent: isTransparentNormalSource(shading))
+                return
+            }
+        }
+
         let isAntialiased = self.environment.disableMSAA == false && isAntialiased
         if let renderPass = self.beginRenderPass(enableStencil: true, enableMSAA: isAntialiased) {
             if self.encodeStencilPathStrokeCommand(renderPass: renderPass,
                                                    path: path,
                                                    style: style) {
+                let resolved = resolvedDrawingShading(shading, bounds: path.boundingBoxOfPath)
                 self.encodeShadingBoxCommand(renderPass: renderPass,
-                                             shading: shading,
+                                             resolvedShading: resolved,
                                              stencil: .testNonZero,
                                              blendState: .opaque,
-                                             bounds: path.boundingBoxOfPath)
+                                             bounds: path.boundingBoxOfPath,
+                                             coversViewport: true)
                 renderPass.end()
-                self.drawSource()
-                let halfWidth = style.lineWidth * 0.5
-                self.recordContentBounds(
-                    path.boundingBoxOfPath.insetBy(dx: -halfWidth, dy: -halfWidth)
-                )
+                self.drawSource(coverage: .stroke(path, style, antialiased: isAntialiased),
+                                colorOperations: resolved.supportsColorOperations, colorInput: resolved.resolvedColorInput)
+                self.recordContentBounds(strokeBounds,
+                                         transparent: isTransparentNormalSource(resolved))
             } else {
                 renderPass.end()
             }
@@ -380,598 +1085,123 @@ extension GraphicsContext {
     }
 
     public func stroke(_ path: Path, with shading: Shading, style: StrokeStyle) {
-        let isAntialiased = self.environment.pathStrokeAntialiasing
-        stroke(path, with: shading, style: style, isAntialiased: isAntialiased)
+        // Provider preparation can retain a different kind of paint. Select
+        // its receiver after the shared setter has completed exactly once.
+        let drawingShading: Shading
+        let preparesShading: Bool
+        if case .gradient = shading.storage {
+            drawingShading = storage.shared.setShading(shading, in: self)
+            preparesShading = false
+        } else {
+            drawingShading = shading
+            preparesShading = true
+        }
+        let isAntialiased: Bool
+        if let line = FilledPrimitive.StrokeLine(path: path, style: style), line.length > 0.00001,
+           (lineStrokeGradient(drawingShading) != nil || lineStrokeImage(drawingShading) != nil ||
+            lineStrokeShader(drawingShading) != nil) {
+            isAntialiased = false
+        } else if drawingShading.properties.count == 1, case .color = drawingShading.properties[0],
+           FilledPrimitive.supportsStroke(path, style: style) {
+            isAntialiased = false
+        } else {
+            isAntialiased = environment.pathStrokeAntialiasing && storage.shared.shape.isAntialiased
+        }
+        stroke(path, with: drawingShading, style: style, isAntialiased: isAntialiased,
+               primitiveIsAntialiased: storage.shared.shape.isAntialiased,
+               preparesShading: preparesShading)
     }
 
     public func stroke(_ path: Path, with shading: Shading, lineWidth: CGFloat = 1) {
         stroke(path, with: shading, style: StrokeStyle(lineWidth: lineWidth))
     }
 
+    private func lineStrokeImage(_ shading: Shading)
+        -> (image: GraphicsImage, origin: CGPoint, sourceRect: CGRect, scale: CGFloat,
+            paint: RBFill.Image?)? {
+        switch shading.storage {
+        case let .tiledImage(image, origin, sourceRect, scale):
+            let resolved = resolve(image).resolved
+            guard resolved.maskColor == nil else { return nil }
+            return (resolved, origin, sourceRect, scale, nil)
+        case let .resolved(.tiledImage(image, origin, sourceRect, scale)):
+            guard image.maskColor == nil else { return nil }
+            return (image, origin, sourceRect, scale, nil)
+        case let .resolved(.fillImage(paint)):
+            return (paint.image, .zero, CGRect(x: 0, y: 0, width: 1, height: 1), 1, paint)
+        default: return nil
+        }
+    }
+
+    private func lineStrokeShader(_ shading: Shading)
+        -> (resolve: (GraphicsContext) -> RBShader, bounds: CGRect)? {
+        let hardRectangles = recordedClips.allSatisfy { clip in
+            if case let .path(path, style, options) = clip.contents,
+               !style.isAntialiased, !options.contains(.inverse),
+               case .rect = path.storage { return true }
+            return false
+        }
+        // Retain the line's own geometry when a draw-local mask owns clipping.
+        // Layer consumers without a known line mask retain the fallback.
+        guard recordedClips.isEmpty ? storage.state.pointee.maskTexture == nil : true,
+              hardRectangles || storage.state.pointee.style == nil &&
+                (blendMode == .normal || blendMode == .copy),
+              recordedClips.allSatisfy({ clip in
+            switch clip.contents {
+            case .path: return true
+            case .layer, .item:
+                return clip.hardRectangleLayer != nil
+            }
+        }) else { return nil }
+        switch shading.storage {
+        case let .shader(shader, bounds):
+            // Admission does not resolve paint resources. The selected source
+            // context owns that resolution once, immediately before encoding.
+            return ({ shader.makeRBShader(in: $0.environment, context: $0) }, bounds)
+        case let .resolved(.shader(shader, bounds)):
+            guard let resolved = shader.rbShader else { return nil }
+            return ({ _ in resolved }, bounds)
+        default: return nil
+        }
+    }
+
     public func stroke(_ path: Path, with shading: Shading, lineWidth: CGFloat = 1, isAntialiased: Bool) {
         stroke(path, with: shading, style: StrokeStyle(lineWidth: lineWidth), isAntialiased: isAntialiased)
     }
 
-    func encodeStencilPathStrokeCommand(renderPass: RenderPass,
-                                        path: Path,
-                                        style: StrokeStyle) -> Bool {
-        if path.isEmpty { return false }
-        if style.lineWidth < .ulpOfOne { return false }
+    func encodeStencilPathStrokeCommand(renderPass: RenderCommandPass,
+                                        path: Path, style: StrokeStyle) -> Bool {
+        drawingBackend.encodeStencilPathStrokeCommand(renderPass: renderPass,
+            path: path, style: style, coordinates: drawingCoordinates)
+    }
 
-        let minVisibleDashes = 1.0 / self.contentScaleFactor
-
-        let lineWidth = style.lineWidth
-        let halfWidth = lineWidth * 0.5
-
-        let dash = style.dash.map { $0.magnitude }
-        let numDashes = dash.count
-        let dashPatternLength = dash.reduce(0, +)
-//        let dashesLength = stride(from: 0, to: dash.count, by: 2).map { dash[$0] }.reduce(0, +)
-//        let gapsLength = stride(from: 1, to: dash.count, by: 2).map { dash[$0] }.reduce(0, +)
-
-        let dashLength = { index in dash[index % numDashes] }
-        let dashAvailable = (numDashes > 0 && (dashPatternLength / CGFloat(numDashes)) >= minVisibleDashes)
-
-        var dashIndex: Int = 0      // even: dash, odd: gap
-        var dashRemain: CGFloat = 0 // remaining length of the current dash(gap)
-        if dash.isEmpty == false && dashPatternLength > .ulpOfOne {
-            let fullCycleLength = dash.count.isMultiple(of: 2)
-                ? dashPatternLength
-                : dashPatternLength * 2
-            var phase = style.dashPhase.truncatingRemainder(dividingBy: fullCycleLength)
-            if phase < 0 { phase += fullCycleLength }
-            dashRemain = dashLength(dashIndex)
-            if phase > .ulpOfOne {
-                while phase > dashRemain {
-                    dashIndex += 1
-                    dashRemain += dashLength(dashIndex)
-                }
-                dashRemain -= phase
-            }
-            while dashRemain < .ulpOfOne {
-                dashIndex += 1
-                dashRemain += dashLength(dashIndex)
-            }
-        }
-        let _initialDashIndex = dashIndex
-        let _initialDashRemain = dashRemain
-        let resetDashPhase = {
-            dashIndex = _initialDashIndex
-            dashRemain = _initialDashRemain
-        }
-
-        var vertexData: [Float2] = []
-        // Borrow only CPU capacity; all exits return it after any upload has copied the bytes.
-        swap(&pathGeometryScratch.vertices, &vertexData)
-        vertexData.removeAll(keepingCapacity: true)
-        defer { swap(&pathGeometryScratch.vertices, &vertexData) }
-
-        let transform = self.transform.concatenating(self.viewTransform)
-        let drawLineSegment = { (start: CGPoint, end: CGPoint, dir0: CGPoint, dir1: CGPoint) in
-            let t0 = CGAffineTransform(a: dir0.x, b: dir0.y,
-                                       c: -lineWidth * dir0.y,
-                                       d: lineWidth * dir0.x,
-                                       tx: start.x, ty: start.y)
-
-            let t1 = CGAffineTransform(a: dir1.x, b: dir1.y,
-                                       c: -lineWidth * dir1.y,
-                                       d: lineWidth * dir1.x,
-                                       tx: end.x, ty: end.y)
-
-            let p0 = Vector2(0, -0.5).applying(t0).applying(transform).float2
-            let p1 = Vector2(0, -0.5).applying(t1).applying(transform).float2
-            let p2 = Vector2(0,  0.5).applying(t0).applying(transform).float2
-            let p3 = Vector2(0,  0.5).applying(t1).applying(transform).float2
-
-            vertexData.append(p2)
-            vertexData.append(p0)
-            vertexData.append(p3)
-            vertexData.append(p3)
-            vertexData.append(p0)
-            vertexData.append(p1)
-        }
-
-        let addStrokeCap = { (p: CGPoint, d: CGPoint) in
-            switch style.lineCap {
-            case .round:
-                let trans = CGAffineTransform(a: d.x, b: d.y,
-                                              c: -d.y, d: d.x,
-                                              tx: p.x, ty: p.y)
-                    .concatenating(transform)
-
-                let step = CGFloat.pi / lineWidth
-                var progress = CGFloat.zero
-
-                let center = Vector2(p).applying(transform)
-                var pt0 = Vector2(0, -halfWidth).applying(trans)
-                while progress < .pi {
-                    let pt1 = Vector2(0, -halfWidth).applying(
-                            CGAffineTransform(rotationAngle: progress)
-                                .concatenating(trans))
-
-                    vertexData.append(center.float2)
-                    vertexData.append(pt0.float2)
-                    vertexData.append(pt1.float2)
-                    pt0 = pt1
-                    progress += step
-                }
-                let pt1 = Vector2(0, halfWidth).applying(trans)
-                vertexData.append(center.float2)
-                vertexData.append(pt0.float2)
-                vertexData.append(pt1.float2)
-            case .square:
-                let trans = CGAffineTransform(a: lineWidth * d.x,
-                                              b: lineWidth * d.y,
-                                              c: lineWidth * -d.y,
-                                              d: lineWidth * d.x,
-                                              tx: p.x, ty: p.y)
-                    .concatenating(transform)
-
-                let p0 = Vector2(0.0,  0.5).applying(trans).float2
-                let p1 = Vector2(0.0, -0.5).applying(trans).float2
-                let p2 = Vector2(0.5,  0.5).applying(trans).float2
-                let p3 = Vector2(0.5, -0.5).applying(trans).float2
-                vertexData.append(p0)
-                vertexData.append(p1)
-                vertexData.append(p2)
-                vertexData.append(p2)
-                vertexData.append(p1)
-                vertexData.append(p3)
-            default:
-                return
-            }
-        }
-
-        let addStrokeLine = { (p0: CGPoint, p1: CGPoint, d0: CGPoint, d1: CGPoint) in
-            let d = p1 - p0
-            let length = d.magnitude
-            if length < .ulpOfOne { return }
-            if dashAvailable {
-                var drawn: CGFloat = 0
-                var start = p0
-                var dir0 = d0
-                var drawLineCap = false
-                while drawn < length {
-
-                    while dashRemain < .ulpOfOne {
-                        dashIndex += 1
-                        dashRemain += dashLength(dashIndex)
-                        drawLineCap = true
-                    }
-
-                    let remains = length - drawn
-                    let len = min(remains, dashRemain)
-
-                    if len > .ulpOfOne {
-                        let t = (drawn + len) / length
-                        let end = lerp(p0, p1, t)
-                        let dir1 = lerp(d0, d1, t)
-
-                        if dashIndex % 2 == 0 {
-                            if drawLineCap {
-                                addStrokeCap(start, -dir1)
-                                drawLineCap = false
-                            }
-                            drawLineSegment(start, end, dir0, dir1)
-                            if len == dashRemain {
-                                addStrokeCap(end, dir1)
-                            }
-                        }
-                        start = end
-                        dir0 = dir1
-                    }
-                    drawn += len
-                    dashRemain -= len
-                }
-            } else {
-                drawLineSegment(p0, p1, d0, d1)
-            }
-        }
-        let addStrokeJoin = { (p: CGPoint, dir0: CGPoint, dir1: CGPoint) in
-
-            if 1.0 - CGPoint.dot(dir0, dir1) < .ulpOfOne { return }
-
-            var join = style.lineJoin
-            if join == .miter {
-                let dot = CGPoint.dot(-dir0, dir1)
-                let angle = acos(dot)
-                let s = sin(angle * 0.5)
-                if s > .ulpOfOne {
-                    let miterLength = lineWidth / s
-                    if miterLength > style.miterLimit * lineWidth {
-                        join = .bevel
-                    }
-                } else {
-                    join = .bevel
-                }
-            }
-
-            let angle = { (d: CGPoint) -> CGFloat in
-                if d.y < 0 {
-                    return .pi * 2 - acos(d.x)
-                }
-                return acos(d.x)
-            }
-            var r1 = angle(dir0)
-            var r2 = angle(dir1)
-            if (r1 - r2).magnitude > .pi {
-                if r1 > r2 { r2 += .pi * 2 }
-                else { r1 += .pi * 2}
-            }
-
-            switch join {
-            case .bevel:
-                let t0 = CGAffineTransform(a: dir0.x, b: dir0.y,
-                                           c: -lineWidth * dir0.y,
-                                           d: lineWidth * dir0.x,
-                                           tx: p.x, ty: p.y)
-
-                let t1 = CGAffineTransform(a: dir1.x, b: dir1.y,
-                                           c: -lineWidth * dir1.y,
-                                           d: lineWidth * dir1.x,
-                                           tx: p.x, ty: p.y)
-                if r1 > r2 {
-                    let p0 = Vector2(p).applying(transform).float2
-                    let p1 = Vector2(0,  0.5).applying(t0).applying(transform).float2
-                    let p2 = Vector2(0,  0.5).applying(t1).applying(transform).float2
-                    vertexData.append(p0)
-                    vertexData.append(p2)
-                    vertexData.append(p1)
-
-                } else {
-                    let p0 = Vector2(p).applying(transform).float2
-                    let p1 = Vector2(0, -0.5).applying(t0).applying(transform).float2
-                    let p2 = Vector2(0, -0.5).applying(t1).applying(transform).float2
-                    vertexData.append(p0)
-                    vertexData.append(p1)
-                    vertexData.append(p2)
-                }
-            case .round:
-                let step = 1.0 / lineWidth
-                var progress: CGFloat = step
-                // Adjacent triangles share their transformed center and endpoint.
-                let p0 = Vector2(p)
-                let center = p0.applying(transform)
-                if r1 > r2 {
-                    var p1 = (Vector2(0, halfWidth).rotated(by: r1) + p0)
-                        .applying(transform)
-                    while progress < 1.0 {
-                        let r = lerp(r1, r2, progress)
-                        let p2 = (Vector2(0, halfWidth).rotated(by: r) + p0)
-                            .applying(transform)
-                        vertexData.append(center.float2)
-                        vertexData.append(p2.float2)
-                        vertexData.append(p1.float2)
-                        progress += step
-                        p1 = p2
-                    }
-                    let p2 = (Vector2(0, halfWidth).rotated(by: r2) + p0)
-                        .applying(transform)
-                    vertexData.append(center.float2)
-                    vertexData.append(p2.float2)
-                    vertexData.append(p1.float2)
-                } else {
-                    var p1 = (Vector2(0, -halfWidth).rotated(by: r1) + p0)
-                        .applying(transform)
-                    while progress < 1.0 {
-                        let r = lerp(r1, r2, progress)
-                        let p2 = (Vector2(0, -halfWidth).rotated(by: r) + p0)
-                            .applying(transform)
-                        vertexData.append(center.float2)
-                        vertexData.append(p1.float2)
-                        vertexData.append(p2.float2)
-                        progress += step
-                        p1 = p2
-                    }
-                    let p2 = (Vector2(0, -halfWidth).rotated(by: r2) + p0)
-                        .applying(transform)
-                    vertexData.append(center.float2)
-                    vertexData.append(p1.float2)
-                    vertexData.append(p2.float2)
-                }
-            case .miter:
-                let t0 = CGAffineTransform(a: dir0.x, b: dir0.y,
-                                           c: -lineWidth * dir0.y,
-                                           d: lineWidth * dir0.x,
-                                           tx: p.x, ty: p.y)
-
-                let t1 = CGAffineTransform(a: dir1.x, b: dir1.y,
-                                           c: -lineWidth * dir1.y,
-                                           d: lineWidth * dir1.x,
-                                           tx: p.x, ty: p.y)
-                let dir0 = Vector2(dir0)
-                let dir1 = Vector2(dir1)
-                if r1 > r2 {
-                    let pt0 = Vector2(0, 0.5).applying(t0)
-                    let pt1 = Vector2(0, 0.5).applying(t1)
-
-                    let p0 = Vector2(p)
-                    let s = Vector2.cross(dir0, dir1)
-                    let t = Vector2.cross(pt1 - pt0, dir1) / s
-                    let p1 = pt0 + dir0 * t
-
-                    let v0 = p0.applying(transform).float2
-                    let v1 = p1.applying(transform).float2
-                    let v2 = pt0.applying(transform).float2
-                    let v3 = pt1.applying(transform).float2
-                    vertexData.append(v0)
-                    vertexData.append(v1)
-                    vertexData.append(v2)
-                    vertexData.append(v0)
-                    vertexData.append(v3)
-                    vertexData.append(v1)
-                } else {
-                    let pt0 = Vector2(0, -0.5).applying(t0)
-                    let pt1 = Vector2(0, -0.5).applying(t1)
-
-                    let p0 = Vector2(p)
-                    let s = Vector2.cross(dir0, dir1)
-                    let t = Vector2.cross(pt1 - pt0, dir1) / s
-                    let p1 = pt0 + dir0 * t
-
-                    let v0 = p0.applying(transform).float2
-                    let v1 = p1.applying(transform).float2
-                    let v2 = pt0.applying(transform).float2
-                    let v3 = pt1.applying(transform).float2
-                    vertexData.append(v0)
-                    vertexData.append(v2)
-                    vertexData.append(v1)
-                    vertexData.append(v0)
-                    vertexData.append(v1)
-                    vertexData.append(v3)
-                }
-            @unknown default:
-                fatalError("Unknown value")
-            }
-        }
-
-        var initialPoint: CGPoint? = nil
-        var currentPoint: CGPoint? = nil
-        var initialDir: CGPoint? = nil
-        var currentDir: CGPoint? = nil
-        path.forEach { element in
-            switch element {
-            case .move(let to):
-                if let p0 = initialPoint, let d0 = initialDir,
-                   let p1 = currentPoint, let d1 = currentDir {
-
-                    if dashIndex % 2 == 0 {
-                        // line cap current point
-                        addStrokeCap(p1, d1)
-                    }
-                    resetDashPhase()
-                    if dashIndex % 2 == 0 {
-                        // line cap initial point
-                        addStrokeCap(p0, -d0)
-                    }
-                }
-
-                initialPoint = to
-                currentPoint = to
-                initialDir = nil
-                currentDir = nil
-                resetDashPhase()
-            case .line(let p1):
-                if let p0 = currentPoint {
-                    let d = p1 - p0
-                    let length = d.magnitude
-                    if length > .ulpOfOne {
-                        let d1 = d / length
-                        if let d0 = currentDir, dashIndex % 2 == 0 {
-                            addStrokeJoin(p0, d0, d1)
-                        }
-                        addStrokeLine(p0, p1, d1, d1)
-                        currentDir = d1
-                        initialDir = initialDir ?? currentDir
-                    }
-                }
-                currentPoint = p1
-            case .quadCurve(let p2, let p1):
-                if let p0 = currentPoint {
-                    let curve = QuadraticBezier(p0: p0, p1: p1, p2: p2)
-                    let length = curve.approximateLength()
-                    if length > .ulpOfOne {
-                        let step = 1.0 / length
-                        var t = step
-                        var pt0 = p0
-                        var d0 = currentDir ?? (p1 - p0).normalized()
-                        while t < 1.0 {
-                            let pt1 = curve.interpolate(t)
-                            let d1 = curve.tangent(t).normalized()
-                            addStrokeLine(pt0, pt1, d0, d1)
-                            pt0 = pt1
-                            d0 = d1
-                            t += step
-                        }
-                        let d1 = (p2 - p1).normalized()
-                        addStrokeLine(pt0, p2, d0, d1)
-                        currentDir = d1
-                        initialDir = initialDir ?? currentDir
-                    }
-                }
-                currentPoint = p2
-            case .curve(let p3, let p1, let p2):
-                if let p0 = currentPoint {
-                    let curve = CubicBezier(p0: p0, p1: p1, p2: p2, p3: p3)
-                    let length = curve.approximateLength()
-                    if length > .ulpOfOne {
-                        let step = 1.0 / length
-                        var t = step
-                        var pt0 = p0
-                        var d0 = currentDir ?? (p1 - p0).normalized()
-                        while t < 1.0 {
-                            let pt1 = curve.interpolate(t)
-                            let d1 = curve.tangent(t).normalized()
-                            addStrokeLine(pt0, pt1, d0, d1)
-                            pt0 = pt1
-                            d0 = d1
-                            t += step
-                        }
-                        let d1 = (p3 - p2).normalized()
-                        addStrokeLine(pt0, p3, d0, d1)
-                        currentDir = d1
-                        initialDir = initialDir ?? currentDir
-                    }
-                }
-                currentPoint = p3
-            case .closeSubpath:
-                if let p0 = currentPoint, let p1 = initialPoint {
-                    let diff = p1 - p0
-                    let length = diff.magnitude
-                    if length > .ulpOfOne {
-                        let d = diff / length
-                        if let d0 = currentDir, dashIndex % 2 == 0 {
-                            addStrokeJoin(p0, d0, d)
-                        }
-                        addStrokeLine(p0, p1, d, d)
-                        if let d1 = initialDir {
-                            if dashIndex % 2 == 0 {
-                                resetDashPhase()
-                                if dashIndex % 2 == 0 {
-                                    // join with initial point
-                                    addStrokeJoin(p1, d, d1)
-                                } else {
-                                    // line cap current point
-                                    addStrokeCap(p1, d)
-                                }
-                            } else {
-                                resetDashPhase()
-                                if dashIndex % 2 == 0 {
-                                    // line cap initial point
-                                    addStrokeCap(p1, -d1)
-                                }
-                            }
-                        }
-                    } else if let d0 = currentDir, let d1 = initialDir {
-                        resetDashPhase()
-                        if dashIndex % 2 == 0 {
-                            addStrokeJoin(p1, d0, d1)
-                        }
-                    }
-                }
-                currentPoint = initialPoint
-                initialDir = nil
-                currentDir = nil
-                resetDashPhase()
-            }
-        }
-        if let p0 = initialPoint, let d0 = initialDir,
-           let p1 = currentPoint, let d1 = currentDir {
-            if dashIndex % 2 == 0 {
-                addStrokeCap(p1, d1)
-            }
-            resetDashPhase()
-            if dashIndex % 2 == 0 {
-                addStrokeCap(p0, -d0)
-            }
-        }
-
-        if vertexData.count < 3 { return false }
-
-        guard let vertexBuffer = self.makeBuffer(vertexData) else {
-            Log.err("GraphicsContext error: _makeBuffer failed.")
-            return false
-        }
-
-        // pipeline states for generate polygon winding numbers
-        guard let pipelineState = pipeline.renderState(
-            shader: .stencil,
-            colorFormat: renderPass.colorFormat,
-            depthFormat: renderPass.depthFormat,
-            blendState: BlendState(writeMask: []),
-            sampleCount: renderPass.sampleCount) else {
-            Log.err("GraphicsContext error: pipeline.renderState failed.")
-            return false
-        }
-        guard let depthState = pipeline.depthStencilState(.makeStroke) else {
-            Log.err("GraphicsContext error: pipeline.depthStencilState failed.")
-            return false
-        }
-
-        let encoder = renderPass.encoder
-
-        // pass1: Generate polygon winding numbers to stencil buffer
-        encoder.setRenderPipelineState(pipelineState)
-        encoder.setDepthStencilState(depthState)
-
-        // Reflections reverse the stroke triangles after conversion to clip space.
-        let determinant = transform.a * transform.d - transform.b * transform.c
-        encoder.setCullMode(determinant > 0 ? .front : .back)
-        encoder.setVertexBuffer(
-            vertexBuffer.buffer,
-            offset: vertexBuffer.offset,
-            index: 0
-        )
-        encoder.draw(vertexStart: 0,
-                     vertexCount: vertexData.count,
-                     instanceCount: 1,
-                     baseInstance: 0)
-        return true
+    func encodeTessellatedPathStrokeCommand(renderPass: RenderCommandPass,
+                                        path: Path, style: StrokeStyle) -> Bool {
+        drawingBackend.encodeTessellatedPathStrokeCommand(renderPass: renderPass,
+            path: path, style: style, coordinates: drawingCoordinates)
     }
 
     func encodeStencilPathFillCommand(
-        renderPass: RenderPass,
+        renderPass: RenderCommandPass,
         path: Path,
         pathTransform: CGAffineTransform? = nil
     ) -> Bool {
-        if path.isEmpty { return false }
-
-        let transform = self.transform.concatenating(self.viewTransform)
-        let geometry = pathGeometryScratch.makeGeometry(
-            path: path,
-            transform: transform,
-            pathTransform: pathTransform
-        )
-        if geometry.vertices.count < 3 { return false }
-        if geometry.triangleIndices.isEmpty { return false }
-
-        guard let vertexBuffer = self.makeBuffer(geometry.vertices) else {
-            Log.err("GraphicsContext error: _makeBuffer failed.")
-            return false
-        }
-        guard let indexBuffer = self.makeBuffer(geometry.triangleIndices) else {
-            Log.err("GraphicsContext error: _makeBuffer failed.")
-            return false
-        }
-
-        // pipeline states for generate polygon winding numbers
-        guard let pipelineState = pipeline.renderState(
-            shader: .stencil,
-            colorFormat: renderPass.colorFormat,
-            depthFormat: renderPass.depthFormat,
-            blendState: BlendState(writeMask: []),
-            sampleCount: renderPass.sampleCount) else {
-            Log.err("GraphicsContext error: pipeline.renderState failed.")
-            return false
-        }
-        guard let depthState = pipeline.depthStencilState(.makeFill) else {
-            Log.err("GraphicsContext error: pipeline.depthStencilState failed.")
-            return false
-        }
-
-        let encoder = renderPass.encoder
-
-        // pass1: Generate polygon winding numbers to stencil buffer
-        encoder.setRenderPipelineState(pipelineState)
-        encoder.setDepthStencilState(depthState)
-
-        encoder.setCullMode(.none)
-        encoder.setVertexBuffer(
-            vertexBuffer.buffer,
-            offset: vertexBuffer.offset,
-            index: 0
-        )
-        encoder.drawIndexed(indexCount: geometry.indexCount,
-                            indexType: .uint32,
-                            indexBuffer: indexBuffer.buffer,
-                            indexBufferOffset: indexBuffer.offset,
-                            instanceCount: 1,
-                            baseVertex: 0,
-                            baseInstance: 0)
-        return true
+        drawingBackend.encodeStencilPathFillCommand(renderPass: renderPass, path: path,
+            pathTransform: pathTransform, coordinates: drawingCoordinates)
     }
 
     func resolvedDrawingShading(_ shading: Shading, bounds: CGRect) -> Shading {
+        switch shading.storage {
+        case let .levels(levels):
+            guard let first = levels.first else { return Shading(palette: []) }
+            return resolvedDrawingShading(first, bounds: bounds)
+        case let .resolved(.levels(levels)):
+            guard let first = levels.first else { return Shading(palette: []) }
+            return Shading(storage: .resolved(first))
+        case .resolved:
+            return shading
+        default: break
+        }
         var property = shading.properties.first
         if case .foreground = property {
             property = .style(style: ForegroundStyle())
@@ -979,34 +1209,90 @@ extension GraphicsContext {
         if case let .style(style) = property {
             var shape = _ShapeStyle_Shape(
                 operation: .resolveStyle(name: .foreground, levels: 0..<1),
-                environment: environment,
-                bounds: bounds.isNull ? nil : bounds
+                environment: environment
             )
             style._apply(to: &shape)
-            property = shape.resolvedShading?.properties.first
+            if case let .pack(pack) = shape.result,
+               let value = pack.styles.first(where: { $0.key.name == .foreground && $0.key._level == 0 })?.style {
+                property = .resolved(.style(value))
+            } else {
+                property = shape.resolvedShading?.properties.first
+                    ?? .resolved(.style(_ShapeStyle_Pack.Style(.color(ResolvedShading.clearColor))))
+            }
         }
 
         if case let .color(color) = property {
             property = .color(color: Color(color.resolve(in: environment)))
+        } else if case let .shader(shader, shaderBounds) = property {
+            property = .resolved(.shader(shader.resolvePaint(in: environment, context: self), shaderBounds))
         }
         return property.map(Shading.init(property:)) ?? Shading(palette: [])
     }
 
-    func encodeShadingBoxCommand(renderPass: RenderPass,
-                                 shading: GraphicsContext.Shading,
-                                 stencil: _Stencil,
-                                 blendState: BlendState,
-                                 bounds: CGRect = .null) {
+    func encodeShadingBoxCommand(renderPass: RenderCommandPass,
+                                shading: GraphicsContext.Shading,
+                                stencil: _Stencil,
+                                blendState: BlendState,
+                                bounds: CGRect = .null,
+                                solidColorBounds: CGRect? = nil,
+                                shaderGeometryBounds: CGRect? = nil,
+                                coversViewport: Bool = false) {
 
         if shading.properties.isEmpty { return }
+        encodeShadingBoxCommand(
+            renderPass: renderPass,
+            resolvedShading: resolvedDrawingShading(shading, bounds: bounds),
+            stencil: stencil,
+            blendState: blendState,
+            bounds: bounds,
+            solidColorBounds: solidColorBounds,
+            shaderGeometryBounds: shaderGeometryBounds,
+            coversViewport: coversViewport)
+    }
+
+    func encodeShadingBoxCommand(renderPass: RenderCommandPass,
+                                resolvedShading: GraphicsContext.Shading,
+                                stencil: _Stencil,
+                                blendState: BlendState,
+                                bounds: CGRect = .null,
+                                solidColorBounds: CGRect? = nil,
+                                shaderGeometryBounds: CGRect? = nil,
+                                coversViewport: Bool = false) {
 
         var vertices: [_Vertex] = []
         var shader: _Shader = .vertexColor
 
-        let property = resolvedDrawingShading(shading, bounds: bounds).properties.first
+        let property = resolvedShading.properties.first
 
         if let property {
             switch property {
+            case .backdrop:
+                preconditionFailure("Backdrop shading requires a clipped destination layer.")
+            case let .gradient(gradient, geometry, options):
+                var value = gradient.resolve(in: environment)
+                if case .gradient = gradient { value.colorSpace = .device }
+                let resolved = ResolvedShading.gradient(value, geometry, options)
+                encodeShadingBoxCommand(
+                    renderPass: renderPass,
+                    resolvedShading: .init(storage: .resolved(resolved)),
+                    stencil: stencil,
+                    blendState: blendState,
+                    bounds: bounds,
+                    solidColorBounds: solidColorBounds,
+                    shaderGeometryBounds: shaderGeometryBounds,
+                    coversViewport: coversViewport)
+                return
+            case let .resolved(value):
+                encodeResolvedShadingBoxCommand(
+                    renderPass: renderPass,
+                    shading: value,
+                    stencil: stencil,
+                    blendState: blendState,
+                    bounds: bounds,
+                    solidColorBounds: solidColorBounds,
+                    shaderGeometryBounds: shaderGeometryBounds,
+                    coversViewport: coversViewport)
+                return
             case .foreground:
                 break
             case let .resolvedPaint(paint, paintBounds, opacity):
@@ -1014,448 +1300,72 @@ extension GraphicsContext {
                     return
                 }
                 encodeShadingBoxCommand(renderPass: renderPass, shading: shading,
-                                        stencil: stencil, blendState: blendState, bounds: bounds)
+                                        stencil: stencil, blendState: blendState,
+                                        bounds: bounds, shaderGeometryBounds: shaderGeometryBounds,
+                                        coversViewport: coversViewport)
                 return
             case let .color(c):
-                shader = .vertexColor
-                let color = _premultipliedVertexColor(c.backendColor(in: self.environment))
-                let makeVertex = { (x: Scalar, y: Scalar) in
-                    _Vertex(position: Vector2(x, y).float2,
-                            texcoord: Vector2.zero.float2,
-                            color: color)
-                }
-                vertices = [
-                    makeVertex(-1, -1), makeVertex(-1, 1), makeVertex(1, -1),
-                    makeVertex(1, -1), makeVertex(-1, 1), makeVertex(1, 1)
-                ]
+                shader = .solidColor
+                let color = solidShadingColor(c)
+                vertices = solidColorVertices(color, bounds: solidColorBounds)
             case let .style(style):
                 Log.err("ShapeStyle:\(style) not supported.")
                 fatalError("ShapeStyle:\(style) should be resolved to GraphicsContext.Shading")
 
             case let .linearGradient(gradient, startPoint, endPoint, options):
-                let stops = gradient.normalized().stops
-                if stops.isEmpty { return }
-                let gradientVector = endPoint - startPoint
-                let length = gradientVector.magnitude
-                if length < .ulpOfOne {
-                    return self.encodeShadingBoxCommand(renderPass: renderPass,
-                                                        shading: .color(stops[0].color),
-                                                        stencil: stencil,
-                                                        blendState: blendState,
-                                                        bounds: bounds)
-                }
-                let dir = gradientVector.normalized()
-                // transform gradient space to world space
-                // ie: (0, 0) -> startPoint, (1, 0) -> endPoint
-                let gradientTransform = CGAffineTransform(
-                    a: dir.x * length, b: dir.y * length,
-                    c: -dir.y, d: dir.x,
-                    tx: startPoint.x, ty: startPoint.y)
-
-                let viewportToGradientTransform = self.viewTransform.inverted()
-                    .concatenating(gradientTransform.inverted())
-
-                let p0 = CGPoint(x: -1, y: -1).applying(viewportToGradientTransform)
-                let p1 = CGPoint(x: -1, y: 1).applying(viewportToGradientTransform)
-                let p2 = CGPoint(x: 1, y: 1).applying(viewportToGradientTransform)
-                let p3 = CGPoint(x: 1, y: -1).applying(viewportToGradientTransform)
-                // Preserve the first corner on ties and the original comparison order.
-                var xMax = p0.x
-                if xMax < p1.x { xMax = p1.x }
-                if xMax < p2.x { xMax = p2.x }
-                if xMax < p3.x { xMax = p3.x }
-                var xMin = p0.x
-                if p1.x < xMin { xMin = p1.x }
-                if p2.x < xMin { xMin = p2.x }
-                if p3.x < xMin { xMin = p3.x }
-                var yMax = p0.y
-                if yMax < p1.y { yMax = p1.y }
-                if yMax < p2.y { yMax = p2.y }
-                if yMax < p3.y { yMax = p3.y }
-                var yMin = p0.y
-                if p1.y < yMin { yMin = p1.y }
-                if p2.y < yMin { yMin = p2.y }
-                if p3.y < yMin { yMin = p3.y }
-                // Keep the box emitter's captured bounds immutable.
-                let maxX = xMax
-                let minX = xMin
-                let maxY = yMax
-                let minY = yMin
-
-                let gradientToViewportTransform = gradientTransform
-                    .concatenating(self.viewTransform)
-
-                let addGradientBox = { (x1: CGFloat, x2: CGFloat, c1: BackendColor, c2: BackendColor) in
-                    // Reserve the first six-vertex box; later boxes use normal Array growth.
-                    if vertices.isEmpty {
-                        vertices.reserveCapacity(6)
-                    }
-                    let color1 = _premultipliedVertexColor(c1)
-                    let color2 = _premultipliedVertexColor(c2)
-                    let v0 = _Vertex(position: Vector2(x1, maxY).applying(gradientToViewportTransform).float2,
-                                     texcoord: Vector2.zero.float2, color: color1)
-                    let v1 = _Vertex(position: Vector2(x1, minY).applying(gradientToViewportTransform).float2,
-                                     texcoord: Vector2.zero.float2, color: color1)
-                    let v2 = _Vertex(position: Vector2(x2, maxY).applying(gradientToViewportTransform).float2,
-                                     texcoord: Vector2.zero.float2, color: color2)
-                    let v3 = _Vertex(position: Vector2(x2, minY).applying(gradientToViewportTransform).float2,
-                                     texcoord: Vector2.zero.float2, color: color2)
-                    vertices.append(v0)
-                    vertices.append(v1)
-                    vertices.append(v2)
-                    vertices.append(v2)
-                    vertices.append(v1)
-                    vertices.append(v3)
-                }
-                if options.contains(.mirror) {
-                    var pos = floor(minX)
-                    let rstops = stops.reversed()
-                    while pos < ceil(maxX) {
-                        if pos.magnitude.truncatingRemainder(dividingBy: 2).rounded() == 1.0 {
-                            for i in 0..<(rstops.count-1) {
-                                let s1 = stops[i]
-                                let s2 = stops[i+1]
-
-                                let loc1 = (1.0 - s1.location)
-                                let loc2 = (1.0 - s2.location)
-                                if loc1 + pos > maxX { break }
-                                if loc2 + pos < minX { continue }
-                                addGradientBox(loc1 + pos,
-                                               loc2 + pos,
-                                               s1.color.backendColor(in: self.environment),
-                                               s2.color.backendColor(in: self.environment))
-                            }
-                        } else {
-                            for i in 0..<(stops.count-1) {
-                                let s1 = stops[i]
-                                let s2 = stops[i+1]
-
-                                if s1.location + pos > maxX { break }
-                                if s2.location + pos < minX { continue }
-                                addGradientBox(s1.location + pos,
-                                               s2.location + pos,
-                                               s1.color.backendColor(in: self.environment),
-                                               s2.color.backendColor(in: self.environment))
-                            }
-                        }
-                        pos += 1
-                    }
-                } else if options.contains(.repeat) {
-                    var pos = floor(minX)
-                    while pos < ceil(maxX) {
-                        for i in 0..<(stops.count-1) {
-                            let s1 = stops[i]
-                            let s2 = stops[i+1]
-
-                            if s1.location + pos > maxX { break }
-                            if s2.location + pos < minX { continue }
-                            addGradientBox(s1.location + pos,
-                                           s2.location + pos,
-                                           s1.color.backendColor(in: self.environment),
-                                           s2.color.backendColor(in: self.environment))
-                        }
-                        pos += 1
-                    }
-                } else {
-                    for i in 0..<(stops.count-1) {
-                        let s1 = stops[i]
-                        let s2 = stops[i+1]
-
-                        addGradientBox(s1.location, s2.location,
-                                       s1.color.backendColor(in: self.environment),
-                                       s2.color.backendColor(in: self.environment))
-                    }
-                    if let first = stops.first, first.location > minX {
-                        addGradientBox(minX, first.location,
-                                       first.color.backendColor(in: self.environment),
-                                       first.color.backendColor(in: self.environment))
-                    }
-                    if let last = stops.last, last.location < maxX {
-                        addGradientBox(last.location, maxX,
-                                       last.color.backendColor(in: self.environment),
-                                       last.color.backendColor(in: self.environment))
-                    }
-                }
+                var value = gradient.resolve(in: environment)
+                value.colorSpace = .device
+                encodeLinearGradient(renderPass: renderPass,
+                                     gradient: value,
+                                     startPoint: startPoint,
+                                     endPoint: endPoint,
+                                     options: options,
+                                     stencil: stencil,
+                                     blendState: blendState,
+                                     bounds: coversViewport ? .null : bounds)
+                return
             case let .radialGradient(gradient, center, startRadius, endRadius, options):
-                let stops = gradient.normalized().stops
-                if stops.isEmpty { return }
-
-                let length = (endRadius - startRadius).magnitude
-                if length < .ulpOfOne {
-                    if options.contains(.repeat) && !options.contains(.mirror) {
-                        return self.encodeShadingBoxCommand(
-                            renderPass: renderPass,
-                            shading: .color(stops.last!.color),
-                            stencil: stencil,
-                            blendState: blendState,
-                            bounds: bounds)
-                    } else {
-                        return self.encodeShadingBoxCommand(
-                            renderPass: renderPass,
-                            shading: .color(stops.first!.color),
-                            stencil: stencil,
-                            blendState: blendState,
-                            bounds: bounds)
-                    }
-                }
-                let invViewTransform = self.viewTransform.inverted()
-                let scale = [CGPoint(x: -1, y: -1),     // left-bottom
-                             CGPoint(x: -1, y: 1),      // left-top
-                             CGPoint(x: 1, y: 1),       // right-top
-                             CGPoint(x: 1, y: -1)]      // right-bottom
-                    .map { ($0.applying(invViewTransform) - center).magnitudeSquared }
-                    .max()!.squareRoot()
-
-                let transform = CGAffineTransform(translationX: center.x, y: center.y)
-                    .concatenating(self.viewTransform)
-
-                let texCoord = Vector2.zero.float2
-                let step = CGFloat.pi / 45.0
-                let addCircularArc = {
-                    (x1: CGFloat, x2: CGFloat, c1: Color, c2: Color) in
-
-                    if x1 >= scale && x2 >= scale { return }
-                    if x1 <= 0 && x2 <= 0 { return }
-                    if (x2 - x1).magnitude < .ulpOfOne { return }
-
-                    var x1 = x1, x2 = x2
-                    var c1 = c1, c2 = c2
-                    if x1 > x2 {
-                        (x1, x2) = (x2, x1)
-                        (c1, c2) = (c2, c1)
-                    }
-                    if x1 < 0 {
-                        c1 = .lerp(c1, c2, (0 - x1)/(x2 - x1))
-                        x1 = 0
-                    }
-                    if x2 > scale {
-                        c2 = .lerp(c1, c2, (scale - x1)/(x2 - x1))
-                        x2 = scale
-                    }
-                    if (x2 - x1) < .ulpOfOne { return }
-                    assert(x2 > x1)
-
-                    let p0 = Vector2(x1, 0)
-                    let p1 = p0.rotated(by: step)
-                    let p2 = Vector2(x2, 0)
-                    let p3 = p2.rotated(by: step)
-
-                    // Resolve the final clipped endpoints once for the whole arc.
-                    let color1 = _premultipliedVertexColor(c1.backendColor(in: self.environment))
-                    let color2 = _premultipliedVertexColor(c2.backendColor(in: self.environment))
-                    let isTriangle = (p1 - p0).magnitudeSquared < .ulpOfOne
-                    // Reserve the first arc; later appends keep geometric growth across arcs.
-                    if vertices.isEmpty {
-                        let numVertices = Int((CGFloat.pi * 2) / step) + 1
-                        vertices.reserveCapacity(numVertices * (isTriangle ? 3 : 6))
-                    }
-                    var progress: CGFloat = .zero
-                    while progress < .pi * 2 {
-                        // Share this angle's coefficients without changing rotation arithmetic.
-                        let angle = Scalar(progress)
-                        let cosR = cos(angle)
-                        let sinR = sin(angle)
-                        let rotated = { (point: Vector2) in
-                            Vector2(point.x * cosR - point.y * sinR,
-                                    point.x * sinR + point.y * cosR)
-                        }
-                        if isTriangle {
-                            vertices.append(_Vertex(position: rotated(p0).applying(transform).float2,
-                                                    texcoord: texCoord, color: color1))
-                            vertices.append(_Vertex(position: rotated(p2).applying(transform).float2,
-                                                    texcoord: texCoord, color: color2))
-                            vertices.append(_Vertex(position: rotated(p3).applying(transform).float2,
-                                                    texcoord: texCoord, color: color2))
-                        } else {
-                            // Reuse v0 and v3 between the two triangles at this angle.
-                            let v1 = _Vertex(position: rotated(p1).applying(transform).float2,
-                                             texcoord: texCoord, color: color1)
-                            let v0 = _Vertex(position: rotated(p0).applying(transform).float2,
-                                             texcoord: texCoord, color: color1)
-                            let v3 = _Vertex(position: rotated(p3).applying(transform).float2,
-                                             texcoord: texCoord, color: color2)
-                            let v2 = _Vertex(position: rotated(p2).applying(transform).float2,
-                                             texcoord: texCoord, color: color2)
-                            vertices.append(v1)
-                            vertices.append(v0)
-                            vertices.append(v3)
-                            vertices.append(v3)
-                            vertices.append(v0)
-                            vertices.append(v2)
-                        }
-                        progress += step
-                    }
-                }
-
-                if options.contains(.mirror) {
-                    var startRadius = startRadius
-                    var reverse = false
-                    while startRadius > 0 {
-                        startRadius = startRadius - length
-                        reverse = !reverse
-                    }
-                    while startRadius < scale {
-                        if reverse {
-                            for i in 0..<(stops.count - 1) {
-                                let s1 = stops[i]
-                                let s2 = stops[i+1]
-                                let loc1 = startRadius + length - (s1.location * length)
-                                let loc2 = startRadius + length - (s2.location * length)
-                                if loc1 <= 0 && loc2 <= 0 { break }
-                                addCircularArc(loc1, loc2, s1.color, s2.color)
-                            }
-                        } else {
-                            for i in 0..<(stops.count - 1) {
-                                let s1 = stops[i]
-                                let s2 = stops[i+1]
-                                let loc1 = (s1.location * length) + startRadius
-                                let loc2 = (s2.location * length) + startRadius
-                                if loc1 >= scale && loc2 >= scale { break }
-                                addCircularArc(loc1, loc2, s1.color, s2.color)
-                            }
-                        }
-                        startRadius += length
-                        reverse = !reverse
-                    }
-                } else if options.contains(.repeat) {
-                    var startRadius = startRadius
-                    let reverse = endRadius < startRadius
-                    while startRadius > 0 {
-                        startRadius = startRadius - length
-                    }
-                    if reverse {
-                        while startRadius < scale {
-                            for i in 0..<(stops.count - 1) {
-                                let s1 = stops[i]
-                                let s2 = stops[i+1]
-                                let loc1 = startRadius + length - (s1.location * length)
-                                let loc2 = startRadius + length - (s2.location * length)
-                                if loc1 <= 0 && loc2 <= 0 { break }
-                                addCircularArc(loc1, loc2, s1.color, s2.color)
-                            }
-                            startRadius += length
-                        }
-                    } else {
-                        while startRadius < scale {
-                            for i in 0..<(stops.count - 1) {
-                                let s1 = stops[i]
-                                let s2 = stops[i+1]
-                                let loc1 = (s1.location * length) + startRadius
-                                let loc2 = (s2.location * length) + startRadius
-                                if loc1 >= scale && loc2 >= scale { break }
-                                addCircularArc(loc1, loc2, s1.color, s2.color)
-                            }
-                            startRadius += length
-                        }
-                    }
-                } else {
-                    if endRadius > startRadius {
-                        addCircularArc(0, startRadius, stops[0].color, stops[0].color)
-                        for i in 0..<(stops.count - 1) {
-                            let s1 = stops[i]
-                            let s2 = stops[i+1]
-                            let loc1 = (s1.location * length) + startRadius
-                            let loc2 = (s2.location * length) + startRadius
-                            if loc1 >= scale && loc2 >= scale { break }
-                            addCircularArc(loc1, loc2, s1.color, s2.color)
-                        }
-                        addCircularArc(endRadius, scale, stops.last!.color, stops.last!.color)
-                    } else {
-                        addCircularArc(0, endRadius, stops.last!.color, stops.last!.color)
-                        for i in 0..<(stops.count - 1) {
-                            let s1 = stops[i]
-                            let s2 = stops[i+1]
-                            let loc1 = startRadius - (s1.location * length)
-                            let loc2 = startRadius - (s2.location * length)
-                            if loc1 <= 0 && loc2 <= 0 { break }
-                            addCircularArc(loc1, loc2, s1.color, s2.color)
-                        }
-                        addCircularArc(startRadius, scale, stops[0].color, stops[0].color)
-                    }
-                }
-            case let .conicGradient(gradient, center, angle, _):
-                let gradient = gradient.normalized()
-                if gradient.stops.isEmpty { return }
-                let invViewTransform = self.viewTransform.inverted()
-                let scale = [CGPoint(x: -1, y: -1),     // left-bottom
-                             CGPoint(x: -1, y: 1),      // left-top
-                             CGPoint(x: 1, y: 1),       // right-top
-                             CGPoint(x: 1, y: -1)]      // right-bottom
-                    .map { ($0.applying(invViewTransform) - center).magnitudeSquared }
-                    .max()!.squareRoot()
-
-                let transform = CGAffineTransform(rotationAngle: angle.radians)
-                    .concatenating(CGAffineTransform(scaleX: scale, y: scale))
-                    .concatenating(CGAffineTransform(translationX: center.x, y: center.y))
-                    .concatenating(self.viewTransform)
-
-                let step = CGFloat.pi / 180.0
-                var progress: CGFloat = .zero
-                let texCoord = Vector2.zero.float2
-                let center = Vector2(0, 0).applying(transform)
-                let numTriangles = Int((CGFloat.pi * 2) / step) + 1
-                vertices.reserveCapacity(numTriangles * 3)
-
-                // Sample locations increase, so passed stops cannot be upper endpoints again.
-                let firstStop = gradient.stops[0]
-                var currentStop = firstStop
-                var nextStopIndex = 1
-                let interpolatedColor = { (location: CGFloat) -> Color in
-                    if location > firstStop.location {
-                        while nextStopIndex < gradient.stops.count {
-                            let nextStop = gradient.stops[nextStopIndex]
-                            if nextStop.location > location {
-                                return .lerp(currentStop.color, nextStop.color,
-                                             (location - currentStop.location) /
-                                             (nextStop.location - currentStop.location))
-                            }
-                            currentStop = nextStop
-                            nextStopIndex += 1
-                        }
-                        return currentStop.color
-                    }
-                    return firstStop.color
-                }
-                var p0 = Vector2(1, 0).rotated(by: progress).applying(transform)
-                var color1 = _premultipliedVertexColor(interpolatedColor(
-                    progress / (.pi * 2)
-                ).backendColor(in: self.environment))
-                while progress < .pi * 2 {
-                    let nextProgress = progress + step
-                    let p1 = Vector2(1, 0).rotated(by: nextProgress).applying(transform)
-                    let color2 = _premultipliedVertexColor(interpolatedColor(
-                        nextProgress / (.pi * 2)
-                    ).backendColor(in: self.environment))
-
-                    vertices.append(_Vertex(position: center.float2,
-                                            texcoord: texCoord,
-                                            color: color1))
-                    vertices.append(_Vertex(position: p0.float2,
-                                            texcoord: texCoord,
-                                            color: color1))
-                    vertices.append(_Vertex(position: p1.float2,
-                                            texcoord: texCoord,
-                                            color: color2))
-
-                    // The next triangle starts at this same accumulated angle.
-                    p0 = p1
-                    color1 = color2
-                    progress = nextProgress
-                }
+                var value = gradient.resolve(in: environment)
+                value.colorSpace = .device
+                encodeGradient(renderPass: renderPass,
+                               gradient: value,
+                               geometry: .radial(center, startRadius, endRadius),
+                               options: options,
+                               stencil: stencil,
+                               blendState: blendState,
+                               bounds: coversViewport ? .null : bounds)
+                return
+            case let .conicGradient(gradient, center, angle, options):
+                var value = gradient.resolve(in: environment)
+                value.colorSpace = .device
+                encodeGradient(renderPass: renderPass,
+                               gradient: value,
+                               geometry: .conic(center, angle),
+                               options: options,
+                               stencil: stencil,
+                               blendState: blendState,
+                               bounds: coversViewport ? .null : bounds)
+                return
             case let .shader(shader, shaderBounds):
                 _ = encodeCustomShaderShadingCommand(
                     renderPass: renderPass,
-                    shader: shader,
+                    shader: shader.makeRBShader(in: environment, context: self),
                     boundingRect: shaderBounds.isNull ? bounds : shaderBounds,
                     stencil: stencil,
-                    blendState: blendState
-                )
+                    blendState: blendState,
+                    geometryBounds: shaderGeometryBounds)
                 return
             case let .meshGradient(mesh):
                 vertices = meshGradientVertices(mesh, bounds: bounds)
-            default:
-                Log.err("Not implemented yet (\(property))")
-                fatalError("Not implemented yet")
+            case let .tiledImage(image, origin, sourceRect, scale):
+                _ = encodeRepeatedImage(renderPass: renderPass,
+                                        image: resolve(image).resolved,
+                                        origin: origin,
+                                        sourceRect: sourceRect,
+                                        scale: scale,
+                                        stencil: stencil,
+                                        blendState: blendState)
+                return
             }
         }
 
@@ -1465,6 +1375,27 @@ extension GraphicsContext {
                                vertices: vertices,
                                texture: nil,
                                blendState: blendState)
+    }
+    func solidShadingColor(_ color: Color) -> Float4 {
+        var result = _premultipliedVertexColor(color.backendColor(in: self.environment))
+        if maskTexture.pixelFormat == .r16Float ||
+           (storage.state.pointee.style?.executionStyles ?? []).contains(where: { $0 is RBDisplayList.AlphaThresholdStyle }) {
+            let source = RecordedColor(color.resolve(in: environment)).components
+            result = (Float(Float16(source.x * source.w)), Float(Float16(source.y * source.w)),
+                     Float(Float16(source.z * source.w)), source.w)
+        }
+        return result
+    }
+
+    func solidColorVertices(_ color: Float4, bounds: CGRect?) -> [_Vertex] {
+        let box = bounds ?? CGRect(x: -1, y: -1, width: 2, height: 2)
+        let vertex = { (x: Scalar, y: Scalar) in
+            _Vertex(position: Vector2(x, y).float2, texcoord: (0, 0), color: color)
+        }
+        return [
+            vertex(box.minX, box.minY), vertex(box.minX, box.maxY), vertex(box.maxX, box.minY),
+            vertex(box.maxX, box.minY), vertex(box.minX, box.maxY), vertex(box.maxX, box.maxY)
+        ]
     }
 }
 

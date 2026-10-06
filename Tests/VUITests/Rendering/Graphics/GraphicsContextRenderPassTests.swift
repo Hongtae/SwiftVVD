@@ -3,6 +3,69 @@ import VVD
 @testable import VUI
 
 final class GraphicsContextRenderPassTests: XCTestCase {
+    func testRegionalPassFillPreservesPixelsOutsideItsBounds() throws {
+        try verifyRegionalClear(queued: false)
+    }
+
+    func testDepthlessPassPreservesOverlappingOpaqueFillOrder() throws {
+        try verifyRegionalClear(queued: true)
+    }
+
+    private func verifyRegionalClear(queued: Bool) throws {
+        guard let device = makeGraphicsDeviceContext() else {
+            throw XCTSkip("Graphics device unavailable")
+        }
+        let queue = try XCTUnwrap(device.renderQueue())
+        let commands = try XCTUnwrap(queue.makeCommandBuffer())
+        let targets = try XCTUnwrap(RenderTargetSet(device: queue.device, width: 22, height: 10))
+        let scene = SceneResources()
+        func context(_ viewport: CGRect) throws -> GraphicsContext {
+            try XCTUnwrap(GraphicsContext(sceneResources: scene, environment: EnvironmentValues(),
+                viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
+                renderTargets: targets, commandBuffer: commands))
+        }
+        let root = try context(CGRect(x: 0, y: 0, width: 22, height: 10))
+        let receivingViewport = CGRect(x: 11, y: 0, width: 11, height: 9)
+        // The neighboring region and the unused final row must stay intact.
+        if queued {
+            let pass = try XCTUnwrap(root.drawingBackend.queuedRenderPass(viewport: root.viewport))
+            XCTAssertTrue(pass.fill(SIMD4(1, 0, 0, 1), bounds: RBBounds(RBRect(root.viewport))))
+            XCTAssertTrue(pass.fill(.zero, bounds: RBBounds(RBRect(receivingViewport))))
+        } else {
+            root.clear(with: .red)
+            let pass = try XCTUnwrap(root.drawingBackend.queuedRenderPass(viewport: root.viewport))
+            XCTAssertTrue(pass.fill(.zero, bounds: RBBounds(RBRect(receivingViewport))))
+        }
+        root.finish()
+        let condition = NSCondition()
+        var completed = false
+        commands.addCompletedHandler { _ in
+            condition.lock()
+            completed = true
+            condition.broadcast()
+            condition.unlock()
+        }
+        condition.lock()
+        XCTAssertTrue(commands.commit())
+        let timeout = Date(timeIntervalSinceNow: 10)
+        while !completed {
+            if !condition.wait(until: timeout) {
+                XCTFail("GPU command buffer timed out")
+                break
+            }
+        }
+        condition.unlock()
+        let buffer = try XCTUnwrap(device.makeCPUAccessible(texture: targets.backdrop))
+        let address = try XCTUnwrap(buffer.contents())
+        let actual = Array(UnsafeRawBufferPointer(start: address, count: 22 * 10 * 4))
+        let expected: [UInt8] = (0..<10).flatMap { y in
+            (0..<22).flatMap { x -> [UInt8] in
+                x >= 11 && y < 9 ? [0, 0, 0, 0] : [255, 0, 0, 255]
+            }
+        }
+        XCTAssertEqual(actual, expected)
+    }
+
     private final class TestTexture: Texture, @unchecked Sendable {
         let format: PixelFormat
         var formatReads = 0
@@ -86,7 +149,7 @@ final class GraphicsContextRenderPassTests: XCTestCase {
             depthStencilAttachment: .init(
                 renderTarget: TestTexture(.stencil8), resolveTarget: TestTexture(.depth32Float))
         )
-        let pass = GraphicsContext.RenderPass(
+        let pass = RenderCommandPass(
             encoder: TestEncoder(), descriptor: descriptor, sampleCount: 4)
 
         XCTAssertEqual(pass.colorFormat, .rgba8Unorm)
@@ -102,7 +165,7 @@ final class GraphicsContextRenderPassTests: XCTestCase {
                 .init(renderTarget: TestTexture(.r8Unorm))
             ], depthStencilAttachment: .init(resolveTarget: TestTexture(.stencil8)))
         ] {
-            let pass = GraphicsContext.RenderPass(
+            let pass = RenderCommandPass(
                 encoder: TestEncoder(), descriptor: descriptor, sampleCount: 1)
             XCTAssertEqual(pass.colorFormat, .invalid)
             XCTAssertEqual(pass.depthFormat, .invalid)
@@ -113,7 +176,7 @@ final class GraphicsContextRenderPassTests: XCTestCase {
         var descriptor = RenderPassDescriptor(
             colorAttachments: [.init(renderTarget: TestTexture(.rgba8Unorm))],
             depthStencilAttachment: .init(renderTarget: TestTexture(.stencil8)))
-        let pass = GraphicsContext.RenderPass(
+        let pass = RenderCommandPass(
             encoder: TestEncoder(), descriptor: descriptor, sampleCount: 4)
 
         descriptor.colorAttachments[0].renderTarget = TestTexture(.bgra8Unorm)
@@ -134,7 +197,7 @@ final class GraphicsContextRenderPassTests: XCTestCase {
                 .init(renderTarget: unused)
             ],
             depthStencilAttachment: .init(renderTarget: depth, resolveTarget: unused))
-        let pass = GraphicsContext.RenderPass(
+        let pass = RenderCommandPass(
             encoder: TestEncoder(), descriptor: descriptor, sampleCount: 1)
 
         for _ in 0..<8 {
@@ -148,7 +211,7 @@ final class GraphicsContextRenderPassTests: XCTestCase {
 
     func testEndCompletesEncoderOnlyOnce() {
         let encoder = TestEncoder()
-        let pass = GraphicsContext.RenderPass(
+        let pass = RenderCommandPass(
             encoder: encoder, descriptor: RenderPassDescriptor(), sampleCount: 1)
         pass.end()
         pass.end()
@@ -164,7 +227,7 @@ final class GraphicsContextRenderPassTests: XCTestCase {
         for (format, hasStencil) in formats {
             for _ in 0..<2 {
                 let encoder = TestEncoder()
-                let pass = GraphicsContext.RenderPass(
+                let pass = RenderCommandPass(
                     encoder: encoder,
                     descriptor: RenderPassDescriptor(depthStencilAttachment: .init(
                         renderTarget: format == .invalid ? nil : TestTexture(format))),
@@ -184,7 +247,7 @@ final class GraphicsContextRenderPassTests: XCTestCase {
 
     func testResolveTargetDoesNotEnableStencilReferenceSetup() {
         let encoder = TestEncoder()
-        let pass = GraphicsContext.RenderPass(
+        let pass = RenderCommandPass(
             encoder: encoder,
             descriptor: RenderPassDescriptor(depthStencilAttachment: .init(
                 resolveTarget: TestTexture(.stencil8))),
@@ -206,7 +269,7 @@ final class GraphicsContextRenderPassTests: XCTestCase {
             contentOffset: .zero, contentScaleFactor: 1,
             resolution: CGSize(width: 8, height: 8), commandBuffer: commandBuffer))
         let encoder = TestEncoder()
-        let pass = GraphicsContext.RenderPass(
+        let pass = RenderCommandPass(
             encoder: encoder,
             descriptor: RenderPassDescriptor(
                 colorAttachments: [.init(renderTarget: context.sourceTexture)],
@@ -215,7 +278,9 @@ final class GraphicsContextRenderPassTests: XCTestCase {
         let copy = pass
         let bounds = CGRect(x: 1, y: 1, width: 6, height: 6)
         let path = Path(bounds)
-        XCTAssertTrue(context.encodeStencilPathStrokeCommand(
+        // Exercise tessellated winding explicitly; analytic strokes use no
+        // face culling and emit separate line and join draws.
+        XCTAssertTrue(context.encodeTessellatedPathStrokeCommand(
             renderPass: pass, path: path, style: StrokeStyle(lineWidth: 1)))
         context.encodeShadingBoxCommand(renderPass: copy, shading: .color(.red),
                                        stencil: .testNonZero, blendState: .opaque, bounds: bounds)
@@ -245,7 +310,7 @@ final class GraphicsContextRenderPassTests: XCTestCase {
             if reflectView {
                 oriented.viewTransform = oriented.viewTransform.concatenating(.init(scaleX: -1, y: 1))
             }
-            XCTAssertTrue(oriented.encodeStencilPathStrokeCommand(
+            XCTAssertTrue(oriented.encodeTessellatedPathStrokeCommand(
                 renderPass: pass, path: path, style: StrokeStyle(lineWidth: 1)))
         }
         XCTAssertEqual(encoder.frontFacings, [.clockwise])
@@ -328,7 +393,7 @@ final class GraphicsContextRenderPassTests: XCTestCase {
         // Do not let native defaults conceal missing pass initialization.
         encoder.setFrontFacing(.counterClockwise)
         encoder.setStencilReferenceValues(front: 37, back: 91)
-        let pass = GraphicsContext.RenderPass(
+        let pass = RenderCommandPass(
             encoder: encoder, descriptor: descriptor,
             sampleCount: msaa ? targets.msaaSampleCount : 1)
         let prepareDraw = {

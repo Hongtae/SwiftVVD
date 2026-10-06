@@ -259,11 +259,12 @@ extension AnyResolvedPaint {
         } else {
             return nil
         }
-        let stops = gradient.stops.map { stop in
-            var color = Color.ResolvedHDR(stop.color, headroom: gradient.headroom)
-            color.opacity *= opacity
-            return Gradient.Stop(color: Color(color), location: stop.location)
+        var value = gradient
+        if opacity != 1 {
+            for index in value.stops.indices {
+                value.stops[index].color.opacity *= opacity
+            }
         }
-        return .linearGradient(Gradient(stops: stops), startPoint: startPoint, endPoint: endPoint)
+        return .init(storage: .resolved(.gradient(value, .axial(startPoint, endPoint), [])))
     }
 }

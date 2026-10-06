@@ -1124,9 +1124,7 @@ struct DisplayList: Equatable, CustomStringConvertible {
                     guard opacity > 0 else { return }
                     context.opacity *= opacity
                     guard context.opacity > 0 else { return }
-                    context.drawLayer { layer in
-                        replayContents(contents, layer)
-                    }
+                    replayContents(contents, context)
                 case let .blur(radius, isOpaque):
                     context.drawLayer { layer in
                         let options: GraphicsContext.BlurOptions = isOpaque ? .opaque : []
@@ -3709,14 +3707,14 @@ struct DisplayList: Equatable, CustomStringConvertible {
                 }
 
             case let .shader(shader):
-                if context.recording != nil, shader.shader != nil {
+                if context.recording != nil, shader.rbShader != nil {
                     let layer = context.recordingContext(size: frame.size)
                     renderItems(in: contents, context: layer, includeDebug: includeDebug)
                     let recording = layer.recording!.moveContents()
                     context.record(bounds: frame, .shaderLayer(recording, shader, frame))
                     return
                 }
-                guard shader.shader != nil,
+                guard shader.rbShader != nil,
                       let layer = context.makeLayerContext() else {
                     renderItems(in: contents, context: context, includeDebug: includeDebug)
                     return
@@ -3742,9 +3740,7 @@ struct DisplayList: Equatable, CustomStringConvertible {
                 var context = context
                 context.opacity *= Double(opacity)
                 guard context.opacity > 0 else { return }
-                context.drawLayer { layer in
-                    self.renderItems(in: contents, context: layer, includeDebug: includeDebug)
-                }
+                renderItems(in: contents, context: context, includeDebug: includeDebug)
 
             case let .transform(transform):
                 if transform.isAffine {

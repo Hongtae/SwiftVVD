@@ -151,6 +151,7 @@ final class FontResourceCatalogTests: XCTestCase {
         let face = try XCTUnwrap(catalog.face(file: "Font.ttf", index: 0))
         try FileManager.default.removeItem(at: fonts.appendingPathComponent("Font.ttf"))
         XCTAssertTrue(face === catalog.face(file: "Font.ttf", index: 0))
+        XCTAssertEqual(catalog.resource(file: "Font.ttf", index: 0), face.resource)
         let match = try XCTUnwrap(catalog.matches(name: "Roboto-ExtraLight", kind: .postScript).first)
         XCTAssertTrue(face === match.face)
         XCTAssertEqual(match.instanceIndex, 2)

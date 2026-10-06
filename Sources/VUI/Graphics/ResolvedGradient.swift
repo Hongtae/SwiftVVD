@@ -112,6 +112,17 @@ struct ResolvedGradient: Equatable, Animatable, Sendable {
     var colorSpace: ColorSpace
     var headroom: Float?
 
+    var constantColor: Color.ResolvedHDR? {
+        guard let first = stops.first else {
+            return Color.ResolvedHDR(
+                Color.Resolved(red: 0, green: 0, blue: 0, opacity: 0))
+        }
+        for stop in stops.dropFirst() {
+            guard stop.color == first.color else { return nil }
+        }
+        return Color.ResolvedHDR(first.color, headroom: headroom)
+    }
+
     var animatableData: ResolvedGradientVector {
         get { ResolvedGradientVector(self) }
         set {

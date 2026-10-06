@@ -14,7 +14,7 @@ private struct DerivedLookupBaseKey: PropertyKey {
 }
 
 private struct DerivedLookupComputedKey: DerivedPropertyKey {
-    static func value(in plist: PropertyList) -> Int {
+    static func value(in plist: PropertyList, tracker: PropertyList.Tracker?) -> Int {
         plist[DerivedLookupBaseKey.self] * 3
     }
 }
@@ -25,6 +25,7 @@ private struct DerivedLookupEnvironmentKey: EnvironmentKey {
 
 private final class DerivedEnvironmentCounter {
     var value = 0
+    var trackerOwners: [ObjectIdentifier?] = []
 }
 
 private struct DerivedEnvironmentCounterKey: EnvironmentKey {
@@ -33,8 +34,9 @@ private struct DerivedEnvironmentCounterKey: EnvironmentKey {
 
 private struct CountedDerivedEnvironmentKey: DerivedEnvironmentKey {
     static func value(in environment: EnvironmentValues) -> Int {
-        XCTAssertNil(environment.tracker)
-        environment[DerivedEnvironmentCounterKey.self]?.value += 1
+        let counter = environment[DerivedEnvironmentCounterKey.self]
+        counter?.value += 1
+        counter?.trackerOwners.append(environment.tracker.map(ObjectIdentifier.init))
         return environment[DerivedLookupEnvironmentKey.self].count
     }
 }
@@ -49,7 +51,7 @@ private struct SecondaryToPrimaryLookup: PropertyKeyLookup {
 }
 
 final class PropertyListDerivedLookupTests: XCTestCase {
-    func testDerivedEnvironmentAdapterCachesAggregateWithoutTrackingItsInputReads() throws {
+    func testDerivedEnvironmentAdapterTracksNestedInputsAndCachesOriginalDependencies() throws {
         let counter = DerivedEnvironmentCounter()
         var original = EnvironmentValues()
         original[DerivedEnvironmentCounterKey.self] = counter
@@ -59,6 +61,8 @@ final class PropertyListDerivedLookupTests: XCTestCase {
         XCTAssertEqual(environment[CountedDerivedEnvironmentKey.self], 5)
         XCTAssertEqual(environment[CountedDerivedEnvironmentKey.self], 5)
         XCTAssertEqual(counter.value, 1)
+        XCTAssertNotNil(counter.trackerOwners[0])
+        XCTAssertNotEqual(counter.trackerOwners[0], ObjectIdentifier(tracker))
 
         var equivalent = original
         equivalent[DerivedLookupEnvironmentKey.self] = "other"
@@ -71,7 +75,7 @@ final class PropertyListDerivedLookupTests: XCTestCase {
         XCTAssertEqual(environment[CountedDerivedEnvironmentKey.self], 7)
         let beforeRepeat = counter.value
         XCTAssertEqual(environment[CountedDerivedEnvironmentKey.self], 7)
-        XCTAssertEqual(counter.value, beforeRepeat)
+        XCTAssertEqual(counter.value, beforeRepeat + 1)
 
         let untracked = original.untrackedCopy()
         let beforeUntracked = counter.value
@@ -198,7 +202,7 @@ final class PropertyListDerivedLookupTests: XCTestCase {
         XCTAssertEqual(destination.value(sourceList, for: DerivedLookupPrimaryKey.self), "source")
     }
 
-    func testTrackerUnionAdoptsSourceIDWhenDestinationAlreadyHasDifferentID() {
+    func testTrackerUnionMarksDifferentTrackedListsDirty() {
         var sourceList = PropertyList()
         sourceList[DerivedLookupPrimaryKey.self] = "source"
         let source = _PropertyListTracker()
@@ -211,7 +215,8 @@ final class PropertyListDerivedLookupTests: XCTestCase {
         destination.initializeValues(from: destinationList)
         destination.formUnion(source)
 
-        XCTAssertFalse(destination.hasDifferentUsedValues(sourceList))
+        XCTAssertTrue(destination.hasDifferentUsedValues(sourceList))
+        XCTAssertTrue(destination.hasDifferentUsedValues(destinationList))
         XCTAssertEqual(destination.value(sourceList, for: DerivedLookupPrimaryKey.self), "source")
     }
 

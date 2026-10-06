@@ -1359,8 +1359,7 @@ class WindowController: WindowDelegate,
 
         if redraw || shouldDrawFrame {
             let clearColor = configuration.backgroundColor
-            withGC(true) { context in
-                context.clear(with: clearColor)
+            withGC(.drawing(clearColor: clearColor)) { context in
                 self.drawFrame(offset: .zero, context)
             }
         }
@@ -1565,7 +1564,7 @@ class WindowController: WindowDelegate,
                       !resourceList.items.isEmpty else {
                     return
                 }
-                withGC(false) { context in
+                withGC(.resources) { context in
                     for task in resourceList.items {
                         guard task.isPending() else { continue }
                         didLoadResources = true

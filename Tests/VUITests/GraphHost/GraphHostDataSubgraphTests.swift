@@ -23,6 +23,37 @@ final class GraphHostDataSubgraphTests: XCTestCase {
         XCTAssertTrue(second.data.rootSubgraph.parent === second.data.globalSubgraph)
     }
 
+    func testNestedHostConstructionOwnsInputsAndRestoresCallingSubgraph() {
+        let outer = GraphHost()
+        var inner: GraphHost!
+        var outerInput: Attribute<Int>!
+        outer.data.withCurrent {
+            AGSubgraph.withCurrent(outer.data.rootSubgraph) {
+                outerInput = outer.data.graph.makeInput(value: 42)
+                let originalNodes = outer.data.rootSubgraph.nodes
+                let originalChildren = outer.data.rootSubgraph.children.count
+
+                inner = GraphHost()
+
+                XCTAssertTrue(_AGGraph.current === outer.data.graph)
+                XCTAssertTrue(AGSubgraph.current === outer.data.rootSubgraph)
+                XCTAssertEqual(outer.data.rootSubgraph.nodes, originalNodes)
+                XCTAssertEqual(outer.data.rootSubgraph.children.count, originalChildren)
+                XCTAssertNil(inner.data.globalSubgraph.parent)
+                XCTAssertTrue(inner.data.rootSubgraph.parent === inner.data.globalSubgraph)
+                let inputs = [inner.data._time.identifier, inner.data._environment.identifier,
+                              inner.data._phase.identifier, inner.data._hostPreferenceKeys.identifier,
+                              inner.data._transaction.identifier, inner.data._updateSeed.identifier,
+                              inner.data._transactionSeed.identifier]
+                XCTAssertEqual(Set(inner.data.globalSubgraph.nodes), Set(inputs))
+                XCTAssertTrue(inner.data.rootSubgraph.nodes.isEmpty)
+                inner.invalidate()
+                XCTAssertTrue(AGSubgraph.current === outer.data.rootSubgraph)
+                XCTAssertEqual(outerInput.value, 42)
+            }
+        }
+    }
+
     func testRootSubgraphRegistersNodesCreatedWhileCurrent() {
         let host = GraphHost()
         var identifier: AGAttribute!

@@ -1,0 +1,71 @@
+//
+//  File: RBFilterColorMatrix+Rendering.swift
+//  Author: Hongtae Kim (tiff2766@gmail.com)
+//
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
+//
+
+import Foundation
+
+extension RBFilter.ColorMatrix {
+    var canRenderPrepared: Bool {
+        guard options.isEmpty else { return false }
+        if isPremultiplied {
+            // Color operands have additional premultiplied materialization.
+            // Admit only explicit matrices until that receiver is connected.
+            var node: RBColorMatrixFn? = function
+            while let value = node {
+                guard value is RBColorStyle.MatrixFn<RBColorStyle.Matrix> else { return false }
+                node = value.next
+            }
+        }
+        return function.materialize(options: []).isFinite
+    }
+
+    private func globals() -> (state: UInt32, constants: Data) {
+        let matrix = function.materialize(options: [])
+        var columns = matrix.columns
+        let kind: UInt32
+        var flags: UInt32 = 0
+        if matrix.isDiagonal {
+            kind = 0
+            columns[0] = SIMD4(matrix.c0.x, matrix.c1.y, matrix.c2.z, matrix.c3.w)
+        } else if matrix.isAlphaMultiply(premultiplied: isPremultiplied) {
+            kind = 1
+            columns[0] = isPremultiplied ? matrix.c3 :
+                SIMD4(matrix.bias.x, matrix.bias.y, matrix.bias.z, matrix.c3.w)
+        } else if !matrix.hasAlpha && matrix.bias == .zero {
+            kind = 2
+        } else if !matrix.hasAlpha && !isPremultiplied {
+            kind = 3
+        } else {
+            kind = 4
+            if !isPremultiplied { flags = 8 }
+        }
+        if kind < 2 && !isPremultiplied {
+            for i in 0..<3 { columns[0][i] *= columns[0].w }
+        }
+        let state = 28 | kind << 21 | flags << 16
+        var words = columns.flatMap { value in
+            [UInt32(value.x.bitPattern) | UInt32(value.y.bitPattern) << 16,
+             UInt32(value.z.bitPattern) | UInt32(value.w.bitPattern) << 16]
+        }
+        words.append(state)
+        return (state, words.withUnsafeBytes { Data($0) })
+    }
+
+    func render(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
+                group: RBFilter.RenderGroup, offset: SIMD2<Int32>) -> Bool {
+        precondition(canRenderPrepared && pass.colorSpace == .sRGB)
+        let globals = globals()
+        guard let scissor = pass.scissor else { return true }
+        let bounds = CGRect(x: Int(pass.bounds.origin.x), y: Int(pass.bounds.origin.y),
+                            width: Int(pass.bounds.size.x), height: Int(pass.bounds.size.y))
+        return pass.append(shader: .taskColorMatrix,
+                vertices: pass.planeVertices(bounds, transform: pass.pixelToClip, color: SIMD4(repeating: 1)),
+                blend: .opaque, constants: globals.constants,
+                state: SIMD2(globals.state, pass.blendStateBits(opaque: true)),
+                bounds: bounds, scissor: scissor,
+                read: pass.outputAttachment == 2 ? 4 : 2, write: pass.outputAttachment == 2 ? 4 : 2)
+    }
+}

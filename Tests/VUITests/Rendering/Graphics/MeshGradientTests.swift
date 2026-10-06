@@ -471,7 +471,7 @@ final class MeshGradientTests: XCTestCase {
             .style(AnyGradient(Gradient(colors: colors.map { $0.opacity(0.5) }))),
             .init(property: .resolvedPaint(paint: paint, bounds: nil, opacity: style.opacity)),
         ]
-        for shading in shadings {
+        for (index, shading) in shadings.enumerated() {
             let pixels = try render(
                 shading: shading,
                 frame: CGRect(x: 8, y: 12, width: 40, height: 32),
@@ -479,10 +479,14 @@ final class MeshGradientTests: XCTestCase {
             )
             let top = pixels.pixel(x: 28, y: 13)
             let bottom = pixels.pixel(x: 28, y: 42)
-            XCTAssertGreaterThan(top.r, 110)
-            XCTAssertLessThan(top.b, 20)
-            XCTAssertLessThan(bottom.r, 20)
-            XCTAssertGreaterThan(bottom.b, 110)
+            let expectedTop = index == 0 ? [122, 0, 6] : [122, 17, 22]
+            let expectedBottom = index == 0 ? [6, 0, 122] : [11, 16, 123]
+            for (actual, expected) in zip([top.r, top.g, top.b], expectedTop) {
+                XCTAssertEqual(Int(actual), expected, accuracy: 1)
+            }
+            for (actual, expected) in zip([bottom.r, bottom.g, bottom.b], expectedBottom) {
+                XCTAssertEqual(Int(actual), expected, accuracy: 1)
+            }
             XCTAssertEqual(top.a, 128, accuracy: 2)
             XCTAssertEqual(bottom.a, 128, accuracy: 2)
             XCTAssertEqual(pixels.pixel(x: 28, y: 10).a, 0)
@@ -781,7 +785,9 @@ final class MeshGradientTests: XCTestCase {
         _ mesh: MeshGradient,
         deviceContext: GraphicsDeviceContext
     ) throws -> Pixels {
-        try render(shading: .meshGradient(mesh),
+        // These samples exercise a mesh ShapeStyle over the rectangle's bounds.
+        // Direct GraphicsContext mesh shading retains its unit paint bounds.
+        try render(shading: .style(mesh),
                    frame: CGRect(x: 0, y: 0, width: 64, height: 64),
                    deviceContext: deviceContext)
     }

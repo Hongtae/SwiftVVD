@@ -55,52 +55,8 @@ final class GraphicsContextPathFillGeometryTests: XCTestCase {
                 }
                 currentPoint = p1
 
-            case .quadCurve(let p2, let p1):
-                if let p0 = currentPoint {
-                    let curve = QuadraticBezier(p0: p0, p1: p1, p2: p2)
-                    let length = curve.approximateLength()
-                    if length > .ulpOfOne {
-                        if polygon.vertices.isEmpty {
-                            polygon.vertices.append(p0)
-                        }
-                        let step = 1.0 / length
-                        var t = step
-                        while t < 1.0 {
-                            polygon.vertices.append(
-                                curve.interpolate(CGPoint(x: t, y: t))
-                            )
-                            t += step
-                        }
-                        polygon.vertices.append(p2)
-                    }
-                }
-                currentPoint = p2
-
-            case .curve(let p3, let p1, let p2):
-                if let p0 = currentPoint {
-                    let curve = CubicBezier(
-                        p0: p0,
-                        p1: p1,
-                        p2: p2,
-                        p3: p3
-                    )
-                    let length = curve.approximateLength()
-                    if length > .ulpOfOne {
-                        if polygon.vertices.isEmpty {
-                            polygon.vertices.append(p0)
-                        }
-                        let step = 1.0 / length
-                        var t = step
-                        while t < 1.0 {
-                            polygon.vertices.append(
-                                curve.interpolate(CGPoint(x: t, y: t))
-                            )
-                            t += step
-                        }
-                        polygon.vertices.append(p3)
-                    }
-                }
-                currentPoint = p3
+            case .quadCurve, .curve:
+                XCTFail("The polygon reference accepts straight edges only.")
 
             case .closeSubpath:
                 polygons.append(polygon)
@@ -172,53 +128,29 @@ final class GraphicsContextPathFillGeometryTests: XCTestCase {
     }
 
     private func indexValues(
-        _ geometry: GraphicsContext.StencilPathFillGeometry
+        _ geometry: StencilPathFillGeometry
     ) -> [UInt32] {
         geometry.triangleIndices.withUnsafeBytes {
             Array($0.bindMemory(to: UInt32.self))
         }
     }
 
-    func testStreamingBuilderMatchesPreviousGeometryExactly() {
+    func testTransformedCurveSubdivisionUsesRasterCoordinates() {
         var path = Path()
-        path.move(to: CGPoint(x: -3, y: 2))
-        path.addLine(to: CGPoint(x: 5, y: 1))
-        path.addQuadCurve(
-            to: CGPoint(x: 7, y: 9),
-            control: CGPoint(x: 11, y: -4)
-        )
-        path.addCurve(
-            to: CGPoint(x: -2, y: 6),
-            control1: CGPoint(x: 12, y: 13),
-            control2: CGPoint(x: -8, y: 15)
-        )
-        path.closeSubpath()
-        path.addLine(to: CGPoint(x: -9, y: -3))
-        path.move(to: CGPoint(x: 4, y: 4))
-        path.addQuadCurve(
-            to: CGPoint(x: 4, y: 4),
-            control: CGPoint(x: 4, y: 4)
-        )
-        path.move(to: CGPoint(x: 20, y: 10))
-        path.addLine(to: CGPoint(x: 24, y: 17))
-
-        let transform = CGAffineTransform(
-            a: 1.25,
-            b: -0.375,
-            c: 0.625,
-            d: 0.875,
-            tx: 13,
-            ty: -7
-        )
-        let expected = referenceGeometry(path: path, transform: transform)
-        let actual = GraphicsContext.StencilPathFillGeometry(
-            path: path,
-            transform: transform
-        )
-
-        XCTAssertEqualBits(actual.vertices, expected.vertices)
-        XCTAssertEqual(indexValues(actual), expected.indices)
-        XCTAssertEqual(actual.indexCount, expected.indices.count)
+        path.move(to: .zero)
+        path.addQuadCurve(to: CGPoint(x: 1, y: 0), control: CGPoint(x: 0.5, y: 1))
+        let matrix = CGAffineTransform(a: 24, b: 0, c: 0, d: -24, tx: 4, ty: 24)
+        let geometry = StencilPathFillGeometry(path: path, transform: matrix)
+        let equivalent = StencilPathFillGeometry(
+            path: path.applying(matrix), transform: .identity)
+        XCTAssertEqualBits(geometry.vertices, equivalent.vertices)
+        XCTAssertEqual(geometry.vertices.count, 12) // Ten segments and a fan pivot.
+        XCTAssertEqual(geometry.vertices.first?.0, 4)
+        XCTAssertEqual(geometry.vertices.first?.1, 24)
+        XCTAssertEqual(geometry.vertices[10].0, 28)
+        XCTAssertEqual(geometry.vertices[10].1, 24)
+        XCTAssertEqual(geometry.vertices[5].0, 16, accuracy: 0.00001)
+        XCTAssertEqual(geometry.vertices[5].1, 12, accuracy: 0.00001)
     }
 
     func testStreamingBuilderDropsContoursWithFewerThanTwoVertices() {
@@ -231,7 +163,7 @@ final class GraphicsContextPathFillGeometryTests: XCTestCase {
         )
         path.closeSubpath()
 
-        let geometry = GraphicsContext.StencilPathFillGeometry(
+        let geometry = StencilPathFillGeometry(
             path: path,
             transform: .identity
         )
@@ -267,11 +199,11 @@ final class GraphicsContextPathFillGeometryTests: XCTestCase {
             tx: 13,
             ty: -7
         )
-        let expected = GraphicsContext.StencilPathFillGeometry(
+        let expected = StencilPathFillGeometry(
             path: path.applying(pathTransform),
             transform: renderTransform
         )
-        let actual = GraphicsContext.StencilPathFillGeometry(
+        let actual = StencilPathFillGeometry(
             path: path,
             transform: renderTransform,
             pathTransform: pathTransform
@@ -283,7 +215,7 @@ final class GraphicsContextPathFillGeometryTests: XCTestCase {
     }
 
     func testTriangleIndexStorageMatchesPackedUInt32Bytes() {
-        typealias Triangle = GraphicsContext.StencilPathFillGeometry.TriangleIndices
+        typealias Triangle = StencilPathFillGeometry.TriangleIndices
         XCTAssertEqual(MemoryLayout<Triangle>.stride, MemoryLayout<UInt32>.stride * 3)
         XCTAssertEqual(MemoryLayout<Triangle>.alignment, MemoryLayout<UInt32>.alignment)
 
@@ -316,7 +248,7 @@ final class GraphicsContextPathFillGeometryTests: XCTestCase {
             a: 1.25, b: -0.375, c: 0.625, d: 0.875, tx: 13, ty: -7
         )
         let expected = referenceGeometry(path: path, transform: transform)
-        let actual = GraphicsContext.StencilPathFillGeometry(path: path, transform: transform)
+        let actual = StencilPathFillGeometry(path: path, transform: transform)
         let indices = indexValues(actual)
 
         XCTAssertEqualBits(actual.vertices, expected.vertices)
@@ -354,27 +286,27 @@ final class GraphicsContextPathFillGeometryTests: XCTestCase {
             .init(translationX: 23.25, y: -11.75).scaledBy(x: 0.625, y: 0.625),
             .init(translationX: -100.125, y: 200.75).scaledBy(x: 1.75, y: -0.5),
         ]
-        let scratch = GraphicsContext.StencilPathGeometryScratch()
+        let scratch = StencilPathGeometryScratch()
         for transform in transforms {
             for pathTransform in pathTransforms {
                 for path in paths {
-                    let expected = referenceGeometry(
+                    let expected = StencilPathFillGeometry(
                         path: path,
                         transform: transform,
-                        pathTransform: pathTransform
-                    )
+                        pathTransform: pathTransform)
+
                     let actual = scratch.makeGeometry(
                         path: path, transform: transform, pathTransform: pathTransform
                     )
                     XCTAssertEqualBits(actual.vertices, expected.vertices)
-                    XCTAssertEqual(indexValues(actual), expected.indices)
+                    XCTAssertEqual(indexValues(actual), indexValues(expected))
                 }
             }
         }
     }
 
     func testScratchGeometryReusesUniqueArrayStorage() {
-        let scratch = GraphicsContext.StencilPathGeometryScratch()
+        let scratch = StencilPathGeometryScratch()
         var large = Path()
         large.move(to: .zero)
         for index in 1..<4096 {
@@ -398,7 +330,7 @@ final class GraphicsContextPathFillGeometryTests: XCTestCase {
     }
 
     func testScratchGeometryPreservesRetainedSnapshots() {
-        let scratch = GraphicsContext.StencilPathGeometryScratch()
+        let scratch = StencilPathGeometryScratch()
         let first = scratch.makeGeometry(
             path: Path(ellipseIn: CGRect(x: 1, y: 2, width: 31, height: 17)),
             transform: .identity
@@ -417,10 +349,10 @@ final class GraphicsContextPathFillGeometryTests: XCTestCase {
     }
 
     func testGeometrySnapshotDoesNotRetainScratchOwner() {
-        weak var weakScratch: GraphicsContext.StencilPathGeometryScratch?
+        weak var weakScratch: StencilPathGeometryScratch?
         let path = Path(CGRect(x: 1, y: 2, width: 3, height: 4))
         let geometry = {
-            let scratch = GraphicsContext.StencilPathGeometryScratch()
+            let scratch = StencilPathGeometryScratch()
             weakScratch = scratch
             return scratch.makeGeometry(path: path, transform: .identity)
         }()

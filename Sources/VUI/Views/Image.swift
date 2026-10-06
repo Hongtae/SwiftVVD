@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import Synchronization
 import VVD
 
 struct PlatformImageRepresentableContext {
@@ -104,13 +105,29 @@ class AnyImageProviderBox: @unchecked Sendable {
     var usesSymbolFontMetrics: Bool { false }
     var resizingProvider: ResizableProvider? { nil }
 
+    func resolve(in context: ImageResolutionContext, using drawing: GraphicsContext?) -> Image.Resolved {
+        if var drawing {
+            drawing.environment = context.environment
+            return resolveImage(in: drawing)
+        }
+        if let symbol = makeVectorSymbol() {
+            return Image.Resolved(image: GraphicsImage(symbol: symbol.applyingEffectiveFontMetrics(
+                in: context.environment)), decorative: true)
+        }
+        if let svg = makeSVG() {
+            return Image.Resolved(image: GraphicsImage(svg: svg, scale: context.environment.displayScale), decorative: true)
+        }
+        return Image.Resolved(image: GraphicsImage(texture: nil, scale: 1), decorative: true)
+    }
+
     func resolveImage(in context: GraphicsContext) -> Image.Resolved {
         if let symbol = makeVectorSymbol() {
             return Image.Resolved(image: GraphicsImage(
-                symbol: symbol.applyingEffectiveFontMetrics(in: context.environment)), decorative: true)
+                symbol: symbol.applyingEffectiveFontMetrics(in: context.environment),
+                scale: context.environment.displayScale), decorative: true)
         }
         if let svg = makeSVG() {
-            return Image.Resolved(image: GraphicsImage(svg: svg), decorative: true)
+            return Image.Resolved(image: GraphicsImage(svg: svg, scale: context.environment.displayScale), decorative: true)
         }
         let texture = makeTexture(context)
         return Image.Resolved(image: GraphicsImage(
@@ -172,6 +189,12 @@ final class ResizableProvider: AnyImageProviderBox, @unchecked Sendable {
         return image
     }
 
+    override func resolve(in context: ImageResolutionContext, using drawing: GraphicsContext?) -> Image.Resolved {
+        var image = base.provider.resolve(in: context, using: drawing)
+        image.image.resizingInfo = Image.ResizingInfo(capInsets: capInsets, mode: resizingMode)
+        return image
+    }
+
     override func makeTexture(_ context: GraphicsContext) -> Texture? {
         base.provider.makeTexture(context)
     }
@@ -215,6 +238,18 @@ final class NamedImageProvider: AnyImageProviderBox, @unchecked Sendable {
     }
 
     override func makeTexture(_ context: GraphicsContext) -> Texture? {
+        loadImage(context)?.texture
+    }
+
+    override func resolveImage(in context: GraphicsContext) -> Image.Resolved {
+        let resource = loadImage(context)
+        return Image.Resolved(image: GraphicsImage(
+            contents: resource.map(GraphicsImage.Contents.texture),
+            scale: context.sceneResources.contentScaleFactor / scaleFactor,
+            unrotatedPixelSize: resource?.pixelSize ?? .zero), decorative: true)
+    }
+
+    private func loadImage(_ context: GraphicsContext) -> ImageTexture? {
         let bundles: [Bundle]
         if let location = self.location {
             bundles = [location]
@@ -232,9 +267,10 @@ final class NamedImageProvider: AnyImageProviderBox, @unchecked Sendable {
                                     subdirectory: nil) {
 
                 let sceneResources = context.sceneResources
-                if let texture = sceneResources.cachedTextures[url.absoluteString] as? Texture {
+                if let image = sceneResources.cachedTextures[url.absoluteString] as? ImageTexture,
+                   image.texture != nil {
                     self.scale = sceneResources.contentScaleFactor
-                    return texture
+                    return image
                 }
 
                 var image: VVD.Image?
@@ -247,11 +283,12 @@ final class NamedImageProvider: AnyImageProviderBox, @unchecked Sendable {
                 } catch {
                     Log.error("Error on loading data: \(error)")
                 }
-                if let texture = image?.makeTexture(commandQueue: context.resourceCommandQueue) {
+                if let bitmap = image,
+                   let resource = ImageTexture(uploading: bitmap, on: context.resourceCommandQueue) {
                     // cache
-                    sceneResources.cachedTextures[url.absoluteString] = texture
+                    sceneResources.cachedTextures[url.absoluteString] = resource
                     self.scale = sceneResources.contentScaleFactor
-                    return texture
+                    return resource
                 }
                 Log.error("Failed to create texture from image at url: \(url)")
                 return nil
@@ -274,24 +311,55 @@ final class NamedImageProvider: AnyImageProviderBox, @unchecked Sendable {
 final class RenderedImageProviderBox: AnyImageProviderBox, @unchecked Sendable {
     let size: CGSize
     let label: Text?
-    let opaque: Bool
-    let colorMode: ColorRenderingMode
+    let options: RasterizationOptions
     let renderer: (inout GraphicsContext)->Void
+    let cachedImage = Mutex<CachedImage?>(nil)
+
+    // Both reference members synchronize their own mutable state. Cache values
+    // are copied under the slot lock; rendering never holds that lock.
+    struct CachedImage: @unchecked Sendable {
+        var tracker: PropertyList.Tracker
+        var image: ImageTexture
+        var scale: CGFloat
+    }
+
     init(size: CGSize, label: Text?, opaque: Bool, colorMode: ColorRenderingMode, renderer: @escaping (inout GraphicsContext) -> Void) {
         self.size = size
         self.label = label
-        self.opaque = opaque
-        self.colorMode = colorMode
+        var options = RasterizationOptions(colorMode: colorMode, flags: [.defaultFlags, .isAccelerated])
+        options.isOpaque = opaque
+        self.options = options
         self.renderer = renderer
     }
 
     override func makeTexture(_ context: GraphicsContext) -> Texture? {
-        context.renderImage(size: size, renderer: renderer)
+        resolveImage(in: context).image.texture
     }
 
     override func resolveImage(in context: GraphicsContext) -> Image.Resolved {
-        Image.Resolved(image: GraphicsImage(texture: makeTexture(context),
-            scale: context.environment.displayScale), decorative: true)
+        let environment = context.environment
+        var cached = cachedImage.withLock { $0 }
+        let reusable = cached.map { cached in
+            guard !cached.tracker.hasDifferentUsedValues(environment._plist),
+                  let texture = cached.image.texture else { return false }
+            guard let queue = context.storage.inputs.resourceCommandQueue else { return true }
+            return texture.device as AnyObject === queue.device as AnyObject
+        } ?? false
+        if !reusable {
+            let tracker = cached?.tracker ?? PropertyList.Tracker()
+            tracker.reset()
+            let tracked = EnvironmentValues(environment._plist, tracker: tracker)
+            let scale = tracked.displayScale
+            let image = context.renderImage(size: size, environment: tracked, renderer: renderer)
+            cached = image.map { CachedImage(tracker: tracker, image: $0, scale: scale) }
+            cachedImage.withLock { $0 = cached }
+        }
+        guard let cached else {
+            return Image.Resolved(image: GraphicsImage(texture: nil, scale: 1), decorative: true)
+        }
+        environment.addDependencies(from: cached.tracker)
+        return Image.Resolved(image: GraphicsImage(contents: .texture(cached.image), scale: cached.scale,
+            unrotatedPixelSize: cached.image.pixelSize), decorative: true)
     }
 }
 
@@ -339,13 +407,13 @@ final class TextureImageProvider: AnyImageProviderBox, @unchecked Sendable {
 
 final class SymbolImageProvider: AnyImageProviderBox, @unchecked Sendable {
     let name: String
-    let variableValue: Double?
+    let variableValue: Float?
     let bundle: Bundle?
     let label: Text?
 
     init(name: String, variableValue: Double?, bundle: Bundle?, label: Text?) {
         self.name = name
-        self.variableValue = variableValue
+        self.variableValue = variableValue.map(Float.init)
         self.bundle = bundle
         self.label = label
     }
@@ -353,10 +421,42 @@ final class SymbolImageProvider: AnyImageProviderBox, @unchecked Sendable {
     override var requiresBackendResolution: Bool { false }
     override var usesSymbolFontMetrics: Bool { true }
 
+    override func resolveImage(in context: GraphicsContext) -> Image.Resolved {
+        var inputs = ImageResolutionContext(environment: context.environment)
+        inputs.options = []
+        return resolve(in: inputs, using: context)
+    }
+
+    override func resolve(in context: ImageResolutionContext, using drawing: GraphicsContext?) -> Image.Resolved {
+        let catalog = NamedImage.sharedCache.catalog(for: bundle)
+        let key = NamedImage.VectorKey(name: name,
+            location: bundle.map(Image.Location.bundle) ?? .system, in: context.environment,
+            textStyle: context.textStyle)
+        guard let info = NamedImage.sharedCache[key, catalog] else {
+            return Image.Resolved(image: GraphicsImage(contents: nil,
+                scale: context.environment.displayScale, unrotatedPixelSize: .zero), decorative: true)
+        }
+        let image: GraphicsImage
+        if drawing == nil, info.glyph.renditionMetrics == nil {
+            // Unconfigured portable artwork retains its authored logical scale
+            // when it is resolved by the view's synchronous resource path.
+            var symbol = info.glyph.symbol
+            symbol.identity.variableValue = variableValue.map(Double.init)
+            image = GraphicsImage(symbol: symbol)
+        } else {
+            image = GraphicsImage(glyph: info.glyph, variableValue: variableValue.map(Double.init), catalog: catalog,
+                                  location: key.location, flipsRightToLeft: info.flipsRightToLeft,
+                                  resolutionContext: context)
+        }
+        var resolved = Image.Resolved(image: image, decorative: true)
+        resolved.layoutMetrics = info.layoutMetrics
+        return resolved
+    }
+
     override func makeVectorSymbol() -> ResolvedVectorSymbol? {
         SymbolAssetCatalog.resolve(
             name: name,
-            variableValue: variableValue,
+            variableValue: variableValue.map(Double.init),
             bundle: bundle
         )
     }
@@ -612,11 +712,11 @@ struct ImageViewChild: StatefulRule, AsyncAttribute {
     var transaction: Attribute<Transaction>
     var time: Attribute<Time>
     var phase = Phase()
-    private var symbolAnimator: SymbolAnimator?
+    private var contentTransitionAnimator: SymbolAnimator?
+    private var symbolAnimator: RBSymbolAnimator?
     private var synchronousSource: Image?
     private var synchronousImage: ImageDrawing?
-    private var synchronousVectorSymbol: ResolvedVectorSymbol?
-    private var synchronousSymbolFont: Font?
+    private let imageTracker = PropertyList.Tracker()
     private var attemptedSynchronousResolution = false
 
     init(
@@ -881,22 +981,22 @@ struct ImageViewChild: StatefulRule, AsyncAttribute {
         transaction: Transaction
     ) -> SymbolAnimator? {
         guard let image, image.symbol != nil else {
-            symbolAnimator?.cancel()
-            symbolAnimator = nil
+            contentTransitionAnimator?.cancel()
+            contentTransitionAnimator = nil
             return nil
         }
 
-        if let symbolAnimator {
-            symbolAnimator.update(
+        if let contentTransitionAnimator {
+            contentTransitionAnimator.update(
                 image: image,
                 state: state,
                 transaction: transaction
             )
-            return symbolAnimator
+            return contentTransitionAnimator
         }
 
         let animator = SymbolAnimator(image: image)
-        symbolAnimator = animator
+        contentTransitionAnimator = animator
         return animator
     }
 
@@ -912,44 +1012,31 @@ struct ImageViewChild: StatefulRule, AsyncAttribute {
             guard !image.provider.requiresBackendResolution else {
                 synchronousSource = nil
                 synchronousImage = nil
-                synchronousVectorSymbol = nil
-                synchronousSymbolFont = nil
+                symbolAnimator = nil
+                imageTracker.reset()
                 attemptedSynchronousResolution = false
                 guard backendSource.value == image else { return nil }
                 return backendImage.value
             }
 
-            let symbolFont = image.provider.usesSymbolFontMetrics
-                ? (environment.font ?? .system(.body))
-                : nil
             if attemptedSynchronousResolution,
                synchronousSource == image,
-               synchronousSymbolFont == symbolFont {
+               !imageTracker.hasDifferentUsedValues(environment._plist) {
+                environment.addDependencies(from: imageTracker)
                 return synchronousImage
             }
 
-            var resolved: ImageDrawing?
-            if synchronousSource == image,
-               let symbol = synchronousVectorSymbol {
-                resolved = ImageDrawing(
-                    symbol: symbol.applyingEffectiveFontMetrics(in: environment)
-                )
-            } else if let symbol = image.provider.makeVectorSymbol() {
-                synchronousVectorSymbol = symbol
-                resolved = ImageDrawing(
-                    symbol: symbol.applyingEffectiveFontMetrics(in: environment)
-                )
-            } else if let svg = image.provider.makeSVG() {
-                synchronousVectorSymbol = nil
-                resolved = ImageDrawing(svg: svg)
-            } else {
-                synchronousVectorSymbol = nil
-                resolved = nil
-            }
-            resolved?.applyResizingProvider(image.provider)
+            imageTracker.reset()
+            var context = ImageResolutionContext(environment: EnvironmentValues(environment._plist, tracker: imageTracker),
+                transaction: OptionalAttribute(transaction))
+            context.symbolAnimator = symbolAnimator
+            let value = image.provider.resolve(in: context, using: nil)
+            if case let .vectorGlyph(contents) = value.image.contents { symbolAnimator = contents.animator }
+            else { symbolAnimator = nil }
+            let resolved = value.image.contents == nil ? nil : ImageDrawing(value)
+            environment.addDependencies(from: imageTracker)
             synchronousSource = image
             synchronousImage = resolved
-            synchronousSymbolFont = symbolFont
             attemptedSynchronousResolution = true
             return resolved
         }
@@ -2323,7 +2410,7 @@ public struct Image: Equatable, Sendable {
     }
 
     public static func == (lhs: Image, rhs: Image) -> Bool {
-        lhs.provider.isEqual(to: rhs.provider)
+        lhs.provider === rhs.provider || lhs.provider.isEqual(to: rhs.provider)
     }
 }
 
@@ -2366,6 +2453,12 @@ extension Image {
     public enum ResizingMode: Hashable, Sendable {
         case tile
         case stretch
+    }
+
+    enum Location: Hashable {
+        case bundle(Bundle)
+        case system
+        case privateSystem
     }
 
     public func resizable(

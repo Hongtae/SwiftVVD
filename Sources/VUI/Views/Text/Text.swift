@@ -461,7 +461,11 @@ private final class FormatterTextStorage: AnyTextStorage {
         (formatter as? EnvironmentConfigurableFormatter)?.configure(
             in: environment
         )
+#if canImport(Darwin)
         return formatter.string(for: object)
+#else
+        return formatter.formattedString(for: object)
+#endif
     }
 }
 

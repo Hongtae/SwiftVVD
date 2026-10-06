@@ -25,6 +25,178 @@ final class GraphicsContextRecordingTests: XCTestCase {
         #endif
     }
 
+    func testStateCopiesAppendToOneRootAndPublishTheirSharedClipTogether() throws {
+        for scene in [0, 6, 14] {
+            for mode in 0..<6 {
+                var context = recording()
+                context.clipToLayer(opacity: 0.61, options: scene & 2 != 0 ? .inverse : []) { child in
+                    child.opacity = 0.73
+                    child.translateBy(x: 1.25, y: -0.75)
+                    if scene & 4 != 0 {
+                        child.clip(to: Path(ellipseIn: CGRect(x: 4, y: 3, width: 10, height: 10)))
+                    }
+                    let shader = Shader(function: ShaderFunction(library: ShaderLibrary(data: Data([0])),
+                        name: scene < 8 ? "distortion" : "layer"),
+                        arguments: [.float2(0.75, -0.5), .float(0.625)])
+                    let border = CGSize(width: 1.5, height: 2.25)
+                    child.addFilter(scene < 8 ? .distortionShader(shader, maxSampleOffset: border) :
+                        .layerShader(shader, maxSampleOffset: border))
+                    child.fill(Path(CGRect(x: 3.25, y: 4.5, width: 10.5, height: 8.25)),
+                               with: .color(.red), style: .init(antialiased: false))
+                }
+                let list = try XCTUnwrap(context.recording)
+                let contents = try XCTUnwrap(list.builder.contents)
+                let root = contents.rootLayer
+                XCTAssertTrue(root.isEmpty)
+                context.fill(Path(CGRect(x: 1, y: 2, width: 20, height: 18)), with: .color(.red))
+                let red = try XCTUnwrap(root.singleItem)
+                var alias = context
+                switch mode {
+                case 2: alias.opacity = 0.375
+                case 3: alias.translateBy(x: 2, y: -1)
+                case 4:
+                    alias.opacity = 0.375
+                    alias.opacity = 1
+                case 5:
+                    alias.translateBy(x: 2, y: -1)
+                    alias.transform = .identity
+                default: break
+                }
+                XCTAssertTrue(alias.storage.shared === context.storage.shared)
+                XCTAssertTrue(alias.recording === list)
+                XCTAssertEqual(alias.storage === context.storage, mode < 2)
+                XCTAssertEqual(alias.storage.state == context.storage.state, mode < 2)
+                if mode == 0 {
+                    context.fill(Path(CGRect(x: 4, y: 5, width: 15, height: 12)), with: .color(.blue))
+                } else {
+                    alias.fill(Path(CGRect(x: 4, y: 5, width: 15, height: 12)), with: .color(.blue))
+                }
+                let blue = try XCTUnwrap(root.lastItem)
+                XCTAssertEqual(root.items.count, 2)
+                XCTAssertTrue(root.firstItem === red)
+                XCTAssertTrue(red.next === blue)
+                XCTAssertNotNil(red.clip)
+                XCTAssertTrue(red.clip === blue.clip)
+                XCTAssertEqual(blue.state.opacity, mode == 2 ? 0.375 : 1)
+                XCTAssertEqual(blue.state.transform, mode == 3 ?
+                    .init(translationX: 2, y: -1) : .identity)
+                XCTAssertEqual(context.opacity, 1)
+                XCTAssertEqual(context.transform, .identity)
+                let moved = list.moveContents()
+                XCTAssertNil(list.builder.contents)
+                XCTAssertTrue(moved.contents === contents)
+                XCTAssertTrue(moved.rootLayer === root)
+                XCTAssertEqual(moved.items.count, 2)
+                XCTAssertTrue(moved.items[0] === red)
+                XCTAssertTrue(moved.items[1] === blue)
+                withExtendedLifetime((context, alias, list, moved)) {}
+            }
+        }
+    }
+
+    func testRetainedRootMovesWithoutRetainingItsBuilderOrCopiedState() throws {
+        final class Branch {
+            var context: GraphicsContext?
+        }
+        let branch = Branch()
+        var moved: RBMovedDisplayListContents?
+        weak var builder: RBDisplayList.Builder?
+        weak var source: RBDisplayList?
+        weak var contents: RBDisplayList.Contents?
+        weak var layer: RBDisplayList.Layer?
+        func produce() throws {
+            let original = recording()
+            let list = try XCTUnwrap(original.recording)
+            XCTAssertNil(list.builder.contents)
+            original.fill(Path(CGRect(x: 2, y: 3, width: 7, height: 5)), with: .color(.red))
+            builder = list.builder
+            source = list
+            contents = list.builder.contents
+            layer = list.builder.contents?.rootLayer
+            var copy = original
+            copy.translateBy(x: 4, y: 6)
+            XCTAssertEqual(list.ownedStateCount, 1)
+            moved = list.moveContents()
+            XCTAssertTrue(moved?.contents === contents)
+            XCTAssertTrue(moved?.contents?.rootLayer === layer)
+            XCTAssertNil(list.builder.contents)
+            branch.context = copy
+        }
+        try produce()
+        XCTAssertNotNil(source)
+        XCTAssertNotNil(builder)
+        func releaseBranch() { branch.context = nil }
+        releaseBranch()
+        XCTAssertNil(source)
+        XCTAssertNil(builder)
+        XCTAssertNotNil(contents)
+        XCTAssertNotNil(layer)
+
+        func replay() throws {
+            var destination = recording()
+            destination.translateBy(x: 8, y: 9)
+            try XCTUnwrap(moved).draw(in: destination)
+            let result = try XCTUnwrap(destination.recording).moveContents()
+            XCTAssertEqual(result.items.count, 1)
+            XCTAssertEqual(result.boundingRect, CGRect(x: 10, y: 12, width: 7, height: 5))
+            XCTAssertEqual(moved?.boundingRect, CGRect(x: 2, y: 3, width: 7, height: 5))
+            XCTAssertFalse(result.contents === moved?.contents)
+        }
+        try replay()
+        func releaseContents() { moved = nil }
+        releaseContents()
+        XCTAssertNil(contents)
+        XCTAssertNil(layer)
+    }
+
+    func testMovingAndReusingTheSourceKeepsEarlierRootSnapshotsIndependent() throws {
+        let context = recording()
+        let list = try XCTUnwrap(context.recording)
+        let empty = list.moveContents()
+        XCTAssertTrue(empty.isEmpty)
+        XCTAssertNil(empty.contents)
+        context.fill(Path(CGRect(x: 1, y: 2, width: 3, height: 4)), with: .color(.red))
+        let firstRoot = try XCTUnwrap(list.builder.contents)
+        let snapshot = list.items
+        let moved = list.moveContents()
+        context.fill(Path(CGRect(x: 12, y: 13, width: 5, height: 6)), with: .color(.blue))
+        XCTAssertFalse(list.builder.contents === firstRoot)
+        XCTAssertTrue(moved.contents === firstRoot)
+        XCTAssertEqual(snapshot.count, 1)
+        XCTAssertEqual(moved.boundingRect, CGRect(x: 1, y: 2, width: 3, height: 4))
+        XCTAssertEqual(list.boundingRect, CGRect(x: 12, y: 13, width: 5, height: 6))
+        // Replaying a mutable list into itself consumes its original value
+        // snapshot even though the destination appends to that same root.
+        list.draw(in: context)
+        XCTAssertEqual(list.items.count, 2)
+        XCTAssertEqual(snapshot.count, 1)
+        XCTAssertEqual(moved.items.count, 1)
+    }
+
+    func testReplayKeepsCapturedEnvironmentWithoutMutatingReceiverOrCopies() throws {
+        for opacity in [1.0, 0.5] {
+            var dark = EnvironmentValues()
+            dark.colorScheme = .dark
+            var source = recording(environment: dark)
+            source.opacity = opacity
+            source.fill(Path(CGRect(x: 4, y: 4, width: 12, height: 12)), with: .color(.red))
+            let contents = try XCTUnwrap(source.recording).moveContents()
+            var light = EnvironmentValues()
+            light.colorScheme = .light
+            let receiver = recording(environment: light)
+            let sibling = receiver
+
+            contents.draw(in: receiver)
+
+            XCTAssertEqual(receiver.environment.colorScheme, .light)
+            XCTAssertEqual(sibling.environment.colorScheme, .light)
+            let item = try XCTUnwrap(receiver.recording?.items.first)
+            XCTAssertEqual(item.state.environment.colorScheme, .dark)
+            XCTAssertEqual(item.state.opacity, opacity)
+            XCTAssertEqual(source.environment.colorScheme, .dark)
+        }
+    }
+
     func testRerecordingComposesEachStyleTransformAndKeepsCopyOwnership() throws {
         var source = recording()
         let sourceMatrix = CGAffineTransform(a: 1.5, b: 0, c: 0, d: 0.75, tx: 8, ty: 6)
@@ -57,13 +229,14 @@ final class GraphicsContextRecordingTests: XCTestCase {
                 if receiverEffect { receiver.addFilter(.blur(radius: 2)) }
                 let outer = receiver.storage.state.pointee.style
                 contents.draw(in: receiver)
+                XCTAssertTrue(receiver.storage.state.pointee.style === outer)
                 let copy = try XCTUnwrap(receiver.recording).moveContents()
                 XCTAssertEqual(copy.items.count, 3)
                 let firstHead = try XCTUnwrap(copy.items[0].state.style)
                 let middleHead = try XCTUnwrap(copy.items[1].state.style)
                 XCTAssertTrue(firstHead === copy.items[2].state.style)
-                let shadow = try XCTUnwrap(receiverEffect ? firstHead.next : firstHead)
-                let blur = try XCTUnwrap(receiverEffect ? middleHead.next : middleHead)
+                let shadow = firstHead
+                let blur = middleHead
                 XCTAssertFalse(shadow === sourceShadow)
                 XCTAssertFalse(blur === sourceBlur)
                 XCTAssertEqual(shadow.transform, shadowMatrix)
@@ -74,12 +247,12 @@ final class GraphicsContextRecordingTests: XCTestCase {
                 XCTAssertEqual(copy.items[2].state.transform, shadowMatrix)
                 if receiverEffect {
                     XCTAssertFalse(firstHead === outer)
-                    XCTAssertEqual(firstHead.transform, receiverMatrix)
-                    XCTAssertEqual(middleHead.transform, receiverMatrix)
+                    XCTAssertEqual(shadow.next?.transform, receiverMatrix)
+                    XCTAssertEqual(blur.next?.next?.transform, receiverMatrix)
                     XCTAssertEqual(outer?.transform, receiverMatrix)
                     XCTAssertNil(outer?.next)
                 }
-                XCTAssertTrue(receiver.storage.state.pointee.style === outer)
+                XCTAssertNil(receiver.storage.state.pointee.style)
 
                 contents.draw(in: receiver)
                 let repeated = try XCTUnwrap(receiver.recording).moveContents()
@@ -157,9 +330,9 @@ final class GraphicsContextRecordingTests: XCTestCase {
     func testRecordingCopiesKeepInputsAfterTheLiveFrameIsReleased() throws {
         let device = try device()
         let queue = try XCTUnwrap(device.renderQueue())
-        weak var backend: GraphicsContext.DrawingBackend?
+        weak var backend: RenderBackend?
         weak var liveStorage: GraphicsContext.Storage?
-        weak var targets: GraphicsContext.RenderTargets?
+        weak var targets: RenderTargetSet?
         var result: GraphicsContext!
         func produce() throws {
             let source = try live(queue, scale: 2, offset: CGPoint(x: 7, y: -5))
@@ -184,6 +357,35 @@ final class GraphicsContextRecordingTests: XCTestCase {
         copy.fill(Path(CGRect(x: 1, y: 2, width: 3, height: 4)), with: .color(.red))
         XCTAssertEqual(result.recording?.items.count, 1)
         XCTAssertEqual(result.recording?.items.first?.state.opacity, 0.25)
+    }
+
+    func testPublicLayerSharesShapePreparationButRetainsItsOwnCommands() throws {
+        let root = recording()
+        root.fill(Path(CGRect(x: 0, y: 0, width: 8, height: 8)),
+                  with: .color(.clear), style: FillStyle(antialiased: false))
+        XCTAssertFalse(root.storage.shared.shape.isAntialiased)
+        let shared = root.storage.shared
+        root.drawLayer { layer in
+            XCTAssertTrue(layer.storage.shared === shared)
+            XCTAssertFalse(layer.storage.shared.shape.isAntialiased)
+            XCTAssertTrue(layer.recording === root.recording)
+            layer.drawLayer { nested in
+                XCTAssertTrue(nested.storage.shared === shared)
+                XCTAssertFalse(nested.storage.shared.shape.isAntialiased)
+                nested.fill(Path(CGRect(x: 1, y: 1, width: 2, height: 2)),
+                            with: .color(.white), style: FillStyle(antialiased: true))
+            }
+            XCTAssertTrue(layer.storage.shared.shape.isAntialiased)
+        }
+        XCTAssertTrue(root.storage.shared.shape.isAntialiased)
+        let result = try XCTUnwrap(root.recording).moveContents()
+        XCTAssertEqual(result.items.count, 2)
+        guard case let .layer(outer, _) = result.items[1].contents,
+              case let .layer(inner, _) = outer.items.first?.contents else {
+            return XCTFail("Nested public layers must keep their independent command groups")
+        }
+        XCTAssertEqual(outer.items.count, 1)
+        XCTAssertEqual(inner.items.count, 1)
     }
 
     func testMovedPrimitiveContentsReleaseRecordingInputsAndOwners() throws {
@@ -237,11 +439,12 @@ final class GraphicsContextRecordingTests: XCTestCase {
     func testGeneratedImagesResolveAtDisplayScaleAndReplayAfterTheirCallbackIsReleased() throws {
         let device = try device()
         let queue = try XCTUnwrap(device.renderQueue())
-        for scale: CGFloat in [1, 2, 3] {
+        for (scale, releasePaintFirst): (CGFloat, Bool) in
+            [(1, false), (2, false), (3, false), (1, true), (2, true), (3, true)] {
             var environment = EnvironmentValues()
             environment.displayScale = scale
             environment.colorScheme = .dark
-            let context = recording(scale: 0.5, environment: environment, queue: queue)
+            var context: GraphicsContext? = recording(scale: 0.5, environment: environment, queue: queue)
             var calls = 0
             final class Token {}
             weak var token: Token?
@@ -269,7 +472,7 @@ final class GraphicsContextRecordingTests: XCTestCase {
                             blue: child.environment.colorScheme == .dark ? 1 : 0))
                     child.draw(nested, in: CGRect(x: 2, y: 2, width: 4, height: 3))
                 }
-                let resolved = context.resolve(image)
+                let resolved = context!.resolve(image)
                 XCTAssertEqual(calls, 2)
                 XCTAssertEqual(resolved.size, CGSize(width: 12, height: 8))
                 let resource = try XCTUnwrap(resolved.texture)
@@ -280,8 +483,8 @@ final class GraphicsContextRecordingTests: XCTestCase {
                 XCTAssertEqual(Array(bytes.prefix(4)), [0, 0, 255, 255])
                 let green = (Int(3 * scale) * resource.width + Int(3 * scale)) * 4
                 XCTAssertEqual(Array(bytes[green..<(green + 4)]), [0, 255, 0, 255])
-                context.draw(resolved, in: CGRect(x: 4, y: 4, width: 24, height: 16))
-                return context.recording!.moveContents()
+                context!.draw(resolved, in: CGRect(x: 4, y: 4, width: 24, height: 16))
+                return context!.recording!.moveContents()
             }
             var contents: RBMovedDisplayListContents? = try produce()
             XCTAssertNil(token)
@@ -291,7 +494,17 @@ final class GraphicsContextRecordingTests: XCTestCase {
             let first = try render(contents!, device: device, queue: queue)
             XCTAssertTrue(try render(contents!, device: device, queue: queue) == first)
             XCTAssertEqual(calls, 2)
-            contents = nil
+            if releasePaintFirst {
+                context = nil
+                XCTAssertNotNil(texture)
+                XCTAssertTrue(try render(contents!, device: device, queue: queue) == first)
+                contents = nil
+            } else {
+                contents = nil
+                // Shared paint remains usable after the recorded list is released.
+                XCTAssertNotNil(texture)
+                context = nil
+            }
             XCTAssertNil(texture)
         }
     }
@@ -339,7 +552,8 @@ final class GraphicsContextRecordingTests: XCTestCase {
         }
         let first = direct.resolve(image)
         let second = independent.resolve(image)
-        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(calls, 1)
+        XCTAssertTrue(first.texture as AnyObject? === second.texture as AnyObject?)
         XCTAssertEqual(first.size, second.size)
         XCTAssertEqual(first.size, CGSize(width: 12, height: 8))
         XCTAssertEqual(try pixels(XCTUnwrap(first.texture), device: device),
@@ -369,7 +583,7 @@ final class GraphicsContextRecordingTests: XCTestCase {
     func testGeneratedImageReturnsWhileTheGPUQueueIsStillBlocked() throws {
         let device = try device()
         let queue = try XCTUnwrap(device.renderQueue())
-        _ = try XCTUnwrap(GraphicsPipelineStates.sharedInstance(commandQueue: queue))
+        _ = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
         let gate = try XCTUnwrap(device.device.makeSemaphore())
         let unblockQueue = try XCTUnwrap(device.device.makeCommandQueue(flags: .render))
         let unblock = try XCTUnwrap(unblockQueue.makeCommandBuffer())

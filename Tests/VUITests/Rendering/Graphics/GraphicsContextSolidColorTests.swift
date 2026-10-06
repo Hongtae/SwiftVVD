@@ -15,15 +15,11 @@ final class GraphicsContextSolidColorTests: XCTestCase {
     ]
 
     private func device() throws -> GraphicsDeviceContext {
-        #if canImport(Metal)
-        let context = try XCTUnwrap(makeGraphicsDeviceContext(api: .metal))
+        let context = try makeGraphicsTestDeviceContext()
         if ProcessInfo.processInfo.environment["VUI_PRIMITIVE_FORCE_FLOAT_OUTPUT"] == "1" {
             return GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(context.device, features: []))
         }
         return context
-        #else
-        throw XCTSkip("Metal is required for this readback fixture")
-        #endif
     }
 
     private func draw(_ root: GraphicsContext, name label: String) {
@@ -105,10 +101,8 @@ final class GraphicsContextSolidColorTests: XCTestCase {
             let contents = try XCTUnwrap(recording.recording).moveContents()
             for density: CGFloat in [1, 2] {
                 let label = "\(name)-\(Int(density))"
-                let direct = ["integral", "scale", "quarter", "fractional-no-aa", "shear-no-aa",
-                    "contains-scissor", "opacity", "half-product", "opaque"].contains(name) ||
-                    name == "fractional" && density == 2 ||
-                    ["near-integral", "near-integral-source"].contains(name) && density == 1
+                let direct = !["stroke", "gradient",
+                               "multiply", "destination-in", "plus-lighter", "source-atop", "blur"].contains(name)
                 var scratch: Texture?
                 let pixels = try render(device, density: density) { context in
                     backdrop(context)
@@ -123,10 +117,10 @@ final class GraphicsContextSolidColorTests: XCTestCase {
                     self.draw(context, name: name)
                     if direct {
                         XCTAssertTrue((target as AnyObject) === (context.backdrop as AnyObject),
-                            "Solid color must draw into the current target: \(label)")
+                            "Prepared solid primitive must draw into the current target: \(label)")
                     } else if name != "blur" {
                         XCTAssertFalse((target as AnyObject) === (context.backdrop as AnyObject),
-                            "Paint, clip, blend and analytic coverage must retain their drawing path: \(label)")
+                            "Unprepared paint, blend and stroke retain their drawing path: \(label)")
                     }
                 }
                 if let scratch {
@@ -144,6 +138,24 @@ final class GraphicsContextSolidColorTests: XCTestCase {
                     let index = (Int(70 * density) * Int(size.width * density) + Int(100 * density)) * 4
                     XCTAssertEqual(Array(pixels[index..<index + 4]), expected, label)
                 }
+                let composite: [String: [UInt8]] = [
+                    "plus-lighter": [32, 223, 128, 255],
+                    "source-atop": [12, 104, 48, 128]
+                ]
+                if let foreground = composite[name] {
+                    let width = Int(size.width * density)
+                    let height = Int(size.height * density)
+                    var expected: [UInt8] = []
+                    expected.reserveCapacity(pixels.count)
+                    for y in 0..<height {
+                        for x in 0..<width {
+                            let inside = (Int(80 * density)..<Int(224 * density)).contains(x)
+                                && (Int(40 * density)..<Int(160 * density)).contains(y)
+                            expected.append(contentsOf: inside ? foreground : [32, 64, 128, 128])
+                        }
+                    }
+                    XCTAssertTrue(pixels == expected, "Complete composite output: \(label)")
+                }
                 if let output { try Data(pixels).write(to: output.appendingPathComponent(label + ".rgba")) }
             }
         }
@@ -154,12 +166,11 @@ final class GraphicsContextSolidColorTests: XCTestCase {
         for density: CGFloat in [1, 2] {
             let viewport = CGRect(x: 8, y: 10, width: 128 * density, height: 96 * density)
             for offset in [CGPoint(x: 2, y: 3), CGPoint(x: 0.5, y: 0)] {
-                let direct = offset.x == 2 || density == 2
                 let pixels = try render(device, density: density, viewport: viewport, contentOffset: offset) { context in
                     let target = context.backdrop
                     context.fill(Path(CGRect(x: 1, y: 1, width: 10, height: 8)),
                         with: .color(.sRGB, red: 0, green: 1, blue: 0))
-                    XCTAssertEqual((target as AnyObject) === (context.backdrop as AnyObject), direct)
+                    XCTAssertTrue((target as AnyObject) === (context.backdrop as AnyObject))
                 }
                 let width = Int(size.width * density)
                 let x = 8 + Int((1 + offset.x) * density) + 2

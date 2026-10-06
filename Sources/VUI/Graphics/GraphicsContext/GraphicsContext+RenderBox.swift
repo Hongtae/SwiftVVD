@@ -1,0 +1,299 @@
+//
+//  File: GraphicsContext+RenderBox.swift
+//  Author: Hongtae Kim (tiff2766@gmail.com)
+//
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
+//
+
+import Foundation
+import VVD
+
+extension GraphicsContext {
+    // Bridge resolved frontend state to a prepared root. Other coverage,
+    // paint, clipping and Style families retain their command executor until
+    // they have a task implementation; no target roles may change in a root.
+    func drawPreparedRoot(_ layer: RBDisplayList.Layer, recordsContentBounds: Bool = true) -> Bool {
+        let receiverClip = storage.state.pointee.clip
+        guard recording == nil, layer.firstFilter == nil, storage.state.pointee.style == nil,
+              storage.state.pointee.maskTexture == nil || receiverClip != nil,
+              storage.state.pointee.clipScissorRect == nil || receiverClip != nil,
+              RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
+              blendMode == .normal, !drawingBackend.copiesLayerContents,
+              !drawingBackend.discardsColor else { return false }
+        // Consumed color Styles retain a per-command target transition. Batch
+        // promotion here would change the precision of preceding commands.
+        guard !layer.items.contains(where: { $0.recording?.preservesColorFunctionRange == true })
+        else { return false }
+        let target = renderTargets.backdrop
+        let receiving = CGRect(x: Int(viewport.minX), y: Int(viewport.minY),
+                               width: Int(viewport.width), height: Int(viewport.height))
+            .intersection(CGRect(x: 0, y: 0, width: target.width, height: target.height))
+        guard !receiving.isEmpty, !receiving.isNull,
+              target.width <= Int(Int32.max), target.height <= Int(Int32.max) else { return false }
+        let logicalSize = viewport.size / contentScaleFactor
+        let clipSpace = CGAffineTransform(scaleX: 2, y: -2)
+            .concatenating(CGAffineTransform(translationX: -1, y: 1))
+        let canonicalView = CGAffineTransform(translationX: contentOffset.x, y: contentOffset.y)
+            .concatenating(CGAffineTransform(scaleX: 1 / logicalSize.width, y: 1 / logicalSize.height))
+            .concatenating(clipSpace)
+        let pixels: CGAffineTransform
+        if viewTransform == canonicalView {
+            // Keep the exact offset/density basis for the ordinary receiver.
+            pixels = CGAffineTransform(translationX: contentOffset.x, y: contentOffset.y)
+                .concatenating(CGAffineTransform(scaleX: contentScaleFactor, y: contentScaleFactor))
+                .concatenating(CGAffineTransform(translationX: viewport.minX, y: viewport.minY))
+        } else {
+            pixels = viewTransform.concatenating(CGAffineTransform(
+                a: viewport.width * 0.5, b: 0, c: 0, d: -viewport.height * 0.5,
+                tx: viewport.midX, ty: viewport.midY))
+        }
+        let options = RBDisplayList.RenderingOptions(transform: transform, pixels: pixels,
+            opacity: opacity, viewport: receiving, receiverClip: receiverClip)
+        let bounds = RBBounds(RBRect(receiving))
+        finish()
+        let backend = drawingBackend
+        let params = RBRenderParams(frame: backend.renderFrame, commandBuffer: backend.commandBuffer,
+            deviceResources: backend.deviceResources, uploadBufferArena: backend.uploadBufferArena,
+            format: target.pixelFormat, size: SIMD2(Int32(target.width), Int32(target.height)),
+            colorSpace: renderTargets.colorSpace, workingColorSpace: renderTargets.colorSpace)
+        let renderable = RBDisplayList.Renderable(layer: layer, options: options, bounds: bounds, origin: bounds.origin)
+        guard let rendered = RBDisplayList.render(renderable, params: params, textureFactory: { target }) else {
+            return false
+        }
+        guard rendered else {
+            Log.error("Failed to render prepared root layer.")
+            // Encoding can have begun. Replaying it again would duplicate
+            // partially submitted translucent commands.
+            return true
+        }
+        if !recordsContentBounds { return true }
+        var metadata = self
+        metadata.copyOnWrite()
+        for item in layer.items {
+            let paintAlpha: Float16
+            if let item = item as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color> {
+                paintAlpha = Float16(item.fill.value.components.w)
+            } else if let item = item as? RBDisplayList.GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color> {
+                paintAlpha = Float16(item.fill.value.components.w)
+            } else if let item = item as? RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Color> {
+                paintAlpha = Float16(item.fill.value.components.w)
+            } else if let item = item as? RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Gradient> {
+                paintAlpha = Float16(item.fill.stopStorage.map { $0.color.w }.max() ?? 0)
+            } else if let item = item as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Gradient> {
+                paintAlpha = Float16(item.fill.stopStorage.map { $0.color.w }.max() ?? 0)
+            } else if let item = item as? RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Image> {
+                paintAlpha = item.fill.tint.w
+            } else if let item = item as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Image> {
+                paintAlpha = Float16(item.fill.tint.w)
+            } else if item is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Custom>
+                || item is RBDisplayList.GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Custom>
+                || item is RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Custom> {
+                paintAlpha = 1
+            } else if item is RBDisplayList.LayerItem {
+                paintAlpha = 1
+            } else {
+                preconditionFailure("Prepared content bounds require their admitted paint.")
+            }
+            metadata.transform = item.state.transform.concatenating(transform)
+            metadata.opacity = item.state.opacity * opacity
+            let alpha = paintAlpha * (item.alpha * Float16(opacity))
+            metadata.recordContentBounds(item.geometryBounds, transparent: alpha == 0)
+        }
+        return true
+    }
+
+    func drawCustomRoot(_ path: Path, shading: Shading, style: FillStyle) -> Bool {
+        guard case .resolved(.shader) = shading.storage else { return false }
+        var state = DrawingState(self)
+        state.transform = .identity
+        state.opacity = 1
+        state.clip = nil
+        state.style = nil
+        let item = RBDisplayList.Item.make(recording: .init(state: state,
+            contents: .fill(path, shading, style), geometryBounds: path.boundingBoxOfPath),
+            using: storage.destinationList.builder.heap)
+        guard item is RBDisplayList.GenericItem<RBCoverage.Primitive, RBFill.Custom>
+            || item is RBDisplayList.GenericItem<RBCoverage.Path, RBFill.Custom> else { return false }
+        let layer = RBDisplayList.Layer(flags: 0x100)
+        layer.appendItem(item)
+        guard drawPreparedRoot(layer, recordsContentBounds: false) else { return false }
+        recordContentBounds(path.boundingBoxOfPath, transparent: Float16(opacity) == 0)
+        return true
+    }
+
+    func drawStrokeRoot(_ path: Path, shading: Shading, style: StrokeStyle,
+                        isAntialiased: Bool, primitiveIsAntialiased: Bool, bounds: CGRect) -> Bool {
+        guard case .path = path.storage else { return false }
+        if case .resolved(.shader) = shading.storage {
+            var state = DrawingState(self)
+            state.transform = .identity
+            state.opacity = 1
+            state.clip = nil
+            state.style = nil
+            let item = RBDisplayList.Item.make(recording: .init(state: state,
+                contents: .stroke(path, shading, style, isAntialiased: isAntialiased,
+                                  primitiveIsAntialiased: primitiveIsAntialiased), geometryBounds: bounds),
+                using: storage.destinationList.builder.heap)
+            guard item is RBDisplayList.GenericItem<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Custom>
+            else { return false }
+            let layer = RBDisplayList.Layer(flags: 0x100)
+            layer.appendItem(item)
+            guard drawPreparedRoot(layer, recordsContentBounds: false) else { return false }
+            recordContentBounds(item.bounds(flags: []).cgRect, transparent: Float16(opacity) == 0)
+            return true
+        }
+        // Color's solid lines retain their existing Primitive execution path.
+        guard shading.properties.count == 1,
+              case let .color(color) = shading.properties[0],
+              storage.state.pointee.clip == nil || storage.state.pointee.clip!.isRectangular,
+              let coverage = RBCoverage.Stroke<RBCoverage.StrokeablePath>(path: path, style: style,
+                mode: isAntialiased ? 0 : 1, heap: storage.destinationList.builder.heap),
+              !coverage.path.dash.isEmpty || !coverage.path.path.isSingleLine else { return false }
+        let paint = RBFill.Color(value: RecordedColor(color.resolve(in: environment)))
+        let item = RBDisplayList.GenericItem(coverage: coverage, fill: paint, transform: .identity, clip: nil)
+        let layer = RBDisplayList.Layer(flags: 0x100)
+        layer.appendItem(item)
+        guard drawPreparedRoot(layer, recordsContentBounds: false) else { return false }
+        recordContentBounds(item.bounds(flags: []).cgRect,
+            transparent: Float16(paint.value.components.w) * Float16(opacity) == 0)
+        return true
+    }
+
+    func drawPathRoot(_ path: Path, shading: Shading, style: FillStyle) -> Bool {
+        guard case .path = path.storage else { return false }
+        switch shading.storage {
+        case .resolved(.fillGradient), .resolved(.fillColor), .resolved(.fillImage), .resolved(.tiledImage): break
+        default:
+            guard shading.properties.count == 1, case .color = shading.properties[0] else { return false }
+        }
+        var state = DrawingState(self)
+        state.transform = .identity
+        state.opacity = 1
+        state.clip = nil
+        state.style = nil
+        var command = RBDisplayList.Item.Recording(state: state,
+            contents: .fill(path, shading, style), geometryBounds: path.boundingBoxOfPath)
+        if shading.properties.count == 1, case let .color(color) = shading.properties[0] {
+            command.color = RecordedColor(color.resolve(in: environment))
+        } else if case let .resolved(.fillColor(paint)) = shading.storage {
+            command.color = paint.value
+        }
+        let item = RBDisplayList.Item.make(recording: command, using: storage.destinationList.builder.heap)
+        let alpha: Float16
+        if let color = item as? RBDisplayList.GenericItem<RBCoverage.Path, RBFill.Color> {
+            alpha = Float16(color.fill.value.components.w)
+        } else if let gradient = item as? RBDisplayList.GenericItem<RBCoverage.Path, RBFill.Gradient> {
+            alpha = gradient.fill.stopStorage.map { $0.color.w }.max() ?? 0
+        } else if let image = item as? RBDisplayList.GenericItem<RBCoverage.Path, RBFill.Image> {
+            alpha = image.fill.tint.w
+        } else { return false }
+        guard item is RBDisplayList.GenericItem<RBCoverage.Path, RBFill.Image> &&
+            (storage.state.pointee.clip == nil || storage.state.pointee.clip!.isRectangular) ||
+            item.canReceivePath(clip: storage.state.pointee.clip, transform: transform) else { return false }
+        let layer = RBDisplayList.Layer(flags: 0x100)
+        layer.appendItem(item)
+        guard drawPreparedRoot(layer, recordsContentBounds: false) else { return false }
+        recordContentBounds(path.boundingBoxOfPath, transparent: alpha * Float16(opacity) == 0)
+        return true
+    }
+
+    func drawPrimitiveRoot(_ path: Path, shading: Shading, style: FillStyle) -> Bool {
+        if case let .resolved(.fillImage(paint)) = shading.storage {
+            return drawImageRoot(path, paint: paint, style: style)
+        }
+        if case .resolved(.fillGradient) = shading.storage {
+            var state = DrawingState(self)
+            state.transform = .identity
+            state.opacity = 1
+            state.clip = nil
+            state.style = nil
+            let raw = RBDisplayList.Item.make(recording: .init(state: state,
+                contents: .fill(path, shading, style), geometryBounds: path.boundingBoxOfPath),
+                using: storage.destinationList.builder.heap)
+            guard let item = raw as? RBDisplayList.GenericItem<RBCoverage.Primitive, RBFill.Gradient>
+            else { return false }
+            let layer = RBDisplayList.Layer(flags: 0x100)
+            layer.appendItem(item)
+            guard drawPreparedRoot(layer, recordsContentBounds: false) else { return false }
+            let alpha = item.fill.stopStorage.map { $0.color.w }.max() ?? 0
+            recordContentBounds(path.boundingBoxOfPath, transparent: alpha * Float16(opacity) == 0)
+            return true
+        }
+        guard var coverage = RBCoverage.Primitive(path: path),
+              shading.properties.count == 1, case let .color(color) = shading.properties[0] else { return false }
+        coverage.mode = style.isAntialiased ? 0 : 1
+        let paint = RecordedColor(color.resolve(in: environment))
+        let item = RBDisplayList.GenericItem(coverage: coverage, fill: RBFill.Color(value: paint),
+                                             transform: .identity, clip: nil)
+        let layer = RBDisplayList.Layer(flags: 0x100)
+        layer.appendItem(item)
+        guard drawPreparedRoot(layer, recordsContentBounds: false) else { return false }
+        recordContentBounds(path.boundingBoxOfPath,
+            transparent: Float16(paint.components.w) * Float16(opacity) == 0)
+        return true
+    }
+
+    func drawImageRoot(_ path: Path, paint: RBFill.Image, style: FillStyle, imageRect: CGRect? = nil) -> Bool {
+        guard var coverage = RBCoverage.Primitive(path: path) else { return false }
+        if let imageRect { coverage.rect = RBRect(imageRect) }
+        coverage.mode = style.isAntialiased ? 0 : 1
+        let item = RBDisplayList.GenericItem(coverage: coverage, fill: paint, transform: .identity, clip: nil)
+        let layer = RBDisplayList.Layer(flags: 0x100)
+        layer.appendItem(item)
+        if !drawPreparedRoot(layer, recordsContentBounds: false) {
+            guard drawSimplifiedImage(item, path: path, style: style) else { return false }
+        }
+        recordContentBounds(path.boundingBoxOfPath, transparent: Float16(paint.tint.w) * Float16(opacity) == 0)
+        return true
+    }
+
+    private func drawSimplifiedImage(
+        _ item: RBDisplayList.GenericItem<RBCoverage.Primitive, RBFill.Image>,
+        path: Path, style: FillStyle) -> Bool {
+        guard recording == nil, blendMode == .copy, storage.state.pointee.style == nil,
+              storage.state.pointee.clip != nil, colorFormat == .rgba8Unorm,
+              RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
+              opacity.isFinite, (0...1).contains(opacity),
+              RBDisplayList.Style.isFiniteInvertible(transform),
+              item.canRenderImage(options: .init(transform: transform, pixels: .identity,
+                  opacity: 1, viewport: viewport)) else { return false }
+        let builder = storage.destinationList.builder
+        let coverage = item.coverage
+        item.fill = item.fill.copy(in: builder.heap)
+        item.alpha = Float16(opacity)
+        item.blendMode = blendMode
+        item.transform = transform
+        item.clip = RBDisplayList.CachedTransform(builder: builder)
+            .transformClip(storage.state.pointee.clip)
+        item.recording = .init(state: DrawingState(self),
+            contents: .fill(path, .init(storage: .resolved(.fillImage(item.fill))), style),
+            geometryBounds: path.boundingBoxOfPath)
+        item.simplify(using: builder)
+        guard item.coverage != coverage || item.transform != transform else { return false }
+        guard case let .fill(path, shading, style) = item.contents,
+              var receiving = resolvingClips(item.clip,
+                  primitiveBounds: item.coverage.bounds(transform: item.transform).cgRect)
+        else { return false }
+        // Reuse the compensated command when a destructive blend cannot use
+        // the prepared root. The consumed coverage must not be masked again.
+        receiving.transform = item.transform
+        receiving.drawPreparedFill(path, shading: shading, style: style)
+        return true
+    }
+
+    func drawPlaneRoot(shading: Shading, bounds: CGRect) -> Bool {
+        guard shading.properties.count == 1, case let .color(color) = shading.properties[0] else { return false }
+        var coverage = RBCoverage.Primitive()
+        coverage.kind = 1
+        coverage.mode = 1
+        coverage.rect = .infinite
+        let paint = RecordedColor(color.resolve(in: environment))
+        let item = RBDisplayList.GenericItem(coverage: coverage, fill: RBFill.Color(value: paint),
+                                             transform: .identity, clip: nil)
+        let layer = RBDisplayList.Layer(flags: 0x100)
+        layer.appendItem(item)
+        guard drawPreparedRoot(layer, recordsContentBounds: false) else { return false }
+        recordContentBounds(bounds, transparent: Float16(paint.components.w) * Float16(opacity) == 0)
+        return true
+    }
+}

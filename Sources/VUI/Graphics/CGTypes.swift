@@ -128,8 +128,10 @@ extension CGRect: Animatable {
 extension Vector2 {
     @inlinable
     public func applying(_ t: CGAffineTransform) -> Vector2 {
-        let x = self.x * Scalar(t.a) + self.y * Scalar(t.c) + Scalar(t.tx)
-        let y = self.x * Scalar(t.b) + self.y * Scalar(t.d) + Scalar(t.ty)
+        let x = (Scalar(t.c) * self.y)
+            .addingProduct(Scalar(t.a), self.x) + Scalar(t.tx)
+        let y = (Scalar(t.d) * self.y)
+            .addingProduct(Scalar(t.b), self.x) + Scalar(t.ty)
         return Vector2(x: x, y: y)
     }
 }

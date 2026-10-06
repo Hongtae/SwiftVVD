@@ -16,6 +16,12 @@ final class TextFormatterPublicAPITests: XCTestCase {
         requireText(
             Text(Date(timeIntervalSince1970: 1234), formatter: formatter)
         )
+        requireText(
+            Text(
+                DateInterval(start: Date(timeIntervalSince1970: 1234), duration: 60),
+                formatter: formatter
+            )
+        )
 
         XCTAssertEqual(
             Text(object, formatter: formatter),

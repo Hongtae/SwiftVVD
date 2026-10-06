@@ -1,0 +1,241 @@
+//
+//  File: RenderBackend.swift
+//  Author: Hongtae Kim (tiff2766@gmail.com)
+//
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
+//
+
+import Foundation
+import VVD
+
+// GPU encoding resources have a separate lifetime from value-state copies.
+// A new render target needs its own bindings; copies within that target
+// continue using the same arena and encoder resources.
+final class RenderBackend {
+    let device: RBDevice.Device
+    let renderFrame: RBRenderFrame
+    private(set) var renderPass: RBRenderPass?
+    var hasExtendedFilterInput = false
+    // Draw-local coordinate operands. Keep their composition order at each
+    // consumer; precomposing a shared matrix changes floating-point rounding.
+    struct DrawingCoordinates {
+        let transform: CGAffineTransform
+        let viewTransform: CGAffineTransform
+        let viewport: CGRect
+        let contentOffset: CGPoint
+        let contentScaleFactor: CGFloat
+        let userToDeviceScale: CGFloat
+    }
+
+    struct FilterReceiver {
+        let viewport: CGRect
+        let viewTransform: CGAffineTransform
+        let contentOffset: CGPoint
+        let fragmentOutputOffset: CGPoint
+    }
+    // Input padding changes texture extent, not the receiving output pass.
+    var customFilterReceiver: FilterReceiver?
+    // A padded filter target retains the receiving pass's pixel basis for
+    // fragment-output operations, independently of shader user positions.
+    var fragmentOutputOffset = CGPoint.zero
+    var copiesLayerContents = false
+    // Alpha-only layers retain floating-point input precision even when
+    // their parent ultimately writes a normalized color target.
+    var discardsColor = false
+    let initialColorFormat: PixelFormat
+    let colorInfo: RenderColorInfo
+    var colorMatrixBindings: ShaderBindingSet?
+    let renderTargets: RenderTargetSet
+    var commandBuffer: CommandBuffer { renderFrame.commandBuffer! }
+    let deviceResources: RenderDeviceResources
+    let uploadBufferArena: RenderUploadBufferArena
+    let pathGeometryScratch: StencilPathGeometryScratch
+    let bindingSet1: ShaderBindingSet
+    let bindingSet2: ShaderBindingSet
+
+    init?(renderTargets: RenderTargetSet,
+          commandBuffer: CommandBuffer, renderFrame: RBRenderFrame?,
+          device: RBDevice.Device? = nil,
+          uploadBufferArena: RenderUploadBufferArena?,
+          pathGeometryScratch: StencilPathGeometryScratch?, colorInfo: RenderColorInfo? = nil) {
+        guard let deviceResources = RenderDeviceResources.sharedInstance(
+            commandQueue: commandBuffer.commandQueue
+        ), let bindingSet1 = deviceResources.makeBindingSet1(),
+           let bindingSet2 = deviceResources.makeBindingSet2() else {
+            Log.error("Failed to create drawing backend bindings.")
+            return nil
+        }
+        let device = renderFrame?.device ?? device ?? deviceResources.renderDevice.rbDevice
+        guard let graphicsDevice = device.graphicsDevice,
+              (graphicsDevice as AnyObject) === (commandBuffer.device as AnyObject),
+              renderFrame == nil ||
+                (renderFrame?.commandBuffer as AnyObject?) === (commandBuffer as AnyObject) else {
+            Log.error("The render frame belongs to a different graphics device or command buffer.")
+            return nil
+        }
+        self.device = device
+        self.renderFrame = renderFrame ?? RBRenderFrame(device: device, commandBuffer: commandBuffer)
+        self.renderTargets = renderTargets
+        self.initialColorFormat = renderTargets.colorFormat
+        self.colorInfo = colorInfo ?? RenderColorInfo()
+        self.deviceResources = deviceResources
+        self.uploadBufferArena = uploadBufferArena ?? RenderUploadBufferArena(frame: self.renderFrame)
+        precondition(self.uploadBufferArena.frame === self.renderFrame)
+        self.pathGeometryScratch = pathGeometryScratch ?? StencilPathGeometryScratch()
+        self.bindingSet1 = bindingSet1
+        self.bindingSet2 = bindingSet2
+    }
+
+    func queuedRenderPass(viewport: CGRect) -> RBRenderPass? {
+        if let renderPass { return renderPass }
+        let pass = RBRenderPass(frame: renderFrame,
+                                commandBuffer: commandBuffer,
+                                backdrop: renderTargets.backdrop,
+                                viewport: viewport,
+                                deviceResources: deviceResources,
+                                uploadBufferArena: uploadBufferArena)
+        renderPass = pass
+        return pass
+    }
+
+    func finish() {
+        guard let pass = renderPass else { return }
+        renderPass = nil
+        pass.finish()
+    }
+
+    func clear(color: BackendColor) {
+        finish()
+        // This adapter owns a complete target set, including pixels outside
+        // the logical viewport that filters may sample. Task-local clearing
+        // instead submits its explicit Bounds directly to the receiving pass.
+        let target = renderTargets.backdrop
+        let fullViewport = CGRect(x: 0, y: 0, width: target.width, height: target.height)
+        guard let pass = queuedRenderPass(viewport: fullViewport) else { return }
+        let color = color.float4
+        if !pass.fill(SIMD4(color.0, color.1, color.2, color.3),
+                      bounds: RBBounds(RBRect(fullViewport))) {
+            Log.error("Failed to clear drawing region.")
+        }
+        finish()
+    }
+
+    func beginRenderPass(viewport: CGRect,
+                         renderTarget: Texture,
+                         loadAction: RenderPassAttachmentLoadAction,
+                         clearColor: BackendColor,
+                         useStencil: Bool,
+                         useMSAA: Bool) -> RenderCommandPass? {
+        let useMSAA = useMSAA && loadAction != .load
+
+        var msaaTarget = renderTargets.renderTargetMSAA
+        if useMSAA && msaaTarget.pixelFormat != renderTarget.pixelFormat {
+            guard let target = commandBuffer.device.makeTransientRenderTarget(type: .type2D,
+                pixelFormat: renderTarget.pixelFormat, width: renderTarget.width,
+                height: renderTarget.height, depth: 1, sampleCount: renderTargets.msaaSampleCount) else { return nil }
+            msaaTarget = target
+        }
+
+        let colorAttachment = if useMSAA {
+            RenderPassColorAttachmentDescriptor(
+                renderTarget: msaaTarget,
+                loadAction: .clear,
+                storeAction: .dontCare,
+                resolveTarget: renderTarget,
+                clearColor: clearColor.anyColor)
+        } else {
+            RenderPassColorAttachmentDescriptor(
+                renderTarget: renderTarget,
+                loadAction: loadAction,
+                storeAction: .store,
+                clearColor: clearColor.anyColor)
+        }
+
+        var descriptor = RenderPassDescriptor(colorAttachments: [colorAttachment])
+        if useStencil {
+            descriptor.depthStencilAttachment = if useMSAA {
+                RenderPassDepthStencilAttachmentDescriptor(
+                    renderTarget: self.renderTargets.stencilBufferMSAA,
+                    loadAction: .clear,
+                    storeAction: .dontCare,
+                    clearStencil: 0)
+            } else {
+                RenderPassDepthStencilAttachmentDescriptor(
+                    renderTarget: self.renderTargets.stencilBuffer,
+                    loadAction: .clear,
+                    storeAction: .dontCare,
+                    clearStencil: 0)
+            }
+        }
+        let sampleCount = useMSAA ? self.renderTargets.msaaSampleCount : 1
+        return self.beginRenderPass(descriptor: descriptor,
+                                    viewport: viewport,
+                                    sampleCount: sampleCount)
+    }
+
+    func beginRenderPass(descriptor: RenderPassDescriptor,
+                         viewport: CGRect,
+                         sampleCount: Int = 1) -> RenderCommandPass? {
+        finish()
+        return RenderCommandPass(commandBuffer: commandBuffer,
+                                 descriptor: descriptor,
+                                 viewport: viewport,
+                                 sampleCount: sampleCount)
+    }
+
+    @discardableResult
+    func encodeDrawCommand(renderPass: RenderCommandPass,
+                           shader: _Shader,
+                           stencil: _Stencil,
+                           vertices: [_Vertex],
+                           texture: Texture?,
+                           blendState: BlendState,
+                           fragmentConstants: UnsafeRawBufferPointer? = nil) -> Bool {
+        assert(shader != .stencil) // .stencil uses a different vertex format.
+
+        if vertices.isEmpty { return false }
+
+        guard let renderState = deviceResources.renderState(
+            shader: shader,
+            colorFormat: renderPass.colorFormat,
+            depthFormat: renderPass.depthFormat,
+            blendState: blendState,
+            sampleCount: renderPass.sampleCount) else {
+            Log.err("RenderBackend error: deviceResources.renderState failed.")
+            return false
+        }
+        guard let depthState = deviceResources.depthStencilState(stencil) else {
+            Log.err("RenderBackend error: deviceResources.depthStencilState failed.")
+            return false
+        }
+        guard let vertexBuffer = uploadBufferArena.copy(vertices) else {
+            Log.err("RenderBackend error: _makeBuffer failed.")
+            return false
+        }
+
+        let encoder = renderPass.encoder
+        encoder.setRenderPipelineState(renderState)
+        encoder.setDepthStencilState(depthState)
+        if let fragmentConstants {
+            encoder.pushConstant(stages: .fragment, offset: 0,
+                                 data: fragmentConstants)
+        }
+        if let texture {
+            self.bindingSet1.setTexture(texture, binding: 0)
+            encoder.setResource(self.bindingSet1, index: 0)
+        }
+
+        encoder.setCullMode(.none)
+        encoder.setVertexBuffer(
+            vertexBuffer.buffer,
+            offset: vertexBuffer.offset,
+            index: 0
+        )
+        encoder.draw(vertexStart: 0,
+                     vertexCount: vertices.count,
+                     instanceCount: 1,
+                     baseInstance: 0)
+        return true
+    }
+
+}

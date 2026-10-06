@@ -6,58 +6,77 @@
 //
 
 #include "image.hlsli"
+#include "color_transfer.hlsli"
+
+[[vk::binding(1, 0)]] StructuredBuffer<uint> noiseSamples;
 
 struct Constants
 {
+    float4 offsets[2];
+    float4 weights[2];
     float resolution[2];
     float direction[2];
+    uint pairCount;
+    uint outputOptions;
+    float2 noiseOffset;
+    float pixelSampleScale;
 };
 
 [[vk::push_constant]] ConstantBuffer<Constants> constants;
 
-// Fast Gaussian blur coefficients from https://github.com/Jam3/glsl-fast-gaussian-blur.
-float4 blur5(float2 uv, float2 resolution, float2 direction)
+float3 halfColor(float3 color) { return f16tof32(f32tof16(color) & 0xffffu); }
+
+float4 blurSample(float2 uv, float2 resolution)
 {
-    float4 color = float4(0.0, 0.0, 0.0, 0.0);
-    float2 offset1 = float2(1.3333333333333333, 1.3333333333333333) * direction;
-    color += sampleImage(uv) * 0.29411764705882354;
-    color += sampleImage(uv + (offset1 / resolution)) * 0.35294117647058826;
-    color += sampleImage(uv - (offset1 / resolution)) * 0.35294117647058826;
-    return color;
+    // Quantize texture samples independently of native half support.
+    return f16tof32(f32tof16(imageTexture.SampleLevel(imageSampler, clamp(uv, 0.5, resolution - 0.5), 0.0)));
 }
 
-float4 blur9(float2 uv, float2 resolution, float2 direction)
-{
-    float4 color = float4(0.0, 0.0, 0.0, 0.0);
-    float2 offset1 = float2(1.3846153846, 1.3846153846) * direction;
-    float2 offset2 = float2(3.2307692308, 3.2307692308) * direction;
-    color += sampleImage(uv) * 0.2270270270;
-    color += sampleImage(uv + (offset1 / resolution)) * 0.3162162162;
-    color += sampleImage(uv - (offset1 / resolution)) * 0.3162162162;
-    color += sampleImage(uv + (offset2 / resolution)) * 0.0702702703;
-    color += sampleImage(uv - (offset2 / resolution)) * 0.0702702703;
-    return color;
-}
-
-float4 blur13(float2 uv, float2 resolution, float2 direction)
-{
-    float4 color = float4(0.0, 0.0, 0.0, 0.0);
-    float2 offset1 = float2(1.411764705882353, 1.411764705882353) * direction;
-    float2 offset2 = float2(3.2941176470588234, 3.2941176470588234) * direction;
-    float2 offset3 = float2(5.176470588235294, 5.176470588235294) * direction;
-    color += sampleImage(uv) * 0.1964825501511404;
-    color += sampleImage(uv + (offset1 / resolution)) * 0.2969069646728344;
-    color += sampleImage(uv - (offset1 / resolution)) * 0.2969069646728344;
-    color += sampleImage(uv + (offset2 / resolution)) * 0.09447039785044732;
-    color += sampleImage(uv - (offset2 / resolution)) * 0.09447039785044732;
-    color += sampleImage(uv + (offset3 / resolution)) * 0.010381362401148057;
-    color += sampleImage(uv - (offset3 / resolution)) * 0.010381362401148057;
-    return color;
-}
-
-float4 filter_blur(FragmentInput input) : SV_Target0
+half4 filter_blur(FragmentInput input, float4 position : SV_Position) : SV_Target0
 {
     float2 resolution = float2(constants.resolution[0], constants.resolution[1]);
     float2 direction = float2(constants.direction[0], constants.direction[1]);
-    return blur5(input.textureCoordinate, resolution, direction) * input.color;
+    float2 samplePosition = constants.pixelSampleScale > 0.0
+        ? position.xy * constants.pixelSampleScale : input.textureCoordinate * resolution;
+    float4 color = 0.0;
+    uint resampling = (constants.outputOptions >> 8) & 3;
+    if (resampling == 1)
+        color = blurSample(samplePosition, resolution);
+    else if (resampling == 2)
+    {
+        float2 offset = 1.0;
+        color = blurSample(samplePosition - offset, resolution) * 0.25;
+        color = mad(blurSample(samplePosition + float2(-offset.x, offset.y), resolution), 0.25, color);
+        color = mad(blurSample(samplePosition + float2(offset.x, -offset.y), resolution), 0.25, color);
+        color = mad(blurSample(samplePosition + offset, resolution), 0.25, color);
+    }
+    for (uint i = 0; resampling == 0 && i < constants.pairCount; ++i)
+    {
+        float2 offset = constants.offsets[i / 4][i % 4] * direction;
+        float weight = constants.weights[i / 4][i % 4];
+        color = mad(blurSample(samplePosition - offset, resolution), weight, color);
+        color = mad(blurSample(samplePosition + offset, resolution), weight, color);
+    }
+    // Keep the accumulated value until the attachment conversion. Half
+    // rounding belongs to the color operations that consume the blur result.
+    if ((constants.outputOptions & 3) != 0)
+        color = float4(half4(color));
+    color *= input.color;
+    if ((constants.outputOptions & 1) != 0)
+        color = premultipliedLinearToSrgb(color);
+    if ((constants.outputOptions & 2) != 0)
+        color = float4(halfColor(color.rgb / max(color.a, f16tof32(0x1d1f))), 1.0);
+    if ((constants.outputOptions & 4) != 0)
+    {
+        float4 ditherInput = float4(half4(color));
+        // Input padding preserves the receiving pass's pixel basis.
+        uint2 pixel = uint2(int2(floor(position.xy + constants.noiseOffset))) & 31u;
+        uint packed = noiseSamples[pixel.y * 32u + pixel.x];
+        float3 noise = halfColor(float3(
+            (packed >> 16) & 255u, (packed >> 8) & 255u, packed & 255u) / 255.0);
+        float3 offset = halfColor(mad(
+            noise, f16tof32(0x2004), f16tof32(0x9c04)));
+        color.rgb = halfColor(mad(offset, ditherInput.a, ditherInput.rgb));
+    }
+    return half4(color);
 }

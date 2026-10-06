@@ -7,6 +7,9 @@
 
 #include "blend.hlsli"
 
+[[vk::combinedImageSampler]] [[vk::binding(0, 1)]] Texture2D<float4> coverageTexture;
+[[vk::combinedImageSampler]] [[vk::binding(0, 1)]] SamplerState coverageSampler;
+
 float4 blend(float4 src, float4 dst) {
     return float4(0, 0, 0, 0);
 }
@@ -17,9 +20,7 @@ float4 blend_clear(FragmentInput input) : SV_Target0
     float4 src = sampleSource(input.textureCoordinate);
     float4 dst = sampleDestination(input.textureCoordinate);
 
-    if (any(src != float4(0.0, 0.0, 0.0, 0.0)))
-        outFragColor = blend(src * input.color, dst);
-    else
-        outFragColor = dst;
+    float coverage = coverageTexture.Sample(coverageSampler, input.textureCoordinate).r;
+    outFragColor = dst * (1.0 - coverage);
     return outFragColor;
 }

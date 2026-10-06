@@ -10,7 +10,7 @@ import VVD
 
 @dynamicMemberLookup
 public struct ShaderLibrary: Equatable, @unchecked Sendable {
-    final class Storage: AppLifetimeResource, @unchecked Sendable {
+    final class Storage: @unchecked Sendable {
         enum Source {
             case `default`
             case bundle(Bundle)
@@ -18,87 +18,23 @@ public struct ShaderLibrary: Equatable, @unchecked Sendable {
             case url(URL)
         }
 
-        struct CacheKey: Hashable {
-            var device: ObjectIdentifier
-            var functionName: String
-            var usage: UInt32
-        }
-
         let source: Source
-        private let lock = NSLock()
-        private var functions: [CacheKey: BackendFunction] = [:]
 
         init(source: Source) {
             self.source = source
-            super.init()
         }
 
-        override func purgeResources(reason: ResourcePurgeReason) {
-            lock.lock()
-            functions.removeAll()
-            lock.unlock()
-        }
-
-        func backendFunction(
-            named functionName: String,
-            usage: Shader.UsageType,
-            device: GraphicsDevice
-        ) throws -> BackendFunction {
-            let key = CacheKey(
-                device: ObjectIdentifier(device as AnyObject),
-                functionName: functionName,
-                usage: usage.rawValue
-            )
-            lock.lock()
-            if let function = functions[key] {
-                lock.unlock()
-                return function
-            }
-            lock.unlock()
-
-            let shader = try parsedShader(named: functionName, usage: usage)
-            guard let module = device.makeShaderModule(from: shader) else {
-                throw BackendError.moduleCreationFailed(functionName)
-            }
-            let entryPoint = try Self.entryPoint(named: functionName, in: shader)
-            guard let function = module.makeFunction(name: entryPoint) else {
-                throw BackendError.functionCreationFailed(entryPoint)
-            }
-            let resolved = BackendFunction(
-                shader: shader,
-                module: module,
-                function: function
-            )
-
-            lock.lock()
-            if let cached = functions[key] {
-                lock.unlock()
-                return cached
-            }
-            functions[key] = resolved
-            lock.unlock()
-            return resolved
-        }
-
-        func validateFunction(
+        func parsedShader(
             named functionName: String,
             usage: Shader.UsageType
-        ) throws {
-            let shader = try parsedShader(named: functionName, usage: usage)
-            _ = try Self.entryPoint(named: functionName, in: shader)
-        }
-
-        private func parsedShader(
-            named functionName: String,
-            usage: Shader.UsageType
-        ) throws -> VVD.Shader {
+        ) throws -> VVD.SPIRVModule {
             let data = try shaderData(named: functionName, usage: usage)
-            guard let shader = VVD.Shader(data: data, name: functionName),
+            guard let shader = VVD.SPIRVModule(data: data, name: functionName),
                   shader.validate() else {
                 throw BackendError.invalidSPIRV(functionName)
             }
-            guard shader.stage == .fragment else {
-                throw BackendError.invalidStage(functionName, String(describing: shader.stage))
+            guard shader.functions.contains(where: { $0.stage == .fragment }) else {
+                throw BackendError.invalidStage(functionName, String(describing: shader.functions.map(\.stage)))
             }
             return shader
         }
@@ -136,17 +72,8 @@ public struct ShaderLibrary: Equatable, @unchecked Sendable {
             functionName: String,
             usage: Shader.UsageType
         ) throws -> Data {
-            let resourceNames = [
-                "\(functionName).\(usage.resourceTag).frag",
-                "\(functionName).frag",
-                functionName,
-                "default.\(usage.resourceTag).frag",
-                "default.frag",
-                "default",
-            ]
-            let subdirectories: [String?] = [nil, "Shaders", "Shaders/SPIRV", "SPIRV"]
-            for subdirectory in subdirectories {
-                for resourceName in resourceNames {
+            for subdirectory in resourceSubdirectories {
+                for resourceName in resourceNames(named: functionName, usage: usage) {
                     if let url = bundle.url(
                         forResource: resourceName,
                         withExtension: "spv",
@@ -159,168 +86,26 @@ public struct ShaderLibrary: Equatable, @unchecked Sendable {
             throw BackendError.resourceNotFound(functionName, bundle.bundleURL)
         }
 
-        private static func entryPoint(
-            named functionName: String,
-            in shader: VVD.Shader
-        ) throws -> String {
-            if shader.functionNames.contains(functionName) {
-                return functionName
-            }
-            if shader.functionNames.count == 1, let only = shader.functionNames.first {
-                return only
-            }
-            throw BackendError.functionNotFound(functionName, shader.functionNames)
-        }
-    }
+        static let resourceSubdirectories: [String?] = [nil, "Shaders", "Shaders/SPIRV", "SPIRV"]
 
-    final class BackendFunction: @unchecked Sendable {
-        let shader: VVD.Shader
-        let module: any ShaderModule
-        let function: any VVD.ShaderFunction
-
-        private let lock = NSLock()
-        private var renderStates: [RenderStateKey: RenderPipelineState] = [:]
-
-        init(
-            shader: VVD.Shader,
-            module: any ShaderModule,
-            function: any VVD.ShaderFunction
-        ) {
-            self.shader = shader
-            self.module = module
-            self.function = function
+        static func resourceNames(named functionName: String, usage: Shader.UsageType) -> [String] {
+            [
+                "\(functionName).\(usage.resourceTag).frag",
+                "\(functionName).frag",
+                functionName,
+                "default.\(usage.resourceTag).frag",
+                "default.frag",
+                "default",
+            ]
         }
 
-        func renderState(
-            pipeline: GraphicsPipelineStates,
-            colorFormat: PixelFormat,
-            depthFormat: PixelFormat,
-            blendState: BlendState,
-            sampleCount: Int
-        ) -> RenderPipelineState? {
-            let key = RenderStateKey(
-                colorFormat: colorFormat,
-                depthFormat: depthFormat,
-                blendState: blendState,
-                sampleCount: sampleCount
-            )
-            lock.lock()
-            if let state = renderStates[key] {
-                lock.unlock()
-                return state
+        static func entryPoint(named functionName: String, in shader: VVD.SPIRVModule) throws -> VVD.SPIRVModule.Function {
+            if let entry = shader.functions.first(where: { $0.name == functionName && $0.stage == .fragment }) {
+                return entry
             }
-            lock.unlock()
-
-            guard let state = pipeline.makeCustomRenderState(
-                fragmentFunction: function,
-                colorFormat: colorFormat,
-                depthFormat: depthFormat,
-                blendState: blendState,
-                sampleCount: sampleCount
-            ) else {
-                return nil
-            }
-            lock.lock()
-            if let cached = renderStates[key] {
-                lock.unlock()
-                return cached
-            }
-            renderStates[key] = state
-            lock.unlock()
-            return state
+            throw BackendError.functionNotFound(functionName, shader.functions.map(\.name))
         }
 
-        private struct RenderStateKey: Hashable {
-            var colorFormat: PixelFormat
-            var depthFormat: PixelFormat
-            var blendState: BlendState
-            var sampleCount: Int
-        }
-
-        func makeBindingSets(
-            sourceTexture: Texture?,
-            imageTextures: [Texture],
-            usage: Shader.UsageType,
-            device: GraphicsDevice,
-            sampler: SamplerState
-        ) throws -> [(set: Int, bindingSet: ShaderBindingSet)] {
-            let descriptorsBySet = Dictionary(grouping: shader.descriptors, by: \.set)
-            return try descriptorsBySet.keys.sorted().map { set in
-                guard set == 0 else {
-                    throw BackendError.unsupportedDescriptorSet(set)
-                }
-                let descriptors = descriptorsBySet[set]!.sorted { $0.binding < $1.binding }
-                let layout = ShaderBindingSetLayout(bindings: descriptors.map {
-                    ShaderBinding(
-                        binding: $0.binding,
-                        type: $0.type,
-                        arrayLength: $0.count
-                    )
-                })
-                guard let bindingSet = device.makeShaderBindingSet(layout: layout) else {
-                    throw BackendError.bindingSetCreationFailed(set)
-                }
-                for descriptor in descriptors {
-                    switch descriptor.type {
-                    case .texture, .textureSampler:
-                        let textures = try (0..<descriptor.count).map { arrayIndex in
-                            try texture(
-                                binding: descriptor.binding + arrayIndex,
-                                sourceTexture: sourceTexture,
-                                imageTextures: imageTextures,
-                                usage: usage
-                            )
-                        }
-                        bindingSet.setTextureArray(textures, binding: descriptor.binding)
-                        if case .textureSampler = descriptor.type {
-                            bindingSet.setSamplerStateArray(
-                                Array(repeating: sampler, count: descriptor.count),
-                                binding: descriptor.binding
-                            )
-                        }
-                    case .sampler:
-                        bindingSet.setSamplerStateArray(
-                            Array(repeating: sampler, count: descriptor.count),
-                            binding: descriptor.binding
-                        )
-                    case .uniformBuffer,
-                         .storageBuffer,
-                         .storageTexture,
-                         .uniformTexelBuffer,
-                         .storageTexelBuffer:
-                        throw BackendError.unsupportedDescriptor(
-                            descriptor.set,
-                            descriptor.binding,
-                            String(describing: descriptor.type)
-                        )
-                    }
-                }
-                return (set, bindingSet)
-            }
-        }
-
-        private func texture(
-            binding: Int,
-            sourceTexture: Texture?,
-            imageTextures: [Texture],
-            usage: Shader.UsageType
-        ) throws -> Texture {
-            let imageIndex: Int
-            if usage == .shapeStyle {
-                imageIndex = binding
-            } else if binding == 0 {
-                guard let sourceTexture else {
-                    throw BackendError.missingSourceTexture
-                }
-                return sourceTexture
-            } else {
-                imageIndex = binding - 1
-            }
-            guard imageTextures.indices.contains(imageIndex) else {
-                throw BackendError.missingImageTexture(binding)
-            }
-            return imageTextures[imageIndex]
-        }
     }
 
     enum BackendError: LocalizedError {
@@ -342,6 +127,8 @@ public struct ShaderLibrary: Equatable, @unchecked Sendable {
         case argumentCountMismatch(expected: Int, actual: Int)
         case argumentTypeMismatch(index: Int, expected: String, actual: String)
         case argumentDataTooLarge(index: Int, size: Int, capacity: Int)
+        case invalidDrawingContext
+        case invalidArgumentBuffer(Int)
 
         var errorDescription: String? {
             switch self {
@@ -362,7 +149,7 @@ public struct ShaderLibrary: Equatable, @unchecked Sendable {
             case let .pipelineCreationFailed(name):
                 return "The graphics device could not create a render pipeline for shader function '\(name)'."
             case let .unsupportedDescriptorSet(set):
-                return "Custom shaders currently support descriptor set 0, not set \(set)."
+                return "Custom shaders support texture set 0 and argument-buffer set 2, not set \(set)."
             case let .bindingSetCreationFailed(set):
                 return "The graphics device could not create shader binding set \(set)."
             case let .unsupportedDescriptor(set, binding, type):
@@ -381,21 +168,26 @@ public struct ShaderLibrary: Equatable, @unchecked Sendable {
                 return "Custom shader argument \(index) requires \(expected), not \(actual)."
             case let .argumentDataTooLarge(index, size, capacity):
                 return "Custom shader argument \(index) contains \(size) bytes, exceeding its \(capacity)-byte field."
+            case .invalidDrawingContext:
+                return "The custom shader declares an invalid drawing-context field."
+            case let .invalidArgumentBuffer(index):
+                return "Custom shader argument \(index) has an invalid variable buffer or count field."
             }
         }
     }
 
-    private static let defaultStorage = Storage(source: .default)
+    private static let defaultLibrary = RBShaderLibrary(source: .default)
     private static let bundleLock = NSLock()
-    nonisolated(unsafe) private static var bundleStorage: [ObjectIdentifier: Storage] = [:]
+    nonisolated(unsafe) private static var bundleLibraries: [ObjectIdentifier: RBShaderLibrary] = [:]
 
-    let storage: Storage
+    let rbLibrary: RBShaderLibrary
+    var storage: Storage { rbLibrary.library.backend }
 
-    private init(storage: Storage) {
-        self.storage = storage
+    init(rbLibrary: RBShaderLibrary) {
+        self.rbLibrary = rbLibrary
     }
 
-    public static let `default` = ShaderLibrary(storage: defaultStorage)
+    public static let `default` = ShaderLibrary(rbLibrary: defaultLibrary)
 
     public static func bundle(_ bundle: Bundle) -> ShaderLibrary {
         if bundle === Bundle.main {
@@ -404,24 +196,24 @@ public struct ShaderLibrary: Equatable, @unchecked Sendable {
         let key = ObjectIdentifier(bundle)
         bundleLock.lock()
         defer { bundleLock.unlock() }
-        if let storage = bundleStorage[key] {
-            return ShaderLibrary(storage: storage)
+        if let library = bundleLibraries[key] {
+            return ShaderLibrary(rbLibrary: library)
         }
-        let storage = Storage(source: .bundle(bundle))
-        bundleStorage[key] = storage
-        return ShaderLibrary(storage: storage)
+        let library = RBShaderLibrary(source: .bundle(bundle))
+        bundleLibraries[key] = library
+        return ShaderLibrary(rbLibrary: library)
     }
 
     /// Creates a shader library from a compiled SPIR-V binary module.
     /// - Parameter data: The complete SPIR-V module bytes.
     public init(data: Data) {
-        storage = Storage(source: .data(data))
+        rbLibrary = RBShaderLibrary(source: .data(data))
     }
 
     /// Creates a shader library from a compiled SPIR-V binary module file.
     /// - Parameter url: The URL of the SPIR-V module file.
     public init(url: URL) {
-        storage = Storage(source: .url(url))
+        rbLibrary = RBShaderLibrary(source: .url(url))
     }
 
     public static subscript(dynamicMember name: String) -> ShaderFunction {
@@ -433,7 +225,7 @@ public struct ShaderLibrary: Equatable, @unchecked Sendable {
     }
 
     public static func == (lhs: ShaderLibrary, rhs: ShaderLibrary) -> Bool {
-        lhs.storage === rhs.storage
+        lhs.rbLibrary === rhs.rbLibrary
     }
 }
 
@@ -632,17 +424,17 @@ public struct Shader: Equatable, Sendable {
     }
 
     public func compile(as type: UsageType) async throws {
-        if let device = appContext?.graphicsDeviceContext?.device {
-            _ = try function.library.storage.backendFunction(
-                named: function.name,
-                usage: type,
-                device: device
-            )
-        } else {
-            try function.library.storage.validateFunction(
-                named: function.name,
-                usage: type
-            )
+        let device = RBDevice.sharedDevice(appContext?.graphicsDeviceContext?.device)
+        let shader = makeRBShader(in: nil)
+        shader.type = type
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            device.compileShader(shader) { error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume()
+                }
+            }
         }
     }
 
@@ -662,223 +454,142 @@ extension Shader: ShapeStyle {
     }
 }
 
-extension Shader {
-    struct BackendArguments {
-        var pushConstants: Data
-        var pushConstantLayouts: [ShaderPushConstantLayout]
-        var images: [Image]
-    }
-
-    func backendArguments(
-        for backendShader: VVD.Shader,
-        boundingRect: CGRect,
-        environment: EnvironmentValues
-    ) throws -> BackendArguments {
-        let layouts = backendShader.pushConstantLayouts
-        guard layouts.count <= 1 else {
-            throw ShaderLibrary.BackendError.pushConstantBlockCount(layouts.count)
+extension GraphicsContext {
+    func applyCustomShaderFilter(_ closure: RBCustomShader.Closure, options: Shader.Options, styleTransform: CGAffineTransform,
+                                 inputBounds: CGRect?, outputBounds: CGRect?) -> Bool {
+        let usage: Shader.UsageType = options.contains(.colorFilter) ? .colorEffect :
+            (options.contains(.distortionFilter) ? .distortionEffect : .layerEffect)
+        // Spatial effects sample a materialized layer, not the unquantized
+        // paint kept for later color functions. Preserve extended frames but
+        // establish normalized layer values before sampling/interpolation.
+        if usage != .colorEffect, sourceTexture.pixelFormat == .rgba16Float {
+            guard applyColorMatrixFilter(.identity, options: [], normalized: true,
+                                         layerInput: true, isPremultiplied: true) else { return false }
         }
-        let members = layouts.first?.members ?? []
-        let nonImageArguments = arguments.filter {
-            if case .image = $0.storage { return false }
+        let receiver = usage == .colorEffect ? nil : drawingBackend.customFilterReceiver
+        let viewport = receiver?.viewport ?? self.viewport
+        let viewTransform = receiver?.viewTransform ?? self.viewTransform
+        let contentOffset = receiver?.contentOffset ?? self.contentOffset
+        // A bounded invocation does not write the rest of the source target.
+        // Publish transparent texels there instead of undefined attachment data.
+        let receivingTexture: Texture?
+        if receiver != nil {
+            receivingTexture = commandBuffer.device.makeTexture(descriptor: TextureDescriptor(
+                textureType: .type2D, pixelFormat: renderTargets.composited.pixelFormat,
+                width: Int(viewport.width), height: Int(viewport.height), usage: [.renderTarget, .sampled]))
+            guard receivingTexture != nil else { return false }
+        } else {
+            receivingTexture = nil
+        }
+        let pass: RenderCommandPass?
+        if let receivingTexture {
+            pass = beginRenderPass(viewport: viewport, renderTarget: receivingTexture,
+                                   loadAction: .clear, clearColor: .clear, useStencil: false, useMSAA: false)
+        } else {
+            pass = beginRenderPassCompositionTarget(clear: true)
+        }
+        guard let pass else { return false }
+        // A saved style basis is independent of later drawing transforms and
+        // of expanded input targets. The target's inverse gives that same
+        // world-space position for any viewport, offset and pixel density.
+        let inverse = RBDisplayList.Style.isFiniteInvertible(styleTransform) ?
+            styleTransform.inverted() : styleTransform
+        let position = viewTransform.inverted().concatenating(inverse)
+        let texture = sourceTexture
+        let inputViewport = self.viewport
+        let ndcToTexture = CGAffineTransform(
+            a: inputViewport.width / CGFloat(texture.width) * 0.5, b: 0,
+            c: 0, d: -inputViewport.height / CGFloat(texture.height) * 0.5,
+            tx: inputViewport.midX / CGFloat(texture.width), ty: inputViewport.midY / CGFloat(texture.height))
+        let layer = styleTransform.concatenating(self.viewTransform).concatenating(ndcToTexture)
+        let pixels = viewTransform.concatenating(CGAffineTransform(
+            a: viewport.width * 0.5, b: 0, c: 0, d: -viewport.height * 0.5,
+            tx: viewport.midX, ty: viewport.midY))
+        let inputPixels = self.viewTransform.concatenating(CGAffineTransform(
+            a: inputViewport.width * 0.5, b: 0, c: 0, d: -inputViewport.height * 0.5,
+            tx: inputViewport.midX, ty: inputViewport.midY))
+        let input = inputBounds.map { $0.applying(inputPixels).integral.insetBy(dx: -1, dy: -1) }
+            ?? CGRect(x: 0, y: 0, width: texture.width, height: texture.height)
+        // The full scratch texture contains the cropped input in the same
+        // pixel basis. Clamp to that input's padded texel centers, not to the
+        // receiving viewport's unrelated edges.
+        let drawingContext = RBShader.DrawingContext(vectors: [
+            SIMD2(Float(position.a), Float(position.b)),
+            SIMD2(Float(position.c), Float(position.d)),
+            SIMD2(Float(position.tx), Float(position.ty)),
+            SIMD2(Float(layer.a), Float(layer.b)),
+            SIMD2(Float(layer.c), Float(layer.d)),
+            SIMD2(Float(layer.tx), Float(layer.ty)),
+            SIMD2(Float(input.minX + 0.5) / Float(texture.width),
+                  Float(input.minY + 0.5) / Float(texture.height)),
+            SIMD2(Float(input.maxX - 0.5) / Float(texture.width),
+                  Float(input.maxY - 0.5) / Float(texture.height))
+        ])
+        let targetBounds = CGRect(x: -contentOffset.x, y: -contentOffset.y,
+                                  width: viewport.width / contentScaleFactor,
+                                  height: viewport.height / contentScaleFactor)
+        let domain = (outputBounds ?? targetBounds).intersection(targetBounds)
+        if domain.isNull || domain.isEmpty {
+            pass.end()
+            if receivingTexture != nil {
+                guard let output = beginRenderPassCompositionTarget(clear: true) else { return false }
+                output.end()
+            }
+            renderTargets.switchSourceToComposited()
             return true
         }
-        guard members.count == nonImageArguments.count else {
-            throw ShaderLibrary.BackendError.argumentCountMismatch(
-                expected: members.count,
-                actual: nonImageArguments.count
-            )
+        // The output domain limits invocation, not the implicit position basis.
+        // Texture coordinates still describe the receiving pass's whole plane.
+        // Color functions invoke over integer render bounds; sampled effects
+        // retain their floating-point output domain. Both form their plane in
+        // single precision, including the fused origin and vertex operations.
+        // Keep this separate from the implicit shader-position basis above.
+        let pixelDomain = domain.applying(pixels)
+        let plane = usage == .colorEffect ? pixelDomain.integral : pixelDomain
+        let scale = SIMD2<Float>(2 / Float(viewport.width), -2 / Float(viewport.height))
+        let origin = SIMD2<Float>(
+            Float(-1).addingProduct(Float(plane.minX - viewport.minX), scale.x),
+            Float(1).addingProduct(Float(plane.minY - viewport.minY), scale.y))
+        let axis = SIMD2<Float>(Float(plane.width) * scale.x, Float(plane.height) * scale.y)
+        func planeVertex(_ x: Float, _ y: Float) -> _Vertex {
+            let position = SIMD2<Float>(origin.x.addingProduct(axis.x, x),
+                                        origin.y.addingProduct(axis.y, y))
+            return _Vertex(position: (position.x, position.y),
+                texcoord: ((position.x + 1) * 0.5, (1 - position.y) * 0.5), color: (1, 1, 1, 1))
         }
-
-        let byteCount = max(
-            layouts.map { $0.offset + $0.size }.max() ?? 0,
-            members.map { $0.offset + $0.size }.max() ?? 0
-        )
-        var pushConstants = Data(repeating: 0, count: byteCount)
-        for (index, pair) in zip(nonImageArguments, members).enumerated() {
-            try Self.write(
-                argument: pair.0,
-                to: pair.1,
-                index: index,
-                boundingRect: boundingRect,
-                environment: environment,
-                data: &pushConstants
-            )
+        let lowerLeft = planeVertex(0, 1)
+        let upperLeft = planeVertex(0, 0)
+        let lowerRight = planeVertex(1, 1)
+        let upperRight = planeVertex(1, 0)
+        let result = drawingBackend.encodeCustomShaderCommand(renderPass: pass, closure: closure, options: options, usage: usage,
+            boundingRect: .zero, sourceTexture: texture, stencil: .ignore,
+            vertices: [lowerLeft, upperLeft, lowerRight, lowerRight, upperLeft, upperRight],
+            blendState: .opaque, drawingContext: drawingContext,
+            fragmentOutputOffset: receiver?.fragmentOutputOffset)
+        pass.end()
+        if result == .rejectedArguments && usage == .colorEffect { return true }
+        let encoded = result.handled
+        if encoded, let receivingTexture {
+            guard let output = beginRenderPassCompositionTarget(clear: true) else { return false }
+            var context = self
+            context.transform = .identity
+            let copied = context.encodeDrawTextureCommand(renderPass: output, texture: receivingTexture,
+                frame: targetBounds, transform: .identity,
+                textureFrame: viewport, blendState: .opaque, color: .white)
+            output.end()
+            guard copied else { return false }
         }
-        return BackendArguments(
-            pushConstants: pushConstants,
-            pushConstantLayouts: layouts,
-            images: arguments.compactMap {
-                if case let .image(image) = $0.storage { return image }
-                return nil
-            }
-        )
+        if encoded { renderTargets.switchSourceToComposited() }
+        return encoded
     }
 
-    private static func write(
-        argument: Argument,
-        to member: ShaderResourceStructMember,
-        index: Int,
-        boundingRect: CGRect,
-        environment: EnvironmentValues,
-        data: inout Data
-    ) throws {
-        switch argument.storage {
-        case let .float(value):
-            try require(member, type: .float, index: index)
-            try write([value], to: member, index: index, data: &data)
-        case let .float2(x, y):
-            try require(member, type: .float2, index: index)
-            try write([x, y], to: member, index: index, data: &data)
-        case let .float3(x, y, z):
-            try require(member, type: .float3, index: index)
-            try write([x, y, z], to: member, index: index, data: &data)
-        case let .float4(x, y, z, w):
-            try require(member, type: .float4, index: index)
-            try write([x, y, z, w], to: member, index: index, data: &data)
-        case let .floatArray(values):
-            try require(member, type: .float, count: values.count, index: index)
-            try writeArray(values.map { [$0] }, to: member, index: index, data: &data)
-        case let .color(color):
-            try require(member, type: .float4, index: index)
-            try write(
-                colorValues(Color.ResolvedHDR(color.resolve(in: environment))),
-                to: member,
-                index: index,
-                data: &data
-            )
-        case let .resolvedColor(color):
-            try require(member, type: .float4, index: index)
-            try write(colorValues(color), to: member, index: index, data: &data)
-        case let .colorArray(colors):
-            try require(member, type: .float4, count: colors.count, index: index)
-            try writeArray(colors.map {
-                colorValues(Color.ResolvedHDR($0.resolve(in: environment)))
-            }, to: member, index: index, data: &data)
-        case let .data(bytes):
-            try writeRaw(bytes, to: member, index: index, data: &data)
-        case .boundsRect:
-            try require(member, type: .float4, index: index)
-            try write([
-                Float(boundingRect.origin.x),
-                Float(boundingRect.origin.y),
-                Float(boundingRect.size.width),
-                Float(boundingRect.size.height),
-            ], to: member, index: index, data: &data)
-        case .image:
-            preconditionFailure("Image arguments are descriptor resources, not push constants.")
-        }
-    }
-
-    private static func require(
-        _ member: ShaderResourceStructMember,
-        type: ShaderDataType,
-        count: Int = 1,
-        index: Int
-    ) throws {
-        let matchingType = switch (member.dataType, type) {
-        case (.float, .float),
-             (.float2, .float2),
-             (.float3, .float3),
-             (.float4, .float4):
-            true
-        default:
-            false
-        }
-        guard matchingType, member.count == count else {
-            let expected = count == 1 ? "\(type)" : "\(type)[\(count)]"
-            let actual = member.count == 1
-                ? "\(member.dataType)"
-                : "\(member.dataType)[\(member.count)]"
-            throw ShaderLibrary.BackendError.argumentTypeMismatch(
-                index: index,
-                expected: expected,
-                actual: actual
-            )
-        }
-    }
-
-    private static func write(
-        _ values: [Float],
-        to member: ShaderResourceStructMember,
-        index: Int,
-        data: inout Data
-    ) throws {
-        let bytes = values.withUnsafeBytes { Data($0) }
-        try writeRaw(bytes, offset: member.offset, capacity: member.size, index: index, data: &data)
-    }
-
-    private static func writeArray(
-        _ values: [[Float]],
-        to member: ShaderResourceStructMember,
-        index: Int,
-        data: inout Data
-    ) throws {
-        let elementCapacity = member.dataType.size()
-        let stride = member.stride > 0 ? member.stride : elementCapacity
-        for (arrayIndex, value) in values.enumerated() {
-            let bytes = value.withUnsafeBytes { Data($0) }
-            try writeRaw(
-                bytes,
-                offset: member.offset + arrayIndex * stride,
-                capacity: elementCapacity,
-                index: index,
-                data: &data
-            )
-        }
-    }
-
-    private static func writeRaw(
-        _ bytes: Data,
-        to member: ShaderResourceStructMember,
-        index: Int,
-        data: inout Data
-    ) throws {
-        try writeRaw(
-            bytes,
-            offset: member.offset,
-            capacity: member.size,
-            index: index,
-            data: &data
-        )
-    }
-
-    private static func writeRaw(
-        _ bytes: Data,
-        offset: Int,
-        capacity: Int,
-        index: Int,
-        data: inout Data
-    ) throws {
-        guard bytes.count <= capacity else {
-            throw ShaderLibrary.BackendError.argumentDataTooLarge(
-                index: index,
-                size: bytes.count,
-                capacity: capacity
-            )
-        }
-        guard offset >= 0, offset + bytes.count <= data.count else {
-            throw ShaderLibrary.BackendError.argumentDataTooLarge(
-                index: index,
-                size: bytes.count,
-                capacity: max(data.count - offset, 0)
-            )
-        }
-        data.replaceSubrange(offset..<(offset + bytes.count), with: bytes)
-    }
-
-    private static func colorValues(_ color: Color.ResolvedHDR) -> [Float] {
-        [color.linearRed, color.linearGreen, color.linearBlue, color.opacity]
-    }
-}
-
-extension GraphicsContext {
     func drawCustomShaderLayer(
         _ resolvedShader: Shader.ResolvedShader,
         sourceTexture: Texture,
         frame: CGRect
     ) -> Bool {
-        guard let shader = resolvedShader.shader else { return false }
+        if sourceTexture.pixelFormat == .rgba16Float && !preserveExtendedColor() { return false }
+        guard let shader = resolvedShader.rbShader else { return false }
         let usage: Shader.UsageType
         if resolvedShader.options.contains(.colorFilter) {
             usage = .colorEffect
@@ -924,9 +635,10 @@ extension GraphicsContext {
         guard let renderPass = beginRenderPass(enableStencil: false) else {
             return false
         }
-        let encoded = encodeCustomShaderCommand(
+        let result = drawingBackend.encodeCustomShaderCommand(
             renderPass: renderPass,
-            shader: shader,
+            closure: shader.closure,
+            options: shader.options,
             usage: usage,
             boundingRect: frame,
             sourceTexture: sourceTexture,
@@ -935,20 +647,46 @@ extension GraphicsContext {
             blendState: .opaque
         )
         renderPass.end()
+        let encoded = result.handled
         if encoded {
-            drawSource()
+            drawSource(extendedColor: sourceTexture.pixelFormat == .rgba16Float)
             recordContentBounds(outputBounds)
         }
         return encoded
     }
 
     func encodeCustomShaderShadingCommand(
-        renderPass: RenderPass,
-        shader: Shader,
+        renderPass: RenderCommandPass,
+        shader: RBShader,
         boundingRect: CGRect,
         stencil: _Stencil,
-        blendState: BlendState
+        blendState: BlendState,
+        geometryBounds: CGRect? = nil,
+        primitive: FilledPrimitive? = nil,
+        customFill: RBFill.Custom? = nil
     ) -> Bool {
+        // Paint resolution preserves its resources, not the receiving drawing
+        // basis. Convert the current pass plane through the user-to-pixel
+        // transform so later transforms, density and scratch offsets remain
+        // visible to a shape-style shader's implicit position input.
+        let pixels = CGAffineTransform(
+            a: viewport.width * 0.5, b: 0, c: 0, d: -viewport.height * 0.5,
+            tx: viewport.midX, ty: viewport.midY)
+        let mapping = transform.concatenating(viewTransform).concatenating(pixels)
+        let paint = customFill ?? RBFill.Custom(closure: shader.closure, bounds: RBRect(boundingRect),
+            flags: shader.options.contains(.dithersColor) ? 1 : 0)
+        guard let width = Int32(exactly: viewport.width),
+              let height = Int32(exactly: viewport.height) else { return false }
+        // The pass uses local pixel coordinates. Its viewport origin belongs
+        // to the receiving transform, independently of the paint's basis.
+        let receiver = RBAffineTransform(mapping) * RBAffineTransform(
+            CGAffineTransform(translationX: -viewport.minX, y: -viewport.minY))
+        let coordinates = paint.setCustom(passSize: SIMD2(width, height), transform: receiver)
+        let position = CGAffineTransform(a: CGFloat(coordinates[0].x), b: CGFloat(coordinates[0].y),
+                                         c: CGFloat(coordinates[1].x), d: CGFloat(coordinates[1].y),
+                                         tx: CGFloat(coordinates[2].x), ty: CGFloat(coordinates[2].y))
+        let drawingContext = RBShader.DrawingContext(vectors:
+            coordinates + [.zero, .zero, .zero, .zero, SIMD2(repeating: 1)])
         let makeVertex = { (x: Float, y: Float, u: Float, v: Float) in
             _Vertex(
                 position: (x, y),
@@ -956,114 +694,98 @@ extension GraphicsContext {
                 color: (1, 1, 1, 1)
             )
         }
-        return encodeCustomShaderCommand(
+        let vertices: [_Vertex]
+        var primitiveCoverage: [SIMD4<Float>]?
+        var primitiveIndexDraws: [(region: RBBufferRegion, count: Int)]?
+        if let primitive {
+            let geometryMapping = CGAffineTransform(scaleX: CGFloat(primitive.aspect), y: 1)
+                .concatenating(mapping)
+            guard !primitive.inverted, primitive.blurRadius == 0,
+                  let lowering = primitive.lowering(pixelTransform: geometryMapping, clipBounds: viewport),
+                  (1...11).contains(lowering.kind), lowering.mode <= 1 else { return false }
+            if lowering.drawBounds.isEmpty { return true }
+            let matrix = lowering.pixelTransform ?? geometryMapping
+            let sx = 2 / Float(viewport.width), sy = -2 / Float(viewport.height)
+            let x = Float(matrix.tx.addingProduct(matrix.a, lowering.frame.minX)
+                .addingProduct(matrix.c, lowering.frame.minY)) - Float(viewport.minX)
+            let y = Float(matrix.ty.addingProduct(matrix.b, lowering.frame.minX)
+                .addingProduct(matrix.d, lowering.frame.minY)) - Float(viewport.minY)
+            let origin = SIMD2(Float(-1).addingProduct(x, sx), Float(1).addingProduct(y, sy))
+            let axisX = SIMD2(Float(lowering.frame.width * matrix.a) * sx,
+                              Float(lowering.frame.width * matrix.b) * sy)
+            let axisY = SIMD2(Float(lowering.frame.height * matrix.c) * sx,
+                              Float(lowering.frame.height * matrix.d) * sy)
+            let unitWidth = lowering.expandedWidth * lowering.reciprocalHeight
+            func corner(_ u: Float, _ v: Float, _ x: Float, _ y: Float) -> _Vertex {
+                let point = SIMD2(origin.x.addingProduct(v, axisY.x).addingProduct(u, axisX.x),
+                                  origin.y.addingProduct(v, axisY.y).addingProduct(u, axisX.y))
+                let paint = SIMD2(Float(position.tx)
+                    .addingProduct(point.y, Float(position.c)).addingProduct(point.x, Float(position.a)),
+                    Float(position.ty)
+                    .addingProduct(point.y, Float(position.d)).addingProduct(point.x, Float(position.b)))
+                return _Vertex(position: (point.x, point.y),
+                    texcoord: ((point.x + 1) * 0.5, (1 - point.y) * 0.5),
+                    color: (x, y, paint.x, paint.y))
+            }
+            let halfWidth = unitWidth * 0.5
+            var mesh = [corner(0, 0, -halfWidth, -0.5), corner(1, 0, halfWidth, -0.5),
+                        corner(1, 1, halfWidth, 0.5), corner(0, 1, -halfWidth, 0.5)]
+            if lowering.innerInsets != .zero {
+                let inset = lowering.innerInsets
+                mesh += [corner(inset.x / unitWidth, inset.x, -halfWidth + inset.x, -0.5 + inset.x),
+                         corner(1 - inset.y / unitWidth, inset.y, halfWidth - inset.y, -0.5 + inset.y),
+                         corner(1 - inset.z / unitWidth, 1 - inset.z, halfWidth - inset.z, 0.5 - inset.z),
+                         corner(inset.w / unitWidth, 1 - inset.w, -halfWidth + inset.w, 0.5 - inset.w)]
+            }
+            vertices = mesh
+            primitiveIndexDraws = drawingBackend.renderFrame.device.primitiveIndexDraws(
+                hasInnerMesh: lowering.innerInsets != .zero)
+            primitiveCoverage = [SIMD4(lowering.edges.x, lowering.edges.y,
+                                    lowering.cornerRadii.x, lowering.alpha),
+                              SIMD4(Float(lowering.kind), Float(lowering.mode), 0, 0),
+                              lowering.cornerRadii]
+        } else if let bounds = geometryBounds {
+            // Hard rectangular coverage retains its own plane. Evaluate the
+            // pixel affine transform before narrowing to Float and applying
+            // the pass scale; a full-pass quad changes interpolated positions
+            // at integer selectors even with the same coordinate matrix.
+            let x = CGFloat(Float(bounds.minX)), y = CGFloat(Float(bounds.minY))
+            let width = CGFloat(Float(bounds.width)), height = CGFloat(Float(bounds.height))
+            let scale = SIMD2<Float>(2 / Float(viewport.width), -2 / Float(viewport.height))
+            let pixelOrigin = Vector2(x, y).applying(mapping).float2
+            let origin = SIMD2(Float(-1).addingProduct(pixelOrigin.0 - Float(viewport.minX), scale.x),
+                               Float(1).addingProduct(pixelOrigin.1 - Float(viewport.minY), scale.y))
+            let axisX = SIMD2(Float(width * mapping.a) * scale.x, Float(width * mapping.b) * scale.y)
+            let axisY = SIMD2(Float(height * mapping.c) * scale.x, Float(height * mapping.d) * scale.y)
+            func vertex(_ x: Float, _ y: Float) -> _Vertex {
+                let point = SIMD2(origin.x.addingProduct(y, axisY.x).addingProduct(x, axisX.x),
+                                  origin.y.addingProduct(y, axisY.y).addingProduct(x, axisX.y))
+                return makeVertex(point.x, point.y, (point.x + 1) * 0.5, (1 - point.y) * 0.5)
+            }
+            vertices = [vertex(0, 1), vertex(0, 0), vertex(1, 1),
+                        vertex(1, 1), vertex(0, 0), vertex(1, 0)]
+        } else {
+            vertices = [makeVertex(-1, -1, 0, 1), makeVertex(-1, 1, 0, 0), makeVertex(1, -1, 1, 1),
+                        makeVertex(1, -1, 1, 1), makeVertex(-1, 1, 0, 0), makeVertex(1, 1, 1, 0)]
+        }
+        return drawingBackend.encodeCustomShaderCommand(
             renderPass: renderPass,
-            shader: shader,
+            closure: shader.closure,
+            options: shader.options,
             usage: .shapeStyle,
             boundingRect: boundingRect,
             sourceTexture: nil,
             stencil: stencil,
-            vertices: [
-                makeVertex(-1, -1, 0, 1),
-                makeVertex(-1, 1, 0, 0),
-                makeVertex(1, -1, 1, 1),
-                makeVertex(1, -1, 1, 1),
-                makeVertex(-1, 1, 0, 0),
-                makeVertex(1, 1, 1, 0),
-            ],
-            blendState: blendState
-        )
+            vertices: vertices,
+            blendState: blendState,
+            drawingContext: drawingContext,
+            primitiveCoverage: primitiveCoverage,
+            primitiveIndexDraws: primitiveIndexDraws,
+            customFill: paint
+        ).handled
     }
 
-    private func encodeCustomShaderCommand(
-        renderPass: RenderPass,
-        shader: Shader,
-        usage: Shader.UsageType,
-        boundingRect: CGRect,
-        sourceTexture: Texture?,
-        stencil: _Stencil,
-        vertices: [_Vertex],
-        blendState: BlendState
-    ) -> Bool {
-        do {
-            let device = commandBuffer.device
-            let backend = try shader.function.library.storage.backendFunction(
-                named: shader.function.name,
-                usage: usage,
-                device: device
-            )
-            let arguments = try shader.backendArguments(
-                for: backend.shader,
-                boundingRect: boundingRect,
-                environment: environment
-            )
-            let imageTextures = try arguments.images.enumerated().map { index, image -> Texture in
-                guard let texture = resolve(image).texture else {
-                    throw ShaderLibrary.BackendError.imageResolutionFailed(index)
-                }
-                return texture
-            }
-            let bindingSets = try backend.makeBindingSets(
-                sourceTexture: sourceTexture,
-                imageTextures: imageTextures,
-                usage: usage,
-                device: device,
-                sampler: pipeline.defaultSampler
-            )
-            guard let renderState = backend.renderState(
-                pipeline: pipeline,
-                colorFormat: renderPass.colorFormat,
-                depthFormat: renderPass.depthFormat,
-                blendState: blendState,
-                sampleCount: renderPass.sampleCount
-            ) else {
-                throw ShaderLibrary.BackendError.pipelineCreationFailed(shader.function.name)
-            }
-            guard let depthState = pipeline.depthStencilState(stencil),
-                  let vertexBuffer = makeBuffer(vertices) else {
-                return false
-            }
 
-            let encoder = renderPass.encoder
-            encoder.setRenderPipelineState(renderState)
-            encoder.setDepthStencilState(depthState)
-            for binding in bindingSets {
-                encoder.setResource(binding.bindingSet, index: binding.set)
-            }
-            for layout in arguments.pushConstantLayouts where layout.size > 0 {
-                let range = layout.offset..<(layout.offset + layout.size)
-                guard range.lowerBound >= 0,
-                      range.upperBound <= arguments.pushConstants.count else {
-                    throw ShaderLibrary.BackendError.argumentDataTooLarge(
-                        index: -1,
-                        size: layout.size,
-                        capacity: arguments.pushConstants.count
-                    )
-                }
-                encoder.pushConstant(
-                    stages: layout.stages,
-                    offset: layout.offset,
-                    data: arguments.pushConstants[range]
-                )
-            }
-            encoder.setCullMode(.none)
-            encoder.setVertexBuffer(
-                vertexBuffer.buffer,
-                offset: vertexBuffer.offset,
-                index: 0
-            )
-            encoder.draw(
-                vertexStart: 0,
-                vertexCount: vertices.count,
-                instanceCount: 1,
-                baseInstance: 0
-            )
-            return true
-        } catch {
-            Log.error("Custom shader '\(shader.function.name)' failed: \(error.localizedDescription)")
-            return false
-        }
-    }
 }
 
 struct ShaderVectorData: VectorArithmetic {
@@ -1205,73 +927,35 @@ private extension ShaderVectorData.Element {
 }
 
 extension Shader {
-    func resolvePaint(in environment: EnvironmentValues) -> ResolvedShader {
-        resolvedShader(
-            in: environment,
-            maxSampleOffset: .zero,
-            enabled: true
-        )
+    func resolvePaint(in environment: EnvironmentValues, context: GraphicsContext? = nil) -> ResolvedShader {
+        resolvedShader(in: environment, maxSampleOffset: .zero, enabled: true, context: context)
     }
 
     fileprivate func resolvedShader(
         in environment: EnvironmentValues,
         maxSampleOffset: CGSize,
-        enabled: Bool
+        enabled: Bool,
+        context: GraphicsContext? = nil
     ) -> ResolvedShader {
-        let resolved: Shader?
-        if enabled {
-            var shader = self
-            shader.arguments = arguments.map { argument in
-                switch argument.storage {
-                case let .color(color):
-                    return Argument(storage: .resolvedColor(
-                        Color.ResolvedHDR(color.resolve(in: environment))
-                    ))
-                case let .colorArray(colors):
-                    return Argument(storage: .colorArray(colors.map { color in
-                        Color(color.resolve(in: environment))
-                    }))
-                default:
-                    return argument
-                }
-            }
-            resolved = shader
-        } else {
-            resolved = nil
-        }
-        return ResolvedShader(
-            shader: resolved,
-            maxSampleOffset: maxSampleOffset,
-            options: options
-        )
+        ResolvedShader(rbShader: enabled ? makeRBShader(in: environment, context: context) : nil,
+            maxSampleOffset: maxSampleOffset, options: options)
     }
 
     struct ResolvedShader: Equatable, Animatable, _RendererEffect, MultiViewModifier {
-        var shader: Shader?
+        var rbShader: RBShader?
         var maxSampleOffset: CGSize
         var options: Options
 
         typealias Body = Never
 
         var animatableData: ShaderVectorData {
-            get {
-                ShaderVectorData(elements: shader?.arguments.map(Self.element(for:)) ?? [])
-            }
-            set {
-                guard var shader else { return }
-                for index in shader.arguments.indices where index < newValue.elements.count {
-                    shader.arguments[index] = Self.argument(
-                        from: newValue.elements[index],
-                        replacing: shader.arguments[index]
-                    )
-                }
-                self.shader = shader
-            }
+            get { ShaderVectorData(rbShader: rbShader) }
+            set { rbShader = newValue.updating(rbShader: rbShader) }
         }
 
         func effectValue(size: CGSize) -> DisplayList.Effect {
             _ = size
-            guard shader != nil else { return .identity }
+            guard rbShader != nil else { return .identity }
             return .shader(self)
         }
 
@@ -1291,74 +975,6 @@ extension Shader {
             _RendererEffectSupport.makeViewList(modifier: modifier, inputs: inputs, body: body)
         }
 
-        private static func element(for argument: Argument) -> ShaderVectorData.Element {
-            switch argument.storage {
-            case let .float(a):
-                return .float(a)
-            case let .float2(a, b):
-                return .float2(a, b)
-            case let .float3(a, b, c):
-                return .float3(a, b, c)
-            case let .float4(a, b, c, d):
-                return .float4(a, b, c, d)
-            case let .floatArray(values):
-                return .array(values)
-            case let .color(color):
-                return colorElement(Color.ResolvedHDR(color.resolve(in: EnvironmentValues())))
-            case let .colorArray(colors):
-                return .array(colors.flatMap { colorValues(Color.ResolvedHDR($0.resolve(in: EnvironmentValues()))) })
-            case let .resolvedColor(color):
-                return colorElement(color)
-            case .image, .data, .boundsRect:
-                return .zero
-            }
-        }
-
-        private static func argument(
-            from element: ShaderVectorData.Element,
-            replacing argument: Argument
-        ) -> Argument {
-            switch (argument.storage, element) {
-            case (_, .zero):
-                return argument
-            case (.float, let .float(a)):
-                return Argument(storage: .float(a))
-            case (.float2, let .float2(a, b)):
-                return Argument(storage: .float2(a, b))
-            case (.float3, let .float3(a, b, c)):
-                return Argument(storage: .float3(a, b, c))
-            case (.float4, let .float4(a, b, c, d)):
-                return Argument(storage: .float4(a, b, c, d))
-            case (.floatArray, let .array(values)):
-                return Argument(storage: .floatArray(values))
-            case (.color, let .float4(r, g, b, a)),
-                 (.resolvedColor, let .float4(r, g, b, a)):
-                return Argument(storage: .resolvedColor(Color.ResolvedHDR(
-                    Color.Resolved(colorSpace: .sRGBLinear, red: r, green: g, blue: b, opacity: a)
-                )))
-            case let (.colorArray(colors), .array(values)):
-                let resolved = stride(from: 0, to: min(values.count, colors.count * 4), by: 4).map { index in
-                    Color(Color.Resolved(
-                        colorSpace: .sRGBLinear,
-                        red: values[index],
-                        green: values[index + 1],
-                        blue: values[index + 2],
-                        opacity: values[index + 3]
-                    ))
-                }
-                return Argument(storage: .colorArray(resolved))
-            default:
-                return argument
-            }
-        }
-
-        private static func colorElement(_ color: Color.ResolvedHDR) -> ShaderVectorData.Element {
-            .float4(color.linearRed, color.linearGreen, color.linearBlue, color.opacity)
-        }
-
-        private static func colorValues(_ color: Color.ResolvedHDR) -> [Float] {
-            [color.linearRed, color.linearGreen, color.linearBlue, color.opacity]
-        }
     }
 }
 

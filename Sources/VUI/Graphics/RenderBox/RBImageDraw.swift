@@ -1,0 +1,80 @@
+//
+//  File: RBImageDraw.swift
+//  Author: Hongtae Kim (tiff2766@gmail.com)
+//
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
+//
+
+import Foundation
+import VVD
+
+// Immutable vertex and uniform storage for an affine bitmap draw. The Item
+// retains coverage and paint; the pass retains the sampled GPU bindings.
+struct RBImageDraw {
+    let vertices: [_Vertex]
+    let constants: Data
+    let hasInnerMesh: Bool
+    let bounds: CGRect
+
+    init?(coverage: RBCoverage.Primitive, image: RBFill.Image,
+          itemTransform: CGAffineTransform, tint: SIMD4<Float>, viewport: CGRect,
+          scissor: CGRect, flags: UInt32, depth: Float, coverageOnly: Bool) {
+        let pixels = CGAffineTransform(scaleX: CGFloat(coverage.aspect), y: 1).concatenating(itemTransform)
+        guard let lowering = coverage.lowering(pixelTransform: pixels, clipBounds: scissor,
+            mayDiscardAlpha: !coverageOnly, requiresClipCoverage: coverageOnly) else { return nil }
+        let geometry = RBPrimitiveColorDraw(lowering: lowering, color: SIMD4(repeating: 1),
+            transform: pixels.concatenating(CGAffineTransform(a: 2 / viewport.width, b: 0, c: 0,
+                d: -2 / viewport.height, tx: -1 - 2 * viewport.minX / viewport.width,
+                ty: 1 + 2 * viewport.minY / viewport.height)), viewport: viewport)
+        var inverse = RBAffineTransform(image.transform) * RBAffineTransform(itemTransform)
+        guard inverse.invert() else { return nil }
+        let halfSize = SIMD2(Double(viewport.width) * 0.5, Double(viewport.height) * 0.5)
+        let x = SIMD2<Float>(inverse.x * halfSize.x)
+        let y = SIMD2<Float>(inverse.y * -halfSize.y)
+        let origin = SIMD2(Float((inverse.x.x * halfSize.x + inverse.origin.x).addingProduct(inverse.y.x, halfSize.y)),
+                           Float((inverse.x.y * halfSize.x + inverse.origin.y).addingProduct(inverse.y.y, halfSize.y)))
+        vertices = geometry.vertices.map { vertex in
+            let p = vertex.position
+            let uv = SIMD2(origin.x.addingProduct(p.1, y.x).addingProduct(p.0, x.x),
+                           origin.y.addingProduct(p.1, y.y).addingProduct(p.0, x.y))
+            return _Vertex(position: p, texcoord: vertex.texcoord, color: (uv.x, uv.y, 0, 1))
+        }
+        var constants = geometry.constants
+        constants.append(Data(count: max(0, 40 - constants.count)))
+        let imageWords = (tint.x, tint.y, tint.z, tint.w, flags, lowering.alpha, depth)
+        withUnsafeBytes(of: imageWords) { constants.append(contentsOf: $0) }
+        self.constants = constants
+        hasInnerMesh = geometry.hasInnerMesh
+        bounds = geometry.bounds
+    }
+
+    func encodeCoverage(in pass: RenderCommandPass, backend: RenderBackend,
+                        image: RBFill.Image) -> Bool {
+        let resources = backend.deviceResources
+        guard case let .texture(resource) = image.image.contents,
+              let texture = resource.texture(for: pass.encoder),
+              let bindings = resources.makeImageBindingSet(texture, interpolation: image.image.interpolation),
+              let pipeline = resources.renderState(shader: .imageCoverageMask,
+                colorFormat: pass.colorFormat, depthFormat: pass.depthFormat,
+                blendState: .opaque, sampleCount: pass.sampleCount),
+              let depth = resources.depthStencilState(.ignore),
+              let vertices = backend.uploadBufferArena.copy(vertices) else { return false }
+        let frame = backend.renderFrame
+        let indexDraws = frame.device.primitiveIndexDraws(hasInnerMesh: hasInnerMesh)
+        for draw in indexDraws { _ = frame.bufferID(draw.region.resource) }
+        let encoder = pass.encoder
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setDepthStencilState(depth)
+        encoder.setCullMode(.none)
+        encoder.setResource(bindings, index: 0)
+        encoder.pushConstant(stages: .fragment, offset: 0, data: constants)
+        encoder.setVertexBuffer(vertices.buffer, offset: vertices.offset, index: 0)
+        for draw in indexDraws {
+            encoder.drawIndexed(indexCount: draw.count, indexType: .uint16,
+                indexBuffer: draw.region.buffer, indexBufferOffset: draw.region.offset,
+                instanceCount: 1, baseVertex: 0, baseInstance: 0)
+        }
+        return true
+    }
+
+}

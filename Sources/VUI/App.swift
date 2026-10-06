@@ -147,6 +147,7 @@ class AppMain<A>: ApplicationDelegate, AppContext where A: App {
     func finalize(application: Application) {
         windowsController?.invalidateForAppTermination()
         AppLifetimeResource.purgeAllResources(reason: .appTermination)
+        RBDevice.purgeSharedDevices()
         self.appGraph = nil
         self.windowsController = nil
         self.graphicsDeviceContext = nil

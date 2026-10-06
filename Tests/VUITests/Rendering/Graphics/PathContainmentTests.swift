@@ -2,6 +2,27 @@ import XCTest
 @testable import VUI
 
 final class PathContainmentTests: XCTestCase {
+    func testMaximumRoundedCornersIncludeStationaryEndpointCrossings() {
+        for size in [CGSize(width: 8, height: 8), CGSize(width: 20, height: 8), CGSize(width: 8, height: 20)] {
+            for style in [RoundedCornerStyle.circular, .continuous] {
+                let path = Path(roundedRect: CGRect(origin: .zero, size: size),
+                                cornerSize: CGSize(width: size.width * 0.5, height: size.height * 0.5),
+                                style: style)
+                let inside = [0.25, 0.5, 0.75].flatMap { x in
+                    [0.25, 0.5, 0.75].map { y in CGPoint(x: size.width * x, y: size.height * y) }
+                }
+                let outside = [CGPoint(x: -1, y: size.height * 0.5),
+                               CGPoint(x: size.width + 1, y: size.height * 0.5),
+                               CGPoint(x: size.width * 0.5, y: -1),
+                               CGPoint(x: size.width * 0.5, y: size.height + 1)]
+                for evenOdd in [false, true] {
+                    for point in inside { XCTAssertTrue(path.contains(point, eoFill: evenOdd)) }
+                    for point in outside { XCTAssertFalse(path.contains(point, eoFill: evenOdd)) }
+                }
+            }
+        }
+    }
+
     func testRoundedRectangleRejectsPointsOutsideItsBoundingRect() {
         let path = Path(
             roundedRect: CGRect(x: 0, y: 0, width: 8, height: 8),

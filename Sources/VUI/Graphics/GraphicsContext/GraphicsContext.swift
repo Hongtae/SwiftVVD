@@ -10,94 +10,6 @@ import VVD
 
 public struct GraphicsContext {
 
-    struct BufferSlice {
-        let buffer: GPUBuffer
-        let offset: Int
-    }
-
-    final class UploadBufferArena {
-        // Contexts encoding into one command buffer share this arena. Slices are
-        // monotonic so deferred backend encoders never observe overwritten data.
-        private static let defaultCapacity = 256 * 1024
-        private static let capacityAlignment = 4096
-        static let allocationAlignment = 16
-
-        private final class Chunk {
-            // Shared-buffer mappings and lengths stay fixed while the buffer is retained.
-            let buffer: GPUBuffer
-            let length: Int
-            let contents: UnsafeMutableRawPointer
-            var endOffset: Int = 0
-
-            init(buffer: GPUBuffer, contents: UnsafeMutableRawPointer) {
-                self.buffer = buffer
-                self.length = buffer.length
-                self.contents = contents
-            }
-        }
-
-        private let device: GraphicsDevice
-        private var chunks: [Chunk] = []
-
-        init(device: GraphicsDevice) {
-            self.device = device
-            self.chunks.reserveCapacity(1)
-        }
-
-        func copy(
-            _ bytes: UnsafeRawBufferPointer,
-            alignment requestedAlignment: Int
-        ) -> BufferSlice? {
-            guard bytes.count > 0, let source = bytes.baseAddress else {
-                return nil
-            }
-
-            let alignment = max(
-                Self.allocationAlignment,
-                requestedAlignment
-            )
-            assert(alignment.isPowerOfTwo)
-
-            if let chunk = chunks.last {
-                let offset = chunk.endOffset.alignedUp(
-                    toMultipleOf: alignment
-                )
-                if bytes.count <= chunk.length,
-                   offset <= chunk.length - bytes.count {
-                    chunk.contents.advanced(by: offset).copyMemory(
-                        from: source,
-                        byteCount: bytes.count
-                    )
-                    chunk.endOffset = offset + bytes.count
-                    chunk.buffer.flush()
-                    return BufferSlice(buffer: chunk.buffer, offset: offset)
-                }
-            }
-
-            let minimumCapacity = max(
-                Self.defaultCapacity,
-                bytes.count
-            )
-            let capacity = minimumCapacity.alignedUp(
-                toMultipleOf: Self.capacityAlignment
-            )
-            guard let buffer = device.makeBuffer(
-                length: capacity,
-                storageMode: .shared,
-                cpuCacheMode: .writeCombined
-            ), let destination = buffer.contents() else {
-                return nil
-            }
-
-            destination.copyMemory(from: source, byteCount: bytes.count)
-            buffer.flush()
-            let chunk = Chunk(buffer: buffer, contents: destination)
-            chunk.endOffset = bytes.count
-            chunks.append(chunk)
-            return BufferSlice(buffer: buffer, offset: 0)
-        }
-    }
-
     var storage: Storage
 
     public var opacity: Double {
@@ -119,14 +31,14 @@ public struct GraphicsContext {
         }
     }
 
-    public internal(set) var environment: EnvironmentValues {
+    public var environment: EnvironmentValues {
         get { storage.environmentOverride ?? storage.shared._environment }
         set { storage.environmentOverride = newValue }
         _modify {
-            if storage.environmentOverride == nil {
-                storage.environmentOverride = storage.shared._environment
-            }
-            yield &storage.environmentOverride!
+            var environment = self.environment
+            // Publish after the inout access ends so aliases can read the prior value.
+            defer { storage.environmentOverride = environment }
+            yield &environment
         }
     }
 
@@ -137,11 +49,6 @@ public struct GraphicsContext {
             guard previous != newValue else { return }
             copyOnWrite()
             storage.state.pointee.transform = newValue
-            storage.state.pointee.clipBoundingRect = Self.remappedClipBoundingRect(
-                storage.state.pointee.clipBoundingRect,
-                from: previous,
-                to: newValue
-            )
         }
     }
 
@@ -155,6 +62,10 @@ public struct GraphicsContext {
 
     final class ContentBoundsState {
         var bounds: CGRect = .null
+        var compositableBounds: CGRect = .null
+        // Bounds include transparent commands for layout metadata. Layer
+        // composition separately tracks whether a command can contribute pixels.
+        var hasCompositableContent = false
     }
 
     init?(sceneResources: SceneResources,
@@ -162,29 +73,24 @@ public struct GraphicsContext {
           viewport: CGRect,
           contentOffset: CGPoint,
           contentScaleFactor: CGFloat,
-          renderTargets: RenderTargets,
-          commandBuffer: CommandBuffer,
-          uploadBufferArena: UploadBufferArena? = nil,
-          pathGeometryScratch: StencilPathGeometryScratch? = nil) {
-
+          backend: RenderBackend,
+          sharingResourcesFrom source: Storage? = nil) {
         let viewport = viewport.standardized
         if viewport.isEmpty || viewport.isInfinite {
             Log.error("Invalid viewport!")
             return nil
         }
-        if viewport.size.width < 1 || viewport.size.height < 1 {
+        if viewport.width < 1 || viewport.height < 1 {
             Log.error("Invalid viewport size!")
             return nil
         }
-        guard let backend = DrawingBackend(
-            renderTargets: renderTargets,
-            commandBuffer: commandBuffer, uploadBufferArena: uploadBufferArena,
-            pathGeometryScratch: pathGeometryScratch
-        ) else { return nil }
         let inputs = DrawingInputs(sceneResources: sceneResources, viewport: viewport,
-            contentScaleFactor: contentScaleFactor, resourceCommandQueue: commandBuffer.commandQueue)
-        self.init(displayList: RBDisplayList(viewport: viewport), inputs: inputs,
-                  backend: backend, environment: environment)
+            contentScaleFactor: contentScaleFactor,
+            resourceCommandQueue: backend.commandBuffer.commandQueue)
+        let colorSpace = source.map { RBDrawingStateGetDefaultColorSpace($0.state) } ?? .sRGB
+        self.init(displayList: RBDisplayList(viewport: viewport, colorSpace: colorSpace), inputs: inputs,
+                  backend: backend, environment: environment, sharingResourcesFrom: source)
+        storage.destinationList.builder.setProfile(.init(rawValue: 2))
         self.contentOffset = contentOffset
     }
 
@@ -204,18 +110,14 @@ public struct GraphicsContext {
         self.transform = matrix.concatenating(self.transform)
     }
 
-    static func remappedClipBoundingRect(
-        _ bounds: CGRect,
-        from oldTransform: CGAffineTransform,
-        to newTransform: CGAffineTransform
-    ) -> CGRect {
-        guard !bounds.isNull, oldTransform != newTransform else {
-            return bounds
-        }
-        return bounds.applying(oldTransform.concatenating(newTransform.inverted()))
+    public internal(set) var clipBoundingRect: CGRect {
+        get { deviceClipBoundingRect.applying(transform.inverted()) }
+        set { deviceClipBoundingRect = newValue.applying(transform) }
     }
 
-    public internal(set) var clipBoundingRect: CGRect {
+    // Retain bounds in the display list's fixed coordinate space. Repeated
+    // changes of basis must not accumulate axis-aligned bounding-box expansion.
+    var deviceClipBoundingRect: CGRect {
         get { storage.state.pointee.clipBoundingRect }
         set {
             guard newValue != storage.state.pointee.clipBoundingRect else { return }
@@ -224,17 +126,136 @@ public struct GraphicsContext {
         }
     }
 
-    func recordContentBounds(_ bounds: CGRect) {
+    func isSourceBoundsOutsideDestination(_ bounds: CGRect) -> Bool {
+        if recording == nil, !drawingBackend.copiesLayerContents,
+           let style = storage.state.pointee.style,
+           RBDisplayList.Style.isFiniteInvertible(viewTransform),
+           style.executionStyles.allSatisfy({
+               guard RBDisplayList.Style.isFiniteInvertible($0.transform) else { return false }
+               switch $0.executionFilter.style {
+               case .colorMatrix, .colorMultiply, .alphaMultiply,
+                    .brightness, .contrast, .saturate, .hueRotate:
+                   return true
+               case let .blur(radius, _):
+                   return Float(radius).isFinite && radius >= 0
+               case let .shadow(_, radius, offset, _, options):
+                   return Float(radius).isFinite && radius >= 0 &&
+                       offset.x.isFinite && offset.y.isFinite && !options.contains(.invertsAlpha)
+               case let .projectionTransform(matrix):
+                   return matrix.isInvertible
+               case .alphaThreshold, .shader, .resolvedShader:
+                   return false
+               }
+           }),
+           !bounds.isInfinite,
+           RBDisplayList.Style.isFiniteInvertible(transform) {
+            // Item selection precedes input allocation and lowering. Spatial
+            // styles can bring source bounds into their captured output clip;
+            // color alpha offsets do not expand the selection domain.
+            // Layer copies already own their children and skip selection.
+            if bounds.isNull || bounds.isEmpty { return true }
+            let source = bounds.applying(transform)
+            guard [source.minX, source.minY, source.maxX, source.maxY].allSatisfy(\.isFinite) else {
+                return false
+            }
+            let selected = style.bounds(source.intersection(deviceClipBoundingRect))
+            if selected.isNull || selected.isEmpty { return true }
+            guard !selected.isInfinite else { return false }
+            return !selected.applying(viewTransform).intersects(
+                CGRect(x: -1, y: -1, width: 2, height: 2))
+        }
+        guard let destination = sourceVisibilityRect,
+              !bounds.isNull, !bounds.isEmpty,
+              !bounds.isInfinite,
+              RBDisplayList.Style.isFiniteInvertible(transform),
+              RBDisplayList.Style.isFiniteInvertible(viewTransform) else { return false }
+        let mapping = transform.concatenating(viewTransform)
+        let source = bounds.applying(mapping)
+        guard [source.minX, source.minY, source.maxX, source.maxY].allSatisfy(\.isFinite) else {
+            return false
+        }
+        // Include a device pixel for conservative raster sample coverage.
+        let coverage = source.insetBy(dx: -2 / viewport.width, dy: -2 / viewport.height)
+        return !coverage.intersects(destination)
+    }
+
+    func isSourceGeometryOutsideDestination(_ vertices: [Float2]) -> Bool {
+        guard opacity.isFinite, let destination = sourceVisibilityRect,
+              !vertices.isEmpty else { return false }
+        var minX = Float.infinity
+        var minY = Float.infinity
+        var maxX = -Float.infinity
+        var maxY = -Float.infinity
+        for (x, y) in vertices {
+            guard x.isFinite, y.isFinite else { return false }
+            minX = min(minX, x)
+            minY = min(minY, y)
+            maxX = max(maxX, x)
+            maxY = max(maxY, y)
+        }
+        // These are the final clip-space vertices, including tessellation and
+        // Float conversion. Keep extrema separate: a wide CGRect can lose an
+        // endpoint when its origin and width nearly cancel.
+        let marginX = 2 / viewport.width
+        let marginY = 2 / viewport.height
+        return CGFloat(maxX) + marginX < destination.minX ||
+            CGFloat(minX) - marginX > destination.maxX ||
+            CGFloat(maxY) + marginY < destination.minY ||
+            CGFloat(minY) - marginY > destination.maxY
+    }
+
+    private var sourceVisibilityRect: CGRect? {
+        // Retained commands must survive for a later destination. Effects and
+        // destination-dependent blends can modify pixels beyond source ink.
+        guard recording == nil, storage.state.pointee.style == nil,
+              blendMode == .normal,
+              viewport.width.isFinite, viewport.height.isFinite,
+              viewport.width > 0, viewport.height > 0 else { return nil }
+        var destination = CGRect(x: -1, y: -1, width: 2, height: 2)
+        // Public clip bounds can omit filtered layer pixels or glyph ink.
+        // Use only coverage established while constructing the actual mask.
+        if viewport.origin == .zero, viewport.size == resolution,
+           let clip = storage.state.pointee.maskCoverageRect {
+            destination = destination.intersection(clip)
+        }
+        if let clip = storage.state.pointee.clipScissorRect {
+            let normalize = CGAffineTransform(a: 2 / resolution.width, b: 0, c: 0,
+                d: -2 / resolution.height, tx: -1, ty: 1)
+            destination = destination.intersection(clip.applying(normalize))
+        }
+        return destination
+    }
+
+    func recordContentBounds(_ bounds: CGRect, transparent: Bool = false) {
         guard self.opacity > 0,
               !bounds.isNull,
               !bounds.isEmpty,
               !self.clipBoundingRect.isNull else {
             return
         }
-        let transformedBounds = bounds.applying(self.transform)
-        let transformedClip = self.clipBoundingRect.applying(self.transform)
-        let visibleBounds = transformedBounds.intersection(transformedClip)
+        let transformedClip = deviceClipBoundingRect
+        let styles = (storage.state.pointee.style?.executionStyles ?? [])
+            .filter { !$0.isIdentityColorFilter }
+        let transformedBounds = Self.filteredContentBounds(
+            bounds.applying(self.transform).intersection(transformedClip),
+            styles: styles, limit: transformedClip)
+        let visibleBounds = transformedBounds
+        let contributes = !transparent && (blendMode != .clear || styles.contains {
+            guard case let .shadow(_, _, _, mode, options) = $0.executionFilter.style else { return false }
+            return mode != .clear && !options.intersection([.shadowOnly, .disablesGroup]).isEmpty
+        })
+        // Layer children can retain real ink outside their public bounds.
+        // Contribution is separate from the clipped bounds accumulator.
+        if contributes && (storage.state.pointee.style != nil ||
+            (recording == nil && drawingBackend.copiesLayerContents &&
+             !isSourceBoundsOutsideDestination(bounds))) {
+            contentBoundsState.hasCompositableContent = true
+        }
         guard !visibleBounds.isNull, !visibleBounds.isEmpty else { return }
+        if contributes {
+            contentBoundsState.hasCompositableContent = true
+            contentBoundsState.compositableBounds = contentBoundsState.compositableBounds.union(visibleBounds)
+        }
         if self.contentBoundsState.bounds.isNull {
             self.contentBoundsState.bounds = visibleBounds
         } else {
@@ -247,7 +268,11 @@ public struct GraphicsContext {
         return self.contentBoundsState.bounds.applying(self.transform.inverted())
     }
 
-    var backdrop: Texture { renderTargets.backdrop }
+    var backdrop: Texture {
+        finish()
+        return renderTargets.backdrop
+    }
+
     var stencilBuffer: Texture { renderTargets.stencilBuffer }
     var sourceTexture: Texture { renderTargets.source }
 
@@ -265,154 +290,42 @@ public struct GraphicsContext {
 extension GraphicsContext: Sendable {}
 
 extension GraphicsContext {
-    class RenderTargets {
-        var source: Texture     // blend source, temporary
-        var backdrop: Texture   // output (swap with composited)
-        var composited: Texture // composited output
-        var temporary: Texture  // temporary buffer for iteration (blur)
-        let stencilBuffer: Texture
-
-        let renderTargetMSAA: Texture
-        let stencilBufferMSAA: Texture
-        let msaaSampleCount = 4
-
-        var width: Int { backdrop.width }
-        var height: Int { backdrop.height }
-        var dimensions: (Int, Int, Int) { (self.width, self.height, 1) }
-
-        var colorFormat: PixelFormat { backdrop.pixelFormat }
-        var depthFormat: PixelFormat { stencilBuffer.pixelFormat }
-
-        init?(device: GraphicsDevice, width: Int, height: Int) {
-            let makeRenderTarget = {
-                (format: PixelFormat, usage: TextureUsage) -> Texture? in
-                device.makeTexture(
-                    descriptor: TextureDescriptor(textureType: .type2D,
-                                                  pixelFormat: format,
-                                                  width: width,
-                                                  height: height,
-                                                  usage: usage))
+    func drawSource(primitive: FilledPrimitive? = nil, coverage: SourceCoverage = .viewport,
+                    colorOperations: Bool = false, extendedColor: Bool = false,
+                    colorInput: SIMD4<Float>? = nil, sourceBounds: CGRect? = nil,
+                    normalizesSource: Bool = false, sourceIsFiltered: Bool = false) {
+        let sourceCoverage: Texture?
+        if needsSourceCoverage {
+            guard let texture = makeSourceCoverage(coverage) else {
+                Log.error("GraphicsContext source coverage encoding failed.")
+                return
             }
-            let usage: TextureUsage = [.renderTarget, .sampled, .copySource]
-            if let renderTarget = makeRenderTarget(.rgba8Unorm, usage) {
-                self.source = renderTarget
-            } else { return nil }
-            if let renderTarget = makeRenderTarget(.rgba8Unorm, usage) {
-                self.backdrop = renderTarget
-            } else { return nil }
-            if let renderTarget = makeRenderTarget(.rgba8Unorm, usage) {
-                self.composited = renderTarget
-            } else { return nil }
-            if let renderTarget = makeRenderTarget(.rgba8Unorm, usage) {
-                self.temporary = renderTarget
-            } else { return nil }
-            if let renderTarget = device.makeTransientRenderTarget(
-                type: .type2D,
-                pixelFormat: .stencil8,
-                width: width, height: height, depth: 1, sampleCount: 1) {
-                self.stencilBuffer = renderTarget
-            } else { return nil }
-            // msaa temporary buffers
-            if let renderTarget = device.makeTransientRenderTarget(
-                type: .type2D,
-                pixelFormat: .rgba8Unorm,
-                width: width, height: height, depth: 1,
-                sampleCount: self.msaaSampleCount) {
-                self.renderTargetMSAA = renderTarget
-            } else { return nil }
-            if let renderTarget = device.makeTransientRenderTarget(
-                type: .type2D,
-                pixelFormat: .stencil8,
-                width: width, height: height, depth: 1,
-                sampleCount: self.msaaSampleCount) {
-                self.stencilBufferMSAA = renderTarget
-            } else { return nil }
+            sourceCoverage = texture
+        } else { sourceCoverage = nil }
+        let styles = (storage.state.pointee.style?.executionStyles ?? [])
+            .filter { !$0.isIdentityColorFilter }
+        if styles.isEmpty {
+            if let colorInput { drawingBackend.colorInfo.include(colorInput) }
+            // A prepared Effect has consumed its Style but still produces an
+            // unclipped texture. Apply its output scissor exactly once here.
+            if sourceIsFiltered && !applyMask(to: sourceTexture, scissor: true) { return }
+            applyBlendMode(applyMask: true, coverage: sourceCoverage,
+                           sourceIsMasked: sourceIsFiltered,
+                           normalizesSource: normalizesSource && !extendedColor &&
+                               drawingBackend.initialColorFormat == .rgba8Unorm)
+            return
         }
-
-        func switchSourceToComposited() {
-            let tmp = self.source
-            self.source = self.composited
-            self.composited = tmp
-        }
-
-        func switchSourceToBackdrop() {
-            let tmp = self.source
-            self.source = self.backdrop
-            self.backdrop = tmp
-        }
-
-        func switchCompositedToBackdrop() {
-            let tmp = self.composited
-            self.composited = self.backdrop
-            self.backdrop = tmp
-        }
-
-        func switchTemporaryToSource() {
-            let tmp = self.temporary
-            self.temporary = self.source
-            self.source = tmp
-        }
-
-        func switchTemporaryToComposited() {
-            let tmp = self.temporary
-            self.temporary = self.composited
-            self.composited = tmp
-        }
-
-        func switchTemporaryToBackdrop() {
-            let tmp = self.temporary
-            self.temporary = self.backdrop
-            self.backdrop = tmp
-        }
-    }
-
-    init?(sceneResources: SceneResources,
-          environment: EnvironmentValues,
-          viewport: CGRect,
-          contentOffset: CGPoint,
-          contentScaleFactor: CGFloat,
-          resolution: CGSize,
-          commandBuffer: CommandBuffer,
-          uploadBufferArena: UploadBufferArena? = nil,
-          pathGeometryScratch: StencilPathGeometryScratch? = nil) {
-
-        let device = commandBuffer.device
-
-        let width = Int(resolution.width.rounded())
-        let height = Int(resolution.height.rounded())
-        if width < 1 || height < 1 {
-            Log.error("Invalid resolution")
-            return nil
-        }
-        guard let renderTargets = RenderTargets(device: device,
-                                             width: width,
-                                             height: height) else {
-            Log.error("Failed to make renderTargets")
-            return nil
-        }
-
-        self.init(sceneResources: sceneResources,
-                  environment: environment,
-                  viewport: viewport,
-                  contentOffset: contentOffset,
-                  contentScaleFactor: contentScaleFactor,
-                  renderTargets: renderTargets,
-                  commandBuffer: commandBuffer,
-                  uploadBufferArena: uploadBufferArena,
-                  pathGeometryScratch: pathGeometryScratch)
-    }
-
-    func drawSource(primitive: FilledPrimitive? = nil) {
-        var sourceDiscarded = false
-        for (filter, _) in self.filters {
-            if case let .shadow(_, _, _, _, opts) = filter.style,
-               opts.contains(.shadowOnly) {
-                sourceDiscarded = true
-                break
-            }
-        }
-        self.applyFilters(sourceDiscarded: sourceDiscarded, primitive: primitive)
-        if sourceDiscarded == false { self.applyBlendMode(applyMask: true) }
-        self.applyLayeredFilters(sourceDiscarded: sourceDiscarded)
+        // A clear solid input is discarded before effects for blends that
+        // preserve the destination when source alpha is zero. Unfiltered
+        // composition still normalizes the backend destination's hidden RGB.
+        if blendMode.mayDiscardAlpha, colorInput?.w == 0 { return }
+        if styles.contains(where: { $0.colorMatrixFunction != nil }),
+           !preserveExtendedColor() { return }
+        guard applyMaskToSource() else { return }
+        drawFilteredSource(styles[...], blendMode: blendMode, coverage: sourceCoverage,
+                           primitive: recordedClips.isEmpty ? primitive : nil,
+                           colorOperations: colorOperations, extendedColor: extendedColor,
+                           colorInput: colorInput,
+                           sourceBounds: sourceBounds ?? primitive?.rect.applying(transform) ?? coverage.bounds(in: self))
     }
 }

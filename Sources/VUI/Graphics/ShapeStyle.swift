@@ -180,6 +180,8 @@ public struct _ShapeStyle_Shape {
                 style.opacity = opacity
                 result = .pack(.init(styles: [(.init(.foreground, 0), style)]))
                 bounds = paintBounds ?? bounds
+            case let .resolved(.style(style)):
+                result = .pack(.init(styles: [(.init(.foreground, 0), style)]))
             default:
                 result = .none
             }

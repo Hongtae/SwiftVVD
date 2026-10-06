@@ -67,7 +67,7 @@ struct BloomFilter: CustomStringConvertible {
 }
 
 // Property-list element identity uses _AGGraph's unique-ID allocator.
-struct UniqueID: Hashable, Sendable, CustomStringConvertible {
+struct UniqueID: Hashable, Comparable, Sendable, CustomStringConvertible {
     let value: Int
 
     static let invalid = UniqueID(value: 0)
@@ -78,6 +78,12 @@ struct UniqueID: Hashable, Sendable, CustomStringConvertible {
 
     init(value: Int) {
         self.value = value
+    }
+
+    static func < (lhs: UniqueID, rhs: UniqueID) -> Bool {
+        if rhs == .invalid { return false }
+        if lhs == .invalid { return true }
+        return lhs.value &- rhs.value < 0
     }
 
     var description: String { "UniqueID(value: \(value))" }
@@ -167,18 +173,7 @@ extension PropertyList {
     // MARK: - Local helpers
 
     func nonDefaultValue<T: PropertyKey>(forKey key: T.Type) -> T.Value? {
-        var element = self.elements
-        while let current = element {
-            if let value: T.Value = current.before?.nonDefaultValue(forKey: key) {
-                return value
-            }
-            if current.keyType == key {
-                return (current as! TypedElement<T>).value
-            }
-            if !current.skipFilter.mightContain(key) { return nil }
-            element = current.after
-        }
-        return nil
+        elements?.find(forKey: key)?.value
     }
 
     func value<T: PropertyKey>(forKey key: T.Type) -> T.Value {
@@ -217,7 +212,7 @@ extension PropertyKey where Value: Equatable {
 
 protocol DerivedPropertyKey {
     associatedtype Value: Equatable
-    static func value(in plist: PropertyList) -> Value
+    static func value(in plist: PropertyList, tracker: PropertyList.Tracker?) -> Value
 }
 
 protocol PropertyKeyLookup {
@@ -227,288 +222,262 @@ protocol PropertyKeyLookup {
     static func lookup(in value: Secondary.Value) -> Primary.Value?
 }
 
-private protocol _AnyTrackedValue {
-    func value<Value>(as type: Value.Type) -> Value?
+private protocol AnyTrackedValue {
+    func unwrap<Value>() -> Value
     func hasMatchingValue(in plist: PropertyList) -> Bool
 }
 
-private struct TrackedValue<K: PropertyKey>: _AnyTrackedValue {
+private struct TrackedValue<K: PropertyKey>: AnyTrackedValue {
     var value: K.Value
-
-    func value<Value>(as type: Value.Type) -> Value? {
-        value as? Value
-    }
-
+    func unwrap<Value>() -> Value { value as! Value }
     func hasMatchingValue(in plist: PropertyList) -> Bool {
         K.valuesEqual(value, plist[K.self])
     }
 }
 
-private struct DerivedValue<K: DerivedPropertyKey>: _AnyTrackedValue {
-    var value: K.Value
-
-    func value<Value>(as type: Value.Type) -> Value? {
-        value as? Value
-    }
-
+private struct TrackedDefaultValue<K: PropertyKey>: AnyTrackedValue {
+    func unwrap<Value>() -> Value { K.defaultValue as! Value }
     func hasMatchingValue(in plist: PropertyList) -> Bool {
-        value == plist[K.self]
+        K.valuesEqual(K.defaultValue, plist[K.self])
     }
 }
 
-private struct SecondaryLookupTrackedValue<K: PropertyKeyLookup>: _AnyTrackedValue {
-    var value: K.Primary.Value
-
-    func value<Value>(as type: Value.Type) -> Value? {
-        value as? Value
+private struct TrackedDerivedValue<K: DerivedPropertyKey>: AnyTrackedValue {
+    var value: K.Value
+    func unwrap<Value>() -> Value { value as! Value }
+    func hasMatchingValue(in plist: PropertyList) -> Bool {
+        value == K.value(in: plist, tracker: nil)
     }
+}
 
+private struct TrackedSecondaryLookupValue<K: PropertyKeyLookup>: AnyTrackedValue {
+    var value: K.Primary.Value
+    func unwrap<Value>() -> Value { value as! Value }
     func hasMatchingValue(in plist: PropertyList) -> Bool {
         K.Primary.valuesEqual(value, plist.valueWithSecondaryLookup(K.self))
     }
 }
 
-private final class AtomicBuffer<Value> {
-    private let storage: Mutex<UnsafeSendableBox<Value>>
-
-    init(_ value: Value) {
-        self.storage = Mutex(UnsafeSendableBox(value))
-    }
-
-    func read<Result>(_ body: (Value) throws -> Result) rethrows -> Result {
-        let snapshot = storage.withLock { box in
-            box.value
-        }
-        return try body(snapshot)
-    }
-
-    func update<Result>(_ body: (inout Value) throws -> Result) rethrows -> Result {
-        try storage.withLock { box in
-            var value = box.value
-            defer { box = UnsafeSendableBox(value) }
-            return try body(&value)
-        }
-    }
-
-    func updateWithLockedSource<Result>(
-        _ source: AtomicBuffer<Value>,
-        _ body: (Value, inout Value) throws -> Result
-    ) rethrows -> Result {
-        if source === self {
-            return try update { value in
-                let snapshot = value
-                return try body(snapshot, &value)
-            }
-        }
-
-        return try source.storage.withLock { sourceBox in
-            return try storage.withLock { box in
-                var value = box.value
-                defer { box = UnsafeSendableBox(value) }
-                return try body(sourceBox.value, &value)
-            }
-        }
+private struct TrackedSecondaryDefaultValue<K: PropertyKeyLookup>: AnyTrackedValue {
+    func unwrap<Value>() -> Value { K.Primary.defaultValue as! Value }
+    func hasMatchingValue(in plist: PropertyList) -> Bool {
+        K.Primary.valuesEqual(K.Primary.defaultValue, plist.valueWithSecondaryLookup(K.self))
     }
 }
 
-final class _PropertyListTracker {
-    private struct TrackerData {
-        var trackedID: UniqueID?
-        var trackedValues: [ObjectIdentifier: any _AnyTrackedValue] = [:]
-        var derivedValues: [ObjectIdentifier: any _AnyTrackedValue] = [:]
-        var pendingValues: [any _AnyTrackedValue] = []
-        var dirty = false
+// Mutable payload access is confined to its owning tracker mutex.
+private struct TrackerData: @unchecked Sendable {
+    var initialID = UniqueID.invalid
+    var readIDs = UniqueID.invalid...UniqueID.invalid
+    var values: [ObjectIdentifier: any AnyTrackedValue] = [:]
+    var derivedValues: [ObjectIdentifier: any AnyTrackedValue] = [:]
+    var pendingValues: [any AnyTrackedValue] = []
+    var tracker: PropertyList.Tracker?
+    var legacyID = UniqueID.invalid
+    var dirty = false
 
-        mutating func reset() {
-            trackedID = nil
-            trackedValues.removeAll()
-            derivedValues.removeAll()
-            pendingValues.removeAll()
-            dirty = false
-        }
+    mutating func reset() {
+        initialID = .invalid
+        readIDs = .invalid ... .invalid
+        values.removeAll(keepingCapacity: true)
+        derivedValues.removeAll(keepingCapacity: true)
+        pendingValues.removeAll(keepingCapacity: true)
+        dirty = false
+    }
 
-        mutating func initializeValues(from plist: PropertyList) {
-            trackedID = plist.id
-        }
-
-        mutating func value<K: PropertyKey>(_ plist: PropertyList, for key: K.Type) -> K.Value {
-            guard trackedID == plist.id else {
-                dirty = true
-                return plist[key]
-            }
-            let id = ObjectIdentifier(key)
-            if let value = trackedValues[id]?.value(as: K.Value.self) {
-                return value
-            }
-            let value = plist[key]
-            trackedValues[id] = TrackedValue<K>(value: value)
-            return value
-        }
-
-        mutating func derivedValue<K: DerivedPropertyKey>(
-            _ plist: PropertyList,
-            for key: K.Type
-        ) -> K.Value {
-            guard trackedID == plist.id else {
-                dirty = true
-                return plist[key]
-            }
-            let id = ObjectIdentifier(key)
-            if let value = derivedValues[id]?.value(as: K.Value.self) {
-                return value
-            }
-            let value = plist[key]
-            derivedValues[id] = DerivedValue<K>(value: value)
-            return value
-        }
-
-        mutating func valueWithSecondaryLookup<K: PropertyKeyLookup>(
-            _ plist: PropertyList,
-            secondaryLookupHandler lookup: K.Type
-        ) -> K.Primary.Value {
-            guard trackedID == plist.id else {
-                dirty = true
-                return plist.valueWithSecondaryLookup(lookup)
-            }
-            let id = ObjectIdentifier(K.Primary.self)
-            if let value = trackedValues[id]?.value(as: K.Primary.Value.self) {
-                return value
-            }
-            let value = plist.valueWithSecondaryLookup(lookup)
-            trackedValues[id] = SecondaryLookupTrackedValue<K>(value: value)
-            return value
-        }
-
-        func hasDifferentUsedValues(_ plist: PropertyList) -> Bool {
-            if dirty { return true }
-            if trackedID != plist.id {
-                if trackedValues.values.contains(where: { !$0.hasMatchingValue(in: plist) }) {
-                    return true
-                }
-                if derivedValues.values.contains(where: { !$0.hasMatchingValue(in: plist) }) {
-                    return true
-                }
-            }
-            return pendingValues.contains { !$0.hasMatchingValue(in: plist) }
-        }
-
-        mutating func invalidateAllValues(from: PropertyList, to: PropertyList) {
-            guard trackedID == from.id, trackedID != to.id else { return }
-            pendingValues.append(contentsOf: trackedValues.values)
-            pendingValues.append(contentsOf: derivedValues.values)
-            trackedValues.removeAll()
-            derivedValues.removeAll()
-            trackedID = to.id
-        }
-
-        mutating func invalidateValue<K: PropertyKey>(for key: K.Type, from: PropertyList, to: PropertyList) {
-            guard trackedID == from.id, trackedID != to.id else { return }
-            if let removed = trackedValues.removeValue(forKey: ObjectIdentifier(key)) {
-                pendingValues.append(removed)
-            }
-            pendingValues.append(contentsOf: derivedValues.values)
-            derivedValues.removeAll()
-            trackedID = to.id
-        }
-
-        mutating func formUnion(_ other: TrackerData) {
-            guard let otherID = other.trackedID, trackedID != otherID else {
-                return
-            }
-            if trackedID == nil {
-                self = other
-                return
-            }
-            trackedID = otherID
-            trackedValues.merge(other.trackedValues) { current, _ in current }
-            derivedValues.merge(other.derivedValues) { current, _ in current }
-            pendingValues.append(contentsOf: other.pendingValues)
-            dirty = dirty || other.dirty
+    mutating func addReadID(_ id: UniqueID) {
+        guard id != .invalid else { return }
+        if readIDs.lowerBound == .invalid {
+            readIDs = id...id
+        } else {
+            readIDs = min(id, readIDs.lowerBound)...max(id, readIDs.upperBound)
         }
     }
 
-    private let data = AtomicBuffer(TrackerData())
-
-    func reset() {
-        data.update { $0.reset() }
+    mutating func value<K: PropertyKey>(_ plist: PropertyList, for key: K.Type) -> K.Value {
+        if legacyID != .invalid, legacyID != plist.id { dirty = true }
+        let keyID = ObjectIdentifier(key)
+        if let cached = values[keyID] { return cached.unwrap() }
+        guard let element = plist.elements?.find(forKey: key) else {
+            values[keyID] = TrackedDefaultValue<K>()
+            return K.defaultValue
+        }
+        if element.id == .invalid || (initialID != .invalid && element.id <= initialID) {
+            values[keyID] = TrackedValue<K>(value: element.value)
+        }
+        addReadID(element.id)
+        return element.value
     }
 
-    func initializeValues(from plist: PropertyList) {
-        data.update { $0.initializeValues(from: plist) }
+    mutating func derivedValue<K: DerivedPropertyKey>(_ plist: PropertyList, for key: K.Type) -> K.Value {
+        if legacyID != .invalid, legacyID != plist.id { dirty = true }
+        let keyID = ObjectIdentifier(key)
+        if let cached = derivedValues[keyID] { return cached.unwrap() }
+        let nested: PropertyList.Tracker
+        if let tracker {
+            nested = tracker
+        } else {
+            nested = PropertyList.Tracker()
+            tracker = nested
+        }
+        let value = K.value(in: plist, tracker: nested)
+        let range = nested.update { data in
+            let range = data.readIDs
+            data.reset()
+            return range
+        }
+        if range.upperBound == .invalid || (initialID != .invalid && range.upperBound <= initialID) {
+            derivedValues[keyID] = TrackedDerivedValue<K>(value: value)
+        } else if range.lowerBound == .invalid || (initialID != .invalid && range.lowerBound <= initialID) {
+            // A derived result spanning both the original and newer inputs
+            // cannot be represented by a dependency on the original snapshot.
+            dirty = true
+        }
+        if range.lowerBound != .invalid {
+            addReadID(range.lowerBound)
+            addReadID(range.upperBound)
+        }
+        return value
     }
 
-    func value<K: PropertyKey>(_ plist: PropertyList, for key: K.Type) -> K.Value {
-        data.update { $0.value(plist, for: key) }
-    }
-
-    func derivedValue<K: DerivedPropertyKey>(_ plist: PropertyList, for key: K.Type) -> K.Value {
-        data.update { $0.derivedValue(plist, for: key) }
-    }
-
-    func valueWithSecondaryLookup<K: PropertyKeyLookup>(
+    mutating func valueWithSecondaryLookup<K: PropertyKeyLookup>(
         _ plist: PropertyList,
         secondaryLookupHandler lookup: K.Type
     ) -> K.Primary.Value {
-        data.update { $0.valueWithSecondaryLookup(plist, secondaryLookupHandler: lookup) }
+        if legacyID != .invalid, legacyID != plist.id { dirty = true }
+        let keyID = ObjectIdentifier(K.Primary.self)
+        if let cached = values[keyID] { return cached.unwrap() }
+        guard let found = plist.valueAndIDWithSecondaryLookup(for: lookup) else {
+            values[keyID] = TrackedSecondaryDefaultValue<K>()
+            return K.Primary.defaultValue
+        }
+        if found.id == .invalid || (initialID != .invalid && found.id <= initialID) {
+            values[keyID] = TrackedSecondaryLookupValue<K>(value: found.value)
+        }
+        addReadID(found.id)
+        return found.value
     }
 
     func hasDifferentUsedValues(_ plist: PropertyList) -> Bool {
-        data.read { $0.hasDifferentUsedValues(plist) }
+        if dirty { return true }
+        if initialID == plist.id { return false }
+        return values.values.contains { !$0.hasMatchingValue(in: plist) } ||
+            derivedValues.values.contains { !$0.hasMatchingValue(in: plist) } ||
+            pendingValues.contains { !$0.hasMatchingValue(in: plist) }
     }
 
-    func invalidateAllValues(from: PropertyList, to: PropertyList) {
-        data.update { $0.invalidateAllValues(from: from, to: to) }
+    mutating func invalidateAllValues() {
+        pendingValues.append(contentsOf: values.values)
+        pendingValues.append(contentsOf: derivedValues.values)
+        values.removeAll(keepingCapacity: true)
+        derivedValues.removeAll(keepingCapacity: true)
     }
 
-    func invalidateValue<K: PropertyKey>(for key: K.Type, from: PropertyList, to: PropertyList) {
-        data.update { $0.invalidateValue(for: key, from: from, to: to) }
+    mutating func invalidateValue<K: PropertyKey>(for key: K.Type) {
+        if let removed = values.removeValue(forKey: ObjectIdentifier(key)) {
+            pendingValues.append(removed)
+        }
+        pendingValues.append(contentsOf: derivedValues.values)
+        derivedValues.removeAll(keepingCapacity: true)
     }
 
-    func formUnion(_ other: _PropertyListTracker) {
-        data.updateWithLockedSource(other.data) { otherData, data in
-            data.formUnion(otherData)
+    mutating func formUnion(_ other: TrackerData) {
+        guard other.initialID != .invalid else { return }
+        if initialID == .invalid {
+            self = other
+            return
+        }
+        guard initialID == other.initialID else {
+            dirty = dirty || other.dirty || !other.values.isEmpty ||
+                !other.derivedValues.isEmpty || !other.pendingValues.isEmpty
+            return
+        }
+        values.merge(other.values) { current, _ in current }
+        derivedValues.merge(other.derivedValues) { current, _ in current }
+        pendingValues.append(contentsOf: other.pendingValues)
+        dirty = dirty || other.dirty
+    }
+}
+
+extension PropertyList {
+    final class Tracker {
+        private let data = Mutex(TrackerData())
+
+        fileprivate func update<Result>(_ body: (inout TrackerData) -> Result) -> Result {
+            data.withLock { value in
+                UnsafeSendableBox(body(&value))
+            }.value
+        }
+
+        func reset() { update { $0.reset() } }
+
+        func initializeValues(from plist: PropertyList) {
+            update { $0.initialID = plist.id }
+        }
+
+        func legacyTrackingMode(for plist: PropertyList) {
+            update { $0.legacyID = plist.id }
+        }
+
+        func value<K: PropertyKey>(_ plist: PropertyList, for key: K.Type) -> K.Value {
+            update { $0.value(plist, for: key) }
+        }
+
+        func derivedValue<K: DerivedPropertyKey>(_ plist: PropertyList, for key: K.Type) -> K.Value {
+            update { $0.derivedValue(plist, for: key) }
+        }
+
+        func valueWithSecondaryLookup<K: PropertyKeyLookup>(
+            _ plist: PropertyList,
+            secondaryLookupHandler lookup: K.Type
+        ) -> K.Primary.Value {
+            update { $0.valueWithSecondaryLookup(plist, secondaryLookupHandler: lookup) }
+        }
+
+        func hasDifferentUsedValues(_ plist: PropertyList) -> Bool {
+            data.withLock { $0.hasDifferentUsedValues(plist) }
+        }
+
+        func invalidateAllValues(from: PropertyList, to: PropertyList) {
+            guard from.id != to.id else { return }
+            update { $0.invalidateAllValues() }
+        }
+
+        func invalidateValue<K: PropertyKey>(for key: K.Type, from: PropertyList, to: PropertyList) {
+            guard from.id != to.id else { return }
+            update { $0.invalidateValue(for: key) }
+        }
+
+        func formUnion(_ other: Tracker) {
+            // Release the source lock before taking the destination lock,
+            // including self-union and reciprocal dependency propagation.
+            let source = other.data.withLock { $0 }
+            update { $0.formUnion(source) }
         }
     }
 }
 
-extension PropertyList {
-    typealias Tracker = _PropertyListTracker
-}
+typealias _PropertyListTracker = PropertyList.Tracker
 
 extension PropertyList {
-    fileprivate var id: UniqueID? {
-        elements?.id
+    fileprivate var id: UniqueID {
+        elements?.id ?? .invalid
     }
 
     subscript<K: DerivedPropertyKey>(_ key: K.Type) -> K.Value {
-        K.value(in: self)
+        K.value(in: self, tracker: nil)
     }
 
     func valueWithSecondaryLookup<K: PropertyKeyLookup>(_ lookup: K.Type) -> K.Primary.Value {
-        findValueWithSecondaryLookup(lookup) ?? K.Primary.defaultValue
+        valueAndIDWithSecondaryLookup(for: lookup)?.value ?? K.Primary.defaultValue
     }
 
-    private func findValueWithSecondaryLookup<K: PropertyKeyLookup>(_ lookup: K.Type) -> K.Primary.Value? {
-        var element = self.elements
-        while let current = element {
-            if let value = current.before?.findValueWithSecondaryLookup(lookup) {
-                return value
-            }
-            if current.keyType == K.Primary.self {
-                return (current as! TypedElement<K.Primary>).value
-            }
-            if current.keyType == K.Secondary.self,
-               let value = K.lookup(in: (current as! TypedElement<K.Secondary>).value) {
-                return value
-            }
-            if !current.skipFilter.mightContain(K.Primary.self),
-               !current.skipFilter.mightContain(K.Secondary.self) {
-                return nil
-            }
-            element = current.after
-        }
-        return nil
+    fileprivate func valueAndIDWithSecondaryLookup<K: PropertyKeyLookup>(
+        for lookup: K.Type
+    ) -> (value: K.Primary.Value, id: UniqueID)? {
+        elements?.findValueWithSecondaryLookup(lookup)
     }
+
 }
 
 extension PropertyList {
@@ -663,14 +632,14 @@ extension PropertyList {
             }
         }
 
-        func nonDefaultValue<T: PropertyKey>(forKey key: T.Type) -> T.Value? {
+        fileprivate func find<T: PropertyKey>(forKey key: T.Type) -> TypedElement<T>? {
             var element: Element? = self
             while let current = element {
-                if let value: T.Value = current.before?.nonDefaultValue(forKey: key) {
+                if let value = current.before?.find(forKey: key) {
                     return value
                 }
                 if current.keyType == key {
-                    return (current as! TypedElement<T>).value
+                    return (current as! TypedElement<T>)
                 }
                 if !current.skipFilter.mightContain(key) { return nil }
                 element = current.after
@@ -678,18 +647,20 @@ extension PropertyList {
             return nil
         }
 
-        func findValueWithSecondaryLookup<K: PropertyKeyLookup>(_ lookup: K.Type) -> K.Primary.Value? {
+        fileprivate func findValueWithSecondaryLookup<K: PropertyKeyLookup>(
+            _ lookup: K.Type
+        ) -> (value: K.Primary.Value, id: UniqueID)? {
             var element: Element? = self
             while let current = element {
                 if let value = current.before?.findValueWithSecondaryLookup(lookup) {
                     return value
                 }
                 if current.keyType == K.Primary.self {
-                    return (current as! TypedElement<K.Primary>).value
+                    return ((current as! TypedElement<K.Primary>).value, current.id)
                 }
                 if current.keyType == K.Secondary.self,
                    let value = K.lookup(in: (current as! TypedElement<K.Secondary>).value) {
-                    return value
+                    return (value, current.id)
                 }
                 if !current.skipFilter.mightContain(K.Primary.self),
                    !current.skipFilter.mightContain(K.Secondary.self) {

@@ -1,0 +1,97 @@
+//
+//  File: gradient_paint.hlsli
+//  Author: Hongtae Kim (tiff2766@gmail.com)
+//
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
+//
+
+#include "color_transfer.hlsli"
+[[vk::binding(0, 0)]] ByteAddressBuffer stops;
+[[vk::binding(1, 0)]] StructuredBuffer<uint> noiseSamples;
+
+float h(float v) { return f16tof32(f32tof16(v) & 0xffffu); }
+float3 h(float3 v) { return f16tof32(f32tof16(v) & 0xffffu); }
+float4 h(float4 v) { return f16tof32(f32tof16(v) & 0xffffu); }
+float4 unpackColor(uint2 v) { return f16tof32(uint4(v.x, v.x >> 16, v.y, v.y >> 16)); }
+float4 mixColor(float4 a, float4 b, float t) { return h(mad(b, t, h(mad(-a, t, a)))); }
+float fraction(float v) {
+    if ((asuint(v) & 0x7fffffffu) >= 0x7f800000u) return f16tof32(0x3bff);
+    return min(h(frac(v)), f16tof32(0x3bff));
+}
+
+float gradientValue(float2 p, uint kind) {
+    if (kind < 3) return h(p.x);
+    if (kind < 6) return h(mad(sqrt(dot(p, p)), paint.parameter0, paint.parameter1));
+    float signedY = asfloat((asuint(p.x) & 0x80000000) | (asuint(p.y) & 0x7fffffff));
+    float ratio = (p.x - signedY) / max(0.0001, abs(p.x) + abs(p.y));
+    float square = ratio * ratio;
+    float v = mad(square, -0.012341007590293884, 0.08661587536334991);
+    v = mad(v, square, -0.282274454832077);
+    v = mad(v, square, 0.9929561018943787);
+    float angle = mad(v, ratio, p.x < 0 ? -2.356194496154785 : -0.7853981852531433);
+    if (!(p.y < 0)) angle = -angle;
+    if (angle < paint.parameter1) angle += 6.2831854820251465;
+    return h(saturate(mad(angle, 0.15915493667125702, paint.parameter0)));
+}
+float4 gradientColor(float value, uint fill) {
+    uint kind = (fill >> 3) & 15;
+    if (kind != 6) {
+        uint wrap = kind % 3;
+        if (wrap == 2) {
+            value = h(fraction(h(value * 0.5)) * 2);
+            if (value > 1) value = h(2 - value);
+        } else if (wrap == 1) value = fraction(value);
+        else value = saturate(value);
+    }
+    uint mode = (fill >> 7) & 3;
+    uint intervals = paint.palette >> 16;
+    float4 color;
+    if (mode == 0) {
+        color = mixColor(unpackColor(uint2(paint.color0, paint.color1)),
+            unpackColor(uint2(paint.color2, paint.color3)), value);
+    } else if (mode == 3) {
+        float position = h(saturate(value) * f16tof32(paint.palette));
+        uint index = uint(position);
+        color = mixColor(unpackColor(stops.Load2(index * 8)),
+            unpackColor(stops.Load2((index + 1) * 8)), fraction(position));
+    } else {
+        uint index = 0;
+        if (mode == 2) {
+            uint count = intervals;
+            while (count > 1) {
+                uint halfCount = count >> 1;
+                uint word = stops.Load((index + halfCount) * 16);
+                float t = h(mad(value, f16tof32(word), f16tof32(word >> 16)));
+                if (t > 0) { index += halfCount; count -= halfCount; }
+                else count = halfCount;
+            }
+        } else {
+            while (index + 1 < intervals) {
+                uint word = stops.Load(index * 16);
+                float t = saturate(h(mad(value, f16tof32(word), f16tof32(word >> 16))));
+                if (t < 1) break;
+                ++index;
+            }
+        }
+        uint coefficients = stops.Load(index * 16);
+        float t = saturate(h(mad(value, f16tof32(coefficients), f16tof32(coefficients >> 16))));
+        color = mixColor(unpackColor(stops.Load2(index * 16 + 8)),
+            unpackColor(stops.Load2((index + 1) * 16 + 8)), t);
+    }
+    if ((fill & 1) != 0) {
+        bool opaque = (fill & 2) != 0;
+        if (!opaque) {
+            if (!(color.a > f16tof32(0x1419))) return 0;
+            color.rgb = h(color.rgb / color.a);
+        }
+        uint3 bins = f32tof16(abs(color.rgb)) >> 3;
+        float3 midpoint = f16tof32((bins << 3) | 4);
+        float3 encoded = h(linearToSrgb(midpoint));
+        encoded = float3(bins.x == 0 ? 0 : bins.x == 1920 ? 1 : encoded.x,
+            bins.y == 0 ? 0 : bins.y == 1920 ? 1 : encoded.y,
+            bins.z == 0 ? 0 : bins.z == 1920 ? 1 : encoded.z);
+        color.rgb = sign(color.rgb) * encoded;
+        if (!opaque) color.rgb = h(color.rgb * color.a);
+    }
+    return color;
+}

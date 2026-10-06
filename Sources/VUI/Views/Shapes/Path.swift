@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import Synchronization
 import VVD
 
 public enum RoundedCornerStyle: Equatable, Hashable {
@@ -25,16 +26,42 @@ public struct FillStyle: Equatable, Sendable {
 
 struct FixedRoundedRect: Equatable {
     enum Radii: Equatable {
+        case uniform(CGFloat)
         case elliptic(width: CGFloat, height: CGFloat)
         case uneven(topLeft: CGFloat, topRight: CGFloat,
                     bottomRight: CGFloat, bottomLeft: CGFloat)
 
         var isZero: Bool {
             switch self {
+            case .uniform(let radius): radius == 0
             case let .elliptic(width, height):
                 width == 0 && height == 0
             case let .uneven(topLeft, topRight, bottomRight, bottomLeft):
                 topLeft == 0 && topRight == 0 && bottomRight == 0 && bottomLeft == 0
+            }
+        }
+
+        init(cornerSize: CGSize) {
+            self = cornerSize.width == cornerSize.height ? .uniform(cornerSize.width) :
+                .elliptic(width: cornerSize.width, height: cornerSize.height)
+        }
+
+        init(cornerRadii: RectangleCornerRadii) {
+            if cornerRadii.topLeft == cornerRadii.topRight &&
+                cornerRadii.topRight == cornerRadii.bottomRight &&
+                cornerRadii.bottomRight == cornerRadii.bottomLeft {
+                self = .uniform(cornerRadii.topLeft)
+            } else {
+                self = .uneven(topLeft: cornerRadii.topLeft, topRight: cornerRadii.topRight,
+                               bottomRight: cornerRadii.bottomRight, bottomLeft: cornerRadii.bottomLeft)
+            }
+        }
+
+        var cornerSize: CGSize? {
+            switch self {
+            case .uniform(let radius): CGSize(width: radius, height: radius)
+            case let .elliptic(width, height): CGSize(width: width, height: height)
+            case .uneven: nil
             }
         }
     }
@@ -53,17 +80,22 @@ public struct Path: Equatable {
         case closeSubpath
     }
 
-    struct PathData: Equatable {
+    private struct Projection {
         var elements: [Element] = []
         var boundingBox: CGRect = .null
         var boundingBoxOfPath: CGRect = .null
         var initialPoint: CGPoint?
         var currentPoint: CGPoint?
 
-        mutating func reserveCapacity(_ minimumCapacity: Int) {
-            elements.reserveCapacity(minimumCapacity)
+        mutating func append(_ element: Element) {
+            switch element {
+            case .move(let p): move(to: p)
+            case .line(let p): addLine(to: p)
+            case .quadCurve(let p, let c): addQuadCurve(to: p, control: c)
+            case .curve(let p, let a, let b): addCurve(to: p, control1: a, control2: b)
+            case .closeSubpath: closeSubpath()
+            }
         }
-
         private static func pointBounds(
             _ first: CGPoint,
             _ second: CGPoint
@@ -211,11 +243,98 @@ public struct Path: Equatable {
             currentPoint = initialPoint
         }
 
+    }
+
+    struct PathData: Equatable {
+        var commands: [Command] = []
+
+        private var projection: Projection {
+            var result = Projection()
+            Mapper.apply(commands) { result.append($0) }
+            return result
+        }
+        var elements: [Element] {
+            var result: [Element] = []
+            Mapper.apply(commands) { result.append($0) }
+            return result
+        }
+        var boundingBox: CGRect { projection.boundingBox }
+        var boundingBoxOfPath: CGRect { projection.boundingBoxOfPath }
+        var initialPoint: CGPoint? { projection.initialPoint }
+        var currentPoint: CGPoint? { projection.currentPoint }
+
+        mutating func reserveCapacity(_ minimumCapacity: Int) {
+            commands.reserveCapacity(minimumCapacity)
+        }
+
+        mutating func appendScalar(_ element: Element) {
+            // All operands in a scalar command share one storage format.
+            // Projection and transformed append must not re-encode their
+            // already stored operands through this scalar-write boundary.
+            var format: UInt8 = 0x60
+            func admit(_ value: CGFloat) {
+                let magnitude = abs(value)
+                if !magnitude.isFinite || magnitude > 32767 {
+                    format = 0
+                } else if abs(floor(magnitude + 0.5) - magnitude) > CGFloat(Float(1e-5)) {
+                    format &= ~0x20
+                }
+            }
+            func admit(_ point: CGPoint) {
+                admit(point.x)
+                admit(point.y)
+            }
+            func stored(_ point: CGPoint) -> CGPoint {
+                if format & 0x20 != 0 {
+                    return CGPoint(x: floor(point.x + 0.5), y: floor(point.y + 0.5))
+                }
+                if format & 0x40 != 0 {
+                    return CGPoint(x: CGFloat(Float(point.x)), y: CGFloat(Float(point.y)))
+                }
+                return point
+            }
+            switch element {
+            case let .move(point):
+                admit(point)
+                move(to: stored(point))
+            case let .line(point):
+                admit(point)
+                addLine(to: stored(point))
+            case let .quadCurve(point, control):
+                admit(point)
+                admit(control)
+                addQuadCurve(to: stored(point), control: stored(control))
+            case let .curve(point, control1, control2):
+                admit(point)
+                admit(control1)
+                admit(control2)
+                addCurve(to: stored(point), control1: stored(control1), control2: stored(control2))
+            case .closeSubpath:
+                closeSubpath()
+            }
+        }
+
+        mutating func move(to point: CGPoint) { appendElement(.move(to: point)) }
+        mutating func addLine(to point: CGPoint) { appendElement(.line(to: point)) }
+        mutating func addQuadCurve(to point: CGPoint, control: CGPoint) {
+            appendElement(.quadCurve(to: point, control: control))
+        }
+        mutating func addCurve(to point: CGPoint, control1: CGPoint, control2: CGPoint) {
+            appendElement(.curve(to: point, control1: control1, control2: control2))
+        }
+        mutating func closeSubpath() {
+            guard let last = commands.last else { return }
+            switch last {
+            case .primitive, .element(.closeSubpath): break
+            default: commands.append(.element(.closeSubpath))
+            }
+        }
+
         mutating func addRect(
             _ rect: CGRect,
             transform: CGAffineTransform
         ) {
-            elements.reserveCapacity(elements.count + 5)
+            commands.reserveCapacity(commands.count + 1)
             appendRect(rect, transform: transform)
         }
 
@@ -223,115 +342,19 @@ public struct Path: Equatable {
             _ rect: CGRect,
             transform: CGAffineTransform
         ) {
-            let p0 = CGPoint(x: rect.minX, y: rect.minY)
-                .applying(transform)
-            let p1 = CGPoint(x: rect.maxX, y: rect.minY)
-                .applying(transform)
-            let p2 = CGPoint(x: rect.maxX, y: rect.maxY)
-                .applying(transform)
-            let p3 = CGPoint(x: rect.minX, y: rect.maxY)
-                .applying(transform)
-
-            elements.append(.move(to: p0))
-            elements.append(.line(to: p1))
-            elements.append(.line(to: p2))
-            elements.append(.line(to: p3))
-            elements.append(.closeSubpath)
-
-            let bounds = Self.pointBounds(p0, p1, p2, p3)
-            Self.expand(
-                &boundingBox,
-                minimum: bounds.minimum,
-                maximum: bounds.maximum
-            )
-            Self.expand(
-                &boundingBoxOfPath,
-                minimum: bounds.minimum,
-                maximum: bounds.maximum
-            )
-            initialPoint = p0
-            currentPoint = p0
+            appendPrimitive(kind: 5,
+                            arguments: [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height],
+                            transform: transform)
         }
 
         mutating func addEllipse(
             in rect: CGRect,
             transform: CGAffineTransform
         ) {
-            let midX = rect.midX
-            let midY = rect.midY
-            let minX = rect.minX
-            let maxX = rect.maxX
-            let minY = rect.minY
-            let maxY = rect.maxY
-            elements.reserveCapacity(elements.count + 6)
-
-            let p0 = CGPoint(x: maxX, y: midY).applying(transform)
-            let p1 = CGPoint(
-                x: maxX,
-                y: lerp(midY, maxY, _r)
-            ).applying(transform)
-            let p2 = CGPoint(
-                x: lerp(midX, maxX, _r),
-                y: maxY
-            ).applying(transform)
-            let p3 = CGPoint(x: midX, y: maxY).applying(transform)
-            let p4 = CGPoint(
-                x: lerp(midX, minX, _r),
-                y: maxY
-            ).applying(transform)
-            let p5 = CGPoint(
-                x: minX,
-                y: lerp(midY, maxY, _r)
-            ).applying(transform)
-            let p6 = CGPoint(x: minX, y: midY).applying(transform)
-            let p7 = CGPoint(
-                x: minX,
-                y: lerp(midY, minY, _r)
-            ).applying(transform)
-            let p8 = CGPoint(
-                x: lerp(midX, minX, _r),
-                y: minY
-            ).applying(transform)
-            let p9 = CGPoint(x: midX, y: minY).applying(transform)
-            let p10 = CGPoint(
-                x: lerp(midX, maxX, _r),
-                y: minY
-            ).applying(transform)
-            let p11 = CGPoint(
-                x: maxX,
-                y: lerp(midY, minY, _r)
-            ).applying(transform)
-
-            if Path.preservesAxisAlignment(transform) {
-                elements.append(.move(to: p0))
-                elements.append(
-                    .curve(to: p3, control1: p1, control2: p2)
-                )
-                elements.append(
-                    .curve(to: p6, control1: p4, control2: p5)
-                )
-                elements.append(
-                    .curve(to: p9, control1: p7, control2: p8)
-                )
-                elements.append(
-                    .curve(to: p0, control1: p10, control2: p11)
-                )
-                elements.append(.closeSubpath)
-
-                let bounds = rect.applying(transform).standardized
-                boundingBox = boundingBox.union(bounds)
-                boundingBoxOfPath = boundingBoxOfPath.union(bounds)
-                initialPoint = p0
-                currentPoint = p0
-                return
-            }
-
-            move(to: p0)
-            addCurve(to: p3, control1: p1, control2: p2)
-            addCurve(to: p6, control1: p4, control2: p5)
-            addCurve(to: p9, control1: p7, control2: p8)
-            addCurve(to: p0, control1: p10, control2: p11)
-            closeSubpath()
+            commands.reserveCapacity(commands.count + 1)
+            appendPrimitive(kind: 7,
+                            arguments: [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height],
+                            transform: transform)
         }
 
         mutating func addRelativeArc(
@@ -404,195 +427,15 @@ public struct Path: Equatable {
             }
         }
 
-        mutating func appendCircularCorner(
-            transform: CGAffineTransform,
-            reversed: Bool,
-            tracksBounds: Bool = true
-        ) {
-            let p0 = CGPoint(x: 1, y: 0).applying(transform)
-            let p1 = CGPoint(x: 1, y: _r).applying(transform)
-            let p2 = CGPoint(x: _r, y: 1).applying(transform)
-            let p3 = CGPoint(x: 0, y: 1).applying(transform)
-            if reversed {
-                if tracksBounds {
-                    addLine(to: p3)
-                    addCurve(
-                        to: p0,
-                        control1: p2,
-                        control2: p1
-                    )
-                } else {
-                    elements.append(.line(to: p3))
-                    elements.append(
-                        .curve(to: p0, control1: p2, control2: p1)
-                    )
-                }
-            } else {
-                if tracksBounds {
-                    addLine(to: p0)
-                    addCurve(
-                        to: p3,
-                        control1: p1,
-                        control2: p2
-                    )
-                } else {
-                    elements.append(.line(to: p0))
-                    elements.append(
-                        .curve(to: p3, control1: p1, control2: p2)
-                    )
-                }
-            }
-        }
-
-        mutating func appendContinuousCorner(
-            transform: CGAffineTransform,
-            radiusFactors: CGPoint,
-            reversed: Bool
-        ) {
-            let rx = radiusFactors.x
-            let ry = radiusFactors.y
-            let p0 = CGPoint(x: 1, y: lerp(0, -0.528665, ry))
-            let p1 = CGPoint(x: 1, y: lerp(0.04, -0.08849, ry))
-            let p2 = CGPoint(x: 1, y: lerp(0.18, 0.131593, ry))
-            let p3 = CGPoint(x: 0.925089, y: 0.368506)
-            let p4 = CGPoint(x: 0.83094, y: 0.627176)
-            let p5 = CGPoint(x: 0.627176, y: 0.83094)
-            let p6 = CGPoint(x: 0.368506, y: 0.925089)
-            let p7 = CGPoint(x: lerp(0.18, 0.131593, rx), y: 1)
-            let p8 = CGPoint(x: lerp(0.04, -0.08849, rx), y: 1)
-            let p9 = CGPoint(x: lerp(0, -0.52866, rx), y: 1)
-
-            if reversed {
-                addLine(to: p9.applying(transform))
-                addCurve(
-                    to: p6.applying(transform),
-                    control1: p8.applying(transform),
-                    control2: p7.applying(transform)
-                )
-                addCurve(
-                    to: p3.applying(transform),
-                    control1: p5.applying(transform),
-                    control2: p4.applying(transform)
-                )
-                addCurve(
-                    to: p0.applying(transform),
-                    control1: p2.applying(transform),
-                    control2: p1.applying(transform)
-                )
-            } else {
-                addLine(to: p0.applying(transform))
-                addCurve(
-                    to: p3.applying(transform),
-                    control1: p1.applying(transform),
-                    control2: p2.applying(transform)
-                )
-                addCurve(
-                    to: p6.applying(transform),
-                    control1: p4.applying(transform),
-                    control2: p5.applying(transform)
-                )
-                addCurve(
-                    to: p9.applying(transform),
-                    control1: p7.applying(transform),
-                    control2: p8.applying(transform)
-                )
-            }
-        }
-
         mutating func append(
             contentsOf source: PathData,
             transform: CGAffineTransform
         ) {
-            guard let first = source.elements.first else { return }
-            elements.reserveCapacity(elements.count + source.elements.count)
-
-            if case .move = first,
-               Path.preservesAxisAlignment(transform) {
-                appendWellFormed(
-                    contentsOf: source,
-                    transform: transform
-                )
-                return
-            }
-
-            source.elements.withUnsafeBufferPointer { sourceElements in
-                var index = 0
-                if transform.isIdentity {
-                    while index < sourceElements.count {
-                        append(sourceElements[index])
-                        index += 1
-                    }
-                } else {
-                    while index < sourceElements.count {
-                        append(
-                            sourceElements[index],
-                            transform: transform
-                        )
-                        index += 1
-                    }
-                }
-            }
+            commands.reserveCapacity(commands.count + source.commands.count)
+            appendCommands(source.commands, transform: transform)
         }
 
-        private mutating func appendWellFormed(
-            contentsOf source: PathData,
-            transform: CGAffineTransform
-        ) {
-            if transform.isIdentity {
-                elements.append(contentsOf: source.elements)
-            } else {
-                source.elements.withUnsafeBufferPointer { sourceElements in
-                    var index = 0
-                    while index < sourceElements.count {
-                        switch sourceElements[index] {
-                        case .move(let point):
-                            elements.append(
-                                .move(to: point.applying(transform))
-                            )
-                        case .line(let point):
-                            elements.append(
-                                .line(to: point.applying(transform))
-                            )
-                        case .quadCurve(let point, let control):
-                            elements.append(
-                                .quadCurve(
-                                    to: point.applying(transform),
-                                    control: control.applying(transform)
-                                )
-                            )
-                        case .curve(let point, let control1, let control2):
-                            elements.append(
-                                .curve(
-                                    to: point.applying(transform),
-                                    control1: control1.applying(transform),
-                                    control2: control2.applying(transform)
-                                )
-                            )
-                        case .closeSubpath:
-                            elements.append(.closeSubpath)
-                        }
-                        index += 1
-                    }
-                }
-            }
-
-            if !source.boundingBox.isNull {
-                boundingBox = boundingBox.union(
-                    source.boundingBox.applying(transform).standardized
-                )
-            }
-            if !source.boundingBoxOfPath.isNull {
-                boundingBoxOfPath = boundingBoxOfPath.union(
-                    source.boundingBoxOfPath
-                        .applying(transform)
-                        .standardized
-                )
-            }
-            initialPoint = source.initialPoint?.applying(transform)
-            currentPoint = source.currentPoint?.applying(transform)
-        }
-
-        private mutating func append(_ element: Element) {
+        mutating func append(_ element: Element) {
             switch element {
             case .move(let point):
                 move(to: point)
@@ -611,30 +454,7 @@ public struct Path: Equatable {
             }
         }
 
-        private mutating func append(
-            _ element: Element,
-            transform: CGAffineTransform
-        ) {
-            switch element {
-            case .move(let point):
-                move(to: point.applying(transform))
-            case .line(let point):
-                addLine(to: point.applying(transform))
-            case .quadCurve(let point, let control):
-                addQuadCurve(
-                    to: point.applying(transform),
-                    control: control.applying(transform)
-                )
-            case .curve(let point, let control1, let control2):
-                addCurve(
-                    to: point.applying(transform),
-                    control1: control1.applying(transform),
-                    control2: control2.applying(transform)
-                )
-            case .closeSubpath:
-                closeSubpath()
-            }
-        }
+
     }
 
     final class PathBox: Equatable {
@@ -644,6 +464,7 @@ public struct Path: Equatable {
 
         var kind: Kind
         var data: PathData
+        let cachedBounds = Mutex<CGRect?>(nil)
 
         init(kind: Kind = .buffer, data: PathData = PathData()) {
             self.kind = kind
@@ -678,7 +499,7 @@ public struct Path: Equatable {
         case .empty:
             return true
         case .path(let box):
-            return box.data.elements.isEmpty
+            return box.data.commands.isEmpty
         case .rect, .ellipse, .roundedRect:
             return false
         }
@@ -769,6 +590,14 @@ public struct Path: Equatable {
     ) {
         let bbox = controlBounds(p0, p1, p2)
         if bbox.minX <= point.x && bbox.minY <= point.y && bbox.maxY > point.y {
+            // A curve whose control hull is entirely above the ray only
+            // crosses it at a minimum-height endpoint. Use the half-open
+            // endpoint rule even when its first derivative is zero.
+            if point.y == bbox.minY {
+                if p0.y == point.y && p0.x <= point.x { winding -= 1 }
+                if p2.y == point.y && p2.x <= point.x { winding += 1 }
+                return
+            }
             let curve = QuadraticBezier(p0: p0, p1: p1, p2: p2)
             let intersections = curve.intersectLineSegment(
                 CGPoint(x: bbox.minX, y: point.y),
@@ -801,6 +630,11 @@ public struct Path: Equatable {
     ) {
         let bbox = controlBounds(p0, p1, p2, p3)
         if bbox.minX <= point.x && bbox.minY <= point.y && bbox.maxY > point.y {
+            if point.y == bbox.minY {
+                if p0.y == point.y && p0.x <= point.x { winding -= 1 }
+                if p3.y == point.y && p3.x <= point.x { winding += 1 }
+                return
+            }
             let curve = CubicBezier(p0: p0, p1: p1, p2: p2, p3: p3)
             let intersections = curve.intersectLineSegment(
                 CGPoint(x: bbox.minX, y: point.y),
@@ -1027,7 +861,7 @@ public struct Path: Equatable {
         case .roundedRect(let roundedRect):
             return roundedRect.rect
         case .path(let box):
-            return box.data.boundingBoxOfPath
+            return box.boundingRect
         }
     }
 
@@ -1047,9 +881,13 @@ public struct Path: Equatable {
         case .roundedRect(let roundedRect):
             let rect = roundedRect.rect.standardized
             switch roundedRect.radii {
-            case let .elliptic(width, height):
+            case .uniform, .elliptic:
+                let size = roundedRect.radii.cornerSize!
+                let width = size.width, height = size.height
                 guard width > 0, height > 0 else { return roundedRect.rect.origin }
-                return CGPoint(x: rect.maxX, y: rect.midY)
+                let corner = PathData.Mapper.clampedCornerSize(CGSize(width: width, height: height),
+                                                              in: rect)
+                return CGPoint(x: rect.maxX, y: ((rect.minY + corner.height) + (rect.maxY - corner.height)) * 0.5)
             case let .uneven(_, topRight, bottomRight, _):
                 guard !roundedRect.radii.isZero else { return roundedRect.rect.origin }
                 return CGPoint(x: rect.maxX,
@@ -1061,57 +899,12 @@ public struct Path: Equatable {
     }
 
     private func materializedData() -> PathData {
-        switch storage {
-        case .empty:
-            return PathData()
-        case .path(let box):
+        if case .path(let box) = storage {
             return box.data
-        case .rect(let rect):
-            var path = Path(storage: .path(PathBox()))
-            path.addRect(rect)
-            guard case .path(let box) = path.storage else {
-                preconditionFailure("rect materialization must use path storage")
-            }
-            var data = box.data
-            data.boundingBox = rect
-            data.boundingBoxOfPath = rect
-            return data
-        case .ellipse(let rect):
-            var path = Path(storage: .path(PathBox()))
-            path.addEllipse(in: rect)
-            guard case .path(let box) = path.storage else {
-                preconditionFailure("ellipse materialization must use path storage")
-            }
-            var data = box.data
-            data.boundingBox = rect
-            data.boundingBoxOfPath = rect
-            return data
-        case .roundedRect(let roundedRect):
-            var path = Path(storage: .path(PathBox()))
-            switch roundedRect.radii {
-            case let .elliptic(width, height):
-                path.addRoundedRect(
-                    in: roundedRect.rect,
-                    cornerSize: CGSize(width: width, height: height),
-                    style: roundedRect.style
-                )
-            case let .uneven(topLeft, topRight, bottomRight, bottomLeft):
-                path.addRoundedRect(
-                    in: roundedRect.rect,
-                    cornerRadii: RectangleCornerRadii(
-                        topLeft: topLeft, topRight: topRight,
-                        bottomRight: bottomRight, bottomLeft: bottomLeft),
-                    style: roundedRect.style
-                )
-            }
-            guard case .path(let box) = path.storage else {
-                preconditionFailure("rounded-rect materialization must use path storage")
-            }
-            var data = box.data
-            data.boundingBox = roundedRect.rect
-            data.boundingBoxOfPath = roundedRect.rect
-            return data
         }
+        var data = PathData()
+        append(to: &data, transform: .identity, encoded: false)
+        return data
     }
 
     @discardableResult
@@ -1125,7 +918,9 @@ public struct Path: Equatable {
             return box
         }
 
-        let box = PathBox(data: materializedData())
+        var data = PathData()
+        append(to: &data, transform: .identity)
+        let box = PathBox(data: data)
         storage = .path(box)
         return box
     }
@@ -1135,434 +930,74 @@ public struct Path: Equatable {
         _ body: (inout PathData) throws -> Result
     ) rethrows -> Result {
         let box = ensureUniquePathBox()
+        box.cachedBounds.withLock { $0 = nil }
         return try body(&box.data)
     }
 
     private func append(
         to data: inout PathData,
-        transform: CGAffineTransform
+        transform: CGAffineTransform,
+        encoded: Bool = true
     ) {
-        data.append(contentsOf: materializedData(), transform: transform)
+        if !transform.isIdentity {
+            if case .path(let box) = storage {
+                data.append(contentsOf: box.data, transform: transform)
+                return
+            }
+            var source = PathData()
+            append(to: &source, transform: .identity, encoded: encoded)
+            data.append(contentsOf: source, transform: transform)
+            return
+        }
+        switch storage {
+        case .empty:
+            break
+        case .path(let box):
+            data.append(contentsOf: box.data, transform: transform)
+        case .rect(let rect), .ellipse(let rect):
+            let kind: UInt8
+            if case .rect = storage { kind = 5 } else { kind = 7 }
+            data.appendPrimitive(kind: kind,
+                                 arguments: [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height],
+                                 transform: transform, encoded: encoded)
+        case .roundedRect(let roundedRect):
+            let rect = roundedRect.rect
+            switch roundedRect.radii {
+            case .uniform, .elliptic:
+                let size = roundedRect.radii.cornerSize!
+                let width = size.width, height = size.height
+                data.appendPrimitive(kind: roundedRect.style == .circular ? 8 : 9,
+                                     arguments: [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height,
+                                                 width, height],
+                                     transform: transform, encoded: encoded)
+            case let .uneven(topLeft, topRight, bottomRight, bottomLeft):
+                data.appendPrimitive(kind: roundedRect.style == .circular ? 10 : 11,
+                                     arguments: [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height,
+                                                 topLeft, topRight, bottomRight, bottomLeft],
+                                     transform: transform, encoded: encoded)
+            }
+        }
     }
 
     public func forEach(_ body: (Path.Element) -> Void) {
-        let elements: [Element]
-        if case .path(let box) = storage {
-            elements = box.data.elements
-        } else {
-            elements = materializedData().elements
-        }
-        elements.withUnsafeBufferPointer { elements in
-            var index = 0
-            while index < elements.count {
-                body(elements[index])
-                index += 1
-            }
-        }
+        PathData.Mapper.apply(materializedData().commands, body)
+    }
+
+    func withRBPath<Result>(_ body: (RBPath) throws -> Result) rethrows -> Result {
+        if case .path(let box) = storage { return try body(RBPath(box)) }
+        return try RBPath.withStorage(materializedData(), body)
     }
 
     public func strokedPath(_ style: StrokeStyle) -> Path {
-        let halfWidth = style.lineWidth * 0.5
-        if isEmpty { return Path() }
-
-        // Internal Types
-        enum Seg {
-            case line(from: CGPoint, to: CGPoint)
-            case cubic(CubicBezier)
-
-            var startPoint: CGPoint {
-                switch self {
-                case .line(let from, _): return from
-                case .cubic(let c):      return c.p0
-                }
-            }
-            var endPoint: CGPoint {
-                switch self {
-                case .line(_, let to): return to
-                case .cubic(let c):    return c.p3
-                }
-            }
-            var startDir: CGPoint {
-                switch self {
-                case .line(let from, let to): return (to - from).normalized()
-                case .cubic(let c):           return c.startDirection
-                }
-            }
-            var endDir: CGPoint {
-                switch self {
-                case .line(let from, let to): return (to - from).normalized()
-                case .cubic(let c):           return c.endDirection
-                }
-            }
-            var length: CGFloat {
-                switch self {
-                case .line(let from, let to): return (to - from).magnitude
-                case .cubic(let c):           return c.approximateLength(subdivide: 2)
-                }
-            }
-
-            func split(_ t: CGFloat) -> (Seg, Seg) {
-                switch self {
-                case .line(let from, let to):
-                    let mid = lerp(from, to, t)
-                    return (.line(from: from, to: mid), .line(from: mid, to: to))
-                case .cubic(let c):
-                    let (a, b) = c.split(t)
-                    return (.cubic(a), .cubic(b))
-                }
-            }
-        }
-
-        struct SubPath {
-            var segments: [Seg]
-            var isClosed: Bool
-        }
-
-        let normalOf = { (dir: CGPoint) -> CGPoint in
-            CGPoint(x: -dir.y, y: dir.x)
-        }
-
-        // Offset Helpers
-        let addOffsetSegment = { (path: inout PathData, seg: Seg, distance: CGFloat) in
-            switch seg {
-            case .line(let from, let to):
-                let dir = (to - from).normalized()
-                let n = normalOf(dir)
-                path.addLine(to: to + n * distance)
-            case .cubic(let c):
-                c.forEachOffsetCurve(by: distance) { curve in
-                    path.addCurve(
-                        to: curve.p3,
-                        control1: curve.p1,
-                        control2: curve.p2
-                    )
-                }
-            }
-        }
-
-        let offsetStartPoint = { (seg: Seg, distance: CGFloat) -> CGPoint in
-            let n = normalOf(seg.startDir)
-            return seg.startPoint + n * distance
-        }
-
-        // Parse path into sub-paths
-        var subPaths: [SubPath] = []
-        do {
-            var spStart: CGPoint? = nil
-            var currentPt: CGPoint? = nil
-            var segs: [Seg] = []
-
-            let flushOpen = {
-                if spStart != nil, !segs.isEmpty {
-                    subPaths.append(SubPath(segments: segs, isClosed: false))
-                }
-                segs = []
-            }
-
-            self.forEach { element in
-                switch element {
-                case .move(let to):
-                    flushOpen()
-                    spStart = to
-                    currentPt = to
-                case .line(let to):
-                    if let cp = currentPt {
-                        if (to - cp).magnitude > .ulpOfOne {
-                            segs.append(.line(from: cp, to: to))
-                        }
-                    }
-                    currentPt = to
-                case .quadCurve(let to, let control):
-                    if let cp = currentPt {
-                        let cubic = QuadraticBezier(p0: cp, p1: control, p2: to).toCubic()
-                        if cubic.approximateLength() > .ulpOfOne {
-                            segs.append(.cubic(cubic))
-                        }
-                    }
-                    currentPt = to
-                case .curve(let to, let c1, let c2):
-                    if let cp = currentPt {
-                        let cubic = CubicBezier(p0: cp, p1: c1, p2: c2, p3: to)
-                        if cubic.approximateLength() > .ulpOfOne {
-                            segs.append(.cubic(cubic))
-                        }
-                    }
-                    currentPt = to
-                case .closeSubpath:
-                    if let start = spStart, let cp = currentPt {
-                        if (cp - start).magnitude > .ulpOfOne {
-                            segs.append(.line(from: cp, to: start))
-                        }
-                    }
-                    if !segs.isEmpty {
-                        subPaths.append(SubPath(segments: segs, isClosed: true))
-                    }
-                    segs = []
-                    currentPt = spStart
-                }
-            }
-            flushOpen()
-        }
-
-        // Dash pattern
-        if !style.dash.isEmpty {
-            let dash = style.dash.map { $0.magnitude }
-            let numDashes = dash.count
-            let patternLen = dash.reduce(0, +)
-            if patternLen > .ulpOfOne && numDashes > 0 {
-                var dashedPaths: [SubPath] = []
-                for sp in subPaths {
-                    // compute total length
-                    var totalLength: CGFloat = 0
-                    for s in sp.segments { totalLength += s.length }
-                    if totalLength < .ulpOfOne { continue }
-
-                    // initialize dash phase
-                    var dashIdx = 0
-                    var dashRemain = dash[0]
-                    if style.dashPhase != 0 {
-                        var phase = style.dashPhase.truncatingRemainder(dividingBy: patternLen)
-                        if phase < 0 { phase += patternLen }
-                        while phase > .ulpOfOne {
-                            let dl = dash[dashIdx % numDashes]
-                            if phase <= dl {
-                                dashRemain = dl - phase
-                                break
-                            }
-                            phase -= dl
-                            dashIdx += 1
-                        }
-                        if dashRemain < .ulpOfOne {
-                            dashIdx += 1
-                            dashRemain = dash[dashIdx % numDashes]
-                        }
-                    }
-
-                    var currentSegs: [Seg] = []
-                    for seg in sp.segments {
-                        var remaining = seg
-                        var segLen = remaining.length
-                        while segLen > .ulpOfOne {
-                            let consume = min(dashRemain, segLen)
-                            let isVisible = dashIdx % 2 == 0
-
-                            if consume >= segLen - .ulpOfOne {
-                                // consume the entire remaining segment
-                                if isVisible { currentSegs.append(remaining) }
-                                dashRemain -= segLen
-                                segLen = 0
-                            } else {
-                                // split the segment
-                                let t = consume / segLen
-                                let (head, tail) = remaining.split(t)
-                                if isVisible { currentSegs.append(head) }
-                                remaining = tail
-                                segLen = remaining.length
-                                dashRemain = 0
-                            }
-
-                            if dashRemain < .ulpOfOne {
-                                // end of current dash/gap
-                                if !currentSegs.isEmpty {
-                                    dashedPaths.append(SubPath(segments: currentSegs, isClosed: false))
-                                    currentSegs = []
-                                }
-                                dashIdx += 1
-                                dashRemain = dash[dashIdx % numDashes]
-                            }
-                        }
-                    }
-                    if !currentSegs.isEmpty {
-                        dashedPaths.append(SubPath(segments: currentSegs, isClosed: false))
-                    }
-                }
-                subPaths = dashedPaths
-            }
-        }
-
-        // Join helper
-        let addJoin = { (path: inout PathData, point: CGPoint,
-                         d0: CGPoint, d1: CGPoint, side: CGFloat) in
-            let n0 = normalOf(d0) * side
-            let n1 = normalOf(d1) * side
-            let to = point + n1 * halfWidth
-
-            let cross = CGPoint.cross(d0, d1)
-            let isOuter = (cross * side) < 0
-
-            if !isOuter || (1.0 - CGPoint.dot(d0, d1)) < .ulpOfOne {
-                // inner side or nearly co-linear: just connect
-                path.addLine(to: to)
-                return
-            }
-
-            switch style.lineJoin {
-            case .bevel:
-                path.addLine(to: to)
-            case .round:
-                let startAngle = atan2(n0.y, n0.x)
-                let endAngle   = atan2(n1.y, n1.x)
-                var delta = endAngle - startAngle
-                while delta > .pi  { delta -= .pi * 2 }
-                while delta < -.pi { delta += .pi * 2 }
-                path.addRelativeArc(
-                    center: point,
-                    radius: halfWidth,
-                    startAngle: .radians(startAngle),
-                    delta: .radians(delta),
-                    transform: .identity
-                )
-            case .miter:
-                let dot = CGPoint.dot(d0, d1)
-                let angle = acos(clamp(dot, min: -1, max: 1))
-                let sinHalf = sin(angle * 0.5)
-                if sinHalf > .ulpOfOne {
-                    let miterLen = halfWidth / sinHalf
-                    if miterLen <= style.miterLimit * style.lineWidth {
-                        let from = point + n0 * halfWidth
-                        let s = CGPoint.cross(d0, d1)
-                        if s.magnitude > .ulpOfOne {
-                            let t = CGPoint.cross(to - from, d1) / s
-                            let miterPt = from + d0 * t
-                            path.addLine(to: miterPt)
-                        }
-                        path.addLine(to: to)
-                    } else {
-                        path.addLine(to: to) // fallback bevel
-                    }
-                } else {
-                    path.addLine(to: to)
-                }
-            @unknown default:
-                path.addLine(to: to)
-            }
-        }
-
-        // Cap helper
-        let addCap = { (path: inout PathData, point: CGPoint,
-                        direction: CGPoint, fromLeftToRight: Bool) in
-            let n = normalOf(direction)
-            let leftPt  = point + n * halfWidth
-            let rightPt = point - n * halfWidth
-
-            switch style.lineCap {
-            case .butt:
-                path.addLine(to: fromLeftToRight ? rightPt : leftPt)
-            case .round:
-                let startN = fromLeftToRight ? n : -n
-                let startAngle = atan2(startN.y, startN.x)
-                path.addRelativeArc(
-                    center: point,
-                    radius: halfWidth,
-                    startAngle: .radians(startAngle),
-                    delta: .radians(-.pi),
-                    transform: .identity
-                )
-            case .square:
-                let ext = direction * halfWidth
-                if fromLeftToRight {
-                    path.addLine(to: leftPt + ext)
-                    path.addLine(to: rightPt + ext)
-                    path.addLine(to: rightPt)
-                } else {
-                    path.addLine(to: rightPt - ext)
-                    path.addLine(to: leftPt - ext)
-                    path.addLine(to: leftPt)
-                }
-            @unknown default:
-                path.addLine(to: fromLeftToRight ? rightPt : leftPt)
-            }
-        }
-
-        // Generate outlines
-        var result = PathData()
-
-        for sp in subPaths {
-            if sp.segments.isEmpty { continue }
-
-            let first = sp.segments.first!
-            let last  = sp.segments.last!
-
-            if sp.isClosed {
-                // Closed path: outer (forward) + inner (backward)
-
-                // Outer (offset +halfWidth, forward direction)
-                result.move(to: offsetStartPoint(first, halfWidth))
-                for (i, seg) in sp.segments.enumerated() {
-                    if i > 0 {
-                        let prev = sp.segments[i - 1]
-                        addJoin(&result, seg.startPoint, prev.endDir, seg.startDir, 1)
-                    }
-                    addOffsetSegment(&result, seg, halfWidth)
-                }
-                addJoin(&result, first.startPoint, last.endDir, first.startDir, 1)
-                result.closeSubpath()
-
-                // Inner (reversed direction, offset +halfWidth → opposite winding)
-                let revStartDir = -last.endDir
-                result.move(to: last.endPoint + normalOf(revStartDir) * halfWidth)
-                let n = sp.segments.count
-                for i in stride(from: n - 1, through: 0, by: -1) {
-                    let seg = sp.segments[i]
-                    let revSeg: Seg
-                    switch seg {
-                    case .line(let from, let to):
-                        revSeg = .line(from: to, to: from)
-                    case .cubic(let c):
-                        revSeg = .cubic(c.reversed())
-                    }
-                    if i < n - 1 {
-                        let next = sp.segments[i + 1]
-                        addJoin(&result, seg.endPoint, -next.startDir, -seg.endDir, 1)
-                    }
-                    addOffsetSegment(&result, revSeg, halfWidth)
-                }
-                addJoin(&result, first.startPoint, -first.startDir, -last.endDir, 1)
-                result.closeSubpath()
-
-            } else {
-                // Open path: left → end cap → right (reversed) → start cap
-
-                // Left side forward (+halfWidth)
-                result.move(to: offsetStartPoint(first, halfWidth))
-                for (i, seg) in sp.segments.enumerated() {
-                    if i > 0 {
-                        let prev = sp.segments[i - 1]
-                        addJoin(&result, seg.startPoint, prev.endDir, seg.startDir, 1)
-                    }
-                    addOffsetSegment(&result, seg, halfWidth)
-                }
-
-                // End cap
-                addCap(&result, last.endPoint, last.endDir, true)
-
-                // Right side backward (-halfWidth, reversed)
-                for i in stride(from: sp.segments.count - 1, through: 0, by: -1) {
-                    let seg = sp.segments[i]
-                    let revSeg: Seg
-                    switch seg {
-                    case .line(let from, let to):
-                        revSeg = .line(from: to, to: from)
-                    case .cubic(let c):
-                        revSeg = .cubic(c.reversed())
-                    }
-                    if i < sp.segments.count - 1 {
-                        let next = sp.segments[i + 1]
-                        // reversed directions: prev.endDir becomes -next.startDir
-                        addJoin(&result, seg.endPoint, -next.startDir, -seg.endDir, 1)
-                    }
-                    addOffsetSegment(&result, revSeg, halfWidth)
-                }
-
-                // Start cap
-                addCap(&result, first.startPoint, -first.startDir, true)
-
-                result.closeSubpath()
-            }
-        }
-
-        guard !result.elements.isEmpty else { return Path() }
-        return Path(storage: .path(PathBox(data: result)))
+        guard !isEmpty else { return Path() }
+        var source = PathData()
+        append(to: &source, transform: .identity)
+        var data = PathData()
+        data.commands.reserveCapacity(source.commands.count + 2)
+        data.commands.append(.pushStroke(.init(style)))
+        data.commands.append(contentsOf: source.commands)
+        data.commands.append(.pop)
+        return Path(storage: .path(PathBox(data: data)))
     }
 
     @inline(__always)
@@ -1891,25 +1326,25 @@ private let _r: Double = 0.552284749830793
 extension Path {
     public mutating func move(to p: CGPoint) {
         withMutableBuffer { data in
-            data.move(to: p)
+            data.appendScalar(.move(to: p))
         }
     }
 
     public mutating func addLine(to p1: CGPoint) {
         withMutableBuffer { data in
-            data.addLine(to: p1)
+            data.appendScalar(.line(to: p1))
         }
     }
 
     public mutating func addQuadCurve(to p2: CGPoint, control p1: CGPoint) {
         withMutableBuffer { data in
-            data.addQuadCurve(to: p2, control: p1)
+            data.appendScalar(.quadCurve(to: p2, control: p1))
         }
     }
 
     public mutating func addCurve(to p3: CGPoint, control1 p1: CGPoint, control2 p2: CGPoint) {
         withMutableBuffer { data in
-            data.addCurve(to: p3, control1: p1, control2: p2)
+            data.appendScalar(.curve(to: p3, control1: p1, control2: p2))
         }
     }
 
@@ -1932,7 +1367,7 @@ extension Path {
 
     public init(roundedRect rect: CGRect,
                 cornerSize: CGSize,
-                style: RoundedCornerStyle = .circular) {
+                style: RoundedCornerStyle = .continuous) {
         if rect.isNull {
             storage = .empty
         } else if cornerSize == .zero {
@@ -1940,7 +1375,7 @@ extension Path {
         } else {
             storage = .roundedRect(FixedRoundedRect(
                 rect: rect,
-                radii: .elliptic(width: cornerSize.width, height: cornerSize.height),
+                radii: .init(cornerSize: cornerSize),
                 style: style
             ))
         }
@@ -1948,7 +1383,7 @@ extension Path {
 
     public init(roundedRect rect: CGRect,
                 cornerRadius: CGFloat,
-                style: RoundedCornerStyle = .circular) {
+                style: RoundedCornerStyle = .continuous) {
         self.init(
             roundedRect: rect,
             cornerSize: CGSize(width: cornerRadius, height: cornerRadius),
@@ -1966,11 +1401,7 @@ extension Path {
         } else {
             storage = .roundedRect(FixedRoundedRect(
                 rect: rect,
-                radii: .uneven(
-                    topLeft: cornerRadii.topLeft,
-                    topRight: cornerRadii.topRight,
-                    bottomRight: cornerRadii.bottomRight,
-                    bottomLeft: cornerRadii.bottomLeft),
+                radii: .init(cornerRadii: cornerRadii),
                 style: style
             ))
         }
@@ -2027,23 +1458,12 @@ extension Path {
 
     public mutating func addRoundedRect(in rect: CGRect,
                                         cornerSize: CGSize,
-                                        style: RoundedCornerStyle = .circular,
+                                        style: RoundedCornerStyle = .continuous,
                                         transform: CGAffineTransform = .identity) {
         if rect.isNull { return }
-        let sourceRect = rect
-        let rect = sourceRect.standardized
-        let midX = rect.midX
-        let midY = rect.midY
-        let minX = rect.minX
-        let maxX = rect.maxX
-        let minY = rect.minY
-        let maxY = rect.maxY
-        let cx = clamp(cornerSize.width, min: 0, max: maxX - midX)
-        let cy = clamp(cornerSize.height, min: 0, max: maxY - midY)
-
         if case .empty = storage,
            Self.preservesAxisAlignment(transform) {
-            let transformedRect = sourceRect.applying(transform).standardized
+            let transformedRect = rect.applying(transform).standardized
             let transformedCornerSize = Self.transformedCornerSize(
                 cornerSize,
                 by: transform
@@ -2053,9 +1473,7 @@ extension Path {
             } else {
                 storage = .roundedRect(FixedRoundedRect(
                     rect: transformedRect,
-                    radii: .elliptic(
-                        width: transformedCornerSize.width,
-                        height: transformedCornerSize.height),
+                    radii: .init(cornerSize: transformedCornerSize),
                     style: style
                 ))
             }
@@ -2063,101 +1481,11 @@ extension Path {
         }
 
         withMutableBuffer { data in
-            data.reserveCapacity(data.elements.count + 18)
-            if cornerSize != .zero {
-                let usesKnownBounds = style == .circular
-                    && Self.preservesAxisAlignment(transform)
-                let t1 = CGAffineTransform(scaleX: cx, y: cy)
-                    .concatenating(CGAffineTransform(translationX: maxX - cx, y: maxY - cy))
-                    .concatenating(transform)
-                let t2 = CGAffineTransform(scaleX: -1, y: 1)
-                    .concatenating(CGAffineTransform(translationX: 1, y: 0))
-                    .concatenating(CGAffineTransform(scaleX: cx, y: cy))
-                    .concatenating(CGAffineTransform(translationX: minX, y: maxY - cy))
-                    .concatenating(transform)
-                let t3 = CGAffineTransform(rotationAngle: .pi)
-                    .concatenating(CGAffineTransform(translationX: 1, y: 1))
-                    .concatenating(CGAffineTransform(scaleX: cx, y: cy))
-                    .concatenating(CGAffineTransform(translationX: minX, y: minY))
-                    .concatenating(transform)
-                let t4 = CGAffineTransform(scaleX: 1, y: -1)
-                    .concatenating(CGAffineTransform(translationX: 0, y: 1))
-                    .concatenating(CGAffineTransform(scaleX: cx, y: cy))
-                    .concatenating(CGAffineTransform(translationX: maxX - cx, y: minY))
-                    .concatenating(transform)
-
-                let startPoint = CGPoint(x: maxX, y: midY)
-                    .applying(transform)
-                if usesKnownBounds {
-                    data.elements.append(.move(to: startPoint))
-                } else {
-                    data.move(to: startPoint)
-                }
-
-                if style == .circular {
-                    data.appendCircularCorner(
-                        transform: t1,
-                        reversed: false,
-                        tracksBounds: !usesKnownBounds
-                    )
-                    data.appendCircularCorner(
-                        transform: t2,
-                        reversed: true,
-                        tracksBounds: !usesKnownBounds
-                    )
-                    data.appendCircularCorner(
-                        transform: t3,
-                        reversed: false,
-                        tracksBounds: !usesKnownBounds
-                    )
-                    data.appendCircularCorner(
-                        transform: t4,
-                        reversed: true,
-                        tracksBounds: !usesKnownBounds
-                    )
-                } else { /* style == .continuous */
-                    let rx = min((maxX - midX - cx) / (cx * 0.54), 1.0)
-                    let ry = min((maxY - midY - cy) / (cy * 0.54), 1.0)
-                    let radiusFactors = CGPoint(x: rx, y: ry)
-                    data.appendContinuousCorner(
-                        transform: t1,
-                        radiusFactors: radiusFactors,
-                        reversed: false
-                    )
-                    data.appendContinuousCorner(
-                        transform: t2,
-                        radiusFactors: radiusFactors,
-                        reversed: true
-                    )
-                    data.appendContinuousCorner(
-                        transform: t3,
-                        radiusFactors: radiusFactors,
-                        reversed: false
-                    )
-                    data.appendContinuousCorner(
-                        transform: t4,
-                        radiusFactors: radiusFactors,
-                        reversed: true
-                    )
-                }
-                if usesKnownBounds {
-                    data.elements.append(.closeSubpath)
-                    let bounds = rect.applying(transform).standardized
-                    data.boundingBox = data.boundingBox.union(bounds)
-                    data.boundingBoxOfPath = data.boundingBoxOfPath.union(
-                        bounds
-                    )
-                    data.initialPoint = startPoint
-                    data.currentPoint = startPoint
-                    return
-                }
-            } else {
-                data.move(to: CGPoint(x: minX, y: minY).applying(transform))
-                data.addLine(to: CGPoint(x: maxX, y: minY).applying(transform))
-                data.addLine(to: CGPoint(x: maxX, y: maxY).applying(transform))
-                data.addLine(to: CGPoint(x: minX, y: maxY).applying(transform))
-            }
-            data.closeSubpath()
+            data.reserveCapacity(data.commands.count + 18)
+            data.appendPrimitive(kind: style == .circular ? 8 : 9,
+                                 arguments: [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height,
+                                             cornerSize.width, cornerSize.height],
+                                 transform: transform)
         }
     }
 
@@ -2168,137 +1496,34 @@ extension Path {
         transform: CGAffineTransform = .identity
     ) {
         if rect.isNull { return }
-        let sourceRect = rect
-        let rect = sourceRect.standardized
-        let minX = rect.minX
-        let maxX = rect.maxX
-        let minY = rect.minY
-        let maxY = rect.maxY
-        let maximumRadius = min(rect.width, rect.height) * 0.5
-        let topLeft = clamp(cornerRadii.topLeft, min: 0, max: maximumRadius)
-        let topRight = clamp(cornerRadii.topRight, min: 0, max: maximumRadius)
-        let bottomRight = clamp(cornerRadii.bottomRight, min: 0, max: maximumRadius)
-        let bottomLeft = clamp(cornerRadii.bottomLeft, min: 0, max: maximumRadius)
-        let allZero = topLeft == 0 && topRight == 0 && bottomRight == 0 && bottomLeft == 0
-
-        if case .empty = storage, transform.isIdentity {
-            if allZero {
+        let radii = SIMD4(Double(cornerRadii.topLeft), Double(cornerRadii.topRight),
+                          Double(cornerRadii.bottomRight), Double(cornerRadii.bottomLeft))
+        if radii.x == radii.y && radii.y == radii.z && radii.z == radii.w {
+            addRoundedRect(in: rect, cornerSize: CGSize(width: radii.x, height: radii.x),
+                           style: style, transform: transform)
+            return
+        }
+        let uniform = (transform.a == transform.d && transform.b == 0 && transform.c == 0) ||
+            (transform.a == 0 && transform.d == 0 && transform.b == transform.c)
+        if case .empty = storage, uniform {
+            let scale = abs(transform.b == 0 ? transform.a : transform.b)
+            let rect = rect.applying(transform).standardized
+            if radii == .zero {
                 storage = .rect(rect)
             } else {
-                storage = .roundedRect(FixedRoundedRect(
-                    rect: rect,
-                    radii: .uneven(
-                        topLeft: cornerRadii.topLeft,
-                        topRight: cornerRadii.topRight,
-                        bottomRight: cornerRadii.bottomRight,
-                        bottomLeft: cornerRadii.bottomLeft),
-                    style: style
-                ))
+                storage = .roundedRect(FixedRoundedRect(rect: rect,
+                    radii: .uneven(topLeft: CGFloat(radii[0]) * scale,
+                                   topRight: CGFloat(radii[1]) * scale,
+                                   bottomRight: CGFloat(radii[2]) * scale,
+                                   bottomLeft: CGFloat(radii[3]) * scale), style: style))
             }
             return
         }
-
         withMutableBuffer { data in
-            data.reserveCapacity(data.elements.count + 18)
-            guard !allZero else {
-                data.addRect(rect, transform: transform)
-                return
-            }
-
-            let usesKnownBounds = style == .circular
-                && Self.preservesAxisAlignment(transform)
-            let bottomRightTransform = CGAffineTransform(
-                scaleX: bottomRight, y: bottomRight)
-                .concatenating(CGAffineTransform(
-                    translationX: maxX - bottomRight,
-                    y: maxY - bottomRight))
-                .concatenating(transform)
-            let bottomLeftTransform = CGAffineTransform(scaleX: -1, y: 1)
-                .concatenating(CGAffineTransform(translationX: 1, y: 0))
-                .concatenating(CGAffineTransform(
-                    scaleX: bottomLeft, y: bottomLeft))
-                .concatenating(CGAffineTransform(
-                    translationX: minX, y: maxY - bottomLeft))
-                .concatenating(transform)
-            let topLeftTransform = CGAffineTransform(rotationAngle: .pi)
-                .concatenating(CGAffineTransform(translationX: 1, y: 1))
-                .concatenating(CGAffineTransform(
-                    scaleX: topLeft, y: topLeft))
-                .concatenating(CGAffineTransform(
-                    translationX: minX, y: minY))
-                .concatenating(transform)
-            let topRightTransform = CGAffineTransform(scaleX: 1, y: -1)
-                .concatenating(CGAffineTransform(translationX: 0, y: 1))
-                .concatenating(CGAffineTransform(
-                    scaleX: topRight, y: topRight))
-                .concatenating(CGAffineTransform(
-                    translationX: maxX - topRight, y: minY))
-                .concatenating(transform)
-
-            let startPoint = CGPoint(
-                x: maxX,
-                y: (minY + topRight + maxY - bottomRight) * 0.5
-            ).applying(transform)
-            if usesKnownBounds {
-                data.elements.append(.move(to: startPoint))
-            } else {
-                data.move(to: startPoint)
-            }
-
-            if style == .circular {
-                data.appendCircularCorner(
-                    transform: bottomRightTransform,
-                    reversed: false,
-                    tracksBounds: !usesKnownBounds)
-                data.appendCircularCorner(
-                    transform: bottomLeftTransform,
-                    reversed: true,
-                    tracksBounds: !usesKnownBounds)
-                data.appendCircularCorner(
-                    transform: topLeftTransform,
-                    reversed: false,
-                    tracksBounds: !usesKnownBounds)
-                data.appendCircularCorner(
-                    transform: topRightTransform,
-                    reversed: true,
-                    tracksBounds: !usesKnownBounds)
-            } else {
-                let factor = { (length: CGFloat, first: CGFloat, second: CGFloat) -> CGFloat in
-                    let total = first + second
-                    return total > 0 ? min((length - total) / (total * 0.54), 1) : 1
-                }
-                let topFactor = factor(rect.width, topLeft, topRight)
-                let bottomFactor = factor(rect.width, bottomLeft, bottomRight)
-                let leadingFactor = factor(rect.height, topLeft, bottomLeft)
-                let trailingFactor = factor(rect.height, topRight, bottomRight)
-                data.appendContinuousCorner(
-                    transform: bottomRightTransform,
-                    radiusFactors: CGPoint(x: bottomFactor, y: trailingFactor),
-                    reversed: false)
-                data.appendContinuousCorner(
-                    transform: bottomLeftTransform,
-                    radiusFactors: CGPoint(x: bottomFactor, y: leadingFactor),
-                    reversed: true)
-                data.appendContinuousCorner(
-                    transform: topLeftTransform,
-                    radiusFactors: CGPoint(x: topFactor, y: leadingFactor),
-                    reversed: false)
-                data.appendContinuousCorner(
-                    transform: topRightTransform,
-                    radiusFactors: CGPoint(x: topFactor, y: trailingFactor),
-                    reversed: true)
-            }
-
-            if usesKnownBounds {
-                data.elements.append(.closeSubpath)
-                let bounds = rect.applying(transform).standardized
-                data.boundingBox = data.boundingBox.union(bounds)
-                data.boundingBoxOfPath = data.boundingBoxOfPath.union(bounds)
-                data.initialPoint = startPoint
-                data.currentPoint = startPoint
-            } else {
-                data.closeSubpath()
-            }
+            data.appendPrimitive(kind: style == .circular ? 10 : 11,
+                                 arguments: [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height,
+                                             radii[0], radii[1], radii[2], radii[3]],
+                                 transform: transform)
         }
     }
 
@@ -2310,7 +1535,6 @@ extension Path {
             storage = .ellipse(rect.applying(transform).standardized)
             return
         }
-        let rect = rect.standardized
         withMutableBuffer { data in
             data.addEllipse(in: rect, transform: transform)
         }
@@ -2333,7 +1557,7 @@ extension Path {
 
         withMutableBuffer { data in
             data.reserveCapacity(
-                data.elements.count + (rects.count - secondIndex) * 5
+                data.commands.count + (rects.count - secondIndex) * 5
             )
             rects.withUnsafeBufferPointer { rects in
                 var index = secondIndex
@@ -2351,12 +1575,12 @@ extension Path {
     public mutating func addLines(_ lines: [CGPoint]) {
         guard let first = lines.first else { return }
         withMutableBuffer { data in
-            data.reserveCapacity(data.elements.count + lines.count)
-            data.move(to: first)
+            data.reserveCapacity(data.commands.count + lines.count)
+            data.appendScalar(.move(to: first))
             lines.withUnsafeBufferPointer { lines in
                 var index = 1
                 while index < lines.count {
-                    data.addLine(to: lines[index])
+                    data.appendScalar(.line(to: lines[index]))
                     index += 1
                 }
             }
@@ -2459,37 +1683,44 @@ extension Path {
                 self = path
                 return
             }
-            switch path.storage {
-            case .empty:
-                return
-            case .rect(let rect):
-                addRect(rect, transform: transform)
-                return
-            case .ellipse(let rect):
-                addEllipse(in: rect, transform: transform)
-                return
-            case .roundedRect(let roundedRect):
-                switch roundedRect.radii {
-                case let .elliptic(width, height):
-                    addRoundedRect(
-                        in: roundedRect.rect,
-                        cornerSize: CGSize(width: width, height: height),
-                        style: roundedRect.style,
-                        transform: transform
-                    )
-                case let .uneven(topLeft, topRight, bottomRight, bottomLeft):
-                    addRoundedRect(
-                        in: roundedRect.rect,
-                        cornerRadii: RectangleCornerRadii(
-                            topLeft: topLeft, topRight: topRight,
-                            bottomRight: bottomRight, bottomLeft: bottomLeft),
-                        style: roundedRect.style,
-                        transform: transform
-                    )
+            if Self.preservesAxisAlignment(transform) {
+                switch path.storage {
+                case .empty:
+                    return
+                case .rect(let rect):
+                    addRect(rect, transform: transform)
+                    return
+                case .ellipse(let rect):
+                    addEllipse(in: rect, transform: transform)
+                    return
+                case .roundedRect(let roundedRect):
+                    switch roundedRect.radii {
+                    case .uniform, .elliptic:
+                        let size = roundedRect.radii.cornerSize!
+                        let width = size.width, height = size.height
+                        addRoundedRect(
+                            in: roundedRect.rect,
+                            cornerSize: CGSize(width: width, height: height),
+                            style: roundedRect.style,
+                            transform: transform
+                        )
+                        return
+                    case let .uneven(topLeft, topRight, bottomRight, bottomLeft):
+                        guard (transform.a == transform.d && transform.b == 0 && transform.c == 0) ||
+                            (transform.a == 0 && transform.d == 0 && transform.b == transform.c) else { break }
+                        addRoundedRect(
+                            in: roundedRect.rect,
+                            cornerRadii: RectangleCornerRadii(
+                                topLeft: topLeft, topRight: topRight,
+                                bottomRight: bottomRight, bottomLeft: bottomLeft),
+                            style: roundedRect.style,
+                            transform: transform
+                        )
+                        return
+                    }
+                case .path:
+                    break
                 }
-                return
-            case .path:
-                break
             }
         }
         withMutableBuffer { data in

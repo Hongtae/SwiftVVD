@@ -149,11 +149,42 @@ final class CGMathTests: XCTestCase {
             assertPoint(result, x3 * inverse, y3 * inverse)
 
             let vector = Vector2(point).applying(transform)
-            assertBits(CGFloat(vector.x), point.x * transform.a + point.y * transform.c + transform.tx)
-            assertBits(CGFloat(vector.y), point.x * transform.b + point.y * transform.d + transform.ty)
+            let expected = point.applying(transform)
+            assertBits(CGFloat(vector.x), expected.x)
+            assertBits(CGFloat(vector.y), expected.y)
         }
         XCTAssertEqual(transform.matrix3,
                        Matrix3(1.25, -0.375, 0.0, 0.625, 0.875, 0.0, 13.0, -7.0, 1.0))
+    }
+
+    func testVectorAffineApplicationPreservesFusedPointResults() {
+        let rotation = CGAffineTransform(
+            a: CGFloat(Double(bitPattern: 0x3fe6_a09e_667f_3bcd)),
+            b: CGFloat(Double(bitPattern: 0x3fe6_a09e_667f_3bcc)),
+            c: -CGFloat(Double(bitPattern: 0x3fe6_a09e_667f_3bcc)),
+            d: CGFloat(Double(bitPattern: 0x3fe6_a09e_667f_3bcd)),
+            tx: 0, ty: 0)
+        let rotated = Vector2(-3.0, -3.0).applying(rotation)
+        assertBits(CGFloat(rotated.x),
+                   CGFloat(Double(bitPattern: 0xbcb8_0000_0000_0000)))
+        assertBits(CGFloat(rotated.y),
+                   CGFloat(Double(bitPattern: 0xc010_f876_ccdf_6cda)))
+
+        let transform = CGAffineTransform(
+            a: 1, b: 2, c: 2, d: 4, tx: 7, ty: -11)
+        let overflow = Vector2(
+            Scalar.greatestFiniteMagnitude, -Scalar.infinity
+        ).applying(transform)
+        XCTAssertEqual(overflow.x, -.infinity)
+        XCTAssertEqual(overflow.y, -.infinity)
+
+        let infinite = Vector2(Scalar.infinity, 2)
+            .applying(CGAffineTransform.identity)
+        XCTAssertEqual(infinite.x, .infinity)
+        XCTAssertTrue(infinite.y.isNaN)
+        let nan = Vector2(Scalar.nan, 2).applying(CGAffineTransform.identity)
+        XCTAssertTrue(nan.x.isNaN)
+        XCTAssertTrue(nan.y.isNaN)
     }
 
     func testConversionsAndScalarVectorArithmeticPreserveComponents() {

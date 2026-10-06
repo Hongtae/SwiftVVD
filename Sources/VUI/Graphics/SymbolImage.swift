@@ -145,6 +145,11 @@ struct ResolvedVectorSymbol: Equatable {
         var replacementLevel: Int
         // A nil level keeps the path outside the variable-color animator.
         var variableColorLevel: Int?
+        // Static variable values use authored thresholds, independently of
+        // the variable-color effect's animation groups.
+        var valueThreshold: Float = .infinity
+        var hierarchyLevel: Int = 0
+        var color: Color.Resolved?
         // Draw geometry is asset metadata, independent of visible fill order.
         var draw: DrawData?
     }
@@ -155,6 +160,9 @@ struct ResolvedVectorSymbol: Equatable {
     var artworkBounds: CGRect
     var intrinsicScale: CGFloat = 1
     var allowsContentTransitions = false
+    var renditions: SymbolRenditionSet?
+    var renderingLayers: [UInt32: [Layer]] = [:]
+    var preferredRenderingMode: UInt32 = 1
 
     func applyingEffectiveFontMetrics(
         in environment: EnvironmentValues
@@ -233,42 +241,34 @@ struct ResolvedVectorSymbol: Equatable {
     }
 }
 
-enum SymbolAssetCatalog {
-    static func resolve(
-        name: String,
-        variableValue: Double?,
-        bundle: Bundle?
-    ) -> ResolvedVectorSymbol? {
-        let resourceBundle = bundle ?? .module
-        guard let url = resourceBundle.url(
-            forResource: name,
-            withExtension: "svg",
-            subdirectory: bundle == nil ? "Symbols" : nil
-        ),
-        let source = try? String(contentsOf: url, encoding: .utf8)
-        else {
-            return nil
-        }
-        let subdirectory = bundle == nil ? "Symbols" : nil
-        let metadata = resourceBundle.url(
-            forResource: "\(name).layers",
-            withExtension: "json",
-            subdirectory: subdirectory
-        ).flatMap { try? Data(contentsOf: $0) }
-            .flatMap { try? JSONDecoder().decode(SymbolAssetMetadata.self, from: $0) }
-        return SVGSymbolDocument.parse(
-            source,
-            identity: ResolvedVectorSymbol.Identity(
-                name: name,
-                variableValue: variableValue,
-                resource: url.absoluteString
-            ),
-            metadata: metadata
-        )
-    }
-}
-
 struct SymbolAssetMetadata: Decodable {
+    struct RenderingFamily: Decodable {
+        struct Layer: Decodable {
+            var path: String
+            var opacity: Double?
+            var hierarchyLevel: Int?
+            var valueThreshold: Float?
+            var color: [Float]?
+        }
+
+        var mode: UInt32
+        var layers: [Layer]
+    }
+
+    struct DirectionalVariant: Decodable {
+        enum Direction: String, Decodable {
+            case leftToRight
+            case rightToLeft
+
+            var layoutDirection: LayoutDirection {
+                self == .leftToRight ? .leftToRight : .rightToLeft
+            }
+        }
+
+        var direction: Direction
+        var resource: String
+    }
+
     struct DrawGuide: Decodable {
         var path: String
         var lineWidth: CGFloat
@@ -286,7 +286,12 @@ struct SymbolAssetMetadata: Decodable {
     var effectLevels: [Int]
     var replacementLevels: [Int]?
     var variableColorLevels: [Int?]?
+    var valueThresholds: [Float?]?
     var drawLayers: [DrawLayer?]?
+    var renditions: SymbolRenditionSet?
+    var directionalVariants: [DirectionalVariant]?
+    var renderingLayers: [RenderingFamily]?
+    var preferredRenderingMode: UInt32?
 }
 
 enum SVGSymbolDocument {
@@ -341,6 +346,8 @@ enum SVGSymbolDocument {
                     metadata.replacementLevels == nil,
                   metadata.variableColorLevels?.count == layers.count ||
                     metadata.variableColorLevels == nil,
+                  metadata.valueThresholds?.count == layers.count ||
+                    metadata.valueThresholds == nil,
                   metadata.drawLayers?.count == layers.count ||
                     metadata.drawLayers == nil,
                   metadata.semanticLevels.allSatisfy({ $0 >= 0 }),
@@ -361,6 +368,7 @@ enum SVGSymbolDocument {
                     metadata.replacementLevels?[index] ?? 0
                 layers[index].variableColorLevel =
                     metadata.variableColorLevels?[index]
+                layers[index].valueThreshold = metadata.valueThresholds?[index] ?? .infinity
                 if let drawLayer = metadata.drawLayers?[index] {
                     var guides: [ResolvedVectorSymbol.Layer.DrawGuide] = []
                     guides.reserveCapacity(drawLayer.guides.count)
@@ -394,12 +402,40 @@ enum SVGSymbolDocument {
         let artworkBounds = layers.reduce(CGRect.null) {
             $0.union($1.path.boundingRect)
         }
-        return ResolvedVectorSymbol(
+        var result = ResolvedVectorSymbol(
             identity: identity,
             viewport: viewport,
             layers: layers,
-            artworkBounds: artworkBounds
+            artworkBounds: artworkBounds,
+            renditions: metadata?.renditions
         )
+        if let families = metadata?.renderingLayers {
+            for family in families {
+                guard (1...4).contains(family.mode), result.renderingLayers[family.mode] == nil else { return nil }
+                var layers: [ResolvedVectorSymbol.Layer] = []
+                for input in family.layers {
+                    var parser = SVGPathDataParser(input.path)
+                    guard let path = parser.parse(), !path.isEmpty,
+                          (input.hierarchyLevel ?? 0) >= 0 else { return nil }
+                    let color: Color.Resolved?
+                    if let components = input.color {
+                        guard components.count == 4, components.allSatisfy(\.isFinite) else { return nil }
+                        color = Color.Resolved(colorSpace: .sRGB, red: components[0], green: components[1],
+                            blue: components[2], opacity: components[3])
+                    } else { color = nil }
+                    layers.append(.init(path: path, opacity: input.opacity ?? 1, isEOFilled: false,
+                        semanticLevel: 0, effectLevel: 0, replacementLevel: 0, variableColorLevel: nil,
+                        valueThreshold: input.valueThreshold ?? .infinity, hierarchyLevel: input.hierarchyLevel ?? 0,
+                        color: color, draw: nil))
+                }
+                result.renderingLayers[family.mode] = layers
+            }
+        }
+        if let preferred = metadata?.preferredRenderingMode {
+            guard (1...4).contains(preferred) else { return nil }
+            result.preferredRenderingMode = preferred
+        }
+        return result
     }
 
     private static func symbolLineCap(_ value: String?) -> CGLineCap? {

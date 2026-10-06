@@ -366,8 +366,8 @@ final class PathStorageTests: XCTestCase {
                 ),
                 .curve(
                     to: CGPoint(x: 30, y: 0),
-                    control1: CGPoint(x: firstCubicControl, y: 0),
-                    control2: CGPoint(x: secondCubicControl, y: 0)
+                    control1: CGPoint(x: CGFloat(Float(firstCubicControl)), y: 0),
+                    control2: CGPoint(x: CGFloat(Float(secondCubicControl)), y: 0)
                 ),
                 .closeSubpath,
                 .move(to: CGPoint(x: 100, y: 0)),
@@ -395,17 +395,17 @@ final class PathStorageTests: XCTestCase {
         XCTAssertEqual(copy.boundingRect, CGRect(x: 10, y: 20, width: 190, height: 180))
     }
 
-    func testUniqueMutationReusesReservedElementBuffer() {
+    func testUniqueMutationReusesReservedCommandBuffer() {
         var path = Path()
         path.move(to: CGPoint(x: 1, y: 2))
-        pathBox(path).data.elements.reserveCapacity(64)
+        pathBox(path).data.commands.reserveCapacity(64)
 
         let identityBefore = bufferIdentity(path)
         path.addLine(to: CGPoint(x: 3, y: 4))
         let identityAfter = bufferIdentity(path)
 
         XCTAssertEqual(identityAfter.box, identityBefore.box)
-        XCTAssertEqual(identityAfter.elements, identityBefore.elements)
+        XCTAssertEqual(identityAfter.commands, identityBefore.commands)
     }
 
     func testConsecutiveMovesRemainDistinctBufferElements() {
@@ -445,7 +445,7 @@ final class PathStorageTests: XCTestCase {
         var destination = Path()
         destination.move(to: CGPoint(x: -2, y: -3))
         destination.addLine(to: CGPoint(x: -1, y: -1))
-        pathBox(destination).data.elements.reserveCapacity(64)
+        pathBox(destination).data.commands.reserveCapacity(64)
         let identityBefore = bufferIdentity(destination)
 
         destination.addPath(
@@ -462,11 +462,11 @@ final class PathStorageTests: XCTestCase {
         let identityAfter = bufferIdentity(destination)
 
         XCTAssertEqual(identityAfter.box, identityBefore.box)
-        XCTAssertEqual(identityAfter.elements, identityBefore.elements)
+        XCTAssertEqual(identityAfter.commands, identityBefore.commands)
         XCTAssertEqual(pathBox(destination).data.elements.count, 7)
     }
 
-    func testAxisAlignedAddPathBulkAppendMatchesElementReplay() {
+    func testAxisAlignedAddPathBulkAppendMatchesProjectedElementReplay() {
         var source = Path()
         source.move(to: CGPoint(x: 10, y: 20))
         source.addLine(to: CGPoint(x: 30, y: 40))
@@ -495,12 +495,13 @@ final class PathStorageTests: XCTestCase {
         )
 
         actual.addPath(source, transform: transform)
-        appendElements(of: source, transform: transform, to: &expected)
+        appendProjectedElements(of: source, transform: transform, to: &expected)
 
-        XCTAssertEqual(pathBox(actual).data, pathBox(expected).data)
+        assertProjectedDataEqual(pathBox(actual).data, pathBox(expected).data)
+        XCTAssertNotEqual(pathBox(actual).data.commands, pathBox(expected).data.commands)
     }
 
-    func testAxisAlignedShapeAppendsMatchElementReplay() {
+    func testAxisAlignedShapeAppendsMatchProjectedElementReplay() {
         let rect = CGRect(x: 2, y: 4, width: 12, height: 20)
         let transform = CGAffineTransform(
             a: 0,
@@ -521,28 +522,30 @@ final class PathStorageTests: XCTestCase {
         var actualRect = basePath()
         actualRect.addRect(rect, transform: transform)
         var expectedRect = basePath()
-        appendElements(
+        appendProjectedElements(
             of: Path(rect),
             transform: transform,
             to: &expectedRect
         )
-        XCTAssertEqual(
+        assertProjectedDataEqual(
             pathBox(actualRect).data,
             pathBox(expectedRect).data
         )
+        XCTAssertNotEqual(pathBox(actualRect).data.commands, pathBox(expectedRect).data.commands)
 
         var actualEllipse = basePath()
         actualEllipse.addEllipse(in: rect, transform: transform)
         var expectedEllipse = basePath()
-        appendElements(
+        appendProjectedElements(
             of: Path(ellipseIn: rect),
             transform: transform,
             to: &expectedEllipse
         )
-        XCTAssertEqual(
+        assertProjectedDataEqual(
             pathBox(actualEllipse).data,
             pathBox(expectedEllipse).data
         )
+        XCTAssertNotEqual(pathBox(actualEllipse).data.commands, pathBox(expectedEllipse).data.commands)
 
         let cornerSize = CGSize(width: 4, height: 7)
         var actualRoundedRect = basePath()
@@ -553,7 +556,7 @@ final class PathStorageTests: XCTestCase {
             transform: transform
         )
         var expectedRoundedRect = basePath()
-        appendElements(
+        appendProjectedElements(
             of: Path(
                 roundedRect: rect,
                 cornerSize: cornerSize,
@@ -583,7 +586,7 @@ final class PathStorageTests: XCTestCase {
         var path = Path()
         path.move(to: CGPoint(x: -2, y: -3))
         path.addLine(to: CGPoint(x: -1, y: -1))
-        pathBox(path).data.elements.reserveCapacity(64)
+        pathBox(path).data.commands.reserveCapacity(64)
         let identityBefore = bufferIdentity(path)
 
         path.addLines([
@@ -592,7 +595,7 @@ final class PathStorageTests: XCTestCase {
         ])
 
         XCTAssertEqual(bufferIdentity(path).box, identityBefore.box)
-        XCTAssertEqual(bufferIdentity(path).elements, identityBefore.elements)
+        XCTAssertEqual(bufferIdentity(path).commands, identityBefore.commands)
         XCTAssertEqual(
             pathBox(path).data.elements,
             [
@@ -728,15 +731,17 @@ final class PathStorageTests: XCTestCase {
             )
         }
         XCTAssertEqual(value.rect, rect, file: file, line: line)
-        guard case let .elliptic(width, height) = value.radii else {
-            return XCTFail(
-                "Expected elliptic roundedRect radii, got \(value.radii)",
-                file: file,
-                line: line
-            )
+        if cornerSize.width == cornerSize.height {
+            guard case let .uniform(radius) = value.radii else {
+                return XCTFail("Expected uniform radii, got \(value.radii)", file: file, line: line)
+            }
+            XCTAssertEqual(radius, cornerSize.width, file: file, line: line)
+        } else {
+            guard case let .elliptic(width, height) = value.radii else {
+                return XCTFail("Expected elliptic radii, got \(value.radii)", file: file, line: line)
+            }
+            XCTAssertEqual(CGSize(width: width, height: height), cornerSize, file: file, line: line)
         }
-        XCTAssertEqual(CGSize(width: width, height: height), cornerSize,
-                       file: file, line: line)
         XCTAssertEqual(value.style, style, file: file, line: line)
     }
 
@@ -767,40 +772,58 @@ final class PathStorageTests: XCTestCase {
         _ path: Path,
         file: StaticString = #filePath,
         line: UInt = #line
-    ) -> (box: ObjectIdentifier, elements: UnsafeRawPointer?) {
+    ) -> (box: ObjectIdentifier, commands: UnsafeRawPointer?) {
         let box = pathBox(path, file: file, line: line)
-        let elements = box.data.elements.withUnsafeBufferPointer { buffer in
+        let commands = box.data.commands.withUnsafeBufferPointer { buffer in
             buffer.baseAddress.map(UnsafeRawPointer.init)
         }
-        return (ObjectIdentifier(box), elements)
+        return (ObjectIdentifier(box), commands)
     }
 
-    private func appendElements(
+    private func appendProjectedElements(
         of source: Path,
         transform: CGAffineTransform,
         to destination: inout Path
     ) {
+        // Compare bulk append with projected commands below the scalar-write
+        // boundary. Public scalar replay can select a different precision.
+        let data = pathBox(destination)
         source.forEach { element in
             switch element {
             case .move(let point):
-                destination.move(to: point.applying(transform))
+                data.data.move(to: point.applying(transform))
             case .line(let point):
-                destination.addLine(to: point.applying(transform))
+                data.data.addLine(to: point.applying(transform))
             case .quadCurve(let point, let control):
-                destination.addQuadCurve(
+                data.data.addQuadCurve(
                     to: point.applying(transform),
                     control: control.applying(transform)
                 )
             case .curve(let point, let control1, let control2):
-                destination.addCurve(
+                data.data.addCurve(
                     to: point.applying(transform),
                     control1: control1.applying(transform),
                     control2: control2.applying(transform)
                 )
             case .closeSubpath:
-                destination.closeSubpath()
+                data.data.closeSubpath()
             }
         }
+    }
+
+    private func assertProjectedDataEqual(
+        _ actual: Path.PathData,
+        _ expected: Path.PathData,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        // The projected geometry is equal here, but the source retains its
+        // primitive or affine commands instead of storing flattened points.
+        XCTAssertEqual(actual.elements, expected.elements, file: file, line: line)
+        XCTAssertEqual(actual.boundingBox, expected.boundingBox, file: file, line: line)
+        XCTAssertEqual(actual.boundingBoxOfPath, expected.boundingBoxOfPath, file: file, line: line)
+        XCTAssertEqual(actual.initialPoint, expected.initialPoint, file: file, line: line)
+        XCTAssertEqual(actual.currentPoint, expected.currentPoint, file: file, line: line)
     }
 
     private func assertPathDataApproximatelyEqual(

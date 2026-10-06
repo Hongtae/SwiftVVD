@@ -9,24 +9,55 @@ import Foundation
 import VVD
 
 extension GraphicsContext {
-    func makeLayerContext() -> Self? {
-        guard var context = GraphicsContext(
+    func makeLayerContext(copiesLayerContents: Bool = true,
+                          pixelExtent: CGRect? = nil,
+                          pixelScale: CGFloat = 1,
+                          discardsColor: Bool = false,
+                          colorFormat: PixelFormat? = nil,
+                          environment: EnvironmentValues? = nil,
+                          sharingResourcesFrom source: Storage? = nil) -> Self? {
+        let extent = pixelExtent ?? viewport
+        var worldToPixels = viewTransform.concatenating(
+            CGAffineTransform(a: viewport.width * 0.5, b: 0,
+                              c: 0, d: -viewport.height * 0.5,
+                              tx: viewport.midX, ty: viewport.midY))
+        if pixelScale != 1 {
+            worldToPixels = worldToPixels.concatenating(
+                CGAffineTransform(scaleX: pixelScale, y: pixelScale))
+        }
+        let scale = contentScaleFactor * pixelScale
+        guard let backend = drawingBackend.makeChild(
+            resolution: pixelExtent == nil ? resolution : extent.size,
+            colorFormat: discardsColor ? .rgba16Float : colorFormat ?? self.colorFormat
+        ), var context = GraphicsContext(
             sceneResources: self.sceneResources,
-            environment: self.environment,
-            viewport: self.viewport,
-            contentOffset: self.contentOffset,
-            contentScaleFactor: self.contentScaleFactor,
-            resolution: self.resolution,
-            commandBuffer: self.commandBuffer,
-            uploadBufferArena: self.uploadBufferArena,
-            pathGeometryScratch: self.pathGeometryScratch) else {
+            environment: environment ?? self.environment,
+            viewport: pixelExtent == nil ? viewport : CGRect(origin: .zero, size: extent.size),
+            contentOffset: pixelExtent == nil ? contentOffset : CGPoint(
+                x: (worldToPixels.tx - extent.minX) / scale,
+                y: (worldToPixels.ty - extent.minY) / scale),
+            contentScaleFactor: scale,
+            backend: backend,
+            sharingResourcesFrom: source) else {
             return nil
         }
-        // Layer contents stay in the caller's current user space. The caller's transform is
-        // applied when the completed layer texture is composited, so copying it here would
-        // apply the same transform twice.
-        context.clipBoundingRect = self.clipBoundingRect
+        if pixelExtent != nil {
+            context.viewTransform = worldToPixels
+                .concatenating(CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+                .concatenating(CGAffineTransform(a: 2 / extent.width, b: 0,
+                                                c: 0, d: -2 / extent.height,
+                                                tx: -1, ty: 1))
+        }
+        // Each consumer selects its raster coordinate space before drawing.
+        // Texture-based effects can keep this identity basis; public layers
+        // explicitly inherit the caller's transform.
+        context.deviceClipBoundingRect = deviceClipBoundingRect
+        context.drawingBackend.copiesLayerContents = copiesLayerContents
+        context.drawingBackend.discardsColor = discardsColor
         context.symbols = self.symbols
+        // The child has its own pass owner but shares the submission frame.
+        // Finish the parent's queued draws before the child starts encoding.
+        finish()
         context.clear(with: .clear)
         return context
     }
@@ -37,18 +68,18 @@ extension GraphicsContext {
 
         guard width > 0 && height > 0 else { return nil }
 
-        var context = GraphicsContext(
+        guard let backend = drawingBackend.makeChild(
+            resolution: CGSize(width: width, height: height), colorFormat: colorFormat
+        ), var context = GraphicsContext(
             sceneResources: self.sceneResources,
             environment: self.environment,
             viewport: CGRect(x: 0, y: 0, width: width, height: height),
             contentOffset: .zero,
             contentScaleFactor: self.contentScaleFactor,
-            resolution: CGSize(width: width, height: height),
-            commandBuffer: self.commandBuffer,
-            uploadBufferArena: self.uploadBufferArena,
-            pathGeometryScratch: self.pathGeometryScratch)
-        context?.symbols = self.symbols
-        context?.clear(with: .clear)
+            backend: backend) else { return nil }
+        context.symbols = self.symbols
+        finish()
+        context.clear(with: .clear)
         return context
     }
 
@@ -76,18 +107,13 @@ extension GraphicsContext {
             let size = context.resolution / context.contentScaleFactor
             try content(&context, size)
             let texture = context.backdrop
+            if texture.pixelFormat == .rgba16Float && !preserveExtendedColor() { return }
 
-            if let renderPass = self.beginRenderPass(enableStencil: false) {
-                self.encodeDrawTextureCommand(renderPass: renderPass,
-                                              texture: texture,
-                                              frame: frame,
-                                              transform: .identity,
-                                              textureFrame: context.viewport,
-                                              textureTransform: .identity,
-                                              blendState: .opaque,
-                                              color: .white)
-                renderPass.end()
-                self.drawSource()
+            if drawingBackend.copyTexture(texture, to: renderTargets.source,
+                viewport: viewport, frame: frame,
+                transform: CGAffineTransform.identity.concatenating(transform).concatenating(viewTransform),
+                textureFrame: context.viewport, scissor: sourceScissorRect) {
+                self.drawSource(extendedColor: texture.pixelFormat == .rgba16Float, sourceBounds: frame.applying(transform))
                 self.recordContentBounds(frame)
             }
         } else {
@@ -96,34 +122,282 @@ extension GraphicsContext {
     }
 
     public func drawLayer(content: (inout GraphicsContext) throws -> Void) rethrows {
-        if recording != nil {
-            var layer = recordingContext(size: viewport.size / contentScaleFactor)
-            layer.clipBoundingRect = clipBoundingRect
-            try content(&layer)
-            let contents = layer.recording!.moveContents()
-            record(bounds: contents.boundingRect, .layer(contents, frame: nil))
+        let source = recordingLayerContext()
+        var layer = source
+        defer {
+            // Release the callback's resulting value before closing the
+            // original borrowed child, including on replacement or an error.
+            layer = source
+            let contents = source.finishRecordingLayer()
+            if recording == nil {
+                drawRecordedLayer(contents)
+            } else {
+                // Child commands already retain the caller's transform.
+                var composite = self
+                composite.transform = .identity
+                composite.record(bounds: contents.boundingRect, .layer(contents, frame: nil))
+            }
+        }
+        try content(&layer)
+    }
+
+    func drawRecordedLayer(_ contents: any RBLayerExecutionContents,
+                           transform contentsTransform: CGAffineTransform = .identity,
+                           effect: RBDisplayList.Layer.Effect = .init()) {
+        if effect.isEmpty,
+           storage.destinationList.builder.drawPreparedLayer(contents, transform: contentsTransform, in: self) {
             return
         }
-        if var context = self.makeLayerContext() {
-            try content(&context)
-            let offset = -context.contentOffset
-            let scale = context.viewport.size / context.contentScaleFactor
-            let texture = context.backdrop
-
-            if let renderPass = self.beginRenderPass(enableStencil: false) {
-                self.encodeDrawTextureCommand(renderPass: renderPass,
-                                              texture: texture,
-                                              frame: CGRect(origin: offset,
-                                                            size: scale),
-                                              textureFrame: context.viewport,
-                                              blendState: .opaque,
-                                              color: .white)
-                renderPass.end()
-                self.drawSource()
-                self.recordContentBounds(context.contentBoundingRect)
+        if effect.isEmpty,
+           storage.destinationList.builder.drawSingletonLayer(contents,
+               transform: contentsTransform, in: self) { return }
+        if effect.isEmpty,
+           storage.destinationList.builder.drawColorFunctionLayer(contents,
+               transform: contentsTransform, in: self) { return }
+        if effect.isEmpty, drawWithPreparedStyle(content: { receiver in
+            var receiver = receiver
+            let source: any RBLayerExecutionContents
+            if contentsTransform != .identity, let layer = contents.rootLayer {
+                let builder = receiver.storage.destinationList.builder
+                let copied = layer.copy(using: builder)
+                copied.applyTransform(RBDisplayList.CachedTransform(builder: builder,
+                                                                    transform: contentsTransform))
+                source = RBLayerExecutionView(layer: copied, profile: builder.profile)
+            } else {
+                source = contents
+            }
+            // Child coordinates carry the receiving basis. Keep the retained
+            // group's clipped bounds instead of re-recording its children.
+            receiver.transform = .identity
+            receiver.record(bounds: source.boundingRect, .layer(source, frame: nil))
+        }) { return }
+        let bounds = contents.boundingRect.applying(contentsTransform)
+        if !drawingBackend.copiesLayerContents, blendMode.mayDiscardAlpha {
+            if storage.state.pointee.style == nil {
+                if bounds.isNull || bounds.isEmpty { return }
+            } else if isSourceBoundsOutsideDestination(bounds.applying(transform.inverted())) {
+                return
+            }
+        }
+        // Move compatible functions into child paints without flattening
+        // its group. Keep group opacity, clipping and destination blending at
+        // the existing raster/composite boundary.
+        func lowerColorFunctions() -> Bool {
+            guard let first = storage.state.pointee.style,
+                  !contents.isEmpty,
+                  RBDisplayList.Style.isFiniteInvertible(contentsTransform) else { return false }
+            let styles = first.executionStyles.filter { !$0.isIdentityColorFilter }
+            // Destructive groups lower only a single retained color filter.
+            // Alpha offsets and other effects require their texture inputs.
+            guard !styles.isEmpty,
+                  (blendMode.mayDiscardAlpha || styles.count == 1),
+                  styles.allSatisfy({ style in
+                      guard let function = style.colorMatrixFunction else { return false }
+                      let matrix = function.colorMatrix(options: style.filterOptions)
+                      return RBDisplayList.Style.isFiniteInvertible(style.transform) &&
+                          Float16(matrix.a5) == 0 &&
+                          (contents.singleItem != nil ||
+                              (Float16(matrix.a4) == 1 &&
+                                  [matrix.a1, matrix.a2, matrix.a3].allSatisfy { Float16($0) == 0 }))
+                  }) else { return false }
+            var items = contents.items
+            for item in items {
+                guard item.state.style == nil,
+                      item.state.blendMode == .normal,
+                      Float16(item.state.opacity) == 1,
+                      RBDisplayList.Style.isFiniteInvertible(item.state.transform),
+                      case let .fill(path, shading, _) = item.contents,
+                      shading.properties.count == 1,
+                      case .color = shading.properties[0],
+                      let color = item.color,
+                      FilledPrimitive(path: path, color: color.resolved)?.aspect == 1 else { return false }
+            }
+            if styles.allSatisfy({ style in
+                let matrix = style.colorMatrixFunction!.colorMatrix(options: style.filterOptions)
+                return [matrix.a1, matrix.a2, matrix.a3].allSatisfy { Float16($0) == 0 }
+            }) {
+                items.removeAll { $0.color!.components.w == 0 }
+            }
+            if items.isEmpty { return true }
+            var clips: [RBDisplayList.Clip] = []
+            var clipBounds = deviceClipBoundingRect
+            for style in styles {
+                clips += style.clipValues
+                clipBounds = clipBounds.intersection(style.clipBoundingRect)
+            }
+            guard preserveExtendedColor() else { return true }
+            for index in items.indices {
+                // Lower into an independent command so replay preserves the
+                // retained group's original paint and prepared item payload.
+                let item = items[index].copy(using: storage.destinationList.builder)
+                var paint = RBFill.Color(value: item.color!)
+                for style in styles {
+                    paint.appendColorFunction(style.colorMatrixFunction!, options: style.filterOptions,
+                                              isPremultiplied: style.isPremultipliedColorFilter)
+                }
+                drawingBackend.colorInfo.include(paint.value.components,
+                                                 linear: paint.value.colorSpace == .linearSRGB)
+                item.color = paint.value
+                item.replaceShading(Shading(storage: .resolved(.fillColor(paint))))
+                items[index] = item
+            }
+            var output = self
+            output.copyOnWrite()
+            output.storage.state.pointee.style = nil
+            output.deviceClipBoundingRect = clipBounds
+            guard let output = output.resolvingClips(clips) else { return true }
+            let lowered = RBLayerExecutionView(taking: items, boundingRect: contents.boundingRect,
+                                               profile: .init(rawValue: 0))
+            // This group already passed selection. Re-entering the selection
+            // gate after consuming its styles would prune retained children.
+            output.rasterizeLayer(hasContents: lowered.hasLayerContents) { layer in
+                layer.transform = contentsTransform
+                lowered.draw(in: layer)
+            }
+            return true
+        }
+        if effect.isEmpty, lowerColorFunctions() { return }
+        if storage.state.pointee.style != nil,
+           !drawingBackend.hasExtendedFilterInput,
+           drawWithExtendedFilterInput(
+            bounds: bounds.applying(transform.inverted()),
+            minimumScale: contents.blurInputMinimumScale,
+            content: { $0.drawRecordedLayer(contents, transform: contentsTransform, effect: effect) }) { return }
+        // Keep the unmasked input extent separate from the final group domain.
+        // A cropped source still composites transparent pixels over the entire
+        // receiving viewport for destructive blend modes.
+        func primitiveBounds(_ contents: any RBLayerExecutionContents,
+                             transform: CGAffineTransform) -> CGRect? {
+            guard let item = contents.singleItem,
+                  item.state.blendMode == .normal,
+                  RBDisplayList.Style.isFiniteInvertible(item.state.transform),
+                  item.state.style?.executionStyles.allSatisfy({
+                      $0.isIdentityColorFilter && RBDisplayList.Style.isFiniteInvertible($0.transform)
+                  }) ?? true else { return nil }
+            let matrix = item.state.transform.concatenating(transform)
+            switch item.contents {
+            case let .stroke(path, shading, style, isAntialiased, _):
+                guard !isAntialiased,
+                      FilledPrimitive.supportsRectangularStroke(path, style: style),
+                      shading.properties.count == 1,
+                      case .color = shading.properties[0] else { return nil }
+                return item.geometryBounds.applying(matrix)
+            case let .layer(children, frame: nil):
+                return primitiveBounds(children, transform: matrix)
+            default:
+                return nil
+            }
+        }
+        let pixelExtent: CGRect?
+        if let first = storage.state.pointee.style?.executionStyles.first,
+           first is RBDisplayList.FilterStyle<RBFilter.Custom> || first is RBDisplayList.CustomEffectStyle {
+            // The padded input pass establishes both sampling clamps and the
+            // pixel-pair basis used by hard curved coverage derivatives.
+            let pixels = viewTransform.concatenating(CGAffineTransform(
+                a: viewport.width * 0.5, b: 0, c: 0, d: -viewport.height * 0.5,
+                tx: viewport.midX, ty: viewport.midY))
+            let domain = bounds.intersection(deviceClipBoundingRect)
+            let extent = domain.applying(pixels).integral.insetBy(dx: -1, dy: -1)
+            if !domain.isNull, !domain.isEmpty,
+               [extent.minX, extent.minY, extent.width, extent.height].allSatisfy(\.isFinite),
+               extent.width > 0, extent.height > 0,
+               extent.width < CGFloat(Int32.max), extent.height < CGFloat(Int32.max) {
+                pixelExtent = extent
+            } else {
+                pixelExtent = nil
+            }
+        } else if blendMode == .copy,
+           let sourceBounds = primitiveBounds(contents, transform: contentsTransform) {
+            let worldToPixels = viewTransform.concatenating(
+                CGAffineTransform(a: viewport.width * 0.5, b: 0,
+                                  c: 0, d: -viewport.height * 0.5,
+                                  tx: viewport.midX, ty: viewport.midY))
+            let extent = sourceBounds.applying(worldToPixels).intersection(viewport)
+                .integral.insetBy(dx: -1, dy: -1)
+            if [extent.minX, extent.minY, extent.width, extent.height].allSatisfy(\.isFinite),
+               extent.width > 0, extent.height > 0,
+               extent.width < CGFloat(Int32.max), extent.height < CGFloat(Int32.max) {
+                pixelExtent = extent
+            } else {
+                pixelExtent = nil
             }
         } else {
+            pixelExtent = nil
+        }
+        rasterizeLayer(hasContents: contents.hasLayerContents, pixelExtent: pixelExtent,
+                       effect: effect, inputBounds: effect.projection == nil ? nil : bounds) { layer in
+            layer.transform = contentsTransform
+            contents.draw(in: layer)
+        }
+    }
+
+    private func rasterizeLayer(hasContents: Bool = true,
+                                pixelExtent: CGRect? = nil,
+                                effect: RBDisplayList.Layer.Effect = .init(),
+                                inputBounds: CGRect? = nil,
+                                environment: EnvironmentValues? = nil,
+                                sharingResourcesFrom source: Storage? = nil,
+                                content: (inout GraphicsContext) throws -> Void) rethrows {
+        if var context = self.makeLayerContext(pixelExtent: pixelExtent, environment: environment,
+                                              sharingResourcesFrom: source) {
+            context.transform = transform
+            // A retained Effect receives its layer before the outer clip.
+            // Its input region follows the children, not the output scissor.
+            context.deviceClipBoundingRect = inputBounds ?? deviceClipBoundingRect
+            // Keep the original destination independent of callback value
+            // replacement, and retain its borrowed state until scope exit.
+            let source = context
+            defer { compositeRasterizedLayer(source, hasContents: hasContents, effect: effect) }
+            try content(&context)
+        } else {
             Log.error("GraphicsContext error: failed to create new context.")
+        }
+    }
+
+    private func compositeRasterizedLayer(_ context: GraphicsContext, hasContents: Bool,
+                                          effect: RBDisplayList.Layer.Effect) {
+        if storage.state.pointee.style == nil,
+           !drawingBackend.copiesLayerContents, blendMode.mayDiscardAlpha,
+           context.contentBoundsState.bounds.isNull || context.contentBoundsState.bounds.isEmpty {
+            return
+        }
+        if needsSourceCoverage && !hasContents { return }
+        let offset = -context.contentOffset
+        let scale = context.viewport.size / context.contentScaleFactor
+        let texture = context.backdrop
+        if texture.pixelFormat == .rgba16Float && !preserveExtendedColor() { return }
+
+        // A retained group receives analytic clips over its integer drawing
+        // domain, just like a primitive. The mask made when the public clip was
+        // recorded does not carry this receiving geometry.
+        var destination = self
+        if let clip = storage.state.pointee.clip {
+            let bounds = context.contentBoundsState.bounds.intersection(deviceClipBoundingRect)
+            guard let clipped = resolvingClips(clip, primitiveBounds: bounds) else { return }
+            destination = clipped
+        }
+        // The projection consumes the complete layer input. The outer scissor
+        // belongs to its transformed output, not to this source-texture copy.
+        if destination.drawingBackend.copyTexture(texture, to: renderTargets.source,
+            viewport: viewport, frame: CGRect(origin: offset, size: scale),
+            transform: CGAffineTransform.identity.concatenating(destination.viewTransform),
+            textureFrame: context.viewport,
+            scissor: effect.projection == nil ? destination.sourceScissorRect : nil) {
+            if let projection = effect.projection {
+                destination.applyFilter(filter: .projectionTransform(projection.value.projectionTransform),
+                    options: [], sourceDiscarded: false)
+            }
+            // A custom shader can create alpha from a retained transparent
+            // command. Keep its geometric group domain independently of ink.
+            let shaderInput = storage.state.pointee.style?.executionStyles.contains {
+                $0 is RBDisplayList.FilterStyle<RBFilter.Custom> || $0 is RBDisplayList.CustomEffectStyle
+            } ?? false
+            destination.drawSource(extendedColor: texture.pixelFormat == .rgba16Float,
+                sourceBounds: shaderInput ? context.contentBoundsState.bounds :
+                    context.contentBoundsState.compositableBounds,
+                sourceIsFiltered: effect.projection != nil)
+            self.recordContentBounds(context.contentBoundsState.bounds.applying(transform.inverted()),
+                transparent: filters.isEmpty && !context.contentBoundsState.hasCompositableContent)
         }
     }
 
@@ -154,20 +428,17 @@ extension GraphicsContext {
 
         layer.translateBy(x: -sourceBounds.minX, y: -sourceBounds.minY)
         content(layer)
+        let texture = layer.backdrop
+        if layer.colorFormat == .rgba16Float && !preserveExtendedColor() { return }
 
-        if let renderPass = beginRenderPass(enableStencil: false) {
-            encodeProjectiveTextureCommand(
-                renderPass: renderPass,
-                texture: layer.backdrop,
-                sourceBounds: sourceBounds,
-                projection: transform
-            )
-            renderPass.end()
-            drawSource()
-        }
+        guard drawingBackend.copyProjectiveTexture(texture,
+            viewport: viewport, sourceBounds: sourceBounds, projection: transform,
+            affine: self.transform, viewportTransform: viewTransform,
+            scissor: sourceScissorRect) else { return }
+        drawSource(extendedColor: layer.colorFormat == .rgba16Float)
 
         let renderedBounds = layer.contentBoundingRect
-        if let projectedBounds = projectiveBounds(
+        if let projectedBounds = Self.projectiveBounds(
             renderedBounds,
             applying: transform
         ) {
@@ -190,7 +461,7 @@ extension GraphicsContext {
             return nil
         }
         let inverse = transform.inverted()
-        let visibleBounds = projectiveBounds(
+        let visibleBounds = Self.projectiveBounds(
             clipBoundingRect,
             applying: inverse
         ) ?? contentBounds
@@ -213,7 +484,7 @@ extension GraphicsContext {
         return result.isEmpty ? nil : result
     }
 
-    private func projectiveBounds(
+    static func projectiveBounds(
         _ rect: CGRect,
         applying transform: ProjectionTransform
     ) -> CGRect? {
@@ -261,101 +532,5 @@ extension GraphicsContext {
         ) { bounds, point in
             bounds.union(CGRect(origin: point, size: .zero))
         }
-    }
-
-    private func encodeProjectiveTextureCommand(
-        renderPass: RenderPass,
-        texture: Texture,
-        sourceBounds: CGRect,
-        projection: ProjectionTransform
-    ) {
-        let affine = transform
-        let viewportTransform = viewTransform
-        let homogeneousPosition: (CGPoint) -> Float4 = { point in
-            let projectedX = point.x * projection.m11
-                + point.y * projection.m21
-                + projection.m31
-            let projectedY = point.x * projection.m12
-                + point.y * projection.m22
-                + projection.m32
-            let projectedW = point.x * projection.m13
-                + point.y * projection.m23
-                + projection.m33
-            let affineX = projectedX * affine.a
-                + projectedY * affine.c
-                + projectedW * affine.tx
-            let affineY = projectedX * affine.b
-                + projectedY * affine.d
-                + projectedW * affine.ty
-            let clipX = affineX * viewportTransform.a
-                + affineY * viewportTransform.c
-                + projectedW * viewportTransform.tx
-            let clipY = affineX * viewportTransform.b
-                + affineY * viewportTransform.d
-                + projectedW * viewportTransform.ty
-            return (
-                Float(clipX),
-                Float(clipY),
-                0,
-                Float(projectedW)
-            )
-        }
-        let makeVertex = { (point: CGPoint, uv: Float2) in
-            _ProjectiveVertex(
-                position: homogeneousPosition(point),
-                texcoord: uv,
-                color: BackendColor.white.float4
-            )
-        }
-        let topLeft = makeVertex(
-            CGPoint(x: sourceBounds.minX, y: sourceBounds.minY),
-            (0, 0)
-        )
-        let topRight = makeVertex(
-            CGPoint(x: sourceBounds.maxX, y: sourceBounds.minY),
-            (1, 0)
-        )
-        let bottomLeft = makeVertex(
-            CGPoint(x: sourceBounds.minX, y: sourceBounds.maxY),
-            (0, 1)
-        )
-        let bottomRight = makeVertex(
-            CGPoint(x: sourceBounds.maxX, y: sourceBounds.maxY),
-            (1, 1)
-        )
-        let vertices = [
-            bottomLeft, topLeft, bottomRight,
-            bottomRight, topLeft, topRight,
-        ]
-
-        guard let renderState = pipeline.renderState(
-            shader: .projectiveImage,
-            colorFormat: renderPass.colorFormat,
-            depthFormat: renderPass.depthFormat,
-            blendState: .opaque,
-            sampleCount: renderPass.sampleCount
-        ), let depthState = pipeline.depthStencilState(.ignore),
-           let vertexBuffer = makeBuffer(vertices) else {
-            Log.error("GraphicsContext projective layer pipeline creation failed.")
-            return
-        }
-
-        let encoder = renderPass.encoder
-        encoder.setRenderPipelineState(renderState)
-        encoder.setDepthStencilState(depthState)
-        bindingSet1.setTexture(texture, binding: 0)
-        encoder.setResource(bindingSet1, index: 0)
-        encoder.setCullMode(.none)
-        encoder.setVertexBuffer(
-            vertexBuffer.buffer,
-            offset: vertexBuffer.offset,
-            index: 0
-        )
-        encoder.draw(
-            vertexStart: 0,
-            vertexCount: vertices.count,
-            instanceCount: 1,
-            baseInstance: 0
-        )
     }
 }

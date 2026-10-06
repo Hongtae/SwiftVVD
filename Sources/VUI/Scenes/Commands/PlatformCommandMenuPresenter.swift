@@ -671,7 +671,7 @@ private final class PlatformCommandMenuImageRenderer {
 
     init?(device: any GraphicsDevice, environment: EnvironmentValues) {
         let deviceContext = GraphicsDeviceContext(device: device)
-        guard GraphicsContext.cachePipelineContext(deviceContext),
+        guard RenderDeviceResources.cache(in: deviceContext),
               let commandQueue = deviceContext.renderQueue() else {
             return nil
         }
@@ -681,25 +681,18 @@ private final class PlatformCommandMenuImageRenderer {
     }
 
     func image(for item: PlatformItemList.Item) -> VVD.Image? {
-        guard item.namedResolvedImage != nil || item.resolvedImage != nil,
-              let commandBuffer = commandQueue.makeCommandBuffer() else {
+        guard item.namedResolvedImage != nil || item.resolvedImage != nil else {
             return nil
         }
 
         let pixelSize = Int(Self.pointSize * Self.scale)
         let sceneResources = SceneResources()
         sceneResources.contentScaleFactor = Self.scale
-        guard let context = GraphicsContext(
-            sceneResources: sceneResources,
-            environment: environment,
-            viewport: CGRect(x: 0, y: 0, width: pixelSize, height: pixelSize),
-            contentOffset: .zero,
-            contentScaleFactor: Self.scale,
-            resolution: CGSize(width: pixelSize, height: pixelSize),
-            commandBuffer: commandBuffer
-        ) else {
-            return nil
-        }
+        let viewport = CGRect(x: 0, y: 0, width: pixelSize, height: pixelSize)
+        let inputs = GraphicsContext.DrawingInputs(sceneResources: sceneResources,
+            viewport: viewport, contentScaleFactor: Self.scale, resourceCommandQueue: commandQueue)
+        let context = GraphicsContext(recording: RBDisplayList(viewport: viewport),
+                                      environment: environment, inputs: inputs)
 
         var resolved: ImageDrawing
         if let namedImage = item.namedResolvedImage {
@@ -730,43 +723,10 @@ private final class PlatformCommandMenuImageRenderer {
             height: drawSize.height
         )
 
-        context.clear(with: .clear)
         context.draw(resolved, in: drawRect)
-        guard commitAndWait(commandBuffer), !Task.isCancelled,
-              let staging = deviceContext.makeCPUAccessible(
-                  texture: context.backdrop
-              ) else {
-            return nil
-        }
-        return VVD.Image.fromTexture(
-            buffer: staging,
-            width: context.backdrop.width,
-            height: context.backdrop.height,
-            pixelFormat: context.backdrop.pixelFormat
-        )
-    }
-
-    private func commitAndWait(_ commandBuffer: CommandBuffer) -> Bool {
-        let condition = NSCondition()
-        var completed = false
-        commandBuffer.addCompletedHandler { _ in
-            condition.lock()
-            completed = true
-            condition.broadcast()
-            condition.unlock()
-        }
-
-        condition.lock()
-        defer { condition.unlock() }
-        guard commandBuffer.commit() else { return false }
-        let deadline = Date(timeIntervalSinceNow: Self.completionTimeout)
-        while !completed {
-            if !condition.wait(until: deadline) {
-                Log.error("Timed out while rendering a platform menu image.")
-                return false
-            }
-        }
-        return true
+        return RenderBackend.readImage(context.recording!.moveContents(), inputs: inputs,
+                                       environment: environment, commandQueue: commandQueue,
+                                       deviceContext: deviceContext, timeout: Self.completionTimeout)
     }
 }
 

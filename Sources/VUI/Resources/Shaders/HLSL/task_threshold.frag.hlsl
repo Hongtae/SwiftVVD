@@ -1,0 +1,11 @@
+//
+//  File: task_threshold.frag.hlsl
+//  Author: Hongtae Kim (tiff2766@gmail.com)
+//
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
+//
+
+#define COLOR_OUTPUT SV_Target0
+#define COLOR_ATTACHMENT 0
+#define layer_threshold task_threshold
+#include "layer_threshold.frag.hlsl"

@@ -41,6 +41,9 @@ struct TypefaceShapedText {
 }
 
 protocol Typeface {
+    /// Resolves a deferred candidate before consuming its required metrics.
+    /// A failed candidate can be skipped without substituting fabricated metrics.
+    func resolveIfNeeded() -> Bool
     func glyph(for c: UnicodeScalar) -> TypefaceGlyph?
     func glyph(at index: UInt32) -> TypefaceGlyph?
     func glyphMetrics(for c: UnicodeScalar) -> TypefaceGlyphMetrics?
@@ -84,6 +87,7 @@ protocol Typeface {
 }
 
 extension Typeface {
+    func resolveIfNeeded() -> Bool { true }
     var selectedFont: SelectedFont? { nil }
     var featureCatalog: VVD.FontFeatures? { nil }
     var isEmojiFallback: Bool { false }

@@ -8,57 +8,93 @@
 import Foundation
 import VVD
 
-// A filled, solid-color primitive consumed by the plane and shadow encoders.
-// Complex paths and unequal corner axes use path drawing; circular radii may
-// vary independently at each corner.
+// Solid paint and draw adapter for RenderBox primitive coverage. A line can
+// also carry independent gradient paint coordinates.
+// Complex paths use path drawing. Elliptic corners retain their axis ratio;
+// circular radii may vary independently at each corner.
 struct FilledPrimitive {
-    var rect: CGRect
-    var kind: UInt32
-    var cornerRadii: SIMD4<Float>
-    var blurRadius: Float = 0
-    var color: SIMD4<Float>
+    var coverage = RBCoverage.Primitive()
+    var color: SIMD4<Float> = .zero
+    var strokeLine: StrokeLine?
+
+    var rect: CGRect {
+        get { coverage.rect.cgRect }
+        set { coverage.rect = RBRect(newValue) }
+    }
+    var kind: UInt32 {
+        get { UInt32(coverage.kind) }
+        set { coverage.kind = UInt8(newValue) }
+    }
+    var cornerRadii: SIMD4<Float> {
+        get { coverage.cornerRadii }
+        set { coverage.cornerRadii = newValue }
+    }
+    var strokeWidth: Float {
+        get { coverage.strokeWidth }
+        set { coverage.strokeWidth = newValue }
+    }
+    var blurRadius: Float {
+        get { coverage.blurDistance }
+        set {
+            if newValue > 0 { coverage.flags |= 4 }
+            else { coverage.flags &= ~4 }
+            coverage.blurDistance = newValue
+        }
+    }
+    var isAntialiased: Bool {
+        get { coverage.mode == 0 }
+        set { coverage.mode = newValue ? 0 : 1 }
+    }
+    var inverted: Bool {
+        get { coverage.flags & 1 != 0 }
+        set { coverage.flags = newValue ? coverage.flags | 1 : coverage.flags & ~1 }
+    }
+    var aspect: Float {
+        get { coverage.aspect }
+        set { coverage.aspect = newValue }
+    }
+
+    struct StrokeLine {
+        let start: SIMD2<Float>
+        let direction: SIMD2<Float>
+        let width: Float
+        let cap: CGLineCap
+        let preservesShapeMode: Bool
+
+        init?(path: Path, style: StrokeStyle) {
+            guard style.dash.isEmpty, style.lineWidth > 0,
+                  Float(style.lineWidth).isFinite, Float(style.lineWidth) > 0 else { return nil }
+            var points: [CGPoint] = []
+            var supported = true
+            var hasLeadingMove = false
+            path.forEach { element in
+                switch element {
+                case let .move(to: point) where points.count <= 1:
+                    hasLeadingMove = hasLeadingMove || !points.isEmpty
+                    points = [point]
+                case let .line(to: point) where points.count == 1:
+                    points.append(point)
+                default:
+                    supported = false
+                }
+            }
+            guard supported, points.count == 2 else { return nil }
+            start = SIMD2(Float(points[0].x), Float(points[0].y))
+            direction = SIMD2(Float(points[1].x - points[0].x),
+                              Float(points[1].y - points[0].y))
+            guard [start.x, start.y, direction.x, direction.y].allSatisfy(\.isFinite),
+                  (direction.x * direction.x + direction.y * direction.y).isFinite else { return nil }
+            width = Float(style.lineWidth)
+            cap = style.lineCap
+            preservesShapeMode = hasLeadingMove
+        }
+
+        var length: Float { (direction.x * direction.x + direction.y * direction.y).squareRoot() }
+    }
 
     init?(path: Path, color: Color.Resolved, opacity: Float = 1) {
-        switch path.storage {
-        case let .rect(rect):
-            self.rect = rect.standardized
-            kind = 2
-            cornerRadii = .zero
-        case let .ellipse(rect) where rect.width == rect.height:
-            self.rect = rect.standardized
-            kind = 5
-            cornerRadii = SIMD4(repeating: Float(self.rect.height) * 0.5)
-        case let .roundedRect(rounded):
-            self.rect = rounded.rect.standardized
-            let maximum = min(Float(self.rect.width), Float(self.rect.height)) * 0.5
-            let multiplier: Float
-            switch rounded.style {
-            case .circular:
-                kind = 3
-                multiplier = 1
-            case .continuous:
-                kind = 4
-                multiplier = 1.275
-            }
-            switch rounded.radii {
-            case let .elliptic(width, height) where width == height:
-                let radius = min(max(0, Float(width)), maximum) * multiplier
-                cornerRadii = SIMD4(repeating: radius)
-            case let .uneven(topLeft, topRight, bottomRight, bottomLeft):
-                cornerRadii = SIMD4(
-                    min(max(0, Float(topLeft)), maximum) * multiplier,
-                    min(max(0, Float(topRight)), maximum) * multiplier,
-                    min(max(0, Float(bottomRight)), maximum) * multiplier,
-                    min(max(0, Float(bottomLeft)), maximum) * multiplier)
-            default:
-                return nil
-            }
-        default: return nil
-        }
-        guard !rect.isEmpty, !rect.isInfinite,
-              [rect.minX, rect.minY, rect.width, rect.height].allSatisfy({ Float($0).isFinite }) else {
-            return nil
-        }
+        guard let coverage = RBCoverage.Primitive(path: path) else { return nil }
+        self.coverage = coverage
         let h = Self.half
         let alpha = h(h(color.opacity) * h(opacity))
         self.color = SIMD4(h(h(color.red) * alpha), h(h(color.green) * alpha),
@@ -67,160 +103,79 @@ struct FilledPrimitive {
 
     private static func half(_ value: Float) -> Float { Float(Float16(value)) }
 
-    // Geometry heights are nonnegative. Preserve zero after conversion and
-    // infinity after expansion without changing primitive admission.
-    static func reciprocalHeight(_ height: Float) -> Float {
-        if height == 0 { return .infinity }
-        if height == .infinity { return 0 }
-        let bits = height.bitPattern
-        var exponent = Int(bits >> 23)
-        var fraction = bits & 0x7fffff
-        let estimate: Float
-        if exponent == 0 && fraction < 0x200000 {
-            estimate = .infinity
-        } else {
-            if exponent == 0 {
-                let shift = fraction < 0x400000 ? 2 : 1
-                fraction = (fraction << shift) & 0x7fffff
-                exponent = 1 - shift
-            }
-            // Round the reciprocal of the significand bucket's midpoint.
-            let bucket = 256 + (fraction >> 15)
-            let significand = (262144 + bucket) / (2 * bucket + 1)
-            let resultExponent = 253 - exponent
-            let result = resultExponent > 0
-                ? UInt32(resultExponent) << 23 | (significand - 256) << 15
-                : (significand << 15) >> (1 - resultExponent)
-            estimate = Float(bitPattern: result)
+    static func supportsRectangularStroke(_ path: Path, style: StrokeStyle) -> Bool {
+        guard case .rect = path.storage,
+              style.lineWidth > 0, Float(style.lineWidth).isFinite,
+              Float(style.lineWidth) > 0, style.dash.isEmpty,
+              style.lineCap == .butt, style.lineJoin == .miter,
+              style.miterLimit == 10 else { return false }
+        return true
+    }
+
+    static func supportsStroke(_ path: Path, style: StrokeStyle) -> Bool {
+        supportsRectangularStroke(path, style: style) || StrokeLine(path: path, style: style) != nil
+    }
+
+    private init(line: StrokeLine, color: Color.Resolved) {
+        rect = CGRect(x: CGFloat(line.start.x), y: CGFloat(line.start.y),
+                      width: CGFloat(line.direction.x), height: CGFloat(line.direction.y))
+        kind = line.cap == .butt ? 6 : line.cap == .round ? 7 : 8
+        cornerRadii = .zero
+        strokeLine = line
+        strokeWidth = line.width
+        let h = Self.half
+        let alpha = h(color.opacity)
+        self.color = SIMD4(h(h(color.red) * alpha), h(h(color.green) * alpha),
+                           h(h(color.blue) * alpha), alpha)
+        // Simplified paths retain the selected shape mode. Direct ordinary
+        // lines use hard coverage; a coincident round endpoint keeps its disk.
+        isAntialiased = line.direction == .zero || line.preservesShapeMode
+    }
+
+    init?(stroke path: Path, style: StrokeStyle, color: Color.Resolved) {
+        if let line = StrokeLine(path: path, style: style) {
+            self.init(line: line, color: color)
+            return
         }
-        // Each correction is fused; the following multiplication rounds
-        // separately. A division or an unfused correction changes coverage.
-        let first = estimate * Float(2).addingProduct(-height, estimate)
-        return first * Float(2).addingProduct(-height, first)
+        guard Self.supportsRectangularStroke(path, style: style) else { return nil }
+        self.init(path: path, color: color)
+        if style.lineWidth >= max(rect.width, rect.height) {
+            rect = rect.insetBy(dx: -style.lineWidth * 0.5, dy: -style.lineWidth * 0.5)
+        } else {
+            strokeWidth = Float(style.lineWidth)
+        }
+    }
+
+    static func reciprocalHeight(_ height: Float) -> Float {
+        RBCoverage.Primitive.reciprocalHeight(height)
     }
 
     static func hasIntegralBounds(_ rect: CGRect) -> Bool {
-        let x = Float(rect.minX), y = Float(rect.minY)
-        // Only the small interval above an integer boundary elides coverage.
-        // Keep the bounds and endpoint additions in the shader's Float domain.
-        return [x, y, x + Float(rect.width), y + Float(rect.height)].allSatisfy {
-            $0.isFinite && abs($0 - floor($0)) <= Float(0.005)
-        }
+        RBCoverage.Primitive.hasIntegralBounds(rect)
     }
 
-    struct Lowering {
-        let frame: CGRect
-        let expandedWidth: Float
-        let expandedHeight: Float
-        let reciprocalHeight: Float
-        let edges: SIMD2<Float>
-        let cornerRadii: SIMD4<Float>
-        let distanceScale: Float
-        let kind: UInt32
-        let mode: UInt32
-        let innerInsets: SIMD4<Float>
-        let mainIndices: [UInt16]
-        let extraIndices: [UInt16]
-    }
+    typealias Lowering = RBCoverage.Primitive.Lowering
 
-    func lowering(pixelTransform: CGAffineTransform) -> Lowering? {
-        let radius = blurRadius
-        let scale = Float(max(max(abs(pixelTransform.a), abs(pixelTransform.b)),
-                              max(abs(pixelTransform.c), abs(pixelTransform.d))))
-        let aligned = (pixelTransform.b == 0 && pixelTransform.c == 0) ||
-                      (pixelTransform.a == 0 && pixelTransform.d == 0)
-        let pixelRect = bounds(transform: pixelTransform)
-        let plane = kind == 2 && aligned && Self.hasIntegralBounds(pixelRect)
-        let outset: Float = plane ? 0 : radius > 0 ? Float(1).addingProduct(2.8, radius) : 1 / scale
-        guard outset.isFinite else { return nil }
-
-        let width = Float(rect.width)
-        let height = Float(rect.height)
-        let expandedWidth = width + 2 * outset
-        let expandedHeight = height + 2 * outset
-        let reciprocalHeight = Self.reciprocalHeight(expandedHeight)
-        let frame = CGRect(x: CGFloat(Float(rect.minX) - outset),
-                           y: CGFloat(Float(rect.minY) - outset),
-                           width: CGFloat(expandedWidth), height: CGFloat(expandedHeight))
-        let corners = cornerRadii
-        let equalCorners = corners.x == corners.y && corners.x == corners.z && corners.x == corners.w
-        let hasCorner = corners.x >= 0.01 || corners.y >= 0.01 ||
-            corners.z >= 0.01 || corners.w >= 0.01
-        var loweredKind = plane ? UInt32(1) : !hasCorner && radius == 0 ? UInt32(2) : kind
-        if !equalCorners {
-            if loweredKind == 3 { loweredKind = 6 }
-            if loweredKind == 4 { loweredKind = 7 }
-        }
-        var secondRadius: Float = 0
-        var weights = SIMD2<Float>(repeating: 0)
-
-        if loweredKind == 4 {
-            let corner = corners.x
-            secondRadius = corner * 0.7843137383460999
-            let denominator = corner * 0.4146391749382019
-            let ratios = SIMD2((width * 0.5 - secondRadius) / denominator,
-                               (height * 0.5 - secondRadius) / denominator)
-            if (ratios.x > -0.0001 && ratios.x < 1) ||
-               (ratios.y > -0.0001 && ratios.y < 1) {
-                loweredKind = 10
-                weights = SIMD2(1 - min(max(ratios.y, 0), 1),
-                                1 - min(max(ratios.x, 0), 1))
-            }
-        }
-
-        let edgeInset: Float = loweredKind == 3 || loweredKind == 4 ? corners.x : 0
-        let edges = SIMD2((width * 0.5 - edgeInset) * reciprocalHeight,
-                          (height * 0.5 - edgeInset) * reciprocalHeight)
-        let normalizedCornerRadii: SIMD4<Float>
-        if loweredKind == 10 {
-            normalizedCornerRadii = SIMD4(
-                corners.x * reciprocalHeight,
-                secondRadius * reciprocalHeight,
-                weights.x, weights.y)
-        } else if loweredKind == 6 || loweredKind == 7 {
-            normalizedCornerRadii = corners * SIMD4(repeating: reciprocalHeight)
-        } else {
-            normalizedCornerRadii = SIMD4(corners.x * reciprocalHeight, 0, 0, 0)
-        }
-        let distanceScale = radius > 0
-            ? Float(Float16(Float(Float16(0.1695573329925537 / radius)) * expandedHeight)) : 0
-
-        let cornerInsets = SIMD4(
-            max(corners.x * 0.2928932309150696, 0),
-            max(corners.y * 0.2928932309150696, 0),
-            max(corners.z * 0.2928932309150696, 0),
-            max(corners.w * 0.2928932309150696, 0))
-        let cornerLimit = min(width, height) * 0.5
-        let supportsInnerMesh = loweredKind == 6 || loweredKind == 7 || loweredKind == 10
-        let usesInnerMesh = supportsInnerMesh && scale * width * height > 4096 &&
-            cornerLimit > cornerInsets.x + outset &&
-            cornerLimit > cornerInsets.y + outset &&
-            cornerLimit > cornerInsets.z + outset &&
-            cornerLimit > cornerInsets.w + outset
-        // Inner vertices use a separately divided reciprocal and two rounded
-        // outset additions; the normalized corner fields use reciprocalHeight.
-        let innerReciprocal = 1 / expandedHeight
-        let innerInsets = usesInnerMesh
-            ? SIMD4(
-                ((cornerInsets.x + outset) + outset) * innerReciprocal,
-                ((cornerInsets.y + outset) + outset) * innerReciprocal,
-                ((cornerInsets.z + outset) + outset) * innerReciprocal,
-                ((cornerInsets.w + outset) + outset) * innerReciprocal)
-            : .zero
-        let mainIndices: [UInt16] = usesInnerMesh
-            ? [4, 0, 5, 1, 6, 2, 7, 3, 4, 0] : [1, 0, 2, 3]
-        let extraIndices: [UInt16] = usesInnerMesh ? [5, 4, 6, 7] : []
-        return Lowering(frame: frame, expandedWidth: expandedWidth, expandedHeight: expandedHeight,
-            reciprocalHeight: reciprocalHeight, edges: edges, cornerRadii: normalizedCornerRadii,
-            distanceScale: distanceScale, kind: loweredKind, mode: radius > 0 ? 2 : 0,
-            innerInsets: innerInsets, mainIndices: mainIndices, extraIndices: extraIndices)
+    func lowering(pixelTransform: CGAffineTransform, clipBounds: CGRect? = nil,
+                  mayDiscardAlpha: Bool = true, requiresClipCoverage: Bool = false,
+                  scaleOverride: Float? = nil) -> Lowering? {
+        return coverage.lowering(pixelTransform: pixelTransform,
+                                 clipBounds: clipBounds,
+                                 mayDiscardAlpha: mayDiscardAlpha,
+                                 requiresClipCoverage: requiresClipCoverage,
+                                 scaleOverride: scaleOverride)
     }
 
     func bounds(transform: CGAffineTransform) -> CGRect {
-        let amount = max(0, blurRadius * 2.8)
-        let x = Float(rect.minX) - amount, y = Float(rect.minY) - amount
-        let width = Float(rect.width).addingProduct(2, amount)
-        let height = Float(rect.height).addingProduct(2, amount)
+        if strokeLine != nil, let result = lowering(pixelTransform: transform),
+           let matrix = result.pixelTransform {
+            return result.frame.applying(matrix)
+        }
+        let amount = max(0, blurRadius * 2.8) + strokeWidth * 0.5
+        let x = Float(rect.origin.x) - amount, y = Float(rect.origin.y) - amount
+        let width = Float(rect.size.width).addingProduct(2, amount)
+        let height = Float(rect.size.height).addingProduct(2, amount)
+        let transform = CGAffineTransform(scaleX: CGFloat(aspect), y: 1).concatenating(transform)
         if transform.a == 1 && transform.b == 0 && transform.c == 0 && transform.d == 1 {
             return CGRect(x: CGFloat(x + Float(transform.tx)), y: CGFloat(y + Float(transform.ty)),
                           width: CGFloat(width), height: CGFloat(height))
@@ -236,8 +191,9 @@ struct FilledPrimitive {
     }
 
     func shadow(radius: Float, color: Color.Resolved, itemTransform: CGAffineTransform,
-                styleTransform: CGAffineTransform, offset: CGPoint) -> (primitive: Self, transform: CGAffineTransform)? {
-        guard radius.isFinite, radius >= 0,
+                styleTransform: CGAffineTransform, offset: CGPoint,
+                inverted: Bool = false) -> (primitive: Self, transform: CGAffineTransform)? {
+        guard aspect == 1, radius.isFinite, radius >= 0,
               RBDisplayList.Style.isFiniteInvertible(itemTransform),
               RBDisplayList.Style.isFiniteInvertible(styleTransform) else { return nil }
         let relative = styleTransform.concatenating(itemTransform.inverted())
@@ -245,6 +201,7 @@ struct FilledPrimitive {
         let sigma = radius * ((scales.x + scales.y) * 0.5)
         guard sigma.isFinite else { return nil }
         var result = self
+        result.inverted = self.inverted != inverted
         result.blurRadius = sigma
         let minimum = min(Float(rect.width), Float(rect.height))
         let amount = Float(1.8) * sigma
@@ -300,6 +257,7 @@ extension GraphicsContext {
             guard !style.isEOFilled, case .rect = path.storage,
                   context.storage.state.pointee.style == nil,
                   context.storage.state.pointee.maskTexture == nil,
+                  context.storage.state.pointee.clipScissorRect == nil,
                   RBDrawingStateGetDefaultColorSpace(context.storage.state) == .sRGB,
                   context.blendMode == .normal,
                   context.opacity.isFinite, (0...1).contains(context.opacity),
@@ -369,6 +327,7 @@ extension GraphicsContext {
             guard styles.count == 1, let style = styles[0] as? RBDisplayList.ShadowStyle,
                   style.supportsColorOperations, style.options.isEmpty,
                   context.blendMode == .normal, context.storage.state.pointee.maskTexture == nil,
+                  context.storage.state.pointee.clipScissorRect == nil,
                   context.opacity.isFinite, context.opacity > 0, context.opacity <= 1,
                   let shadow = source.shadow(radius: style.radius, color: style.color.resolved,
                       itemTransform: context.transform, styleTransform: style.transform, offset: style.offset) else {
@@ -427,7 +386,7 @@ extension GraphicsContext {
             guard let scissor else { return }
             if let output = context.beginRenderPassBackdropTarget() {
                 output.encoder.setScissorRect(scissor)
-                context.encodePrimitiveGroup(renderPass: output, opacity: opacity)
+                context.drawingBackend.encodePrimitiveGroup(renderPass: output, opacity: opacity)
                 output.end()
             } else {
                 Log.error("GraphicsContext primitive group output pass creation failed.")
@@ -442,97 +401,47 @@ extension GraphicsContext {
         }
     }
 
-    func encodePrimitiveGroup(renderPass: RenderPass, opacity: Float) {
-        let color: Float4 = (opacity, opacity, opacity, opacity)
-        let tl = _Vertex(position: (-1, 1), texcoord: (0, 0), color: color)
-        let tr = _Vertex(position: (1, 1), texcoord: (0, 0), color: color)
-        let bl = _Vertex(position: (-1, -1), texcoord: (0, 0), color: color)
-        let br = _Vertex(position: (1, -1), texcoord: (0, 0), color: color)
-        encodeDrawCommand(renderPass: renderPass, shader: .primitiveGroup, stencil: .ignore,
-            vertices: [bl, tl, br, br, tl, tr], texture: sourceTexture, blendState: .premultipliedAlphaBlend)
-    }
-
     func analyticShadowPrimitive(_ path: Path, shading: Shading, style: FillStyle) -> FilledPrimitive? {
-        guard style.isAntialiased, !style.isEOFilled,
+        guard !style.isEOFilled,
               storage.state.pointee.maskTexture == nil,
+              storage.state.pointee.clipScissorRect == nil,
               RBDisplayList.Style.isFiniteInvertible(transform),
               let shadow = storage.state.pointee.style?.executionStyles.first as? RBDisplayList.ShadowStyle,
-              shadow.supportsColorOperations, shadow.radius > 0,
-              [UInt32(0), 2].contains(shadow.options.rawValue),
-              shading.properties.count == 1, case let .color(color) = shading.properties[0] else { return nil }
-        return FilledPrimitive(path: path, color: color.resolve(in: environment))
+              shading.properties.count == 1, case let .color(color) = shading.properties[0],
+              var primitive = FilledPrimitive(path: path, color: color.resolve(in: environment)),
+              primitive.aspect == 1 else { return nil }
+        if shadow.options.contains(.invertsAlpha) {
+            guard shadow.radius.isFinite, shadow.radius >= 0,
+                  shadow.offset.x.isFinite, shadow.offset.y.isFinite,
+                  shadow.filterOptions.isEmpty,
+                  shadow.options.rawValue & ~UInt32(15) == 0,
+                  RBDisplayList.Style.isFiniteInvertible(shadow.transform) else { return nil }
+        } else {
+            guard shadow.supportsColorOperations, shadow.radius > 0,
+                  [UInt32(0), 2].contains(shadow.options.rawValue) else { return nil }
+        }
+        if !style.isAntialiased {
+            let pixels = transform
+                .concatenating(CGAffineTransform(translationX: contentOffset.x, y: contentOffset.y))
+                .concatenating(CGAffineTransform(scaleX: contentScaleFactor, y: contentScaleFactor))
+                .concatenating(CGAffineTransform(translationX: viewport.minX, y: viewport.minY))
+            let aligned = (pixels.b == 0 && pixels.c == 0) || (pixels.a == 0 && pixels.d == 0)
+            // An integral rectangle has no body antialiasing fringe. Its
+            // blurred shadow still uses the analytic coverage function.
+            guard primitive.kind == 2, aligned,
+                  FilledPrimitive.hasIntegralBounds(primitive.bounds(transform: pixels)) else { return nil }
+        }
+        primitive.isAntialiased = style.isAntialiased
+        return primitive
     }
 
-    func encodePrimitive(renderPass: RenderPass, primitive: FilledPrimitive,
-                         transform: CGAffineTransform, blendState: BlendState? = nil) -> Bool {
-        let pixelTransform = transform.concatenating(CGAffineTransform(
-            scaleX: contentScaleFactor, y: contentScaleFactor))
-        guard let lowering = primitive.lowering(pixelTransform: pixelTransform) else { return false }
-        // Float words keep the uniform layout portable without requiring
-        // native 16-bit storage support from the graphics device.
-        let constants: (Float, Float, Float, Float, Float, Float, Float, UInt32, UInt32) = (
-            lowering.edges.x, lowering.edges.y,
-            lowering.cornerRadii.x, lowering.cornerRadii.y,
-            lowering.cornerRadii.z, lowering.cornerRadii.w,
-            lowering.distanceScale, lowering.kind, lowering.mode)
-        let matrix = transform.concatenating(viewTransform)
-        let color = primitive.color
-        let origin = Vector2(lowering.frame.minX, lowering.frame.minY).applying(matrix).float2
-        let axisX = (Float(lowering.frame.width * matrix.a), Float(lowering.frame.width * matrix.b))
-        let axisY = (Float(lowering.frame.height * matrix.c), Float(lowering.frame.height * matrix.d))
-        let makeVertex = { (x: Float, y: Float, u: Float, v: Float) in
-            _Vertex(position: (origin.0.addingProduct(y, axisY.0).addingProduct(x, axisX.0),
-                               origin.1.addingProduct(y, axisY.1).addingProduct(x, axisX.1)),
-                texcoord: (u, v), color: (color.x, color.y, color.z, color.w))
-        }
-        let unitWidth = lowering.expandedWidth * lowering.reciprocalHeight
-        let halfWidth = unitWidth * 0.5
-        let tl = makeVertex(0, 0, -halfWidth, -0.5)
-        let tr = makeVertex(1, 0, halfWidth, -0.5)
-        let bl = makeVertex(0, 1, -halfWidth, 0.5)
-        let br = makeVertex(1, 1, halfWidth, 0.5)
-        var vertices = [tl, tr, br, bl]
-        if lowering.innerInsets != .zero {
-            let topLeft = lowering.innerInsets.x
-            let topRight = lowering.innerInsets.y
-            let bottomRight = lowering.innerInsets.z
-            let bottomLeft = lowering.innerInsets.w
-            vertices += [
-                makeVertex(topLeft / unitWidth, topLeft,
-                           -halfWidth + topLeft, -0.5 + topLeft),
-                makeVertex(1 - topRight / unitWidth, topRight,
-                           halfWidth - topRight, -0.5 + topRight),
-                makeVertex(1 - bottomRight / unitWidth, 1 - bottomRight,
-                           halfWidth - bottomRight, 0.5 - bottomRight),
-                makeVertex(bottomLeft / unitWidth, 1 - bottomLeft,
-                           -halfWidth + bottomLeft, 0.5 - bottomLeft),
-            ]
-        }
-        // Typed half output and source-over form one precision path. Keep the
-        // float output path's existing replacement blend on other devices.
-        let blendState = blendState ?? (pipeline.primitiveOutputUsesFloat16
-            ? .premultipliedAlphaBlend : .opaque)
-        guard let pipelineState = pipeline.renderState(shader: .primitiveColor,
-                  colorFormat: renderPass.colorFormat, depthFormat: renderPass.depthFormat,
-                  blendState: blendState, sampleCount: renderPass.sampleCount),
-              let depth = pipeline.depthStencilState(.ignore),
-              let vertexBuffer = makeBuffer(vertices),
-              let indexBuffer = makeBuffer(lowering.mainIndices + lowering.extraIndices) else { return false }
-        let encoder = renderPass.encoder
-        encoder.setRenderPipelineState(pipelineState)
-        encoder.setDepthStencilState(depth)
-        withUnsafeBytes(of: constants) { encoder.pushConstant(stages: .fragment, offset: 0, data: $0) }
-        encoder.setCullMode(.none)
-        encoder.setVertexBuffer(vertexBuffer.buffer, offset: vertexBuffer.offset, index: 0)
-        encoder.drawIndexed(indexCount: lowering.mainIndices.count, indexType: .uint16,
-            indexBuffer: indexBuffer.buffer, indexBufferOffset: indexBuffer.offset,
-            instanceCount: 1, baseVertex: 0, baseInstance: 0)
-        if !lowering.extraIndices.isEmpty {
-            encoder.drawIndexed(indexCount: lowering.extraIndices.count, indexType: .uint16,
-                indexBuffer: indexBuffer.buffer,
-                indexBufferOffset: indexBuffer.offset + lowering.mainIndices.count * MemoryLayout<UInt16>.stride,
-                instanceCount: 1, baseVertex: 0, baseInstance: 0)
-        }
-        return true
+    func encodePrimitive(renderPass: RenderCommandPass, primitive: FilledPrimitive,
+                         transform: CGAffineTransform, blendState: BlendState? = nil,
+                         clipBounds: CGRect? = nil, mayDiscardAlpha: Bool = true,
+                         coversMesh: Bool = false, requiresClipCoverage: Bool = false) -> Bool {
+        drawingBackend.encodePrimitive(renderPass: renderPass, primitive: primitive,
+            transform: transform, blendState: blendState, clipBounds: clipBounds,
+            mayDiscardAlpha: mayDiscardAlpha, coversMesh: coversMesh,
+            requiresClipCoverage: requiresClipCoverage, coordinates: drawingCoordinates)
     }
 }

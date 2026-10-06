@@ -34,6 +34,7 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
             self.stage = stage
         }
         var stageInputAttributes: [ShaderAttribute] { [] }
+        var colorAttachmentInputIndices: [Int] { [] }
         var functionConstants: [String: ShaderFunctionConstant] { [:] }
         var functionName: String { "pipeline_test" }
     }
@@ -99,7 +100,7 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
         }
 
         func makeCommandQueue(flags: CommandQueueFlags) -> CommandQueue? { nil }
-        func makeShaderModule(from: VVD.Shader) -> ShaderModule? { nil }
+        func makeShaderModule(from: VVD.SPIRVModule) -> ShaderModule? { nil }
         func makeShaderBindingSet(layout: ShaderBindingSetLayout) -> ShaderBindingSet? {
             lock.lock()
             defer { lock.unlock() }
@@ -130,6 +131,14 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
         func makeSamplerState(descriptor: SamplerDescriptor) -> SamplerState? { nil }
         func makeEvent() -> GPUEvent? { nil }
         func makeSemaphore() -> GPUSemaphore? { nil }
+    }
+
+    private final class TestBuffer: GPUBuffer {
+        let device: GraphicsDevice
+        let length = 4096
+        init(device: GraphicsDevice) { self.device = device }
+        func contents() -> UnsafeMutableRawPointer? { nil }
+        func flush() {}
     }
 
     private final class TestSampler: SamplerState {
@@ -190,8 +199,8 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
         }
     }
 
-    private func makePipeline(_ device: TestDevice) -> GraphicsPipelineStates {
-        GraphicsPipelineStates(
+    private func makeDeviceResources(_ device: TestDevice) -> RenderDeviceResources {
+        RenderDeviceResources(
             device: device, shaderFunctions: [:],
             bindingLayout1: .init(bindings: [
                 .init(binding: 0, type: .textureSampler, arrayLength: 1)
@@ -200,16 +209,19 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
                 .init(binding: 0, type: .textureSampler, arrayLength: 1),
                 .init(binding: 1, type: .textureSampler, arrayLength: 1)
             ]),
-            defaultSampler: TestSampler(device: device), defaultMaskTexture: TestTexture(device: device))
+            defaultSampler: TestSampler(device: device), pixelSampler: TestSampler(device: device),
+            nearestSampler: TestSampler(device: device),
+            defaultMaskTexture: TestTexture(device: device),
+            gradientNoiseBuffer: TestBuffer(device: device))
     }
 
     func testSingleTextureBindingSetInitializesDefaultSamplerOnce() throws {
         let device = TestDevice()
-        let pipeline = makePipeline(device)
-        let bindings = try XCTUnwrap(pipeline.makeBindingSet1() as? TestBindingSet)
+        let deviceResources = makeDeviceResources(device)
+        let bindings = try XCTUnwrap(deviceResources.makeBindingSet1() as? TestBindingSet)
         XCTAssertEqual(bindings.samplerWrites, [0])
         let sampler = try XCTUnwrap(bindings.samplers[0] as? TestSampler)
-        XCTAssertTrue(sampler === pipeline.defaultSampler as? TestSampler)
+        XCTAssertTrue(sampler === deviceResources.defaultSampler as? TestSampler)
         XCTAssertTrue(bindings.textures.isEmpty)
         XCTAssertEqual(device.bindingLayouts.count, 1)
         XCTAssertEqual(device.bindingLayouts[0].bindings.map(\.binding), [0])
@@ -226,12 +238,12 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
 
     func testTwoTextureBindingSetInitializesBothDefaultSamplers() throws {
         let device = TestDevice()
-        let pipeline = makePipeline(device)
-        let bindings = try XCTUnwrap(pipeline.makeBindingSet2() as? TestBindingSet)
+        let deviceResources = makeDeviceResources(device)
+        let bindings = try XCTUnwrap(deviceResources.makeBindingSet2() as? TestBindingSet)
         XCTAssertEqual(bindings.samplerWrites, [0, 1])
         for index in 0...1 {
             let sampler = try XCTUnwrap(bindings.samplers[index] as? TestSampler)
-            XCTAssertTrue(sampler === pipeline.defaultSampler as? TestSampler)
+            XCTAssertTrue(sampler === deviceResources.defaultSampler as? TestSampler)
         }
         XCTAssertTrue(bindings.textures.isEmpty)
         XCTAssertEqual(device.bindingLayouts.count, 1)
@@ -242,12 +254,12 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
 
     func testBindingSetFactoriesKeepMutableTexturesIndependent() throws {
         let device = TestDevice()
-        let pipeline = makePipeline(device)
-        let otherPipeline = makePipeline(device)
-        let first = try XCTUnwrap(pipeline.makeBindingSet1() as? TestBindingSet)
-        let second = try XCTUnwrap(pipeline.makeBindingSet1() as? TestBindingSet)
-        let dual = try XCTUnwrap(pipeline.makeBindingSet2() as? TestBindingSet)
-        let other = try XCTUnwrap(otherPipeline.makeBindingSet2() as? TestBindingSet)
+        let deviceResources = makeDeviceResources(device)
+        let otherResources = makeDeviceResources(device)
+        let first = try XCTUnwrap(deviceResources.makeBindingSet1() as? TestBindingSet)
+        let second = try XCTUnwrap(deviceResources.makeBindingSet1() as? TestBindingSet)
+        let dual = try XCTUnwrap(deviceResources.makeBindingSet2() as? TestBindingSet)
+        let other = try XCTUnwrap(otherResources.makeBindingSet2() as? TestBindingSet)
         XCTAssertFalse(first === second)
         XCTAssertFalse(first === dual)
         XCTAssertFalse(dual === other)
@@ -258,18 +270,18 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
         XCTAssertNil(dual.textures[0])
         XCTAssertTrue(other.textures.isEmpty)
         let sampler = try XCTUnwrap(other.samplers[0] as? TestSampler)
-        XCTAssertTrue(sampler === otherPipeline.defaultSampler as? TestSampler)
-        XCTAssertFalse(sampler === pipeline.defaultSampler as? TestSampler)
+        XCTAssertTrue(sampler === otherResources.defaultSampler as? TestSampler)
+        XCTAssertFalse(sampler === deviceResources.defaultSampler as? TestSampler)
     }
 
     func testBindingSetCreationFailuresRemainRetryable() throws {
         let device = TestDevice()
-        let pipeline = makePipeline(device)
+        let deviceResources = makeDeviceResources(device)
         device.failNextBindingSets(2)
-        XCTAssertNil(pipeline.makeBindingSet1())
-        XCTAssertNil(pipeline.makeBindingSet2())
-        let single = try XCTUnwrap(pipeline.makeBindingSet1() as? TestBindingSet)
-        let dual = try XCTUnwrap(pipeline.makeBindingSet2() as? TestBindingSet)
+        XCTAssertNil(deviceResources.makeBindingSet1())
+        XCTAssertNil(deviceResources.makeBindingSet2())
+        let single = try XCTUnwrap(deviceResources.makeBindingSet1() as? TestBindingSet)
+        let dual = try XCTUnwrap(deviceResources.makeBindingSet2() as? TestBindingSet)
         XCTAssertEqual(single.samplerWrites, [0])
         XCTAssertEqual(dual.samplerWrites, [0, 1])
         XCTAssertEqual(device.bindingLayouts.map { $0.bindings.count }, [1, 2, 1, 2])
@@ -307,13 +319,13 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
 
     func testStencilDescriptorsRemainDistinctAndCachedAcrossLookupOrders() throws {
         let device = TestDevice()
-        let pipeline = makePipeline(device)
+        let deviceResources = makeDeviceResources(device)
         XCTAssertTrue(device.requests.isEmpty)
         var retained: [Int: TestState] = [:]
         for round in 0..<12 {
             for offset in 0..<modes.count {
                 let index = (round * 3 + offset * 5) % modes.count
-                let state = try XCTUnwrap(pipeline.depthStencilState(modes[index]) as? TestState)
+                let state = try XCTUnwrap(deviceResources.depthStencilState(modes[index]) as? TestState)
                 assertDescriptor(state.descriptor, mode: index)
                 XCTAssertTrue(state.device as AnyObject === device)
                 if let previous = retained[index] { XCTAssertTrue(previous === state) }
@@ -327,17 +339,17 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
     func testFailedStencilCreationRetriesWithoutChangingOtherCachedModes() throws {
         for index in modes.indices {
             let device = TestDevice()
-            let pipeline = makePipeline(device)
+            let deviceResources = makeDeviceResources(device)
             let other = modes[(index + 1) % modes.count]
-            let cached = try XCTUnwrap(pipeline.depthStencilState(other) as? TestState)
+            let cached = try XCTUnwrap(deviceResources.depthStencilState(other) as? TestState)
             device.failNext(2)
             for _ in 0..<2 {
-                XCTAssertNil(pipeline.depthStencilState(modes[index]))
-                XCTAssertTrue(pipeline.depthStencilState(other) as? TestState === cached)
+                XCTAssertNil(deviceResources.depthStencilState(modes[index]))
+                XCTAssertTrue(deviceResources.depthStencilState(other) as? TestState === cached)
             }
-            let recovered = try XCTUnwrap(pipeline.depthStencilState(modes[index]) as? TestState)
-            XCTAssertTrue(pipeline.depthStencilState(modes[index]) as? TestState === recovered)
-            XCTAssertTrue(pipeline.depthStencilState(other) as? TestState === cached)
+            let recovered = try XCTUnwrap(deviceResources.depthStencilState(modes[index]) as? TestState)
+            XCTAssertTrue(deviceResources.depthStencilState(modes[index]) as? TestState === recovered)
+            XCTAssertTrue(deviceResources.depthStencilState(other) as? TestState === cached)
             XCTAssertFalse(recovered === cached)
             XCTAssertEqual(device.requests.count, 4)
             for descriptor in device.requests.dropFirst() { assertDescriptor(descriptor, mode: index) }
@@ -346,8 +358,8 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
 
     func testStencilCachesRemainInstanceAndDeviceLocal() throws {
         let firstDevice = TestDevice(), secondDevice = TestDevice()
-        let first = makePipeline(firstDevice), sameDevice = makePipeline(firstDevice)
-        let otherDevice = makePipeline(secondDevice)
+        let first = makeDeviceResources(firstDevice), sameDevice = makeDeviceResources(firstDevice)
+        let otherDevice = makeDeviceResources(secondDevice)
         for mode in modes {
             let a = try XCTUnwrap(first.depthStencilState(mode) as? TestState)
             let b = try XCTUnwrap(sameDevice.depthStencilState(mode) as? TestState)
@@ -366,14 +378,14 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
     func testStencilCacheRetainsStatesUntilOwnerIsReleased() throws {
         let device = TestDevice()
         for mode in modes {
-            var pipeline: GraphicsPipelineStates? = makePipeline(device)
+            var deviceResources: RenderDeviceResources? = makeDeviceResources(device)
             weak var observed: TestState?
             do {
-                let state = try XCTUnwrap(pipeline?.depthStencilState(mode) as? TestState)
+                let state = try XCTUnwrap(deviceResources?.depthStencilState(mode) as? TestState)
                 observed = state
             }
             XCTAssertNotNil(observed)
-            pipeline = nil
+            deviceResources = nil
             XCTAssertNil(observed)
         }
         XCTAssertEqual(device.requests.count, 7)
@@ -381,7 +393,7 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
 
     func testConcurrentStencilLookupsCreateOneStatePerMode() {
         let device = TestDevice()
-        let lookups = ConcurrentLookups(makePipeline(device))
+        let lookups = ConcurrentLookups(makeDeviceResources(device))
         let modes = self.modes
         DispatchQueue.concurrentPerform(iterations: 16) { worker in
             for iteration in 0..<256 {
@@ -399,7 +411,7 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
     func testConcurrentStencilCreationFailuresRemainRetryable() {
         let device = TestDevice()
         device.failNext(16)
-        let lookups = ConcurrentLookups(makePipeline(device))
+        let lookups = ConcurrentLookups(makeDeviceResources(device))
         DispatchQueue.concurrentPerform(iterations: 16) { _ in
             for _ in 0..<64 { lookups.lookup(.makeFill, index: 0) }
         }
@@ -410,7 +422,7 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
         for descriptor in device.requests { assertDescriptor(descriptor, mode: 0) }
     }
 
-    private func renderDescriptors() -> [GraphicsPipelineStates.RenderStateDescriptor] {
+    private func renderDescriptors() -> [RenderDeviceResources.RenderStateDescriptor] {
         [
             .init(shader: .vertexColor, colorFormat: .rgba8Unorm, depthFormat: .invalid,
                   blendState: .opaque, sampleCount: 1),
@@ -429,24 +441,27 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
         ]
     }
 
-    private func makeRenderPipeline(_ device: TestDevice) -> GraphicsPipelineStates {
-        let functions = GraphicsPipelineStates.ShaderFunctions(
+    private func makeRenderDeviceResources(_ device: TestDevice) -> RenderDeviceResources {
+        let functions = RenderDeviceResources.ShaderFunctions(
             vertexFunction: TestFunction(device: device, stage: .vertex),
             fragmentFunction: TestFunction(device: device, stage: .fragment))
-        return GraphicsPipelineStates(
+        return RenderDeviceResources(
             device: device,
             shaderFunctions: [.vertexColor: functions, .stencil: functions, .projectiveImage: functions],
             bindingLayout1: .init(bindings: []), bindingLayout2: .init(bindings: []),
-            defaultSampler: TestSampler(device: device), defaultMaskTexture: TestTexture(device: device))
+            defaultSampler: TestSampler(device: device), pixelSampler: TestSampler(device: device),
+            nearestSampler: TestSampler(device: device),
+            defaultMaskTexture: TestTexture(device: device),
+            gradientNoiseBuffer: TestBuffer(device: device))
     }
 
     func testRenderStateCacheKeepsEveryDescriptorKeyDistinct() throws {
         let device = TestDevice()
-        let pipeline = makeRenderPipeline(device)
+        let deviceResources = makeRenderDeviceResources(device)
         let descriptors = renderDescriptors()
         var states: [TestRenderState] = []
         for (index, key) in descriptors.enumerated() {
-            let state = try XCTUnwrap(pipeline.renderState(key) as? TestRenderState)
+            let state = try XCTUnwrap(deviceResources.renderState(key) as? TestRenderState)
             let request = device.renderRequests[index]
             XCTAssertTrue(state.device as AnyObject === device)
             XCTAssertEqual(request.colorAttachments.count, 1)
@@ -464,7 +479,7 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
             states.append(state)
         }
         for index in descriptors.indices.reversed() {
-            XCTAssertTrue(pipeline.renderState(descriptors[index]) as? TestRenderState === states[index])
+            XCTAssertTrue(deviceResources.renderState(descriptors[index]) as? TestRenderState === states[index])
         }
         XCTAssertEqual(device.renderRequests.count, descriptors.count)
         XCTAssertEqual(Set(states.map(ObjectIdentifier.init)).count, descriptors.count)
@@ -472,42 +487,64 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
 
     func testRenderStateFailuresAndMissingShadersDoNotBlockEitherCache() throws {
         let device = TestDevice()
-        let pipeline = makeRenderPipeline(device)
+        let deviceResources = makeRenderDeviceResources(device)
         let keys = renderDescriptors()
-        let cached = try XCTUnwrap(pipeline.renderState(keys[0]) as? TestRenderState)
+        let cached = try XCTUnwrap(deviceResources.renderState(keys[0]) as? TestRenderState)
         device.failNextRenderStates(2)
         for _ in 0..<2 {
-            XCTAssertNil(pipeline.renderState(keys[1]))
-            XCTAssertTrue(pipeline.renderState(keys[0]) as? TestRenderState === cached)
+            XCTAssertNil(deviceResources.renderState(keys[1]))
+            XCTAssertTrue(deviceResources.renderState(keys[0]) as? TestRenderState === cached)
         }
-        let recovered = try XCTUnwrap(pipeline.renderState(keys[1]) as? TestRenderState)
-        XCTAssertTrue(pipeline.renderState(keys[1]) as? TestRenderState === recovered)
-        let missing = GraphicsPipelineStates.RenderStateDescriptor(
+        let recovered = try XCTUnwrap(deviceResources.renderState(keys[1]) as? TestRenderState)
+        XCTAssertTrue(deviceResources.renderState(keys[1]) as? TestRenderState === recovered)
+        let missing = RenderDeviceResources.RenderStateDescriptor(
             shader: .blendNormal, colorFormat: .rgba8Unorm, depthFormat: .invalid,
             blendState: .opaque, sampleCount: 1)
-        XCTAssertNil(pipeline.renderState(missing))
-        XCTAssertNil(pipeline.renderState(missing))
+        XCTAssertNil(deviceResources.renderState(missing))
+        XCTAssertNil(deviceResources.renderState(missing))
         XCTAssertEqual(device.renderRequests.count, 4)
-        XCTAssertNotNil(pipeline.depthStencilState(.makeFill))
-        XCTAssertTrue(pipeline.renderState(keys[0]) as? TestRenderState === cached)
+        XCTAssertNotNil(deviceResources.depthStencilState(.makeFill))
+        XCTAssertTrue(deviceResources.renderState(keys[0]) as? TestRenderState === cached)
     }
 
     func testRenderStateRetentionRemainsOwnerLocal() throws {
         let device = TestDevice()
-        let other = makeRenderPipeline(device)
+        let other = makeRenderDeviceResources(device)
         let key = renderDescriptors()[0]
         let otherState = try XCTUnwrap(other.renderState(key) as? TestRenderState)
         weak var observed: TestRenderState?
-        var pipeline: GraphicsPipelineStates? = makeRenderPipeline(device)
+        var deviceResources: RenderDeviceResources? = makeRenderDeviceResources(device)
         do {
-            let state = try XCTUnwrap(pipeline?.renderState(key) as? TestRenderState)
+            let state = try XCTUnwrap(deviceResources?.renderState(key) as? TestRenderState)
             XCTAssertFalse(state === otherState)
             observed = state
         }
         XCTAssertNotNil(observed)
-        pipeline = nil
+        deviceResources = nil
         XCTAssertNil(observed)
         XCTAssertTrue(other.renderState(key) as? TestRenderState === otherState)
+    }
+
+    func testRenderStatesKeepSingleAndMultipleAttachmentLayoutsDistinct() throws {
+        let device = TestDevice()
+        let deviceResources = makeRenderDeviceResources(device)
+        func state(_ attachments: Bool) -> TestRenderState? {
+            deviceResources.renderState(shader: .vertexColor, colorFormat: .rgba8Unorm, depthFormat: .invalid,
+                                 blendState: .premultipliedAlphaBlend, sampleCount: 1,
+                                 hasPassAttachments: attachments) as? TestRenderState
+        }
+        let ordinary = try XCTUnwrap(state(false))
+        let root = try XCTUnwrap(state(true))
+        XCTAssertFalse(ordinary === root)
+        XCTAssertTrue(state(false) === ordinary)
+        XCTAssertTrue(state(true) === root)
+        XCTAssertEqual(device.renderRequests.count, 2)
+        XCTAssertEqual(device.renderRequests[0].colorAttachments.count, 1)
+        let attachments = device.renderRequests[1].colorAttachments
+        XCTAssertEqual(attachments.map(\.pixelFormat), [.rgba8Unorm, .rg16Float, .rgba8Unorm])
+        XCTAssertEqual(attachments[0].blendState, .premultipliedAlphaBlend)
+        XCTAssertTrue(attachments[1].blendState.writeMask.isEmpty)
+        XCTAssertTrue(attachments[2].blendState.writeMask.isEmpty)
     }
 
     func testConcurrentRenderAndStencilLookupsPreserveCreationAndRetry() {
@@ -516,7 +553,7 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
             device.failNextRenderStates(failures)
             device.failNext(failures)
             let lookups = ConcurrentMixedLookups(
-                makeRenderPipeline(device), keys: renderDescriptors(), modes: modes)
+                makeRenderDeviceResources(device), keys: renderDescriptors(), modes: modes)
             DispatchQueue.concurrentPerform(iterations: 16) { worker in
                 for index in 0..<256 { lookups.lookup(worker + index) }
             }
@@ -532,8 +569,8 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
 
     // Only the two protected getters cross threads; result recording happens afterward.
     private final class ConcurrentMixedLookups: @unchecked Sendable {
-        let pipeline: GraphicsPipelineStates
-        let keys: [GraphicsPipelineStates.RenderStateDescriptor]
+        let deviceResources: RenderDeviceResources
+        let keys: [RenderDeviceResources.RenderStateDescriptor]
         let modes: [_Stencil]
         private let lock = NSLock()
         private(set) var renderStates: [Int: TestRenderState] = [:]
@@ -542,9 +579,9 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
         private(set) var stencilNilCount = 0
         private(set) var identityMismatches = 0
 
-        init(_ pipeline: GraphicsPipelineStates,
-             keys: [GraphicsPipelineStates.RenderStateDescriptor], modes: [_Stencil]) {
-            self.pipeline = pipeline
+        init(_ deviceResources: RenderDeviceResources,
+             keys: [RenderDeviceResources.RenderStateDescriptor], modes: [_Stencil]) {
+            self.deviceResources = deviceResources
             self.keys = keys
             self.modes = modes
         }
@@ -552,8 +589,8 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
         func lookup(_ ordinal: Int) {
             let index = ordinal % keys.count
             let mode = ordinal % modes.count
-            let render = pipeline.renderState(keys[index]) as? TestRenderState
-            let stencil = pipeline.depthStencilState(modes[mode]) as? TestState
+            let render = deviceResources.renderState(keys[index]) as? TestRenderState
+            let stencil = deviceResources.depthStencilState(modes[mode]) as? TestState
             lock.lock()
             defer { lock.unlock() }
             if let render {
@@ -568,18 +605,18 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
     }
 
     // Only the stencil getter crosses threads. Record results separately so the
-    // test does not serialize cache calls or assert general pipeline Sendability.
+    // test does not serialize cache calls or assert general Sendability of these resources.
     private final class ConcurrentLookups: @unchecked Sendable {
-        let pipeline: GraphicsPipelineStates
+        let deviceResources: RenderDeviceResources
         private let lock = NSLock()
         private(set) var states: [Int: TestState] = [:]
         private(set) var nilCount = 0
         private(set) var identityMismatches = 0
 
-        init(_ pipeline: GraphicsPipelineStates) { self.pipeline = pipeline }
+        init(_ deviceResources: RenderDeviceResources) { self.deviceResources = deviceResources }
 
         func lookup(_ mode: _Stencil, index: Int) {
-            let state = pipeline.depthStencilState(mode) as? TestState
+            let state = deviceResources.depthStencilState(mode) as? TestState
             lock.lock()
             defer { lock.unlock() }
             guard let state else {

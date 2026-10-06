@@ -59,6 +59,50 @@ final class TextFormatterOwnerTests: XCTestCase {
         XCTAssertEqual(Int(date.timeIntervalSince1970), 5678)
     }
 
+    func testDateIntervalBridgesAtConstruction() throws {
+        var interval = DateInterval(
+            start: Date(timeIntervalSince1970: 1234),
+            duration: 60
+        )
+        let formatter = RecordingTextFormatter(prefix: "interval-a")
+        let text = Text(interval, formatter: formatter)
+        XCTAssertTrue(formatter.calls.isEmpty)
+
+        interval = DateInterval(
+            start: Date(timeIntervalSince1970: 5678),
+            duration: 120
+        )
+        formatter.prefix = "interval-b"
+        XCTAssertEqual(strings(try resolve(text)).joined(), "interval-b:1234:60")
+        XCTAssertEqual(formatter.calls, ["interval:1234:60"])
+        XCTAssertEqual(Int(interval.start.timeIntervalSince1970), 5678)
+        XCTAssertEqual(interval.duration, 120)
+    }
+
+    func testISO8601FormatterSubclassOverrideIsPreserved() throws {
+        let formatter = RecordingISO8601Formatter()
+        let text = Text(Date(timeIntervalSince1970: 1234), formatter: formatter)
+        XCTAssertEqual(formatter.calls, 0)
+        XCTAssertEqual(strings(try resolve(text)).joined(), "custom-iso")
+        XCTAssertEqual(formatter.calls, 1)
+
+        formatter.returnsNil = true
+        XCTAssertTrue(strings(try resolve(text)).isEmpty)
+        XCTAssertEqual(formatter.calls, 2)
+    }
+
+    func testMassFormatterSubclassOverrideIsPreserved() throws {
+        let formatter = RecordingMassFormatter()
+        let text = Text(NSNumber(value: 80), formatter: formatter)
+        XCTAssertEqual(formatter.calls, 0)
+        XCTAssertEqual(strings(try resolve(text)).joined(), "custom-mass")
+        XCTAssertEqual(formatter.calls, 1)
+
+        formatter.returnsNil = true
+        XCTAssertTrue(strings(try resolve(text)).isEmpty)
+        XCTAssertEqual(formatter.calls, 2)
+    }
+
     func testEqualityUsesObjectThenFormatterEquality() {
         let equalSubject = EqualityFormatterSubject(1)
         let equalFormatter = EqualityTextFormatter(1)
@@ -133,6 +177,7 @@ final class TextFormatterOwnerTests: XCTestCase {
         )
         XCTAssertEqual(iso.timeZone.secondsFromGMT(), 32400)
 
+#if canImport(Darwin)
         let components = DateComponentsFormatter()
         components.calendar = Calendar(identifier: .gregorian)
         components.allowedUnits = [.day, .hour, .minute]
@@ -150,6 +195,7 @@ final class TextFormatterOwnerTests: XCTestCase {
             calendarSnapshot(try XCTUnwrap(components.calendar)),
             calendar as NSDictionary
         )
+#endif
 
         let interval = DateIntervalFormatter()
         interval.locale = Locale(identifier: "en_US")
@@ -189,6 +235,7 @@ final class TextFormatterOwnerTests: XCTestCase {
         )
         XCTAssertEqual(number.locale.identifier, "fr_FR")
 
+#if canImport(Darwin)
         let measurement = MeasurementFormatter()
         measurement.locale = Locale(identifier: "en_US")
         XCTAssertEqual(
@@ -202,6 +249,7 @@ final class TextFormatterOwnerTests: XCTestCase {
             "0,001 km"
         )
         XCTAssertEqual(measurement.locale.identifier, "fr_FR")
+#endif
 
         let mass = MassFormatter()
         XCTAssertEqual(
@@ -212,7 +260,7 @@ final class TextFormatterOwnerTests: XCTestCase {
             "80 kg"
         )
         let massNumberFormatter = try XCTUnwrap(
-            mass.value(forKey: "numberFormatter") as? NumberFormatter
+            mass.numberFormatter
         )
         XCTAssertEqual(massNumberFormatter.locale.identifier, "fr_FR")
     }
@@ -304,7 +352,32 @@ private final class RecordingTextFormatter: Formatter {
             calls.append("date:\(seconds)")
             return returnsNil ? nil : "\(prefix):\(seconds)"
         }
+        if let interval = obj as? NSDateInterval {
+            let value = "\(Int(interval.startDate.timeIntervalSince1970)):\(Int(interval.duration))"
+            calls.append("interval:\(value)")
+            return returnsNil ? nil : "\(prefix):\(value)"
+        }
         return nil
+    }
+}
+
+private final class RecordingISO8601Formatter: ISO8601DateFormatter {
+    var calls = 0
+    var returnsNil = false
+
+    override func string(for obj: Any?) -> String? {
+        calls += 1
+        return returnsNil ? nil : "custom-iso"
+    }
+}
+
+private final class RecordingMassFormatter: MassFormatter {
+    var calls = 0
+    var returnsNil = false
+
+    override func string(for obj: Any?) -> String? {
+        calls += 1
+        return returnsNil ? nil : "custom-mass"
     }
 }
 

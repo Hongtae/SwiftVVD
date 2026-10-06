@@ -89,7 +89,7 @@ final class GraphicsContextTextureGeometryTests: XCTestCase {
         reference: Bool
     ) -> [UInt32] {
         let encoder = CaptureEncoder()
-        let pass = GraphicsContext.RenderPass(
+        let pass = RenderCommandPass(
             encoder: encoder,
             descriptor: RenderPassDescriptor(colorAttachments: [
                 .init(renderTarget: context.sourceTexture)
@@ -355,7 +355,7 @@ final class GraphicsContextTextureGeometryTests: XCTestCase {
 }
 
 private extension GraphicsContext {
-    func referenceDrawTextureCommand(renderPass: RenderPass,
+    func referenceDrawTextureCommand(renderPass: RenderCommandPass,
                                   texture: Texture,
                                   frame: CGRect,
                                   transform: CGAffineTransform = .identity,

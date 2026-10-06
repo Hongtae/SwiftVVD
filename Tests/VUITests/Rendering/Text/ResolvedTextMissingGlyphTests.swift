@@ -5,7 +5,82 @@ import VVD
 @testable import VUI
 
 final class ResolvedTextMissingGlyphTests: XCTestCase {
-    @MainActor
+    // Keep the configured backend's ordered linear reference independent of
+    // the lookup strategy used by cascade construction.
+    func testConfiguredCascadePreservesOrderedIdentityAndProvenance() throws {
+        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
+        let previousAppContext = appContext
+        let testContext = MissingGlyphTestAppContext(device: device)
+        appContext = testContext
+        defer { appContext = previousAppContext }
+        let catalog = BundledFontCatalog.shared
+        let features = [TypefaceShapingFeature(tag: "liga", value: 0)!]
+        for locale in ["en", "ko", "ja", "zh-Hant"] {
+            for design: VUI.Font.Design in [.default, .serif, .rounded, .monospaced] {
+                for mode: VUI.Font.RenderingMode in [.bitmap(), .vector()] {
+                    for dpi: UInt32 in [72, 144] {
+                        var environment = EnvironmentValues()
+                        environment.locale = Locale(identifier: locale)
+                        let context = SceneResources()
+                        let provider = SystemFontProvider(size: 17, weight: .regular,
+                            design: design, renderingMode: mode)
+                        let font = VUI.Font(typefaceProvider: provider, features: features)
+                        let primary = try XCTUnwrap(font.typeface(forContext: context, dpi: dpi))
+                        var expected: [Typeface] = []
+                        var expectedDefaults = IndexSet()
+                        var expectedPrimary: Int?
+                        for candidate in catalog.configuration.fallbacks(for: environment.locale, design: design) {
+                            let face: Typeface
+                            if candidate.font == catalog.configuration.systemFont(for: design) {
+                                face = primary
+                            } else {
+                                let fallback = try XCTUnwrap(BundledFontProvider(family: candidate.font,
+                                    locale: environment.locale, size: 17, weight: .regular,
+                                    renderingMode: mode, isItalic: false, catalog: catalog))
+                                face = DeferredTypeface(font: VUI.Font(typefaceProvider: fallback),
+                                    context: context, dpi: dpi, identifier: "reference")
+                            }
+                            if expected.contains(where: { $0.isEqual(to: face) }) { continue }
+                            if candidate.font == catalog.configuration.systemFont(for: design) {
+                                expectedPrimary = expected.count
+                            }
+                            if candidate.isDefault { expectedDefaults.insert(expected.count) }
+                            expected.append(face)
+                        }
+                        for family in catalog.configuration.emojiFonts(preset: nil) {
+                            let fallback = try XCTUnwrap(BundledFontProvider(family: family,
+                                locale: environment.locale, size: 17, weight: .regular,
+                                renderingMode: mode, isItalic: false, catalog: catalog))
+                            expectedDefaults.insert(expected.count)
+                            expected.append(DeferredTypeface(font: VUI.Font(typefaceProvider: fallback),
+                                context: context, dpi: dpi, identifier: "reference", isEmojiFallback: true))
+                        }
+                        let loadedBefore = testContext.loadedURLs
+                        let cascade = font.typefaceCascade(in: environment, forContext: context,
+                            dpi: dpi, applyEnvironmentModifiers: false)
+                        XCTAssertEqual(testContext.loadedURLs, loadedBefore)
+                        XCTAssertEqual(cascade.ordinaryFaces.count, expected.count)
+                        XCTAssertEqual(cascade.primaryIndex, expectedPrimary)
+                        XCTAssertEqual(cascade.defaultFallbackIndices, expectedDefaults)
+                        XCTAssertEqual(cascade.shapingFeatures, features)
+                        XCTAssertEqual(cascade.fallbackFeatures, VVD.FontFeatures.cascadeRequests(features))
+                        XCTAssertTrue(cascade.isSystemFont)
+                        XCTAssertNil(cascade.fontLanguage)
+                        XCTAssertNotNil(cascade.missingGlyphFace)
+                        for (actual, reference) in zip(cascade.ordinaryFaces, expected) {
+                            XCTAssertTrue(actual.isEqual(to: reference))
+                            var actualHash = Hasher(), referenceHash = Hasher()
+                            actual.hashIdentity(into: &actualHash)
+                            reference.hashIdentity(into: &referenceHash)
+                            XCTAssertEqual(actualHash.finalize(), referenceHash.finalize())
+                        }
+                        XCTAssertEqual(testContext.loadedURLs, loadedBefore)
+                    }
+                }
+            }
+        }
+    }
+
     func testRedactedCascadeDoesNotRestoreResolvedOrEnvironmentFeatures() throws {
         let previousAppContext = appContext
         appContext = MissingGlyphTestAppContext()
@@ -39,7 +114,6 @@ final class ResolvedTextMissingGlyphTests: XCTestCase {
         (face as? ShapingFeatureTypeface)?.base ?? face
     }
 
-    @MainActor
     func testConfiguredFallbackFlagsKeepCandidateSourceAndPrimaryExtras() throws {
         let previousAppContext = appContext
         appContext = MissingGlyphTestAppContext()
@@ -68,7 +142,6 @@ final class ResolvedTextMissingGlyphTests: XCTestCase {
         }
     }
 
-    @MainActor
     func testConfiguredFallbackUsesRawVariationPresenceIncludingEmptyComparison() throws {
         let previousAppContext = appContext
         appContext = MissingGlyphTestAppContext()
@@ -100,7 +173,6 @@ final class ResolvedTextMissingGlyphTests: XCTestCase {
         }
     }
 
-    @MainActor
     func testFontCascadeKeepsFileFeaturesAndPropagatesCommonSystemRequests() throws {
         let previousAppContext = appContext
         let testContext = MissingGlyphTestAppContext()
@@ -155,7 +227,6 @@ final class ResolvedTextMissingGlyphTests: XCTestCase {
             .glyphs.map(\.index), [22523, 22524, 22525])
     }
 
-    @MainActor
     func testFontCascadePreservesFinalRepeatedFeatureRequest() throws {
         let previousAppContext = appContext
         appContext = MissingGlyphTestAppContext()
@@ -178,13 +249,6 @@ final class ResolvedTextMissingGlyphTests: XCTestCase {
             XCTAssertEqual(shaped.glyphs.map(\.sourceRange), expected.glyphs.map(\.sourceRange))
             XCTAssertEqual(shaped.glyphs.count, values.last == 0 ? 3 : 1)
         }
-    }
-
-    func testBackendFontTypesAreSendable() {
-        func requireSendable<T: Sendable>(_: T.Type) {}
-
-        requireSendable(VVD.Font.self)
-        requireSendable(VVD.TextureFont.self)
     }
 
     func testBackendFontShapesLigaturesAndPreservesScalarClusters() throws {
@@ -368,7 +432,6 @@ final class ResolvedTextMissingGlyphTests: XCTestCase {
         XCTAssertTrue(clusterLines.values.allSatisfy { $0.count == 1 })
     }
 
-    @MainActor
     func testTextFieldSelectionMapsLigatureInteriorsToClusterTrailingEdge()
         throws {
         let previousAppContext = appContext
@@ -1439,7 +1502,6 @@ final class ResolvedTextMissingGlyphTests: XCTestCase {
         )
     }
 
-    @MainActor
     func testExternalFontUsesSelectedDesignFallbackCascade() throws {
         let previousAppContext = appContext
         appContext = MissingGlyphTestAppContext()
@@ -1475,7 +1537,6 @@ final class ResolvedTextMissingGlyphTests: XCTestCase {
         XCTAssertNotNil(cascade.missingGlyphFace)
     }
 
-    @MainActor
     func testConfiguredFallbacksRemainDeferredForSupportedLatinText() throws {
         let previousAppContext = appContext
         let testContext = MissingGlyphTestAppContext()
@@ -1519,7 +1580,6 @@ final class ResolvedTextMissingGlyphTests: XCTestCase {
         XCTAssertFalse(testContext.loadedURLs.contains(terminalURL))
     }
 
-    @MainActor
     func testSharedFallbackResolvesMixedScriptGlyphsAcrossDesigns() throws {
         let previousAppContext = appContext
         appContext = MissingGlyphTestAppContext()
@@ -1578,7 +1638,6 @@ final class ResolvedTextMissingGlyphTests: XCTestCase {
         }
     }
 
-    @MainActor
     func testSystemFontBuildsConfiguredKoreanCascade() throws {
         let previousAppContext = appContext
         appContext = MissingGlyphTestAppContext()
@@ -1684,7 +1743,6 @@ final class ResolvedTextMissingGlyphTests: XCTestCase {
         XCTAssertEqual(resolvedWeighted.weight, .bold)
     }
 
-    @MainActor
     func testSystemMonospacedDigitUsesBundledTabularAdvances() throws {
         let previousAppContext = appContext
         appContext = MissingGlyphTestAppContext()
@@ -1820,7 +1878,6 @@ final class ResolvedTextMissingGlyphTests: XCTestCase {
         return try XCTUnwrap(recorder.modifiers)
     }
 
-    @MainActor
     func testTextMonospacedModifierUsesFirstLocalValue() throws {
         let trueThenFalse = Text(verbatim: "AiW")
             .monospaced()
@@ -1895,7 +1952,6 @@ final class ResolvedTextMissingGlyphTests: XCTestCase {
         XCTAssertEqual(localTrue.font.familyName, "Roboto Mono")
     }
 
-    @MainActor
     func testSystemMonospacedFontBuildsConfiguredCJKCascade() throws {
         let previousAppContext = appContext
         appContext = MissingGlyphTestAppContext()
@@ -1974,7 +2030,6 @@ final class ResolvedTextMissingGlyphTests: XCTestCase {
         )
     }
 
-    @MainActor
     func testConfiguredFallbackKeepsSystemPrimaryLineMetrics() throws {
         let previousAppContext = appContext
         appContext = MissingGlyphTestAppContext()
@@ -2023,7 +2078,6 @@ final class ResolvedTextMissingGlyphTests: XCTestCase {
         XCTAssertEqual(fallbackLine.height, latin.height)
     }
 
-    @MainActor
     func testUnsupportedScalarUsesExplicitLastResortTypeface() throws {
         let previousAppContext = appContext
         appContext = MissingGlyphTestAppContext()
@@ -2071,7 +2125,6 @@ final class ResolvedTextMissingGlyphTests: XCTestCase {
         }
     }
 
-    @MainActor
     func testLastResortRequiresMissingGlyphDrawing() throws {
         let previousAppContext = appContext
         appContext = MissingGlyphTestAppContext()
@@ -2103,7 +2156,6 @@ final class ResolvedTextMissingGlyphTests: XCTestCase {
         XCTAssertGreaterThan(line.height, 0)
     }
 
-    @MainActor
     func testZeroWidthControlsDoNotBecomeLastResortGlyphs() throws {
         let previousAppContext = appContext
         appContext = MissingGlyphTestAppContext()
@@ -2137,7 +2189,6 @@ final class ResolvedTextMissingGlyphTests: XCTestCase {
         }
     }
 
-    @MainActor
     func testUnmodifiedFormatStyleTextEnablesLastResortGlyph() throws {
         let previousAppContext = appContext
         appContext = MissingGlyphTestAppContext()
@@ -2343,11 +2394,13 @@ private final class CascadeTestTypeface: Typeface {
 }
 
 private final class MissingGlyphTestAppContext: AppContext {
-    let graphicsDeviceContext: GraphicsDeviceContext? = nil
+    let graphicsDeviceContext: GraphicsDeviceContext?
     let audioDeviceContext: AudioDeviceContext? = nil
     var appWindowsController: AppWindowsController? { nil }
     private var resources: [URL: any DataProtocol] = [:]
     private(set) var loadedURLs: [URL] = []
+
+    init(device: GraphicsDeviceContext? = nil) { graphicsDeviceContext = device }
 
     func resourceData(forURL url: URL) -> (any DataProtocol)? {
         resources[url]

@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(CoreText)
 import CoreText
+#endif
 import Testing
 import VVD
 @testable import VUI
@@ -441,7 +443,6 @@ final class TextStyleConsumerTests {
         }
     }
 
-#if canImport(Darwin)
     @Test
     func testLocalizedResourceUsesEnvironmentLocaleForPlainAndRenderedText() throws {
         let bundle = try localizationBundle(["en", "fr"], development: "en")
@@ -456,7 +457,6 @@ final class TextStyleConsumerTests {
         }
         #expect(resource.locale == Locale(identifier: "en_US"))
     }
-#endif
 
     @Test
     func testCompatibilityInitializerCarriesTableLocaleAndReplacementLanguage() throws {

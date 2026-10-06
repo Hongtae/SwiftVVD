@@ -379,7 +379,7 @@ struct ResolvedTextSource {
                 faces = runFaces
                 resource = style.fontResource
             }
-            guard let face = faces.first else { continue }
+            guard let face = faces.first(where: { $0.resolveIfNeeded() }) else { continue }
             let metrics = metrics(for: face, resource: resource)
             if result == nil {
                 result = metrics
@@ -413,7 +413,7 @@ struct ResolvedTextSource {
                 faces = runFaces
                 resource = style.fontResource
             }
-            guard let face = faces.first else { continue }
+            guard let face = faces.first(where: { $0.resolveIfNeeded() }) else { continue }
             let metrics = metrics(for: face, resource: resource)
             let count = CGFloat(lineCount)
             return (metrics.ascender - metrics.descender) * count
@@ -438,7 +438,7 @@ struct ResolvedTextSource {
     private func face(for font: FontResource) -> Typeface? {
         for run in runs {
             if case let .styledText(faces, _, _, style) = run,
-               style.fontResource === font, let face = faces.first {
+               style.fontResource === font, let face = faces.first(where: { $0.resolveIfNeeded() }) {
                 return face
             }
         }
@@ -448,7 +448,7 @@ struct ResolvedTextSource {
         guard let context = fontResolutionContext else { return nil }
         let request = Font(provider: FontBox(Font.PlatformFontProvider(font: font)))
         return request.typefaceCascade(in: context.environment, forContext: context.sceneResources,
-            contentScaleFactor: scaleFactor, applyEnvironmentModifiers: false).runFaces.first
+            contentScaleFactor: scaleFactor, applyEnvironmentModifiers: false).runFaces.first { $0.resolveIfNeeded() }
     }
 
     private func metrics(for face: Typeface, resource: FontResource?) -> ResolvedFontMetrics {
@@ -590,6 +590,7 @@ struct ResolvedTextSource {
             var texture: Texture?
             var frame: CGRect       // texture uv-coords
             var offset: CGPoint     // texture origin position from baseline
+            var resource: ImageTexture?
         }
 
         enum Content {
@@ -832,6 +833,7 @@ struct ResolvedTextSource {
             var texture: Texture
             var frame: CGRect
             var textureFrame: CGRect
+            var resource: ImageTexture?
         }
 
         struct VectorBatch {
@@ -950,6 +952,10 @@ struct ResolvedTextSource {
 
         static func sourceSpans(unicodeScalars: String.UnicodeScalarView, faces: [Typeface],
                                 drawMissingGlyphs: Bool) -> [SourceSpan] {
+            guard !unicodeScalars.isEmpty else { return [] }
+            guard let primary = faces.first(where: { $0.resolveIfNeeded() }) else {
+                preconditionFailure("Text requires at least one usable font candidate.")
+            }
             let scalars = Array(unicodeScalars)
             var spans: [SourceSpan] = []
             func appendSpan(
@@ -1019,7 +1025,7 @@ struct ResolvedTextSource {
                     // Formatting characters remain in the font's shaping input
                     // so substitution and attachment can cross their source slots.
                     // Paragraph separators and tabs retain their separate owners.
-                    appendSpan(range, face: faces[0], makesGlyphs:
+                    appendSpan(range, face: primary, makesGlyphs:
                         characterScalars.allSatisfy { $0.properties.isDefaultIgnorableCodePoint })
                 } else if let face = supportedFace() {
                     appendSpan(range, face: face, makesGlyphs: true)
@@ -1031,9 +1037,8 @@ struct ResolvedTextSource {
                         }
                         let makeMissingGlyph = drawMissingGlyphs &&
                             !scalar.properties.isDefaultIgnorableCodePoint
-                        let face = supportedFace ?? (
-                            makeMissingGlyph ? faces[faces.count - 1] : faces[0]
-                        )
+                        let face = supportedFace ?? (makeMissingGlyph
+                            ? faces.reversed().first(where: { $0.resolveIfNeeded() }) ?? primary : primary)
                         appendSpan(
                             index..<(index + 1),
                             face: face,
@@ -1067,6 +1072,9 @@ struct ResolvedTextSource {
                          sourceRunBoundaries: [Int] = [],
                          characterInput: VVD.CharacterComposer.Input? = nil) -> Self {
             assert(faces.isEmpty == false)
+            guard let primary = faces.first(where: { $0.resolveIfNeeded() }) else {
+                preconditionFailure("Text requires at least one usable font candidate.")
+            }
             let scalars = Array(unicodeScalars)
             var glyphs: [Glyph] = []
             var ascender: CGFloat = .zero
@@ -1074,7 +1082,7 @@ struct ResolvedTextSource {
             var width: CGFloat = .zero
             var face1 = prevFace
             var char1 = prevChar
-            let primaryMetrics = fontResource?.resolvedMetrics(for: faces[0], scaleFactor: scaleFactor)
+            let primaryMetrics = fontResource?.resolvedMetrics(for: primary, scaleFactor: scaleFactor)
             let fontLineMetrics = primaryMetrics.map {
                 FontLineMetrics(metrics: $0, pointSize: fontResource!.pointSize,
                                 isTextStyle: fontResource!.stylePolicy != nil, scale: scaleFactor)
@@ -1082,12 +1090,12 @@ struct ResolvedTextSource {
             // Ordinary line inputs round in points before applying the render scale.
             // Natural font leading remains a separate run metric.
             let lineBoxAscender = primaryMetrics.map { floor($0.ascender + 0.5) * scaleFactor }
-                ?? faces[0].ascender
+                ?? primary.ascender
             let lineBoxDescender = primaryMetrics.map { metrics in
                 let ascent = floor(metrics.ascender + 0.5)
                 let height = ascent + floor(-metrics.descender + 0.5)
                 return (ascent - (height > 0 ? height : 0.0001)) * scaleFactor
-            } ?? faces[0].descender
+            } ?? primary.descender
 
             let spans = sourceSpans(unicodeScalars: unicodeScalars, faces: faces,
                                     drawMissingGlyphs: drawMissingGlyphs)
@@ -1101,7 +1109,7 @@ struct ResolvedTextSource {
 
             func appendScalarGlyphs(_ span: SourceSpan) {
                 let rawMetrics = fontResource?.resolvedMetrics(for: span.face, scaleFactor: scaleFactor,
-                    applyingStylePolicy: span.face.isEqual(to: faces[0]))
+                    applyingStylePolicy: span.face.isEqual(to: primary))
                 let leading = rawMetrics.map { $0.leading * scaleFactor } ?? span.face.resolvedMetrics.leading
                 for index in span.range {
                     let scalar = scalars[index]
@@ -1182,7 +1190,7 @@ struct ResolvedTextSource {
                 }
 
                 let rawMetrics = fontResource?.resolvedMetrics(for: span.face, scaleFactor: scaleFactor,
-                    applyingStylePolicy: span.face.isEqual(to: faces[0]))
+                    applyingStylePolicy: span.face.isEqual(to: primary))
                 let leading = rawMetrics.map { $0.leading * scaleFactor } ?? span.face.resolvedMetrics.leading
                 for (index, shapedGlyph) in shaped.glyphs.enumerated() {
                     let sourceRange = (
@@ -1544,7 +1552,8 @@ struct ResolvedTextSource {
                             width: glyph.advance.width,
                             height: glyph.advance.height
                         ),
-                        textureFrame: data.frame
+                        textureFrame: data.frame,
+                        resource: data.resource
                     ))
 
                 case let .customAttachment(attachment):
@@ -2912,6 +2921,9 @@ struct ResolvedTextSource {
             }
             if let (faces, text, attributes, style) = textRun {
                 if faces.isEmpty || text.isEmpty { continue }
+                guard let primary = faces.first(where: { $0.resolveIfNeeded() }) else {
+                    preconditionFailure("Text requires at least one usable font candidate.")
+                }
                 let scalars = Array(text.unicodeScalars)
                 let prepared = characterInput.map {
                     $0.prepared.sliced(to: $0.range.lowerBound..<($0.range.lowerBound + scalars.count))
@@ -2933,7 +2945,7 @@ struct ResolvedTextSource {
 
                 func attributeGlyph(_ scalar: UnicodeScalar) -> Glyph {
                     let paint = paintRun(at: characterIndex - inputSourceStart)
-                    var glyph = Glyph(scalar: scalar, face: faces[0])
+                    var glyph = Glyph(scalar: scalar, face: primary)
                     glyph.ascender = fontInput.ascender
                     glyph.descender = fontInput.descender
                     glyph.lineBoxAscender = fontInput.ascender
@@ -3100,7 +3112,10 @@ struct ResolvedTextSource {
             }
             if let (faces, image, attributes, style) = attachmentRun {
                 guard !faces.isEmpty else { continue }
-                let face = faces.first { $0.hasGlyph(for: ".") } ?? faces[0]
+                guard let face = faces.first(where: { $0.hasGlyph(for: ".") }) ??
+                        faces.first(where: { $0.resolveIfNeeded() }) else {
+                    preconditionFailure("Text requires at least one usable font candidate.")
+                }
                 let size = image.size
                 let baseline = image.baseline * scaleFactor
                 let height = size.height * scaleFactor
@@ -3114,9 +3129,16 @@ struct ResolvedTextSource {
                 if let texture = image.texture {
                     frame = CGRect(x: 0, y: 0, width: texture.width, height: texture.height)
                 }
+                let resource: ImageTexture?
+                if case let .texture(texture) = image.image.contents {
+                    resource = texture
+                } else {
+                    resource = nil
+                }
                 glyph.content = .attachment(.init(texture: image.texture,
                                                    frame: frame,
-                                                   offset: CGPoint(x: 0, y: baseline)))
+                                                   offset: CGPoint(x: 0, y: baseline),
+                                                   resource: resource))
                 glyph.ascender = baseline
                 glyph.descender = min(0, baseline - height)
                 glyph.lineBoxAscender = style == nil ? glyph.ascender : max(glyph.ascender, fontInput.ascender)

@@ -1,0 +1,222 @@
+//
+//  File: RBDisplayListLayer+Tasks.swift
+//  Author: Hongtae Kim (tiff2766@gmail.com)
+//
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
+//
+
+import Foundation
+import VVD
+
+extension RBDisplayList.Layer {
+    struct TaskFlag: OptionSet {
+        let rawValue: UInt8
+        static let preserveInput = Self(rawValue: 1)
+        static let outsetInput = Self(rawValue: 2)
+        static let root = Self(rawValue: 4)
+    }
+
+    private struct MaskInput {
+        let layer: RBDisplayList.Layer
+        let effect: Effect
+        let serial: UInt32
+        var bounds: RBBounds
+    }
+
+    static func taskKey(_ layer: RBDisplayList.Layer) -> UInt {
+        UInt(bitPattern: Unmanaged.passUnretained(layer).toOpaque())
+    }
+
+    func makeTask(_ state: RBDisplayList.RenderState, input: RBBounds,
+                  output: RBBounds, flags: TaskFlag, scale: Float,
+                  options: RBDisplayList.RenderingOptions) -> RBDisplayList.LayerTask? {
+        guard let params = state.params else {
+            preconditionFailure("Layer preparation requires its receiving parameters.")
+        }
+        var input = input
+        if flags.contains(.outsetInput), !input.isEmpty {
+            input.origin &-= SIMD2(repeating: 1)
+            input.size &+= SIMD2(repeating: 2)
+        }
+        let format: PixelFormat = self.flags & 2 == 0 ? params.format : .r16Float
+        let colorSpace: RBColorSpace = self.flags & 2 != 0 ? .sRGB :
+            flags.contains(.root) ? params.workingColorSpace : params.colorSpace
+        guard let task = RBDisplayList.LayerTask(heap: state.heap, layer: self, options: options, bounds: input,
+            format: format, outputBounds: output, scale: scale,
+            colorSpace: colorSpace) else { return nil }
+        let previous = state.params
+        state.params = RBRenderParams(frame: params.frame, commandBuffer: params.commandBuffer,
+            deviceResources: params.deviceResources, uploadBufferArena: params.uploadBufferArena,
+            // Descendants choose their own format from the receiving parameters.
+            // An alpha-only target does not convert its color-filtered child.
+            format: params.format, size: params.size, colorSpace: task.colorSpace,
+            workingColorSpace: params.workingColorSpace)
+        defer { state.params = previous }
+        task.clearsRegion = !flags.contains(.preserveInput)
+        task.outsetsInput = flags.contains(.outsetInput)
+        guard task.withTaskContext(state, {
+            var itemCount: Int32 = 0
+            var tail: RBListNode<RBDisplayList.ItemReference>?
+            for item in self.items {
+                guard let context = state.context else {
+                    preconditionFailure("Item preparation requires its receiving task context.")
+                }
+                context.pointee.bounds = context.pointee.rootBounds
+                if let clip = item.clip {
+                    context.pointee.bounds.intersect(RBBounds(clip.bounds))
+                    if !clip.isRectangular {
+                        context.pointee.bounds.intersect(RBBounds(item.bounds(flags: [])))
+                    }
+                }
+                if context.pointee.bounds.isEmpty { continue }
+                let prepared: RBDisplayList.ItemReference
+                if let layer = item as? RBDisplayList.LayerItem {
+                    guard let result = task.prepareChild(layer, state: state, tail: &tail, count: &itemCount)
+                    else { return false }
+                    prepared = result
+                } else {
+                    prepared = .init(item)
+                }
+                task.prepareClip(for: prepared, bounds: context.pointee.bounds, index: itemCount,
+                                 continuous: prepared.recordedItem != nil)
+                guard prepared.prepare(state) else { return false }
+                task.appendItem(prepared, tail: &tail)
+                itemCount += 1
+            }
+            var masks: [MaskInput] = []
+            guard task.prepareClips(frame: state.frame, { info in
+                var bit: UInt64 = 1
+                var node: RBDisplayList.ClipNode? = info.head
+                while let current = node {
+                    if info.mask & bit == 0 {
+                        state.context!.pointee.bounds = info.bounds
+                        if current.clip.flags & 2 != 0 {
+                            guard let clip = current.clip as? RBDisplayList.LayerClip,
+                                  let layer = clip.contents.rootLayer,
+                                  clip.effect.isEmpty || clip.effect.layerEffect?.canRenderPrepared == true else { return false }
+                            guard clip.effect.layerEffect?.prepare(state) ?? true else { return false }
+                            if let index = masks.firstIndex(where: { $0.layer === layer }) {
+                                let a = masks[index].bounds, b = info.bounds
+                                let lower = SIMD2(min(a.origin.x, b.origin.x), min(a.origin.y, b.origin.y))
+                                let endA = a.origin &+ a.size, endB = b.origin &+ b.size
+                                let upper = SIMD2(max(endA.x, endB.x), max(endA.y, endB.y))
+                                masks[index].bounds = RBBounds(origin: lower, size: upper &- lower)
+                            } else {
+                                masks.append(MaskInput(layer: layer, effect: clip.effect,
+                                    serial: info.serial, bounds: info.bounds))
+                            }
+                        } else if let clip = current.clip as? RBDisplayList.ItemClip,
+                                  !clip.prepare(state) {
+                            return false
+                        }
+                    }
+                    bit &<<= 1
+                    node = current.next
+                }
+                return true
+            }) else { return false }
+            for mask in masks {
+                var region = mask.bounds
+                region.intersect(input)
+                var output = RBBounds(origin: .zero, size: .zero)
+                var flags: TaskFlag = .outsetInput
+                guard mask.layer.computeROI(effect: mask.effect, input: &region, output: &output,
+                    flags: &flags, root: input) else { continue }
+                let childOptions = RBDisplayList.RenderingOptions(transform: .identity, pixels: .identity,
+                    opacity: 1, viewport: options.viewport)
+                guard let child = mask.layer.makeTask(state, input: region, output: output,
+                    flags: flags, scale: 0, options: childOptions) else { return false }
+                task.addTask(state, key: Self.taskKey(mask.layer), serial: UInt64(mask.serial), task: child)
+            }
+            task.sortTasks()
+            return true
+        }) else { return nil }
+        guard task.prepareFilters(state) else { return nil }
+        return task
+    }
+}
+
+extension RBDisplayList.LayerTask {
+    fileprivate func prepareChild(_ item: RBDisplayList.LayerItem,
+                                  state: RBDisplayList.RenderState,
+                                  tail: inout RBListNode<RBDisplayList.ItemReference>?,
+                                  count: inout Int32) -> RBDisplayList.ItemReference? {
+        guard let context = state.context, context.pointee.task === self,
+              let layer = item.layer else {
+            preconditionFailure("A color child requires its source and receiving task.")
+        }
+        // Item identity and serial zero identify a color dependency. Mask
+        // dependencies retain their distinct Layer/clip-serial lookup keys.
+        var input = context.pointee.bounds
+        var output = RBBounds(origin: .zero, size: .zero)
+        var flags: RBDisplayList.Layer.TaskFlag = item.blendMode.mayDiscardAlpha ? [] : .preserveInput
+        guard layer.computeROI(effect: item.effect, input: &input, output: &output,
+            flags: &flags, root: context.pointee.rootBounds) else { return .init(item) }
+        let childOptions = RBDisplayList.RenderingOptions(transform: .identity, pixels: .identity,
+            opacity: 1, viewport: options.viewport)
+        guard let child = layer.makeTask(state, input: input, output: output,
+            flags: flags, scale: scale, options: childOptions) else { return nil }
+        // The admitted domain has no continuation, explicit color override or
+        // format conversion. Preserve the remaining ordered inline decisions.
+        let parentEnd = inputOrigin &+ size
+        let childEnd = child.inputOrigin &+ child.size
+        let contained = child.inputOrigin.x >= inputOrigin.x && child.inputOrigin.y >= inputOrigin.y
+            && childEnd.x <= parentEnd.x && childEnd.y <= parentEnd.y
+        func canInlineFilters() -> Bool {
+            var filter = layer.firstFilter
+            while let current = filter {
+                if !current.canRenderInline { return false }
+                filter = current.next
+            }
+            return true
+        }
+        if child.flags & 8 == 0, layer.flags & 0x800 == 0,
+           layer.flags & 1 == 0 || self.layer.flags & 0x80 == 0,
+           child.scale == scale, (layer.flags ^ self.layer.flags) & 2 == 0,
+           child.format == format, layer.flags & 0x2000 == 0,
+           item.effect.isEmpty, layer.scale == 0, contained, canInlineFilters() {
+            let bounds = RBBounds(origin: child.inputOrigin, size: child.size)
+            let begin = state.heap.emplace(RBDisplayList.SpillItem(starts: true, flags: layer.flags,
+                alpha: 1, blend: .layerStart(flags: layer.flags), bounds: bounds, clip: nil, filter: nil))
+            let end = state.heap.emplace(RBDisplayList.SpillItem(starts: false, flags: layer.flags,
+                alpha: item.alpha, blend: .normal, bounds: bounds,
+                clip: item.clip.map { .passUnretained($0) },
+                filter: layer.firstFilter.map { .passUnretained($0) }))
+            appendItem(.spill(begin), tail: &tail)
+            count += 1
+            appendTask(state, source: child, tail: &tail, count: &count)
+            self.flags |= 8
+            // Return only the borrowed arena value. The temporary source task
+            // retires before the ending item's common clip/prepare/append tail.
+            return .spill(end)
+        }
+        addTask(state, key: UInt(bitPattern: Unmanaged.passUnretained(item).toOpaque()),
+            serial: 0, task: child)
+        return .init(item)
+    }
+}
+
+extension RBDisplayList.LayerClip {
+    func canMakeTask(options: RBDisplayList.RenderingOptions) -> Bool {
+        guard effect.isEmpty || effect.layerEffect is RBDisplayList.GenericEffect<RBCustomEffect> && effect.layerEffect!.canRenderPrepared,
+              mode <= 1, opacity.isFinite,
+              opacity > 0 && opacity <= 1, command.transform == .identity,
+              let layer = contents.rootLayer, layer.flags & 2 != 0 || effect.layerEffect?.permitsAlphaOnlyInput == false,
+              layer.firstFilter == nil else { return false }
+        let options = RBDisplayList.RenderingOptions(transform: .identity, pixels: .identity,
+            opacity: 1, viewport: options.viewport)
+        return layer.items.allSatisfy { source in
+            if let item = source as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color> {
+                return item.canRenderPrimitive(options: options)
+            }
+            if let item = source as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Image> {
+                return item.canRenderImage(options: options)
+            }
+            if let item = source as? RBDisplayList.LayerItem,
+               item.effect.layerEffect is RBDisplayList.GenericEffect<RBCustomEffect> {
+                return item.canPrepareChild(options: options)
+            }
+            return false
+        }
+    }
+}

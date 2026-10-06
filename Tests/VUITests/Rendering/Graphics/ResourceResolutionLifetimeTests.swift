@@ -4,6 +4,58 @@ import VVD
 @testable import VUI
 
 final class ResourceResolutionLifetimeTests: XCTestCase {
+    @MainActor
+    func testAppFinalizationReleasesTheSharedRenderDevice() throws {
+        try checkSharedRenderDeviceRetirement(retainingLogicalDevice: false)
+    }
+
+    @MainActor
+    func testAppFinalizationPreservesAnExternallyOwnedLogicalDevice() throws {
+        try checkSharedRenderDeviceRetirement(retainingLogicalDevice: true)
+    }
+
+    @MainActor
+    private func checkSharedRenderDeviceRetirement(retainingLogicalDevice: Bool) throws {
+        let previous = appContext
+        defer { appContext = previous }
+        let app = AppMain<RenderDeviceLifetimeApp>()
+        appContext = app
+        weak var graphics: LifetimeTestDevice?
+        weak var context: GraphicsDeviceContext?
+        weak var wrapper: RBDevice?
+        weak var logical: RBDevice.Device?
+        var external: RBDevice.Device?
+        func populate() {
+            let device = LifetimeTestDevice()
+            let deviceContext = GraphicsDeviceContext(device: device)
+            let shared = RBDevice.sharedDevice(device)
+            app.graphicsDeviceContext = deviceContext
+            graphics = device
+            context = deviceContext
+            wrapper = shared
+            logical = shared.rbDevice
+            XCTAssertTrue(RBDevice.sharedDevice(device) === shared)
+            XCTAssertFalse(RBDevice(device: device).rbDevice === shared.rbDevice)
+            if retainingLogicalDevice { external = shared.rbDevice }
+        }
+        populate()
+        // The shared selector owns its wrapper throughout the application.
+        XCTAssertNotNil(wrapper)
+        XCTAssertNotNil(logical)
+        app.finalize(application: RenderDeviceLifetimeApplication())
+        XCTAssertNil(app.graphicsDeviceContext)
+        XCTAssertNil(context)
+        XCTAssertNil(wrapper)
+        if retainingLogicalDevice {
+            XCTAssertNotNil(logical)
+            XCTAssertNotNil(graphics)
+            XCTAssertTrue(external?.graphicsDevice as AnyObject? === graphics)
+            external = nil
+        }
+        XCTAssertNil(logical)
+        XCTAssertNil(graphics)
+    }
+
     func testSuppliedTextureSizeCopyReleasesOriginalFaceAndRetainsItsDevice() throws {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 { root.deleteLastPathComponent() }
@@ -583,7 +635,9 @@ final class ResourceResolutionLifetimeTests: XCTestCase {
             changed.foregroundStyleLevels = .init(primary: AnyShapeStyle(VUI.Color.green))
             environment.value = changed
             try XCTUnwrap(resources.value.items.first)(context)
-            XCTAssertEqual(renders, 2)
+            // The resource task is republished, but this image renderer did not
+            // read the changed foreground style and can reuse its own raster.
+            XCTAssertEqual(renders, 1)
             XCTAssertTrue(resources.value.items.isEmpty)
             XCTAssertTrue(commands.commit())
         }
@@ -733,7 +787,7 @@ private final class LifetimeTestDevice: GraphicsDevice {
     let name = "Text resource lifetime test"
     let features: GraphicsDeviceFeatures = []
     func makeCommandQueue(flags: CommandQueueFlags) -> CommandQueue? { nil }
-    func makeShaderModule(from: VVD.Shader) -> ShaderModule? { nil }
+    func makeShaderModule(from: VVD.SPIRVModule) -> ShaderModule? { nil }
     func makeShaderBindingSet(layout: ShaderBindingSetLayout) -> ShaderBindingSet? { nil }
     func makeRenderPipelineState(descriptor: RenderPipelineDescriptor,
         reflection: UnsafeMutablePointer<PipelineReflection>?) -> RenderPipelineState? { nil }
@@ -747,4 +801,23 @@ private final class LifetimeTestDevice: GraphicsDevice {
     func makeSamplerState(descriptor: SamplerDescriptor) -> SamplerState? { nil }
     func makeEvent() -> GPUEvent? { nil }
     func makeSemaphore() -> GPUSemaphore? { nil }
+}
+
+private struct RenderDeviceLifetimeApp: App {
+    var body: some VUI.Scene {
+        Window("Render device lifetime", id: "render-device-lifetime") {
+            EmptyView()
+        }
+    }
+}
+
+private final class RenderDeviceLifetimeApplication: Application {
+    var activationPolicy: ActivationPolicy = .accessory
+    var isActive: Bool { false }
+    var screens: [any Screen] { [] }
+    var mainScreen: (any Screen)? { nil }
+    func terminate(exitCode: Int) {}
+    @MainActor static func run(delegate: ApplicationDelegate?) -> Int {
+        preconditionFailure("The lifetime fixture does not run a platform application.")
+    }
 }

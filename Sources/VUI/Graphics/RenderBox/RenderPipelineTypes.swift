@@ -1,0 +1,217 @@
+//
+//  File: RenderPipelineTypes.swift
+//  Author: Hongtae Kim (tiff2766@gmail.com)
+//
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
+//
+
+import Foundation
+import VVD
+
+enum _Shader {
+    case stencil        // fill stencil, no fragment function
+    case strokeLines
+    case strokeJoins
+    case strokeLinesSmooth
+    case strokeJoinsSmooth
+    case strokeLinesTask
+    case strokeJoinsTask
+    case strokeLinesTaskSmooth
+    case strokeJoinsTaskSmooth
+    case pathExterior
+    case pathResolve
+    case pathEdgesTask
+    case pathInteriorTask
+    case pathExteriorTask
+    case pathColorTask
+    case primitiveGradientTask
+    case pathImageTask
+    case pathGradientTask
+    case pathEvenOddColorTask
+    case vertexColor    // vertex color
+    case vertexColorLinear
+    case solidColor
+    case customPosition
+    case customLine
+    case taskCustom
+    case linearGradient
+    case radialGradient
+    case radial2Gradient
+    case conicGradient
+    case primitiveLinearGradient
+    case primitiveRadialGradient
+    case primitiveRadial2Gradient
+    case primitiveConicGradient
+    case planeColor
+    case primitiveColor
+    case primitiveColorHard
+    case primitiveColorStroke
+    case primitiveColorInverse
+    case primitiveMaskedColor
+    case planeScalarColor
+    case primitiveScalarColor
+    case primitiveScalarColorHard
+    case primitiveMaskedScalarColor
+    case primitiveCoverage
+    case primitiveCoverageInverse
+    case imageMaskCoverage
+    case primitiveCoverageDepth
+    case primitiveCoverageInverseDepth
+    case imageMaskCoverageDepth
+    case primitiveGroup
+    case image          // texture with tint color
+    case imageQuadratic
+    case imageAlpha     // alpha coverage with replacement color
+    case imagePrimitive
+    case imagePrimitiveBlend
+    case taskImage
+    case layerImage
+    case layerImageMasked
+    case layerImageFiltered
+    case taskImageCoverage
+    case imageCoverageMask
+    case taskImageCoverageDepth
+    case imageClipInverse
+    case tiledImage
+    case tiledImagePrimitive
+    case resizableImage
+    case projectiveImage
+    case rcImage        // for glyph, single(red) channel texture
+    case resolveMask    // merge two masks (a8, r8) to render target (r8)
+
+    case filterProjectionTransform
+    case filterColorMatrix
+    case filterColorMatrixLinear
+    case filterColorMatrixNormalized
+    case filterColorMatrixLinearNormalized
+    case applyMaskHalf
+    case filterAlphaThreshold
+    case filterBlur
+    case taskBlur
+    case taskColorMatrix
+    case textureThreshold
+    case textureThresholdMasked
+    case taskThreshold
+    case filterSrgbToLinear
+    case filterLinearToSrgb
+    case filterResolveLinear
+    case passPlane
+    case layerPlane
+    case layerThreshold
+    case layerSpill
+    case layerSpillMasked
+
+    case blendNormal
+    case blendNormalExtended
+    case blendNormalNormalized
+    case blendNormalZeroAlpha
+    case blendZeroSource
+    case blendMultiply
+    case blendScreen
+    case blendOverlay
+    case blendDarken
+    case blendLighten
+    case blendColorDodge
+    case blendGradientCoverage
+    case blendColorBurn
+    case blendSoftLight
+    case blendHardLight
+    case blendDifference
+    case blendExclusion
+    case blendHue
+    case blendSaturation
+    case blendColor
+    case blendLuminosity
+    case blendClear
+    case blendCopy
+    case blendSourceIn
+    case blendSourceOut
+    case blendSourceAtop
+    case blendDestinationOver
+    case blendDestinationIn
+    case blendDestinationOut
+    case blendDestinationAtop
+    case blendXor
+    case blendPlusDarker
+    case blendPlusLighter
+}
+
+extension _Shader {
+    var isPrimitiveCoverage: Bool {
+        self == .primitiveCoverage || self == .primitiveCoverageInverse || self == .imageMaskCoverage ||
+            self == .primitiveCoverageDepth || self == .primitiveCoverageInverseDepth || self == .imageMaskCoverageDepth ||
+            self == .taskImageCoverage || self == .taskImageCoverageDepth
+    }
+}
+
+enum _Stencil: Int, CaseIterable {
+    case makeFill
+    case makeStroke
+    case testNonZero    // filled using the non-zero rule
+    case testEven       // even-odd winding rule
+    case testZero       // zero stencil (inverse of non-zero rule)
+    case testOdd        // odd winding (inverse of even-odd rule)
+    case ignore         // don't read stencil
+}
+
+struct _Vertex {
+    var position: Float2
+    var texcoord: Float2
+    var color: Float4
+}
+
+/// Carries homogeneous clip coordinates so texture interpolation follows the
+/// same projective divide as the rendered geometry.
+struct _ProjectiveVertex {
+    var position: Float4
+    var texcoord: Float2
+    var color: Float4
+}
+
+// Gradient coordinates follow the paint transform, independently of shape
+// coordinates used by analytic coverage.
+struct _PrimitiveGradientVertex {
+    var position: SIMD2<Float>
+    var coordinate: SIMD2<Float>
+    var primitivePosition: SIMD2<Float>
+}
+
+extension _Shader {
+    var isPrimitiveGradient: Bool {
+        self == .primitiveLinearGradient || self == .primitiveRadialGradient ||
+            self == .primitiveRadial2Gradient || self == .primitiveConicGradient
+    }
+}
+
+struct StrokeInstance {
+    var previous: SIMD4<Float>
+    var anchor: SIMD4<Float>
+    var next: SIMD4<Float>
+    var following: SIMD4<Float>
+}
+
+extension _Shader {
+    var isStrokeTask: Bool {
+        self == .strokeLinesTask || self == .strokeJoinsTask ||
+            self == .strokeLinesTaskSmooth || self == .strokeJoinsTaskSmooth
+    }
+
+    var isPathTask: Bool {
+        self == .pathEdgesTask || self == .pathInteriorTask || self == .pathExteriorTask
+    }
+}
+
+extension _Shader {
+    var isPathPaint: Bool { self == .pathColorTask || self == .pathEvenOddColorTask || self == .pathGradientTask || self == .pathImageTask }
+}
+
+extension _Shader {
+    var supportsLayerOutput: Bool {
+        switch self {
+        case .primitiveColor, .primitiveColorHard, .primitiveColorStroke, .primitiveColorInverse,
+             .primitiveMaskedColor, .taskImage, .pathColorTask, .pathEvenOddColorTask,
+             .primitiveGradientTask, .pathGradientTask, .pathImageTask, .taskColorMatrix, .taskThreshold, .textureThreshold, .textureThresholdMasked, .layerImage, .layerImageMasked, .layerImageFiltered: true
+        default: false
+        }
+    }
+}

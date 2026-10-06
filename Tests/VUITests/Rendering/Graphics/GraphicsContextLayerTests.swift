@@ -40,9 +40,7 @@ final class GraphicsContextLayerTests: XCTestCase {
         commandBuffer.addCompletedHandler { _ in completed.fulfill() }
         XCTAssertTrue(commandBuffer.commit())
         wait(for: [completed], timeout: 5)
-        let staging = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
-        let pointer = try XCTUnwrap(staging.contents())
-        return Array(UnsafeRawBufferPointer(start: pointer, count: width * height * 4))
+        return try readGraphicsRGBA8(context.backdrop, device: device)
     }
 
     private func assertCoverage(

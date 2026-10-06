@@ -29,27 +29,58 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
         let base = try XCTUnwrap(makeGraphicsDeviceContext(api: .metal))
         let required: GraphicsDeviceFeatures = [.float16Arithmetic, .float16InputOutput]
         XCTAssertTrue(base.device.features.isSuperset(of: required))
-        var retained: [GraphicsPipelineStates] = []
+        var retained: [RenderDeviceResources] = []
         for features: GraphicsDeviceFeatures in [[], [.float16Arithmetic], [.float16InputOutput], required] {
             let device = GraphicsDeviceFeatureMask(base.device, features: features)
             let queue = try XCTUnwrap(device.makeCommandQueue(flags: .render))
-            let pipeline = try XCTUnwrap(GraphicsPipelineStates.sharedInstance(commandQueue: queue))
+            let deviceResources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
             let half = features == required
-            XCTAssertEqual(pipeline.primitiveOutputUsesFloat16, half)
-            XCTAssertTrue((pipeline.device as AnyObject) === device)
-            XCTAssertFalse(retained.contains { $0 === pipeline })
-            retained.append(pipeline)
+            XCTAssertEqual(deviceResources.primitiveOutputUsesFloat16, half)
+            XCTAssertTrue((deviceResources.device as AnyObject) === device)
+            XCTAssertFalse(retained.contains { $0 === deviceResources })
+            retained.append(deviceResources)
             let otherQueue = try XCTUnwrap(device.makeCommandQueue(flags: .render))
-            XCTAssertTrue(pipeline === GraphicsPipelineStates.sharedInstance(commandQueue: otherQueue))
+            XCTAssertTrue(deviceResources === RenderDeviceResources.sharedInstance(commandQueue: otherQueue))
+            let deviceContext = GraphicsDeviceContext(device: device)
+            XCTAssertTrue(RenderDeviceResources.cache(in: deviceContext))
+            XCTAssertTrue(deviceContext.cachedDeviceResources["VUI.RenderDeviceResources"] === deviceResources)
             let outputs = device.loadedShaderOutputs.filter {
-                $0.key.hasPrefix("primitive_") || $0.key.hasPrefix("plane_color")
+                ($0.key.hasPrefix("primitive_") && $0.key.hasSuffix(".frag") &&
+                 !["primitive_image.frag", "primitive_image_blend.frag",
+                   "primitive_image_line.frag"].contains($0.key))
+                    || $0.key.hasPrefix("plane_color")
             }
             let suffix = half ? "_half.frag" : ".frag"
-            XCTAssertEqual(Set(outputs.keys), Set(["plane_color" + suffix,
-                "primitive_color" + suffix, "primitive_group" + suffix]))
-            for types in outputs.values { XCTAssertEqual(types, [half ? .half4 : .float4]) }
-            for shader: _Shader in [.planeColor, .primitiveColor, .primitiveGroup] {
-                XCTAssertNotNil(pipeline.renderState(shader: shader, colorFormat: .rgba8Unorm,
+            let colorShaders = ["plane_color", "primitive_color", "primitive_color_hard",
+                "primitive_color_stroke", "primitive_color_inverse", "primitive_group",
+                "primitive_linear_gradient", "primitive_radial_gradient",
+                "primitive_radial2_gradient", "primitive_conic_gradient",
+                "primitive_masked_color", "primitive_scalar_color",
+                "primitive_scalar_color_hard", "primitive_masked_scalar_color",
+                "primitive_color_layer", "primitive_color_hard_layer", "primitive_color_stroke_layer",
+                "primitive_color_inverse_layer", "primitive_masked_color_layer"]
+            let coverageShaders = ["primitive_coverage", "primitive_coverage_inverse",
+                "primitive_coverage_depth", "primitive_coverage_inverse_depth"]
+            XCTAssertEqual(Set(outputs.keys), Set((colorShaders + coverageShaders).map { $0 + suffix }))
+            for name in colorShaders {
+                XCTAssertEqual(outputs[name + suffix], [half ? .half4 : .float4], name)
+            }
+            // Coverage writes the two-channel mask attachment, including its
+            // depth-output variants; color shaders keep four-channel outputs.
+            for name in coverageShaders {
+                XCTAssertEqual(outputs[name + suffix], [half ? .half2 : .float2], name)
+            }
+            XCTAssertEqual(device.loadedShaderOutputs["primitive_gradient.vert"], [.float2, .float2])
+            // Image modules retain their own output precision contract.
+            XCTAssertEqual(device.loadedShaderOutputs["primitive_image.frag"], [.half4])
+            XCTAssertEqual(device.loadedShaderOutputs["primitive_image_blend.frag"], [.half4])
+            XCTAssertEqual(device.loadedShaderOutputs["primitive_image_line.frag"], [.float4])
+            XCTAssertEqual(device.loadedShaderOutputs["primitive_image_line.vert"], [.float2, .float2])
+            for shader: _Shader in [.planeColor, .primitiveColor, .primitiveColorHard, .primitiveColorStroke,
+                                   .primitiveColorInverse, .primitiveGroup, .primitiveLinearGradient,
+                                   .primitiveRadialGradient, .primitiveRadial2Gradient,
+                                   .primitiveConicGradient, .tiledImagePrimitive] {
+                XCTAssertNotNil(deviceResources.renderState(shader: shader, colorFormat: .rgba8Unorm,
                     depthFormat: .invalid, blendState: .premultipliedAlphaBlend, sampleCount: 1))
             }
         }
@@ -58,6 +89,34 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
         #else
         throw XCTSkip("Metal is required for this shader compilation fixture")
         #endif
+    }
+
+    func testInverseShadowLoweringPreservesClipAndCoverageInputs() throws {
+        let rect = CGRect(x: 4, y: 4, width: 8, height: 8)
+        var source = try XCTUnwrap(FilledPrimitive(path: Path(rect), color: .init(red: 1, green: 1, blue: 1)))
+        source.isAntialiased = false
+        for offset: CGFloat in [-5, -3, 3, 5] {
+            for radius: Float in [0, 1] {
+                let shadow = try XCTUnwrap(source.shadow(radius: radius,
+                    color: .init(red: 0, green: 0, blue: 1), itemTransform: .identity,
+                    styleTransform: .identity, offset: CGPoint(x: offset, y: 0), inverted: true))
+                XCTAssertTrue(shadow.primitive.inverted)
+                XCTAssertEqual(shadow.transform.tx, offset)
+                let lowered = try XCTUnwrap(shadow.primitive.lowering(pixelTransform: shadow.transform,
+                    clipBounds: rect, mayDiscardAlpha: false))
+                let large = abs(offset) == 5
+                XCTAssertEqual(lowered.frame, large
+                    ? CGRect(x: -9, y: -9, width: 34, height: 34)
+                    : CGRect(x: -7, y: -7, width: 30, height: 30))
+                XCTAssertEqual(lowered.kind, radius == 0 ? 2 : 3)
+                XCTAssertEqual(lowered.mode, radius == 0 ? 1 : 2)
+                let edge: Float = radius == 0
+                    ? (large ? 0.11764705926179886 : 0.13333332538604736)
+                    : (large ? 0.06470588594675064 : 0.07333333045244217)
+                XCTAssertEqual(lowered.edges, SIMD2(repeating: edge))
+                XCTAssertEqual(lowered.distanceScale, radius == 0 ? 0 : large ? 5.765625 : 5.0859375)
+            }
+        }
     }
 
     private func recording() -> GraphicsContext {
@@ -123,7 +182,11 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
             XCTAssertEqual(shadow.transform.tx - item.tx, style.a * 3 + style.c * 2)
             XCTAssertEqual(shadow.transform.ty - item.ty, style.b * 3 + style.d * 2)
         }
-        XCTAssertNil(FilledPrimitive(path: Path(ellipseIn: CGRect(x: 0, y: 0, width: 48, height: 24)), color: black))
+        let ellipse = try XCTUnwrap(FilledPrimitive(path: Path(ellipseIn: CGRect(x: 0, y: 0, width: 48, height: 24)), color: black))
+        XCTAssertEqual(ellipse.aspect, 2)
+        XCTAssertEqual(ellipse.kind, 5)
+        XCTAssertNil(ellipse.shadow(radius: 2, color: black,
+            itemTransform: .identity, styleTransform: .identity, offset: .zero))
         var context = recording()
         context.addFilter(.shadow(radius: 0))
         XCTAssertNil(context.analyticShadowPrimitive(path("rect"), shading: .color(.red), style: FillStyle()))
@@ -558,6 +621,11 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
                     let label = "\(name)-\(kind)-\(Int((opacity * 10000).rounded()))-\(Int(density))"
                     var scratch: Texture?
                     let pixels = try render(device, scale: density) {
+                        // An expanded filter input can leave the parent source
+                        // unused. Initialize it instead of reading undefined
+                        // texture contents as if the local group had run there.
+                        let initial = try XCTUnwrap($0.beginRenderPass(enableStencil: false))
+                        initial.end()
                         draw(&$0)
                         scratch = $0.sourceTexture
                     }
@@ -582,6 +650,36 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
                             "Group opacity must be applied after child accumulation")
                     }
                     if let output { try Data(pixels).write(to: output.appendingPathComponent(label + ".rgba")) }
+                }
+            }
+        }
+    }
+
+    func testPrimitiveShadowGroupClearsItsOwnSourceTarget() throws {
+        let device = try device()
+        let color = Color(.sRGB, red: 1, green: 0.2196044921875,
+                          blue: 0.2353515625, opacity: 0.6)
+        for (name, basis) in bases where name == "identity" || name == "shear" {
+            for opacity in [0.25, 0.5, 0.75, 0.999] {
+                for density: CGFloat in [1, 2] {
+                    var scratch: Texture?
+                    let pixels = try render(device, scale: density) { context in
+                        context.opacity = opacity
+                        context.concatenate(basis)
+                        context.addFilter(.shadow(color: .black.opacity(0.5), radius: 2, x: 3, y: 2))
+                        let primitive = try XCTUnwrap(context.analyticShadowPrimitive(
+                            self.path("rect"), shading: .color(color), style: FillStyle()))
+                        let group = try XCTUnwrap(GraphicsContext.PrimitiveShadowGroup(
+                            source: primitive, context: context))
+                        XCTAssertNotNil(group.scissor)
+                        group.draw(in: context)
+                        scratch = context.sourceTexture
+                    }
+                    XCTAssertTrue(pixels.contains { $0 != 0 }, "The isolated group must render its source")
+                    let buffer = try XCTUnwrap(device.makeCPUAccessible(texture: try XCTUnwrap(scratch)))
+                    let bytes = UnsafeRawBufferPointer(start: try XCTUnwrap(buffer.contents()),
+                        count: Int(size.width * size.height * density * density) * 4)
+                    XCTAssertTrue(bytes.allSatisfy { $0 == 0 }, "The actual group must clear its source target")
                 }
             }
         }
@@ -852,9 +950,10 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
                         replacement.addColorReplacement(from: SIMD4(repeating: -32768),
                             to: SIMD4(1, 0, 0, 1), colorSpace: .sRGB)
                         let replaced = replacement.copyApplyingToDisplayList(contents)
-                        let glyphs = RBMovedDisplayListContents(items: recordedItems(in: replaced).filter {
+                        let builder = RBDisplayList.Builder()
+                        let glyphs = RBLayerExecutionView(taking: recordedItems(in: replaced).filter {
                             if case .text = $0.contents { return true }; return false
-                        })
+                        }.map { $0.copy(using: builder) }, profile: builder.profile)
                         for scale: CGFloat in [1, 2] {
                             let first = try render(device, scale: scale) { replaced.draw(in: $0) }
                             let replay = recording()

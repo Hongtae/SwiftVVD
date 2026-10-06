@@ -1,0 +1,38 @@
+OpCapability Shader
+OpCapability Float16
+OpCapability StoragePushConstant16
+OpExtension "SPV_KHR_16bit_storage"
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "natural_color" %out %pc
+OpExecutionMode %main OriginUpperLeft
+OpName %pc "constants"
+OpMemberName %Constants 0 "tint"
+OpDecorate %Array ArrayStride 8
+OpDecorate %Constants Block
+OpMemberDecorate %Constants 0 Offset 0
+OpDecorate %out Location 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%half = OpTypeFloat 16
+%half4 = OpTypeVector %half 4
+%float = OpTypeFloat 32
+%float4 = OpTypeVector %float 4
+%uint = OpTypeInt 32 0
+%zero = OpConstant %uint 0
+%two = OpConstant %uint 2
+%one = OpConstant %uint 1
+%Array = OpTypeArray %half4 %two
+%Constants = OpTypeStruct %Array
+%ptrConstants = OpTypePointer PushConstant %Constants
+%ptrHalf4 = OpTypePointer PushConstant %half4
+%ptrOut = OpTypePointer Output %float4
+%pc = OpVariable %ptrConstants PushConstant
+%out = OpVariable %ptrOut Output
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%address = OpAccessChain %ptrHalf4 %pc %zero %one
+%tint = OpLoad %half4 %address
+%color = OpFConvert %float4 %tint
+OpStore %out %color
+OpReturn
+OpFunctionEnd

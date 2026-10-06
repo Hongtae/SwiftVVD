@@ -15,7 +15,7 @@ struct Arguments
 {
     float weights[3];
     float4 colors[2];
-    uint4 rawValue;
+    uint4 _data_rawValue;
     float4 boundingRect;
 };
 
@@ -23,7 +23,7 @@ struct Arguments
 
 float4 custom_arguments(FragmentInput input) : SV_Target0
 {
-    bool valid = arguments.rawValue.x == 1
+    bool valid = arguments._data_rawValue.x == 1
         && arguments.boundingRect.z > 0.0
         && arguments.boundingRect.w > 0.0;
     float alpha = valid ? 1.0 : 0.0;

@@ -33,7 +33,7 @@ final class GraphicsContextSamplerBindingTests: XCTestCase {
         let device = deviceContext.device
         let queue = try XCTUnwrap(deviceContext.renderQueue())
         let buffer = try XCTUnwrap(queue.makeCommandBuffer())
-        let pipeline = try XCTUnwrap(GraphicsPipelineStates.sharedInstance(commandQueue: queue))
+        let deviceResources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
         let colors: [BackendColor] = [
             .init(0.5, 0.0, 0.0, 0.5), .init(0.0, 0.5, 0.0, 0.5),
             .init(0.0, 0.0, 1.0, 1.0), .init(1.0, 1.0, 0.0, 1.0)
@@ -59,19 +59,19 @@ final class GraphicsContextSamplerBindingTests: XCTestCase {
         encoder.setScissorRect(ScissorRect(x: 0, y: 0, width: 16, height: 4))
         encoder.setCullMode(.none)
         encoder.setFrontFacing(.clockwise)
-        let state = try XCTUnwrap(pipeline.renderState(
+        let state = try XCTUnwrap(deviceResources.renderState(
             shader: dual ? .blendNormal : .image,
             colorFormat: .rgba8Unorm, depthFormat: .invalid,
             blendState: .opaque, sampleCount: 1))
         encoder.setRenderPipelineState(state)
-        encoder.setDepthStencilState(try XCTUnwrap(pipeline.depthStencilState(.ignore)))
+        encoder.setDepthStencilState(try XCTUnwrap(deviceResources.depthStencilState(.ignore)))
 
         let bindings: ShaderBindingSet
         if initializeOnce {
-            bindings = try XCTUnwrap(dual ? pipeline.makeBindingSet2() : pipeline.makeBindingSet1())
+            bindings = try XCTUnwrap(dual ? deviceResources.makeBindingSet2() : deviceResources.makeBindingSet1())
         } else {
             bindings = try XCTUnwrap(device.makeShaderBindingSet(
-                layout: dual ? pipeline.bindingLayout2 : pipeline.bindingLayout1))
+                layout: dual ? deviceResources.bindingLayout2 : deviceResources.bindingLayout1))
         }
         for index in 0..<4 {
             let left = Float(index) * 0.5 - 1
@@ -95,8 +95,8 @@ final class GraphicsContextSamplerBindingTests: XCTestCase {
             bindings.setTexture(textures[index], binding: 0)
             if dual { bindings.setTexture(textures[(index + 2) % 4], binding: 1) }
             if !initializeOnce {
-                bindings.setSamplerState(pipeline.defaultSampler, binding: 0)
-                if dual { bindings.setSamplerState(pipeline.defaultSampler, binding: 1) }
+                bindings.setSamplerState(deviceResources.defaultSampler, binding: 0)
+                if dual { bindings.setSamplerState(deviceResources.defaultSampler, binding: 1) }
             }
             encoder.setResource(bindings, index: 0)
             encoder.setVertexBuffer(vertexBuffer, offset: 0, index: 0)

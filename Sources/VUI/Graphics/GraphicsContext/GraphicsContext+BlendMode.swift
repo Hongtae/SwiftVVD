@@ -42,6 +42,35 @@ extension GraphicsContext {
         public static var xor: BlendMode                { .init(rawValue: 25) }
         public static var plusDarker: BlendMode         { .init(rawValue: 26) }
         public static var plusLighter: BlendMode        { .init(rawValue: 27) }
+
+        var requiresSourceCoverage: Bool {
+            switch self {
+            case .clear, .copy, .sourceIn, .sourceOut, .destinationIn, .destinationAtop: true
+            default: false
+            }
+        }
+
+        var mayDiscardAlpha: Bool {
+            switch self {
+            case .clear, .copy, .sourceIn, .sourceOut, .destinationIn, .destinationAtop: false
+            default: true
+            }
+        }
+
+        var blendingIntoZero: Self {
+            switch self {
+            case .clear, .sourceIn, .sourceAtop, .destinationIn, .destinationOut:
+                .clear
+            case .normal, .multiply, .screen, .overlay, .darken, .lighten,
+                 .colorDodge, .colorBurn, .softLight, .hardLight, .difference,
+                 .exclusion, .hue, .saturation, .color, .luminosity, .copy,
+                 .sourceOut, .destinationOver, .destinationAtop, .xor,
+                 .plusDarker, .plusLighter:
+                .normal
+            default:
+                .clear
+            }
+        }
     }
 
     // Blend modes define how source and destination color components are combined.
@@ -51,147 +80,34 @@ extension GraphicsContext {
     //  https://www.w3.org/TR/compositing/#advancedcompositing
 
     @discardableResult
-    func applyBlendMode(blendMode: BlendMode? = nil,
-                        opacity: Double? = nil,
-                        applyMask: Bool) -> Bool {
+    func applyBlendMode(
+        blendMode: BlendMode? = nil,
+        opacity: Double? = nil,
+        applyMask: Bool,
+        coverage: Texture? = nil,
+        sourceIsMasked: Bool = false,
+        preservesZeroAlphaColor: Bool = false,
+        normalizesSource: Bool = false
+    ) -> Bool {
         let blendMode = blendMode ?? self.blendMode
 
-        if applyMask && !self.applyMaskToSource() {
+        var coverage = coverage
+        if blendMode.requiresSourceCoverage {
+            if coverage == nil { coverage = makeSourceCoverage(.viewport) }
+            guard let coverage else { return false }
+            if applyMask && !self.applyMask(to: coverage, scissor: true) {
+                return false
+            }
+        }
+
+        if applyMask && !sourceIsMasked && !self.applyMaskToSource() {
             Log.error("GraphicsContext.applyMaskToSource failed.")
             return false
         }
 
-        let blendSrc = self.renderTargets.source
-        let blendDst = self.renderTargets.backdrop
-        //let blendResult = self.renderTargets.composited
-
-        let opacity = opacity ?? self.opacity
-        let color = BackendColor(white: opacity, opacity: opacity)
-
-        if let renderPass = self.beginRenderPassCompositionTarget() {
-            if self.encodeBlendTexturesCommand(renderPass: renderPass,
-                                               source: blendSrc,
-                                               backdrop: blendDst,
-                                               textureFrame: self.viewport,
-                                               blendMode: blendMode,
-                                               color: color) {
-                renderPass.end()
-
-                // swap buffers
-                self.renderTargets.switchCompositedToBackdrop()
-                return true
-            } else {
-                Log.error("GraphicsContext.encodeBlendTexturesCommand failed.")
-            }
-        } else {
-            Log.error("GraphicsContext.beginRenderPassCompositionTarget failed!")
-        }
-        return false
-    }
-
-    func encodeBlendTexturesCommand(renderPass: RenderPass,
-                                    source: Texture,
-                                    backdrop: Texture,
-                                    textureFrame: CGRect,
-                                    blendMode: BlendMode,
-                                    color: BackendColor) -> Bool {
-        let sourceDimensions = source.dimensions
-        if sourceDimensions != backdrop.dimensions {
-            Log.error("GraphicsContext.encodeBlendTexturesCommand failed.")
-            return false
-        }
-
-        let shader: _Shader
-        switch blendMode {
-        case .normal:           shader = .blendNormal
-        case .multiply:         shader = .blendMultiply
-        case .screen:           shader = .blendScreen
-        case .overlay:          shader = .blendOverlay
-        case .darken:           shader = .blendDarken
-        case .lighten:          shader = .blendLighten
-        case .colorDodge:       shader = .blendColorDodge
-        case .colorBurn:        shader = .blendColorBurn
-        case .softLight:        shader = .blendSoftLight
-        case .hardLight:        shader = .blendHardLight
-        case .difference:       shader = .blendDifference
-        case .exclusion:        shader = .blendExclusion
-        case .hue:              shader = .blendHue
-        case .saturation:       shader = .blendSaturation
-        case .color:            shader = .blendColor
-        case .luminosity:       shader = .blendLuminosity
-        case .clear:            shader = .blendClear
-        case .copy:             shader = .blendCopy
-        case .sourceIn:         shader = .blendSourceIn
-        case .sourceOut:        shader = .blendSourceOut
-        case .sourceAtop:       shader = .blendSourceAtop
-        case .destinationOver:  shader = .blendDestinationOver
-        case .destinationIn:    shader = .blendDestinationIn
-        case .destinationOut:   shader = .blendDestinationOut
-        case .destinationAtop:  shader = .blendDestinationAtop
-        case .xor:              shader = .blendXor
-        case .plusDarker:       shader = .blendPlusDarker
-        case .plusLighter:      shader = .blendPlusLighter
-        default:                shader = .blendNormal
-        }
-
-        let color = color.float4
-        let makeVertex = { (x: Scalar, y: Scalar, u: Scalar, v: Scalar) in
-            _Vertex(position: Vector2(x, y).float2,
-                    texcoord: Vector2(u, v).float2,
-                    color: color)
-        }
-
-        let invW = 1.0 / CGFloat(sourceDimensions.0)
-        let invH = 1.0 / CGFloat(sourceDimensions.1)
-        let u1 = textureFrame.minX * invW
-        let u2 = textureFrame.maxX * invW
-        let v1 = textureFrame.minY * invH
-        let v2 = textureFrame.maxY * invH
-        let vertices = [
-            makeVertex(-1, -1, u1, v2),
-            makeVertex(-1,  1, u1, v1),
-            makeVertex( 1, -1, u2, v2),
-            makeVertex( 1, -1, u2, v2),
-            makeVertex(-1,  1, u1, v1),
-            makeVertex( 1,  1, u2, v1)
-        ]
-
-        guard let renderState = pipeline.renderState(
-            shader: shader,
-            colorFormat: renderPass.colorFormat,
-            depthFormat: renderPass.depthFormat,
-            blendState: .opaque,
-            sampleCount: renderPass.sampleCount) else {
-            Log.err("GraphicsContext error: pipeline.renderState failed.")
-            return false
-        }
-        guard let depthState = pipeline.depthStencilState(.ignore) else {
-            Log.err("GraphicsContext error: pipeline.depthStencilState failed.")
-            return false
-        }
-        guard let vertexBuffer = self.makeBuffer(vertices) else {
-            Log.err("GraphicsContext error: _makeBuffer failed.")
-            return false
-        }
-
-        let encoder = renderPass.encoder
-        encoder.setRenderPipelineState(renderState)
-        encoder.setDepthStencilState(depthState)
-        self.bindingSet2.setTexture(source, binding: 0)
-        self.bindingSet2.setTexture(backdrop, binding: 1)
-        encoder.setResource(self.bindingSet2, index: 0)
-
-        encoder.setCullMode(.none)
-        encoder.setVertexBuffer(
-            vertexBuffer.buffer,
-            offset: vertexBuffer.offset,
-            index: 0
-        )
-
-        encoder.draw(vertexStart: 0,
-                     vertexCount: vertices.count,
-                     instanceCount: 1,
-                     baseInstance: 0)
-        return true
+        return drawingBackend.compose(viewport: viewport, blendMode: blendMode,
+            opacity: opacity ?? self.opacity, coverage: coverage,
+            preservesZeroAlphaColor: preservesZeroAlphaColor,
+            normalizesSource: normalizesSource)
     }
 }

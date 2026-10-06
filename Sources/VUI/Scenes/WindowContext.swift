@@ -67,9 +67,12 @@ class WindowContext: @unchecked Sendable {
 
     // Called each frame from the render loop.
 
-    // WithGraphicsContext: first Bool is whether to draw (present) the frame or not, second parameter is the drawing closure.
-    // If you use this with load resources, you need to set the first Bool to false.(no present)
-    typealias WithGraphicsContext = (Bool, (GraphicsContext)->Void)->Void // needPresent, handler
+    enum GraphicsContextRequest {
+        case resources
+        case drawing(clearColor: BackendColor?)
+    }
+
+    typealias WithGraphicsContext = (GraphicsContextRequest, (GraphicsContext) -> Void) -> Void
     var updateFrame: ((UInt64, Double, Date,    // tick, delta, date
                        CGSize, Bool,            // contentSize, shouldDrawFrame
                        WithGraphicsContext) -> Void)?
@@ -122,8 +125,8 @@ class WindowContext: @unchecked Sendable {
                     to: window
                 )
                 if let graphicsDevice = appContext?.graphicsDeviceContext {
-                    if GraphicsContext.cachePipelineContext(graphicsDevice) == false {
-                        Log.error("Failed to cache GraphicsPipelineStates")
+                    if RenderDeviceResources.cache(in: graphicsDevice) == false {
+                        Log.error("Failed to cache RenderDeviceResources")
                     }
                     if let swapChain = graphicsDevice.renderQueue()?.makeSwapChain(target: window) {
                         self.storage.withLock {
@@ -254,7 +257,7 @@ class WindowContext: @unchecked Sendable {
             var contentSize: CGSize = .zero
             var nativeScaleFactor: CGFloat = 1
             var effectiveScaleFactor: CGFloat = 1
-            var renderTargets: GraphicsContext.RenderTargets? = nil
+            var renderTargets: RenderTargetSet? = nil
 
             var surfaceRevision: Int = 0
             var shouldDrawFrame = true
@@ -358,16 +361,6 @@ class WindowContext: @unchecked Sendable {
                         Int(ceil(renderTargetResolution.height))
                     )
 
-                    if let renderTargets,
-                       dim(renderTargets.backdrop) ==
-                        (renderWidth, renderHeight, 1) {
-                    } else {
-                        renderTargets = GraphicsContext.RenderTargets(
-                            device: device,
-                            width: renderWidth,
-                            height: renderHeight)
-                    }
-
                     renderPass.colorAttachments[0].clearColor = .clear
 
                     if let updateFrame {
@@ -385,25 +378,51 @@ class WindowContext: @unchecked Sendable {
                         var frameDrawNanoseconds: UInt64 = 0
 
                         let sceneResources = self.sceneResources
-                        let withGC = { (needPresent: Bool, handler: (GraphicsContext)->Void) in
+                        let inputs = GraphicsContext.DrawingInputs(sceneResources: sceneResources,
+                            viewport: CGRect(x: 0, y: 0, width: renderWidth, height: renderHeight),
+                            contentScaleFactor: effectiveScaleFactor,
+                            resourceCommandQueue: swapChain.commandQueue)
+                        let withGC: WithGraphicsContext = { request, handler in
                             let phaseStart = isMeasuringUpdateFrame
                                 ? timestamp(0)
                                 : nil
                             defer {
                                 if let phaseStart {
                                     let duration = timestamp(phaseStart)
-                                    if needPresent {
-                                        frameDrawNanoseconds += duration
-                                    } else {
-                                        frameResourceNanoseconds += duration
+                                    switch request {
+                                    case .drawing: frameDrawNanoseconds += duration
+                                    case .resources: frameResourceNanoseconds += duration
                                     }
                                 }
+                            }
+                            if case .resources = request {
+                                var context = GraphicsContext(
+                                    recording: RBDisplayList(viewport: inputs.viewport),
+                                    environment: EnvironmentValues(), inputs: inputs)
+                                context.contentOffset = .zero
+                                handler(context)
+                                return
+                            }
+                            let surface = RenderBackend.Surface(inputs: inputs,
+                                environment: EnvironmentValues(), draw: handler)
+                            if let renderTargets,
+                               dim(renderTargets.backdrop) ==
+                                (renderWidth, renderHeight, 1) {
+                            } else {
+                                renderTargets = RenderTargetSet(
+                                    device: device,
+                                    width: renderWidth,
+                                    height: renderHeight)
                             }
                             if let renderTargets {
                                 if commandBuffer == nil {
                                     commandBuffer = swapChain.commandQueue.makeCommandBuffer()
                                 }
                                 if let commandBuffer, graphicsContext == nil {
+                                    guard let backend = RenderBackend.makeRoot(renderTargets: renderTargets,
+                                                                                commandBuffer: commandBuffer) else {
+                                        fatalError("Failed to create drawing backend.")
+                                    }
                                     graphicsContext = GraphicsContext(
                                         sceneResources: sceneResources,
                                         environment: EnvironmentValues(),
@@ -412,8 +431,7 @@ class WindowContext: @unchecked Sendable {
                                                          height: renderHeight),
                                         contentOffset: .zero,
                                         contentScaleFactor: effectiveScaleFactor,
-                                        renderTargets: renderTargets,
-                                        commandBuffer: commandBuffer)
+                                        backend: backend)
 
                                     if let graphicsContext {
                                         graphicsContext.clear(with: .clear)
@@ -422,10 +440,11 @@ class WindowContext: @unchecked Sendable {
                                     }
                                 }
                                 if let graphicsContext {
-                                    handler(graphicsContext)
-                                    if needPresent {
-                                        present = true
+                                    if case let .drawing(clearColor) = request, let clearColor {
+                                        graphicsContext.clear(with: clearColor)
                                     }
+                                    surface.draw(in: graphicsContext)
+                                    present = true
                                 }
                             }
                         }
@@ -472,7 +491,7 @@ class WindowContext: @unchecked Sendable {
                         additionalDeltaNanoseconds = 0
 
                         if debugDrawInfo.isEmpty == false {
-                            withGC(true) { context in
+                            withGC(.drawing(clearColor: nil)) { context in
                                 var debugTexts: [Text] = []
                                 let appendText = { (text: Text) in
                                     debugTexts.append(text)

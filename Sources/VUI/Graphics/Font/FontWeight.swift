@@ -53,6 +53,35 @@ enum FontWeightScale {
         -0.9, -0.6, -0.4, -0.23, 0, 0.2, 0.3, 0.4, 0.6, 0.8, 1
     ]
 
+    private static let accessibilityWeights: [Float] = [
+        -0.8, -0.6, -0.4, 0, 0.23, 0.3, 0.4, 0.56, 0.62
+    ]
+    private static let accessibilityBoldIndexes = [1, 2, 3, 5, 6, 7, 8, 8, 8]
+
+    static func accessibilityBoldWeight(for weight: CGFloat) -> CGFloat {
+        // Select the lower bracket, snapping either endpoint within the strict
+        // tolerance. Keep the promoted Float coordinates at this boundary.
+        var index = 0
+        if !weight.isNaN, weight >= CGFloat(accessibilityWeights[0]) {
+            if weight >= CGFloat(accessibilityWeights[8]) {
+                index = 8
+            } else {
+                for candidate in 0..<8 {
+                    index = candidate
+                    let lower = CGFloat(accessibilityWeights[candidate])
+                    let upper = CGFloat(accessibilityWeights[candidate + 1])
+                    if abs(weight - lower) < 0.001 { break }
+                    if abs(weight - upper) < 0.001 {
+                        index += 1
+                        break
+                    }
+                    if weight > lower, weight < upper { break }
+                }
+            }
+        }
+        return CGFloat(accessibilityWeights[accessibilityBoldIndexes[index]])
+    }
+
     static func weightClass(for weight: CGFloat) -> CGFloat {
         guard !weight.isNaN, weight >= CGFloat(values[0]) else { return 0 }
         guard weight < CGFloat(values[10]) else { return 1000 }
@@ -99,4 +128,23 @@ enum FontWeightScale {
 
 extension Font.Weight {
     var weightClass: CGFloat { FontWeightScale.weightClass(for: value) }
+
+    var glyphWeight: Int {
+        let weights: [CGFloat] = [-0.8, -0.6, -0.4, 0, 0.23, 0.3, 0.4, 0.56, 0.62]
+        return weights.firstIndex(where: { abs(value - $0) < 0.001 }).map { $0 + 1 } ?? 4
+    }
+
+    var glyphContinuousWeight: CGFloat {
+        switch glyphWeight {
+        case 1: return -0.8
+        case 2: return -0.6
+        case 3: return -0.4
+        case 5: return 0.23
+        case 6: return 0.3
+        case 7: return 0.4
+        case 8: return 0.56
+        case 9: return 0.62
+        default: return 0
+        }
+    }
 }

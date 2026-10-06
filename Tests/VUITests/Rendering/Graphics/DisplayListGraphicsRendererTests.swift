@@ -1,4 +1,5 @@
 import XCTest
+import VVD
 @testable import VUI
 
 private struct DisplayListEnvironmentProbeKey: EnvironmentKey {
@@ -13,6 +14,494 @@ private extension EnvironmentValues {
 }
 
 final class DisplayListGraphicsRendererTests: XCTestCase {
+    func testSurfaceRetainsPreparedDestinationAfterFrontendStorageRetires() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 24, height: 24)
+        let inputs = GraphicsContext.DrawingInputs(sceneResources: SceneResources(),
+            viewport: bounds, contentScaleFactor: 1, resourceCommandQueue: nil)
+        var environment = EnvironmentValues()
+        environment.displayListEnvironmentProbe = 37
+        weak var storage: GraphicsContext.Storage?
+        weak var recordedRoot: RBDisplayList.Layer?
+        var recordedItems: [ObjectIdentifier] = []
+        let surface = RenderBackend.Surface(inputs: inputs, environment: environment) { context in
+            storage = context.storage
+            XCTAssertNil(context.storage.backend)
+            XCTAssertNotNil(context.recording)
+            XCTAssertEqual(context.storage.destinationList.builder.profile.rawValue, 2)
+            XCTAssertNil(context.storage.destinationList.builder.contents)
+            XCTAssertEqual(context.environment.displayListEnvironmentProbe, 37)
+            var child = context
+            child.opacity = 0.375
+            child.translateBy(x: 2, y: 1)
+            child.fill(Path(CGRect(x: 1, y: 2, width: 20, height: 18)), with: .color(.red))
+            child.fill(Path(CGRect(x: 4, y: 5, width: 15, height: 12)), with: .color(.blue))
+            XCTAssertTrue(child.storage.shared === context.storage.shared)
+            XCTAssertEqual(context.opacity, 1)
+            XCTAssertEqual(context.transform, .identity)
+            recordedRoot = context.storage.destinationList.builder.contents?.rootLayer
+            recordedItems = recordedRoot!.items.map(ObjectIdentifier.init)
+        }
+        XCTAssertNil(storage)
+        let contents = try XCTUnwrap(surface.displayList.builder.contents)
+        XCTAssertEqual(contents.profile.rawValue, 2)
+        XCTAssertTrue(contents.rootLayer === recordedRoot)
+        XCTAssertEqual(contents.rootLayer.items.map(ObjectIdentifier.init), recordedItems)
+        XCTAssertEqual(contents.rootLayer.items.map(\.alpha), [0.375, 0.375])
+        let second = RenderBackend.Surface(inputs: inputs, environment: environment) { context in
+            context.fill(Path(bounds), with: .color(.green))
+        }
+        XCTAssertFalse(surface.displayList === second.displayList)
+        XCTAssertFalse(contents.rootLayer === second.displayList.builder.contents?.rootLayer)
+        XCTAssertEqual(contents.rootLayer.items.map(ObjectIdentifier.init), recordedItems)
+    }
+
+    func testSurfaceExecutionPreservesSceneAndOverlayPixels() throws {
+        #if canImport(Metal)
+        let device = try XCTUnwrap(makeGraphicsDeviceContext(api: .metal))
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = SceneResources()
+        let previous = appContext
+        appContext = StyleTestAppContext()
+        defer { appContext = previous }
+        var environment = EnvironmentValues()
+        environment.defaultFontRenderingMode = .vector()
+        environment.font = .system(size: 12)
+        let bytes = Data([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255])
+        let texture = try XCTUnwrap(VVD.Image(width: 2, height: 2, pixelFormat: .rgba8,
+            data: bytes).makeTexture(commandQueue: queue))
+        let image = VUI.Image(decorative: texture, scale: 1)
+        let generated = VUI.Image(size: CGSize(width: 12, height: 8)) { child in
+            XCTAssertNil(child.storage.backend)
+            child.fill(Path(CGRect(x: 0, y: 0, width: 12, height: 8)), with: .color(.blue))
+            child.fill(Path(CGRect(x: 4, y: 2, width: 4, height: 3)), with: .color(.green))
+        }
+        let size = CGSize(width: 32, height: 32)
+        func paint(_ context: GraphicsContext, scene: Int) {
+            var context = context
+            context.fill(Path(CGRect(x: 1, y: 1, width: 27, height: 27)), with: .color(.red))
+            context.opacity = 0.375
+            context.translateBy(x: 2, y: 1)
+            if scene == 1 { context.clip(to: Path(ellipseIn: CGRect(x: 1, y: 2, width: 19, height: 17))) }
+            if scene == 2 { context.addFilter(.blur(radius: 1)) }
+            if scene == 4 || scene == 6 {
+                context.draw(scene == 4 ? image : generated,
+                             in: CGRect(x: 2, y: 3, width: 19, height: 17))
+            } else if scene == 5 {
+                let text = context.resolve(Text(verbatim: "Abc").foregroundColor(.blue))
+                context.draw(text, in: CGRect(x: 2, y: 3, width: 26, height: 24))
+            } else if scene == 3 {
+                context.drawLayer { layer in
+                    layer.fill(Path(CGRect(x: 2, y: 3, width: 12, height: 11)), with: .color(.blue))
+                    layer.fill(Path(CGRect(x: 6, y: 7, width: 12, height: 11)), with: .color(.green))
+                }
+            } else {
+                context.fill(Path(CGRect(x: 2, y: 3, width: 19, height: 17)), with: .linearGradient(
+                    Gradient(colors: [.blue, .green]), startPoint: .zero, endPoint: CGPoint(x: 24, y: 20)))
+            }
+        }
+        for scale: CGFloat in [1, 2] {
+            environment.displayScale = scale
+            for scene in 0..<7 {
+                func render(recording: Bool) throws -> [UInt8] {
+                    let commands = try XCTUnwrap(queue.makeCommandBuffer())
+                    let bounds = CGRect(origin: .zero, size: size * scale)
+                    let receiver = try XCTUnwrap(GraphicsContext(sceneResources: resources,
+                        environment: environment, viewport: bounds, contentOffset: .zero,
+                        contentScaleFactor: scale, resolution: bounds.size, commandBuffer: commands))
+                    receiver.clear(with: .white)
+                    let inputs = GraphicsContext.DrawingInputs(sceneResources: resources, viewport: bounds,
+                        contentScaleFactor: scale, resourceCommandQueue: queue)
+                    if recording {
+                        let surface = RenderBackend.Surface(inputs: inputs, environment: environment) {
+                            paint($0, scene: scene)
+                        }
+                        let root = try XCTUnwrap(surface.displayList.builder.contents?.rootLayer)
+                        let items = root.items.map(ObjectIdentifier.init)
+                        surface.draw(in: receiver)
+                        XCTAssertTrue(root === surface.displayList.builder.contents?.rootLayer)
+                        XCTAssertEqual(root.items.map(ObjectIdentifier.init), items)
+                        let overlay = RenderBackend.Surface(inputs: inputs, environment: environment) {
+                            $0.fill(Path(CGRect(x: 18, y: 18, width: 8, height: 8)), with: .color(.yellow))
+                        }
+                        overlay.draw(in: receiver)
+                    } else {
+                        paint(receiver, scene: scene)
+                        receiver.fill(Path(CGRect(x: 18, y: 18, width: 8, height: 8)), with: .color(.yellow))
+                    }
+                    let texture = receiver.backdrop
+                    let completed = expectation(description: "Surface image completed")
+                    commands.addCompletedHandler { _ in completed.fulfill() }
+                    XCTAssertTrue(commands.commit())
+                    wait(for: [completed], timeout: 10)
+                    let staging = try XCTUnwrap(device.makeCPUAccessible(texture: texture))
+                    let pixels = Array(UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()),
+                        count: Int(bounds.width * bounds.height) * 4))
+                    if let directory = ProcessInfo.processInfo.environment["VUI_SURFACE_EXECUTION_CAPTURE_DIRECTORY"] {
+                        try Data(pixels).write(to: URL(fileURLWithPath: directory).appendingPathComponent(
+                            "scene-\(scene)-scale-\(Int(scale))-recording-\(recording).rgba"))
+                    }
+                    return pixels
+                }
+                XCTAssertEqual(try render(recording: true), try render(recording: false),
+                               "Surface scene \(scene), scale \(scale)")
+            }
+        }
+        #else
+        throw XCTSkip("Metal is required for image readback")
+        #endif
+    }
+
+    func testRendererRecordsIntoTheSuppliedSurfaceWithoutMovingItsContents() throws {
+        for scale: CGFloat in [1, 2] {
+            for mode in 0..<3 {
+                let effect = mode != 0
+                let bounds = CGRect(x: 0, y: 0, width: 24, height: 24)
+                weak var storage: GraphicsContext.Storage?
+                func produce() throws -> RBDisplayList {
+                    let destination = RBDisplayList(viewport: bounds)
+                    var environment = EnvironmentValues()
+                    environment.displayListEnvironmentProbe = 37
+                    var context = GraphicsContext(recording: destination, environment: environment,
+                        inputs: .init(sceneResources: SceneResources(), viewport: bounds,
+                                      contentScaleFactor: scale, resourceCommandQueue: nil))
+                    context.scaleBy(x: scale, y: scale)
+                    storage = context.storage
+                    let sourceState = context.storage.state
+                    let baseTransform = context.transform
+                    let expectedTransform = effect ? baseTransform.translatedBy(x: 2, y: 1) : baseTransform
+                    var calls = 0
+                    var list = DisplayList()
+                    let rectangles = [CGRect(x: 1, y: 2, width: 20, height: 18),
+                                      CGRect(x: 4, y: 5, width: 15, height: 12)]
+                    for (index, rectangle) in rectangles.enumerated() {
+                        list.appendItem(bounds: rectangle) { receiving in
+                            XCTAssertNil(receiving.storage.backend)
+                            XCTAssertTrue(receiving.recording === destination)
+                            XCTAssertTrue(receiving.storage.shared === context.storage.shared)
+                            XCTAssertEqual(receiving.storage.state == sourceState, !effect)
+                            XCTAssertEqual(receiving.environment.displayListEnvironmentProbe, 37)
+                            XCTAssertEqual(receiving.transform, expectedTransform)
+                            XCTAssertEqual(receiving.opacity, effect ? 0.375 : 1)
+                            XCTAssertEqual(destination.items.count, index)
+                            receiving.fill(Path(rectangle), with: .color(index == 0 ? .red : .blue))
+                            calls += 1
+                        }
+                    }
+                    if effect {
+                        var opacity = DisplayList()
+                        if mode == 1 {
+                            opacity.appendEffect(.opacity(0.375), contents: list, frame: bounds)
+                        } else {
+                            opacity.appendOpacityItem(opacity: 0.375, contents: list)
+                        }
+                        list = DisplayList()
+                        list.appendEffect(.transform(ProjectionTransform(
+                            CGAffineTransform(translationX: 2, y: 1))), contents: opacity, frame: bounds)
+                    }
+                    DisplayList.GraphicsRenderer().render(list: list, at: .zero, in: context)
+                    XCTAssertEqual(calls, 2)
+                    XCTAssertEqual(context.opacity, 1)
+                    XCTAssertEqual(context.transform, baseTransform)
+                    XCTAssertEqual(context.storage.state, sourceState)
+                    let contents = try XCTUnwrap(destination.builder.contents)
+                    XCTAssertEqual(contents.rootLayer.items.count, 2)
+                    for item in contents.rootLayer.items {
+                        XCTAssertEqual(item.state.opacity, effect ? 0.375 : 1)
+                        XCTAssertEqual(item.state.transform, expectedTransform)
+                    }
+                    return destination
+                }
+                let first = try produce()
+                XCTAssertNil(storage)
+                let second = try produce()
+                XCTAssertNil(storage)
+                XCTAssertFalse(first === second)
+                let firstContents = try XCTUnwrap(first.builder.contents)
+                let secondContents = try XCTUnwrap(second.builder.contents)
+                XCTAssertFalse(firstContents === secondContents)
+                XCTAssertFalse(firstContents.rootLayer === secondContents.rootLayer)
+                XCTAssertEqual(first.items.count, 2)
+                XCTAssertEqual(second.items.count, 2)
+                XCTAssertFalse(first.items[0] === second.items[0])
+            }
+        }
+    }
+
+    func testOpacityPreservesIndividualPaintsUntilAnExplicitCompositingGroup() throws {
+        #if canImport(Metal)
+        let device = try XCTUnwrap(makeGraphicsDeviceContext(api: .metal))
+        #else
+        throw XCTSkip("Metal is required for image readback")
+        #endif
+        #if canImport(Metal)
+        let queue = try XCTUnwrap(device.renderQueue())
+        let bounds = CGRect(x: 0, y: 0, width: 24, height: 24)
+        let rectangles = [CGRect(x: 1, y: 2, width: 20, height: 18),
+                          CGRect(x: 4, y: 5, width: 15, height: 12)]
+        func render(mode: Int, grouped: Bool) throws -> [UInt8] {
+            let commands = try XCTUnwrap(queue.makeCommandBuffer())
+            var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
+                environment: EnvironmentValues(), viewport: bounds, contentOffset: .zero,
+                contentScaleFactor: 1, resolution: bounds.size, commandBuffer: commands))
+            context.clear(with: .clear)
+            func paint(_ receiving: GraphicsContext) {
+                for (index, rectangle) in rectangles.enumerated() {
+                    receiving.fill(Path(rectangle), with: .color(index == 0 ? .red : .blue))
+                }
+            }
+            if mode == 0 {
+                context.opacity = 0.375
+                if grouped {
+                    context.drawLayer { paint($0) }
+                } else {
+                    paint(context)
+                }
+            } else {
+                var list = DisplayList()
+                for (index, rectangle) in rectangles.enumerated() {
+                    list.appendShapeItem(path: Path(rectangle), role: .fill,
+                                         style: index == 0 ? VUI.Color.red : .blue, bounds: rectangle)
+                }
+                if grouped {
+                    let child = list
+                    list = DisplayList()
+                    list.appendEffect(.compositingGroup, contents: child, frame: bounds)
+                }
+                var opacity = DisplayList()
+                if mode == 1 {
+                    opacity.appendEffect(.opacity(0.375), contents: list, frame: bounds)
+                } else {
+                    opacity.appendOpacityItem(bounds: bounds, opacity: 0.375, contents: list)
+                }
+                DisplayList.GraphicsRenderer().render(list: opacity, at: .zero, in: context)
+            }
+            let texture = context.backdrop
+            let completed = expectation(description: "Opacity image completed")
+            commands.addCompletedHandler { _ in completed.fulfill() }
+            XCTAssertTrue(commands.commit())
+            wait(for: [completed], timeout: 10)
+            let staging = try XCTUnwrap(device.makeCPUAccessible(texture: texture))
+            return Array(UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()), count: 24 * 24 * 4))
+        }
+        let individual = try render(mode: 0, grouped: false)
+        let grouped = try render(mode: 0, grouped: true)
+        let overlap = (10 * 24 + 10) * 4 + 3
+        XCTAssertGreaterThan(individual[overlap], grouped[overlap])
+        for group in [false, true] {
+            let expected = group ? grouped : individual
+            for mode in [1, 2] {
+                let pixels = try render(mode: mode, grouped: group)
+                XCTAssertTrue(pixels == expected, "Opacity route \(mode), explicit group \(group)")
+                if let directory = ProcessInfo.processInfo.environment["VUI_SURFACE_OPACITY_CAPTURE_DIRECTORY"] {
+                    try Data(pixels).write(to: URL(fileURLWithPath: directory)
+                        .appendingPathComponent("opacity-\(mode)-group-\(group).rgba"))
+                }
+            }
+        }
+        #endif
+    }
+
+    func testOffscreenTypedFillReplayDoesNotEncodeSourcePasses() throws {
+        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
+        let queue = try XCTUnwrap(device.renderQueue())
+        let buffer = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
+        var context = try XCTUnwrap(GraphicsContext(
+            sceneResources: SceneResources(), environment: EnvironmentValues(),
+            viewport: CGRect(x: 0, y: 0, width: 32, height: 32), contentOffset: .zero,
+            contentScaleFactor: 1, resolution: CGSize(width: 32, height: 32), commandBuffer: buffer))
+        context.clip(to: Path(CGRect(x: 0, y: 0, width: 8, height: 8)))
+        let before = buffer.descriptors.count
+        var list = DisplayList()
+        list.appendShapeItem(path: Path(CGRect(x: 20, y: 20, width: 8, height: 8)),
+                             role: .fill, style: VUI.Color.red,
+                             bounds: CGRect(x: 20, y: 20, width: 8, height: 8))
+        list.draw(in: context)
+        XCTAssertEqual(buffer.descriptors.count, before)
+        list.items[0](context)
+        XCTAssertEqual(buffer.descriptors.count, before)
+
+        let recording = context.recordingContext(size: CGSize(width: 32, height: 32))
+        recording.fill(Path(CGRect(x: 20, y: 20, width: 8, height: 8)), with: .color(.red))
+        let recorded = try XCTUnwrap(recording.recording)
+        XCTAssertEqual(recorded.items.count, 1)
+        recorded.draw(in: context)
+        XCTAssertEqual(buffer.descriptors.count, before)
+        recorded.moveContents().draw(in: context)
+        XCTAssertEqual(buffer.descriptors.count, before)
+    }
+
+    func testOffscreenBackendCallbackStillExecutesWithUnknownCoverage() throws {
+        let recording = GraphicsContext(recording: RBDisplayList(viewport: CGRect(x: 0, y: 0, width: 32, height: 32)),
+            environment: EnvironmentValues(), inputs: .init(sceneResources: SceneResources(),
+                viewport: CGRect(x: 0, y: 0, width: 32, height: 32), contentScaleFactor: 1,
+                resourceCommandQueue: nil))
+        var calls = 0
+        var list = DisplayList()
+        list.appendItem(bounds: CGRect(x: 100, y: 100, width: 5, height: 5)) { _ in calls += 1 }
+        list.draw(in: recording)
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testTypedTextKeepsOutlyingInkAndLogicalFrameBounds() throws {
+        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
+        let queue = try XCTUnwrap(device.renderQueue())
+        let buffer = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
+        let context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
+            environment: EnvironmentValues(), viewport: CGRect(x: 0, y: 0, width: 32, height: 32),
+            contentOffset: .zero, contentScaleFactor: 1, resolution: CGSize(width: 32, height: 32),
+            commandBuffer: buffer))
+        let ink = Path(CGRect(x: -25, y: 2, width: 5, height: 8))
+        func drawing(at x: CGFloat) -> GraphicsContext.TextDrawing {
+            .init(contents: .vectorGlyphs([ink]), origin: .zero, scale: 1,
+                frame: CGRect(x: x, y: 0, width: 10, height: 12), snapOrigin: true,
+                snappingOrigin: nil, clipBounds: false)
+        }
+        context.draw(drawing(at: 40), shading: .color(.red))
+        XCTAssertGreaterThan(buffer.descriptors.count, 0)
+        let before = buffer.descriptors.count
+        context.draw(drawing(at: 80), shading: .color(.red))
+        XCTAssertEqual(buffer.descriptors.count, before)
+        // Metadata follows the logical frame rather than outlying glyph ink.
+        XCTAssertEqual(context.contentBoundingRect, .null)
+    }
+
+    func testTypedReplayPreservesPixelsWithClipsTransformsAndExpandedEffects() throws {
+        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
+        let queue = try XCTUnwrap(device.renderQueue())
+        func render(mode: Int, transform: CGAffineTransform, shadow: Bool, layerClip: Bool) throws -> [UInt8] {
+            let buffer = try XCTUnwrap(queue.makeCommandBuffer())
+            var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
+                environment: EnvironmentValues(), viewport: CGRect(x: 0, y: 0, width: 32, height: 32),
+                contentOffset: .zero, contentScaleFactor: 1, resolution: CGSize(width: 32, height: 32),
+                commandBuffer: buffer))
+            context.clear(with: .white)
+            context.clip(to: Path(CGRect(x: 2, y: 2, width: 16, height: 24)))
+            if layerClip {
+                context.clipToLayer { layer in
+                    layer.addFilter(.shadow(color: .black, radius: 2, x: -20, y: 0))
+                    layer.fill(Path(CGRect(x: 24, y: 4, width: 8, height: 16)), with: .color(.white))
+                }
+            }
+            context.concatenate(transform)
+            if shadow {
+                context.addFilter(.shadow(color: .black, radius: 3, x: -20, y: 0))
+            }
+            let rectangles = [CGRect(x: 4.25, y: 4, width: 6, height: 5),
+                              CGRect(x: 16.5, y: 10, width: 8, height: 5),
+                              CGRect(x: 30, y: 8, width: 6, height: 7)]
+            var list = DisplayList()
+            let recording = context.recordingContext(size: CGSize(width: 64, height: 32))
+            for rect in rectangles {
+                switch mode {
+                case 0:
+                    if shadow {
+                        context.fill(Path(rect), with: .color(.red.opacity(0.4)))
+                    } else {
+                        // Execute the original source/composition path even when
+                        // a later visibility gate would reject this geometry.
+                        let pass = try XCTUnwrap(context.beginRenderPass(enableStencil: true, enableMSAA: true))
+                        XCTAssertTrue(context.encodeStencilPathFillCommand(renderPass: pass, path: Path(rect)))
+                        context.encodeShadingBoxCommand(renderPass: pass, shading: .color(.red.opacity(0.4)),
+                            stencil: .testNonZero, blendState: .opaque, bounds: rect)
+                        pass.end()
+                        context.drawSource()
+                    }
+                case 1:
+                    list.appendShapeItem(path: Path(rect), role: .fill,
+                        style: VUI.Color.red.opacity(0.4), bounds: rect)
+                default:
+                    recording.fill(Path(rect), with: .color(.red.opacity(0.4)))
+                }
+            }
+            if mode == 1 { list.draw(in: context) }
+            if mode == 2 { recording.recording!.moveContents().draw(in: context) }
+            let completed = expectation(description: "GPU completed")
+            buffer.addCompletedHandler { _ in completed.fulfill() }
+            XCTAssertTrue(buffer.commit())
+            wait(for: [completed], timeout: 10)
+            let staging = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
+            return Array(UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()), count: 32 * 32 * 4))
+        }
+        let transforms = [CGAffineTransform.identity,
+            CGAffineTransform(translationX: -16, y: 0),
+            CGAffineTransform(translationX: 32, y: 0),
+            CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 30, ty: 0),
+            CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 32, ty: 0),
+            CGAffineTransform(a: 1, b: 0.25, c: -0.4, d: 1, tx: 8, ty: -4)]
+        for transform in transforms {
+            for shadow in [false, true] {
+                for layerClip in [false, true] {
+                    let reference = try render(mode: 0, transform: transform, shadow: shadow, layerClip: layerClip)
+                    XCTAssertEqual(try render(mode: 1, transform: transform, shadow: shadow, layerClip: layerClip), reference)
+                    XCTAssertEqual(try render(mode: 2, transform: transform, shadow: shadow, layerClip: layerClip), reference)
+                }
+            }
+        }
+    }
+
+    func testMaskCoverageSurvivesCopiesAndDoesNotUseLayerContentBounds() throws {
+        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
+        let queue = try XCTUnwrap(device.renderQueue())
+        let buffer = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
+        var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
+            environment: EnvironmentValues(), viewport: CGRect(x: 0, y: 0, width: 32, height: 32),
+            contentOffset: .zero, contentScaleFactor: 1, resolution: CGSize(width: 32, height: 32),
+            commandBuffer: buffer))
+        context.clipToLayer { layer in
+            layer.addFilter(.shadow(color: .black, radius: 2, x: -20, y: 0))
+            layer.fill(Path(CGRect(x: 24, y: 4, width: 8, height: 16)), with: .color(.white))
+        }
+        let shadowInk = CGRect(x: 4, y: 4, width: 8, height: 16)
+        XCTAssertTrue(context.clipBoundingRect.intersects(shadowInk))
+        // Culling must remain independent of public metadata, even if narrowed.
+        context.clipBoundingRect = CGRect(x: 24, y: 4, width: 8, height: 16)
+        XCTAssertFalse(context.clipBoundingRect.intersects(shadowInk))
+        XCTAssertNil(context.storage.state.pointee.maskCoverageRect)
+        XCTAssertFalse(context.isSourceBoundsOutsideDestination(shadowInk))
+        var clipped = context
+        clipped.clip(to: Path(CGRect(x: 0, y: 0, width: 4, height: 32)))
+        XCTAssertNil(context.storage.state.pointee.maskCoverageRect)
+        XCTAssertNotNil(clipped.storage.state.pointee.maskCoverageRect)
+        XCTAssertTrue(clipped.isSourceBoundsOutsideDestination(CGRect(x: 20, y: 4, width: 4, height: 4)))
+        clipped.maskTexture = context.maskTexture
+        XCTAssertNil(clipped.storage.state.pointee.maskCoverageRect)
+    }
+
+    func testReplayDoesNotTreatUnenforcedLayerBoundsOrCopyBlendAsCoverage() throws {
+        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
+        let queue = try XCTUnwrap(device.renderQueue())
+        let buffer = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
+        var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
+            environment: EnvironmentValues(), viewport: CGRect(x: 0, y: 0, width: 32, height: 32),
+            contentOffset: .zero, contentScaleFactor: 1, resolution: CGSize(width: 32, height: 32),
+            commandBuffer: buffer))
+        context.clipBoundingRect = CGRect(x: 0, y: 0, width: 8, height: 8)
+        context.fill(Path(CGRect(x: 20, y: 20, width: 4, height: 4)), with: .color(.red.opacity(0.4)))
+        XCTAssertGreaterThan(buffer.descriptors.count, 0)
+        let before = buffer.descriptors.count
+        context.blendMode = .copy
+        context.fill(Path(CGRect(x: 100, y: 100, width: 4, height: 4)), with: .color(.red))
+        XCTAssertGreaterThan(buffer.descriptors.count, before)
+    }
+
+    func testOffscreenTextBackgroundPreservesInkAndFrameBoundsBookkeeping() throws {
+        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
+        let queue = try XCTUnwrap(device.renderQueue())
+        let buffer = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
+        var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
+            environment: EnvironmentValues(), viewport: CGRect(x: 0, y: 0, width: 32, height: 32),
+            contentOffset: .zero, contentScaleFactor: 1, resolution: CGSize(width: 32, height: 32),
+            commandBuffer: buffer))
+        context.clipBoundingRect = .infinite
+        let drawing = GraphicsContext.TextDrawing(
+            contents: .background(CGRect(x: 0, y: 20, width: 4, height: 4)), origin: .zero, scale: 1,
+            frame: CGRect(x: 80, y: 0, width: 10, height: 12), snapOrigin: false,
+            snappingOrigin: nil, clipBounds: false)
+        context.draw(drawing, shading: .color(.red))
+        XCTAssertEqual(buffer.descriptors.count, 0)
+        XCTAssertEqual(context.contentBoundingRect, CGRect(x: 80, y: 0, width: 10, height: 24))
+    }
+
     func testTextRendererCarrierShapesAndLayoutCollectionsMatchObservedSurface() throws {
         XCTAssertEqual(MemoryLayout<TextProxy>.size, 8)
         XCTAssertEqual(MemoryLayout<Text.Layout>.size, 24)

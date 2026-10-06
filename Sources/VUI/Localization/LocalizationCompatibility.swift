@@ -58,20 +58,48 @@ extension AttributedString {
         )
     }
 
-    /// Resolves the reduced resource carrier with its stored localization
-    /// value. Resource-specific table, bundle, and locale metadata are not
-    /// represented by this compatibility slice.
+    /// Resolves the resource using its stored table, bundle, and locale.
     public init(localized resource: LocalizedStringResource) {
-        self = resource.value.resolvedAttributedString()
+        self = resource.resolvedAttributedString()
     }
 }
 
 extension String {
-    /// Resolves the reduced resource carrier with its stored localization
-    /// value. Resource-specific table, bundle, and locale metadata are not
-    /// represented by this compatibility slice.
+    /// Resolves the resource using its stored table, bundle, and locale.
     public init(localized resource: LocalizedStringResource) {
-        self = resource.value.resolvedString()
+        self = resource.resolvedString()
+    }
+}
+
+// MARK: - Date formatter inputs
+
+extension Text {
+    // Foundation provides these object bridges without ReferenceConvertible
+    // conformance. Bridge at construction and reuse the retained formatter owner.
+    public init(_ date: Date, formatter: Formatter) {
+        self.init(date as NSDate, formatter: formatter)
+    }
+
+    public init(_ interval: DateInterval, formatter: Formatter) {
+        self.init(interval as NSDateInterval, formatter: formatter)
+    }
+}
+
+extension Formatter {
+    func formattedString(for object: NSObject) -> String? {
+        // These concrete classes omit string(for:) in Foundation ports.
+        // Preserve virtual dispatch for subclasses that supply their own method.
+        if type(of: self) == ISO8601DateFormatter.self,
+           let formatter = self as? ISO8601DateFormatter,
+           let date = object as? Date {
+            return formatter.string(from: date)
+        }
+        if type(of: self) == MassFormatter.self,
+           let formatter = self as? MassFormatter,
+           let number = object as? NSNumber {
+            return formatter.string(fromKilograms: number.doubleValue)
+        }
+        return string(for: object)
     }
 }
 

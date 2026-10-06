@@ -1,0 +1,218 @@
+//
+//  File: RenderBackend+Texture.swift
+//  Author: Hongtae Kim (tiff2766@gmail.com)
+//
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
+//
+
+import Foundation
+import VVD
+
+extension RenderBackend {
+    // Inputs are resolved before a destination encoder is opened. In
+    // particular, a source backend's queued work must finish before sampling.
+    func copyTexture(_ texture: Texture, to target: Texture,
+                     viewport: CGRect, frame: CGRect, transform: CGAffineTransform,
+                     textureFrame: CGRect, loadAction: RenderPassAttachmentLoadAction = .clear,
+                     scissor: ScissorRect? = nil,
+                     quadraticSamplingBounds: CGRect? = nil) -> Bool {
+        guard let pass = beginRenderPass(viewport: viewport, renderTarget: target,
+            loadAction: loadAction, clearColor: .clear, useStencil: false, useMSAA: false)
+        else { return false }
+        defer { pass.end() }
+        if let scissor { pass.encoder.setScissorRect(scissor) }
+        return encodeTexture(renderPass: pass, texture: texture, frame: frame,
+                             transform: transform, textureFrame: textureFrame,
+                             blendState: .opaque, color: .white,
+                             quadraticSamplingBounds: quadraticSamplingBounds)
+    }
+
+    func copyMask(_ texture: Texture, viewport: CGRect, frame: CGRect,
+                  transform: CGAffineTransform, textureFrame: CGRect) -> Texture? {
+        guard let target = commandBuffer.device.makeTexture(descriptor: TextureDescriptor(
+            textureType: .type2D, pixelFormat: .r8Unorm,
+            width: renderTargets.width, height: renderTargets.height,
+            usage: [.renderTarget, .sampled])),
+              copyTexture(texture, to: target, viewport: viewport, frame: frame,
+                          transform: transform, textureFrame: textureFrame) else { return nil }
+        return target
+    }
+
+    func publishBackdrop(_ texture: Texture, viewport: CGRect, frame: CGRect,
+                         transform: CGAffineTransform, textureFrame: CGRect) -> Bool {
+        guard copyTexture(texture, to: renderTargets.composited, viewport: viewport,
+                          frame: frame, transform: transform, textureFrame: textureFrame,
+                          loadAction: .dontCare) else { return false }
+        renderTargets.switchCompositedToBackdrop()
+        return true
+    }
+
+    func copyProjectiveTexture(_ texture: Texture, viewport: CGRect, sourceBounds: CGRect,
+                               projection: ProjectionTransform, affine: CGAffineTransform,
+                               viewportTransform: CGAffineTransform, scissor: ScissorRect?) -> Bool {
+        guard let pass = beginRenderPass(viewport: viewport, renderTarget: renderTargets.source,
+            loadAction: .clear, clearColor: .clear, useStencil: false, useMSAA: false)
+        else { return false }
+        defer { pass.end() }
+        if let scissor { pass.encoder.setScissorRect(scissor) }
+        return encodeProjectiveTexture(renderPass: pass, texture: texture,
+                                       sourceBounds: sourceBounds, projection: projection,
+                                       affine: affine, viewportTransform: viewportTransform)
+    }
+
+    @discardableResult
+    func encodeTexture(renderPass: RenderCommandPass,
+                       texture: Texture,
+                       frame: CGRect,
+                       transform: CGAffineTransform,
+                       textureFrame: CGRect,
+                       textureTransform: CGAffineTransform = .identity,
+                       blendState: BlendState,
+                       color: BackendColor,
+                       usesImageAlpha: Bool = false,
+                       quadraticSamplingBounds: CGRect? = nil) -> Bool {
+        let color = color.float4
+        let makeVertex = { (x: Scalar, y: Scalar, u: Scalar, v: Scalar) in
+            _Vertex(position: Vector2(x, y).applying(transform).float2,
+                    texcoord: Vector2(u, v).applying(textureTransform).float2,
+                    color: color)
+        }
+
+        let invW = 1.0 / CGFloat(texture.width)
+        let invH = 1.0 / CGFloat(texture.height)
+
+        let uvMinX = textureFrame.minX * invW
+        let uvMaxX = textureFrame.maxX * invW
+        let uvMinY = textureFrame.minY * invH
+        let uvMaxY = textureFrame.maxY * invH
+
+        // Transform each corner once, preserving the original triangle order.
+        let bottomLeft = makeVertex(frame.minX, frame.maxY, uvMinX, uvMaxY)
+        let topLeft = makeVertex(frame.minX, frame.minY, uvMinX, uvMinY)
+        let bottomRight = makeVertex(frame.maxX, frame.maxY, uvMaxX, uvMaxY)
+        let topRight = makeVertex(frame.maxX, frame.minY, uvMaxX, uvMinY)
+        let vertices = [
+            bottomLeft, topLeft, bottomRight,
+            bottomRight, topLeft, topRight
+        ]
+
+        if let bounds = quadraticSamplingBounds {
+            bindingSet1.setSamplerState(deviceResources.pixelSampler, binding: 0)
+            defer { bindingSet1.setSamplerState(deviceResources.defaultSampler, binding: 0) }
+            let constants = SIMD4<Float>(Float(bounds.minX), Float(bounds.minY),
+                                         Float(bounds.maxX), Float(bounds.maxY))
+            return withUnsafeBytes(of: constants) {
+                self.encodeDrawCommand(renderPass: renderPass,
+                                       shader: .imageQuadratic,
+                                       stencil: .ignore,
+                                       vertices: vertices,
+                                       texture: texture,
+                                       blendState: blendState,
+                                       fragmentConstants: $0)
+            }
+        }
+        return self.encodeDrawCommand(renderPass: renderPass,
+                                      shader: usesImageAlpha ? .imageAlpha : .image,
+                                      stencil: .ignore,
+                                      vertices: vertices,
+                                      texture: texture,
+                                      blendState: blendState)
+    }
+
+    private func encodeProjectiveTexture(
+        renderPass: RenderCommandPass,
+        texture: Texture,
+        sourceBounds: CGRect,
+        projection: ProjectionTransform,
+        affine: CGAffineTransform,
+        viewportTransform: CGAffineTransform
+    ) -> Bool {
+        let homogeneousPosition: (CGPoint) -> Float4 = { point in
+            let projectedX = point.x * projection.m11
+                + point.y * projection.m21
+                + projection.m31
+            let projectedY = point.x * projection.m12
+                + point.y * projection.m22
+                + projection.m32
+            let projectedW = point.x * projection.m13
+                + point.y * projection.m23
+                + projection.m33
+            let affineX = projectedX * affine.a
+                + projectedY * affine.c
+                + projectedW * affine.tx
+            let affineY = projectedX * affine.b
+                + projectedY * affine.d
+                + projectedW * affine.ty
+            let clipX = affineX * viewportTransform.a
+                + affineY * viewportTransform.c
+                + projectedW * viewportTransform.tx
+            let clipY = affineX * viewportTransform.b
+                + affineY * viewportTransform.d
+                + projectedW * viewportTransform.ty
+            return (
+                Float(clipX),
+                Float(clipY),
+                0,
+                Float(projectedW)
+            )
+        }
+        let makeVertex = { (point: CGPoint, uv: Float2) in
+            _ProjectiveVertex(
+                position: homogeneousPosition(point),
+                texcoord: uv,
+                color: BackendColor.white.float4
+            )
+        }
+        let topLeft = makeVertex(
+            CGPoint(x: sourceBounds.minX, y: sourceBounds.minY),
+            (0, 0)
+        )
+        let topRight = makeVertex(
+            CGPoint(x: sourceBounds.maxX, y: sourceBounds.minY),
+            (1, 0)
+        )
+        let bottomLeft = makeVertex(
+            CGPoint(x: sourceBounds.minX, y: sourceBounds.maxY),
+            (0, 1)
+        )
+        let bottomRight = makeVertex(
+            CGPoint(x: sourceBounds.maxX, y: sourceBounds.maxY),
+            (1, 1)
+        )
+        let vertices = [
+            bottomLeft, topLeft, bottomRight,
+            bottomRight, topLeft, topRight,
+        ]
+
+        guard let renderState = deviceResources.renderState(
+            shader: .projectiveImage,
+            colorFormat: renderPass.colorFormat,
+            depthFormat: renderPass.depthFormat,
+            blendState: .opaque,
+            sampleCount: renderPass.sampleCount
+        ), let depthState = deviceResources.depthStencilState(.ignore),
+           let vertexBuffer = uploadBufferArena.copy(vertices) else {
+            Log.error("RenderBackend projective layer pipeline creation failed.")
+            return false
+        }
+
+        let encoder = renderPass.encoder
+        encoder.setRenderPipelineState(renderState)
+        encoder.setDepthStencilState(depthState)
+        bindingSet1.setTexture(texture, binding: 0)
+        encoder.setResource(bindingSet1, index: 0)
+        encoder.setCullMode(.none)
+        encoder.setVertexBuffer(
+            vertexBuffer.buffer,
+            offset: vertexBuffer.offset,
+            index: 0
+        )
+        encoder.draw(
+            vertexStart: 0,
+            vertexCount: vertices.count,
+            instanceCount: 1,
+            baseInstance: 0
+        )
+        return true
+    }
+}

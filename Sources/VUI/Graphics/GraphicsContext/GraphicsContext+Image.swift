@@ -9,10 +9,35 @@ import Foundation
 import VVD
 
 extension GraphicsContext {
-    // Resolve generated images through a separate recording and rasterization.
-    // Submit before returning so later consumers on the resource queue follow
-    // the producer. CPU access keeps its own readback/completion boundary.
-    func renderImage(size: CGSize, renderer: (inout GraphicsContext) -> Void) -> Texture? {
+    func rasterizeImage(size: CGSize, imageScale: CGFloat, prefersMask: Bool,
+                        renderer: (inout GraphicsContext) -> Void) -> ImageTexture? {
+        let pixels = CGSize(width: ceil(size.width * imageScale), height: ceil(size.height * imageScale))
+        guard size.width > 0, size.height > 0,
+              pixels.width.isFinite, pixels.height.isFinite,
+              pixels.width >= 1, pixels.height >= 1,
+              pixels.width < CGFloat(Int.max), pixels.height < CGFloat(Int.max) else { return nil }
+        let queue = resourceCommandQueue
+        let viewport = CGRect(origin: .zero, size: pixels)
+        let environment = EnvironmentValues()
+        let inputs = DrawingInputs(sceneResources: sceneResources,
+                                   viewport: viewport,
+                                   contentScaleFactor: 1,
+                                   resourceCommandQueue: queue)
+        var drawing = GraphicsContext(recording: RBDisplayList(viewport: viewport),
+                                      environment: environment,
+                                      inputs: inputs)
+        drawing.scaleBy(x: pixels.width / size.width, y: pixels.height / size.height)
+        renderer(&drawing)
+        return RenderBackend.rasterizeImage(drawing.recording!.moveContents(),
+                                            inputs: inputs,
+                                            environment: environment,
+                                            commandQueue: queue,
+                                            prefersMask: prefersMask)
+    }
+
+    func renderImage(size: CGSize, environment: EnvironmentValues? = nil,
+                     renderer: (inout GraphicsContext) -> Void) -> ImageTexture? {
+        let environment = environment ?? self.environment
         let scale = environment.displayScale
         let pixelSize = size * scale
         guard scale.isFinite, scale > 0,
@@ -20,20 +45,20 @@ extension GraphicsContext {
               pixelSize.width >= 1, pixelSize.height >= 1 else { return nil }
         let queue = resourceCommandQueue
         let viewport = CGRect(origin: .zero, size: pixelSize)
+        let inputs = DrawingInputs(sceneResources: sceneResources,
+                                   viewport: viewport,
+                                   contentScaleFactor: scale,
+                                   resourceCommandQueue: queue)
         var recording = GraphicsContext(recording: RBDisplayList(viewport: viewport),
-            environment: environment, inputs: DrawingInputs(sceneResources: sceneResources,
-                viewport: viewport, contentScaleFactor: scale, resourceCommandQueue: queue))
+                                        environment: environment,
+                                        inputs: inputs)
         recording.clipBoundingRect = CGRect(origin: .zero, size: size)
         renderer(&recording)
-        let contents = recording.recording!.moveContents()
-        guard let commands = queue.makeCommandBuffer(),
-              let context = GraphicsContext(sceneResources: sceneResources, environment: environment,
-                viewport: viewport, contentOffset: .zero, contentScaleFactor: scale,
-                resolution: pixelSize, commandBuffer: commands) else { return nil }
-        context.clear(with: .clear)
-        contents.draw(in: context)
-        guard commands.commit() else { return nil }
-        return context.backdrop
+        return RenderBackend.rasterizeImage(recording.recording!.moveContents(),
+                                            inputs: inputs,
+                                            environment: environment,
+                                            commandQueue: queue,
+                                            prefersMask: false)
     }
 
     public struct ResolvedImage {
@@ -46,13 +71,17 @@ extension GraphicsContext {
     }
 
     public func resolve(_ image: Image) -> ResolvedImage {
-        let resolved = image.provider.resolveImage(in: self)
+        var inputs = ImageResolutionContext(environment: environment)
+        inputs.options = []
+        let resolved = image.provider.resolve(in: inputs, using: self)
         return ResolvedImage(resolved: resolved.image,
                              baseline: resolved.size.height - resolved.baselineOffset)
     }
 
     func resolveImageDrawing(_ image: Image) -> ImageDrawing {
-        ImageDrawing(image.provider.resolveImage(in: self))
+        var inputs = ImageResolutionContext(environment: environment)
+        inputs.options = []
+        return ImageDrawing(image.provider.resolve(in: inputs, using: self))
     }
 
     public func draw(_ image: ResolvedImage, in rect: CGRect, style: FillStyle = FillStyle()) {
@@ -63,46 +92,179 @@ extension GraphicsContext {
         draw(ImageDrawing(image), at: point, anchor: anchor)
     }
 
-    func draw(_ image: ImageDrawing, in rect: CGRect, style: FillStyle = FillStyle()) {
-        if recording != nil, record(bounds: rect, .image(image, rect, style)) { return }
+    func draw(_ image: ImageDrawing, in rect: CGRect, style: FillStyle = FillStyle(),
+              preparedPaint: RBFill.Image? = nil) {
+        if image.texture != nil {
+            let colorOnly: Bool
+            if let shading = image.shading {
+                if case .color = shading.storage { colorOnly = true }
+                else { colorOnly = false }
+            } else { colorOnly = true }
+            if colorOnly {
+                storage.shared.shape.setRenderingMode(style: style, shapeDistance: storage.shapeDistance)
+                let tint = image.tintColor(in: environment).float4
+                let adjustsCoordinates = image.image.resizingInfo.map {
+                    $0.mode == .tile || $0.capInsets != EdgeInsets()
+                } ?? false
+                let destination = adjustsCoordinates ? CGRect(
+                    x: 0, y: 0,
+                    width: CGFloat(Float(rect.width) / Float(image.size.width)),
+                    height: CGFloat(Float(rect.height) / Float(image.size.height))) : nil
+                // Shared paint is prepared even when this draw is culled or
+                // has empty coverage. Later inherited paint uses its own state.
+                storage.shared.fill.setImage(RBFill.Image(
+                    image: image.image,
+                    transform: RBFill.Image.imageTransform(image.image, in: rect),
+                    tint: SIMD4(tint.0, tint.1, tint.2, tint.3),
+                    usesImageAlpha: image.shading != nil, destinationRect: destination))
+                storage.shared._fillStyle = nil
+            }
+        }
+        if recording == nil, storage.state.pointee.style != nil,
+           isSourceBoundsOutsideDestination(rect) { return }
+        if image.texture != nil, rect.width > 0, rect.height > 0, let shading = image.shading {
+            switch shading.storage {
+            case .color:
+                break
+            default:
+                // General paint uses a clip layer; a concrete color can sample
+                // image alpha directly without changing that coverage contract.
+                var clipped = GraphicsContext(
+                    storage: Storage(shared: storage.shared,
+                                     state: RBDrawingStateInit(storage.state),
+                                     inputs: storage.inputs,
+                                     backend: storage.backend,
+                                     ownsState: true))
+                clipped.storage.environmentOverride = storage.environmentOverride
+                clipped.storage.opacity = storage.opacity
+                clipped.storage.blendMode = storage.blendMode
+                clipped.storage.shapeDistance = storage.shapeDistance
+                var mask = image
+                mask.shading = nil
+                let clipCount = clipped.recordedClips.count
+                clipped.clipToLayer { layer in
+                    layer.draw(mask, in: rect, style: style)
+                }
+                guard clipped.recordedClips.count > clipCount else { return }
+                // General shading replaces the paint prepared by the image mask.
+                let prepared = clipped.resolvedDrawingShading(shading, bounds: rect)
+                let paint = clipped.storage.shared.setShading(prepared, in: clipped)
+                clipped.draw(shading: paint, bounds: rect)
+                return
+            }
+        }
+        if recording != nil {
+            var image = image
+            if case let .color(color)? = image.shading?.storage {
+                image.shading = .color(Color(color.resolveHDR(in: environment)))
+            }
+            if record(bounds: rect, .image(image, rect, style)) { return }
+        }
+        if recording == nil, preparedPaint == nil, rect.width > 0, rect.height > 0,
+           case let .fillImage(paint)? = storage.shared.fill.contents,
+           drawImageRoot(Path(rect), paint: paint, style: style, imageRect: rect) { return }
+        if image.texture != nil, image.image.interpolation == .low,
+           drawWithSampledShadowInput(bounds: rect,
+               minimumScale: style.isAntialiased ? 0.5 : 1,
+               imageStyle: style,
+               content: { $0.draw(image, in: rect, style: style) }) { return }
+        if recording == nil, preparedPaint == nil, image.texture != nil,
+           blendMode.mayDiscardAlpha,
+           Float16(opacity) == 1 || canCompositeImagePrimitive(blendMode: blendMode),
+           recordedClips.isEmpty,
+           RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
+           let colorStyle = storage.state.pointee.style as? RBDisplayList.ColorMatrixStyle,
+           colorStyle.usesDefaultColorSpace,
+           colorStyle.next == nil, colorStyle.clips.isEmpty,
+           colorStyle.filterOptions.isEmpty, !colorStyle.isPremultipliedColorFilter,
+           let function = colorStyle.colorMatrixFunction,
+           case var .fillImage(paint)? = storage.shared.fill.contents {
+            let matrix = function.colorMatrix(options: [])
+            if matrix.filterIsAlphaMultiply {
+                paint.appendAlphaColorFunction(matrix)
+                var output = self
+                output.copyOnWrite()
+                output.storage.state.pointee.style = nil
+                output.deviceClipBoundingRect = deviceClipBoundingRect
+                    .intersection(colorStyle.clipBoundingRect)
+                output.draw(image, in: rect, style: style, preparedPaint: paint)
+                return
+            }
+        }
+        if drawCompositedImage(image, rect: rect, style: style, paint: preparedPaint) { return }
+        if storage.state.pointee.style != nil, drawWithExtendedFilterInput(
+            bounds: rect,
+            minimumScale: image.texture != nil && image.image.interpolation == .low
+                ? max(style.isAntialiased ? 0 : 1, 0.5) : nil,
+            content: { $0.draw(image, in: rect, style: style) }) {
+            return
+        }
         if let symbol = image.symbol, rect.width > 0, rect.height > 0 {
             if let replacement = image.symbolReplacementPresentation {
-                drawSymbolReplacement(
-                    targetSymbol: symbol,
-                    targetImage: image,
-                    presentation: replacement,
-                    in: rect,
-                    style: style
-                )
+                drawSymbolReplacement(targetSymbol: symbol,
+                                      targetImage: image,
+                                      presentation: replacement,
+                                      in: rect,
+                                      style: style)
                 return
             }
             draw(symbol, image: image, in: rect, style: style)
             return
         }
         if let svg = image.svg, rect.width > 0, rect.height > 0 {
-            draw(
-                svg,
-                shading: image.shading,
-                in: rect,
-                stretchesToFill: image.resizingMode == .stretch
-            )
+            draw(svg,
+                 shading: image.shading,
+                 in: rect,
+                 stretchesToFill: image.resizingMode == .stretch)
             return
         }
         if let texture = image.texture, (rect.width > 0 && rect.height > 0) {
-            let textureFrame = CGRect(x: 0, y: 0, width: texture.width, height: texture.height)
-            let textureTransform = image.textureTransform
+            if texture.pixelFormat == .rgba16Float && !preserveExtendedColor() { return }
+            let drawing: GraphicsContext
+            if recordedClips.isEmpty {
+                drawing = self
+            } else {
+                guard let receiving = resolvingClips(recordedClipValues,
+                    primitiveBounds: rect.applying(transform), solidFillCoverage: true)
+                else { return }
+                drawing = receiving
+            }
 
-            if let renderPass = self.beginRenderPass(enableStencil: false) {
-                self.encodeDrawTextureCommand(renderPass: renderPass,
-                                              texture: texture,
-                                              frame: rect,
-                                              transform: .identity,
-                                              textureFrame: textureFrame,
-                                              textureTransform: textureTransform,
-                                              blendState: .opaque,
-                                              color: image.premultipliedTintColor(in: self.environment))
+            if let renderPass = drawing.beginRenderPass(enableStencil: false) {
+                guard case let .texture(resource) = image.image.contents,
+                      let texture = resource.texture(for: renderPass.encoder) else {
+                    renderPass.end()
+                    return
+                }
+                // Hard and smooth images share the prepared paint coordinates.
+                guard drawing.encodeImagePrimitive(
+                    renderPass: renderPass,
+                    image: image,
+                    source: texture,
+                    rect: rect,
+                    style: style,
+                    color: preparedPaint.map {
+                        let tint = $0.prepareTint(in: .sRGB)
+                        return BackendColor(tint.x, tint.y, tint.z, tint.w)
+                    } ?? image.premultipliedTintColor(in: environment),
+                    usesImageAlpha: preparedPaint?.usesImageAlpha)
+                else {
+                    renderPass.end()
+                    return
+                }
                 renderPass.end()
-                self.drawSource()
+                let coverage: SourceCoverage
+                if needsSourceCoverage, style.isAntialiased,
+                   var primitive = FilledPrimitive(
+                    path: Path(rect), color: .init(red: 1, green: 1, blue: 1)) {
+                    primitive.rect = rect
+                    primitive.isAntialiased = true
+                    coverage = .primitive(primitive)
+                } else {
+                    coverage = .rectangles([rect], .identity)
+                }
+                drawing.drawSource(coverage: coverage,
+                                   extendedColor: texture.pixelFormat == .rgba16Float)
                 self.recordContentBounds(rect)
             }
         }
@@ -119,7 +281,20 @@ extension GraphicsContext {
         guard viewport.width > 0, viewport.height > 0 else { return }
         let scaleX: CGFloat
         let scaleY: CGFloat
-        if image.resizingMode == .stretch {
+        let configured: Bool
+        let flipped: Bool
+        if case let .vectorGlyph(contents) = image.image.contents {
+            configured = contents.animator != nil
+            flipped = contents.flipsRightToLeft
+        } else {
+            configured = false
+            flipped = false
+        }
+        if configured {
+            guard image.size.width > 0, image.size.height > 0 else { return }
+            scaleX = symbol.intrinsicScale * rect.width / image.size.width
+            scaleY = symbol.intrinsicScale * rect.height / image.size.height
+        } else if image.resizingMode == .stretch {
             scaleX = rect.width / viewport.width
             scaleY = rect.height / viewport.height
         } else {
@@ -130,15 +305,26 @@ extension GraphicsContext {
             scaleX = scale
             scaleY = scale
         }
-        let transform = CGAffineTransform(
+        var transform = CGAffineTransform(
             a: scaleX,
             b: 0,
             c: 0,
             d: scaleY,
-            tx: rect.midX - viewport.midX * scaleX,
-            ty: rect.midY - viewport.midY * scaleY
+            tx: configured ? rect.minX : rect.midX - viewport.midX * scaleX,
+            ty: configured ? rect.minY : rect.midY - viewport.midY * scaleY
         )
-        for layer in symbol.layers where layer.opacity > 0 {
+        if flipped {
+            transform.a = -transform.a
+            transform.tx = rect.minX + rect.maxX - transform.tx
+        }
+        let layers: [RBSymbol.Presentation.Layer]?
+        if case let .vectorGlyph(contents) = image.resolved.image.contents {
+            layers = contents.animator?.presentation.symbols.first?.layers
+        } else {
+            layers = nil
+        }
+        let drawingLayers = layers?.map(\.glyphLayer.catalogLayer) ?? symbol.layers
+        for (index, layer) in drawingLayers.enumerated() where layer.opacity > 0 {
             let effectOpacity = image.symbolLayerOpacities.flatMap { opacities in
                 opacities.indices.contains(layer.effectLevel)
                     ? opacities[layer.effectLevel]
@@ -168,10 +354,15 @@ extension GraphicsContext {
                 )
             }
             guard presentationOpacity > 0 else { continue }
-            let layerOpacity = layer.opacity * presentationOpacity *
+            let layerOpacity = layer.opacity * Double(layers?[index].alpha ?? 1) * presentationOpacity *
                 opacityMultiplier
             let layerPath = layer.path.applying(transform)
-            let shading = image.shading ?? symbolShading(for: layer.semanticLevel)
+            let shading: Shading
+            if let override = image.shading { shading = override }
+            else if let renderedLayer = layers?[index].glyphLayer {
+                if renderedLayer.style == 9, let color = layer.color { shading = .color(Color(color)) }
+                else { shading = symbolShading(for: renderedLayer.styleColorIndex ?? 0) }
+            } else { shading = symbolShading(for: layer.semanticLevel) }
             let fillStyle = FillStyle(
                 eoFill: layer.isEOFilled || style.isEOFilled,
                 antialiased: style.isAntialiased
@@ -282,13 +473,11 @@ extension GraphicsContext {
                     image.symbolDrawProgresses = progresses
                     image.symbolDrawFallbackProgresses = progresses
                 }
-                draw(
-                    symbol,
-                    image: image,
-                    in: centeredScaledRect(rect, scale: values.scale),
-                    style: style,
-                    opacityMultiplier: values.opacity
-                )
+                draw(symbol,
+                     image: image,
+                     in: centeredScaledRect(rect, scale: values.scale),
+                     style: style,
+                     opacityMultiplier: values.opacity)
             }
         }
     }
@@ -310,12 +499,10 @@ extension GraphicsContext {
         _ rect: CGRect,
         scale: CGFloat
     ) -> CGRect {
-        CGRect(
-            x: rect.midX - rect.width * scale * 0.5,
-            y: rect.midY - rect.height * scale * 0.5,
-            width: rect.width * scale,
-            height: rect.height * scale
-        )
+        CGRect(x: rect.midX - rect.width * scale * 0.5,
+               y: rect.midY - rect.height * scale * 0.5,
+               width: rect.width * scale,
+               height: rect.height * scale)
     }
 
     private func symbolShading(for semanticLevel: Int) -> Shading {
@@ -337,11 +524,10 @@ extension GraphicsContext {
         draw(layer, applying: .identity, shading: nil)
     }
 
-    private func draw(
-        _ svg: SVG,
-        shading: Shading?,
-        in rect: CGRect,
-        stretchesToFill: Bool
+    private func draw(_ svg: SVG,
+                      shading: Shading?,
+                      in rect: CGRect,
+                      stretchesToFill: Bool
     ) {
         guard svg.viewBox.width > 0, svg.viewBox.height > 0,
               rect.width > 0, rect.height > 0 else {
@@ -353,10 +539,8 @@ extension GraphicsContext {
             scaleX = rect.width / svg.viewBox.width
             scaleY = rect.height / svg.viewBox.height
         } else {
-            let scale = min(
-                rect.width / svg.viewBox.width,
-                rect.height / svg.viewBox.height
-            )
+            let scale = min(rect.width / svg.viewBox.width,
+                            rect.height / svg.viewBox.height)
             scaleX = scale
             scaleY = scale
         }
@@ -373,10 +557,9 @@ extension GraphicsContext {
         }
     }
 
-    private func draw(
-        _ layer: SVG.Layer,
-        applying outerTransform: CGAffineTransform,
-        shading override: Shading?
+    private func draw(_ layer: SVG.Layer,
+                      applying outerTransform: CGAffineTransform,
+                      shading override: Shading?
     ) {
         guard layer.opacity > 0 else { return }
         let transform = layer.transform.concatenating(outerTransform)
@@ -442,59 +625,252 @@ extension GraphicsContext {
         draw(resolve(image), at: point, anchor: anchor)
     }
 
-    func encodeDrawTextureCommand(renderPass: RenderPass,
+    @discardableResult
+    func encodeImagePaint(renderPass: RenderCommandPass, image: RBFill.Image,
+                          stencil: _Stencil, blendState: BlendState) -> Bool {
+        if image.coordinateMode == 2 {
+            return encodeRepeatedImage(renderPass: renderPass, image: image.image, origin: .zero,
+                sourceRect: image.window.cgRect, scale: 1, stencil: stencil,
+                blendState: blendState, imagePaint: image)
+        }
+        guard case let .texture(resource) = image.image.contents,
+              let texture = resource.texture(for: renderPass.encoder) else { return false }
+        let mapping = image.destinationRect.map {
+            ImageTextureMapping(image: image.image,
+                destinationSize: SIMD2(Float($0.size.width), Float($0.size.height)),
+                usesImageAlpha: image.usesImageAlpha)
+        }
+        let viewportToImage = imagePaintTransform(image.transform)
+        let tint = image.prepareTint(in: .sRGB)
+        func vertex(_ x: CGFloat, _ y: CGFloat) -> _Vertex {
+            let point = CGPoint(x: x, y: y).applying(viewportToImage)
+            return _Vertex(position: (Float(x), Float(y)),
+                texcoord: (Float(point.x), Float(point.y)),
+                color: (tint.x, tint.y, tint.z, tint.w))
+        }
+        let vertices = [vertex(-1, -1), vertex(-1, 1), vertex(1, -1),
+                        vertex(1, -1), vertex(-1, 1), vertex(1, 1)]
+        bindingSet1.setSamplerState(image.image.interpolation == .none
+            ? deviceResources.nearestSampler : deviceResources.defaultSampler, binding: 0)
+        defer { bindingSet1.setSamplerState(deviceResources.defaultSampler, binding: 0) }
+        if let mapping {
+            return withUnsafeBytes(of: mapping) {
+                encodeDrawCommand(renderPass: renderPass, shader: .resizableImage,
+                    stencil: stencil, vertices: vertices, texture: texture,
+                    blendState: blendState, fragmentConstants: $0)
+            }
+        }
+        return encodeDrawCommand(renderPass: renderPass,
+            shader: image.usesImageAlpha ? .imageAlpha : .image,
+            stencil: stencil, vertices: vertices, texture: texture, blendState: blendState)
+    }
+
+    @discardableResult
+    func encodeRepeatedImage(renderPass: RenderCommandPass, image: GraphicsImage,
+                             origin: CGPoint, sourceRect: CGRect, scale: CGFloat,
+                             stencil: _Stencil, blendState: BlendState,
+                             primitive: FilledPrimitive? = nil,
+                             imagePaint: RBFill.Image? = nil) -> Bool {
+        let texture: Texture?
+        if case let .texture(bitmap) = image.contents {
+            texture = bitmap.texture(for: renderPass.encoder)
+        } else if image.contents != nil {
+            texture = renderImage(size: image.size) { context in
+                context.draw(ResolvedImage(resolved: image, baseline: 0),
+                             in: CGRect(origin: .zero, size: image.size))
+            }?.texture(for: renderPass.encoder)
+        } else {
+            return false
+        }
+        guard let texture else { return false }
+
+        // Keep the source rectangle in image coordinates. Its origin also
+        // changes the image-to-user translation before periodic sampling.
+        let width = Float(sourceRect.size.width), height = Float(sourceRect.size.height)
+        let imageToUser = imagePaint?.transform ?? RBFill.Image.orientedTransform(
+            RBFill.Image.tiledTransform(image, origin: origin, sourceRect: sourceRect, scale: scale),
+            orientation: image.orientation)
+        let valid = imagePaint != nil || RBDisplayList.Style.isFiniteInvertible(imageToUser)
+        let mapping = imagePaint?.destinationRect.map {
+            ImageTextureMapping(image: image,
+                destinationSize: SIMD2(Float($0.size.width), Float($0.size.height)),
+                usesImageAlpha: imagePaint?.usesImageAlpha == true)
+        }
+        let viewportToImage = imagePaintTransform(imageToUser)
+        func vertex(_ x: CGFloat, _ y: CGFloat) -> _Vertex {
+            let uv = valid ? CGPoint(x: x, y: y).applying(viewportToImage) : .zero
+            return _Vertex(position: (Float(x), Float(y)),
+                texcoord: (Float(uv.x), Float(uv.y)), color: (1, 1, 1, 1))
+        }
+        let vertices = [vertex(-1, -1), vertex(-1, 1), vertex(1, -1),
+                        vertex(1, -1), vertex(-1, 1), vertex(1, 1)]
+        var primitiveVertices: [_PrimitiveGradientVertex] = []
+        var primitiveIndexDraws: [(region: RBBufferRegion, count: Int)] = []
+        var primitiveConstants: Data?
+        if let primitive {
+            guard valid else { return false }
+            let pixels = CGAffineTransform(scaleX: CGFloat(primitive.aspect), y: 1)
+                .concatenating(transform)
+                .concatenating(CGAffineTransform(translationX: contentOffset.x, y: contentOffset.y))
+                .concatenating(CGAffineTransform(scaleX: contentScaleFactor, y: contentScaleFactor))
+                .concatenating(CGAffineTransform(translationX: viewport.minX, y: viewport.minY))
+            guard let lowering = primitive.lowering(pixelTransform: pixels, clipBounds: viewport),
+                  (1...11).contains(lowering.kind), lowering.mode <= 1 else { return false }
+            if lowering.drawBounds.isEmpty { return true }
+            let matrix = lowering.pixelTransform ?? pixels
+            let sx = Float(2 / viewport.width), sy = Float(-2 / viewport.height)
+            let x = Float(matrix.tx.addingProduct(matrix.a, lowering.frame.minX)
+                .addingProduct(matrix.c, lowering.frame.minY)) - Float(viewport.minX)
+            let y = Float(matrix.ty.addingProduct(matrix.b, lowering.frame.minX)
+                .addingProduct(matrix.d, lowering.frame.minY)) - Float(viewport.minY)
+            let origin = SIMD2(Float(-1).addingProduct(x, sx), Float(1).addingProduct(y, sy))
+            let axisX = SIMD2(Float(lowering.frame.width * matrix.a) * sx,
+                              Float(lowering.frame.width * matrix.b) * sy)
+            let axisY = SIMD2(Float(lowering.frame.height * matrix.c) * sx,
+                              Float(lowering.frame.height * matrix.d) * sy)
+            let unitWidth = lowering.expandedWidth * lowering.reciprocalHeight
+            func corner(_ u: Float, _ v: Float, _ local: SIMD2<Float>? = nil) -> _PrimitiveGradientVertex {
+                let position = SIMD2(origin.x.addingProduct(v, axisY.x).addingProduct(u, axisX.x),
+                                     origin.y.addingProduct(v, axisY.y).addingProduct(u, axisX.y))
+                let paint = SIMD2(Float(viewportToImage.tx)
+                    .addingProduct(position.y, Float(viewportToImage.c))
+                    .addingProduct(position.x, Float(viewportToImage.a)),
+                    Float(viewportToImage.ty)
+                    .addingProduct(position.y, Float(viewportToImage.d))
+                    .addingProduct(position.x, Float(viewportToImage.b)))
+                // Periodic coordinates are normalized before interpolation;
+                // wrapping and source-window reconstruction happen per fragment.
+                let window = SIMD2(Float(sourceRect.minX), Float(sourceRect.minY))
+                let size = SIMD2(width, height)
+                return _PrimitiveGradientVertex(position: position,
+                    coordinate: (paint - window) / size,
+                    primitivePosition: local ?? SIMD2((u - 0.5) * unitWidth, v - 0.5))
+            }
+            primitiveVertices = [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)]
+            if lowering.innerInsets != .zero {
+                let insets = lowering.innerInsets
+                let halfWidth = unitWidth * 0.5
+                primitiveVertices += [
+                    corner(insets.x / unitWidth, insets.x,
+                           SIMD2(-halfWidth + insets.x, -0.5 + insets.x)),
+                    corner(1 - insets.y / unitWidth, insets.y,
+                           SIMD2(halfWidth - insets.y, -0.5 + insets.y)),
+                    corner(1 - insets.z / unitWidth, 1 - insets.z,
+                           SIMD2(halfWidth - insets.z, 0.5 - insets.z)),
+                    corner(insets.w / unitWidth, 1 - insets.w,
+                           SIMD2(-halfWidth + insets.w, 0.5 - insets.w)),
+                ]
+            }
+            primitiveIndexDraws = drawingBackend.renderFrame.device.primitiveIndexDraws(
+                hasInnerMesh: !lowering.extraIndices.isEmpty)
+            let constants = (lowering.edges.x, lowering.edges.y,
+                             lowering.cornerRadii.x, lowering.cornerRadii.y,
+                             lowering.cornerRadii.z, lowering.cornerRadii.w,
+                             lowering.alpha, lowering.kind)
+            primitiveConstants = withUnsafeBytes(of: constants) { Data($0) }
+        }
+        guard let renderState = deviceResources.renderState(shader: primitive == nil ? .tiledImage : .tiledImagePrimitive,
+                  colorFormat: renderPass.colorFormat, depthFormat: renderPass.depthFormat,
+                  blendState: blendState, sampleCount: renderPass.sampleCount),
+              let depth = deviceResources.depthStencilState(stencil),
+              let vertexBuffer = primitive == nil ? makeBuffer(vertices) : makeBuffer(primitiveVertices) else { return false }
+        for draw in primitiveIndexDraws {
+            _ = drawingBackend.renderFrame.bufferID(draw.region.resource)
+        }
+        let tint = image.maskColor?.base
+        let color = tint.map { Color($0).backendColor(in: environment).float4 }
+            ?? (1, 1, 1, 1)
+        let preparedTint = imagePaint?.prepareTint(in: .sRGB) ?? SIMD4(
+            color.0 * color.3, color.1 * color.3, color.2 * color.3, color.3)
+        let flags: UInt32 = (imagePaint?.usesImageAlpha ?? (tint != nil) ? 1 : 0)
+            | (imagePaint != nil ? 2 : 0)
+            | (primitive?.isAntialiased == true ? 4 : 0)
+            | (mapping.map { 8 | ($0.mode << 4) } ?? 0)
+        let window = mapping.map { SIMD4($0.firstCaps.x, $0.firstCaps.y, $0.lastCaps.x, $0.lastCaps.y) }
+            ?? SIMD4(Float(sourceRect.origin.x), Float(sourceRect.origin.y), width, height)
+        let constants = (window.x, window.y, window.z, window.w,
+                         preparedTint.x, preparedTint.y, preparedTint.z, preparedTint.w, flags)
+        let encoder = renderPass.encoder
+        encoder.setRenderPipelineState(renderState)
+        encoder.setDepthStencilState(depth)
+        bindingSet1.setSamplerState(image.interpolation == .none
+            ? deviceResources.nearestSampler : deviceResources.defaultSampler, binding: 0)
+        defer { bindingSet1.setSamplerState(deviceResources.defaultSampler, binding: 0) }
+        bindingSet1.setTexture(texture, binding: 0)
+        encoder.setResource(bindingSet1, index: 0)
+        withUnsafeBytes(of: constants) {
+            encoder.pushConstant(stages: .fragment, offset: 0, data: $0)
+        }
+        if let primitiveConstants {
+            primitiveConstants.withUnsafeBytes {
+                encoder.pushConstant(stages: .fragment, offset: 36, data: $0)
+            }
+            let adjustment = (mapping?.trailingOffset.x ?? 0, mapping?.trailingOffset.y ?? 0,
+                              mapping?.centerScale.x ?? 0, mapping?.centerScale.y ?? 0,
+                              mapping?.centerOffset.x ?? 0, mapping?.centerOffset.y ?? 0,
+                              mapping?.orientationX.x ?? 1, mapping?.orientationX.y ?? 0,
+                              mapping?.orientationY.x ?? 0, mapping?.orientationY.y ?? 1,
+                              mapping?.orientationOffset.x ?? 0, mapping?.orientationOffset.y ?? 0)
+            withUnsafeBytes(of: adjustment) {
+                encoder.pushConstant(stages: .fragment, offset: 68, data: $0)
+            }
+        }
+        encoder.setCullMode(.none)
+        encoder.setVertexBuffer(vertexBuffer.buffer, offset: vertexBuffer.offset, index: 0)
+        if let main = primitiveIndexDraws.first {
+            encoder.drawIndexed(indexCount: main.count, indexType: .uint16,
+                indexBuffer: main.region.buffer, indexBufferOffset: main.region.offset,
+                instanceCount: 1, baseVertex: 0, baseInstance: 0)
+            if primitiveIndexDraws.count > 1 {
+                let interior = primitiveIndexDraws[1]
+                var planeKind: UInt32 = 1
+                withUnsafeBytes(of: &planeKind) {
+                    encoder.pushConstant(stages: .fragment, offset: 64, data: $0)
+                }
+                encoder.drawIndexed(indexCount: interior.count,
+                    indexType: .uint16, indexBuffer: interior.region.buffer,
+                    indexBufferOffset: interior.region.offset,
+                    instanceCount: 1, baseVertex: 0, baseInstance: 0)
+            }
+        } else {
+            encoder.draw(vertexStart: 0, vertexCount: vertices.count,
+                         instanceCount: 1, baseInstance: 0)
+        }
+        return true
+    }
+
+    @discardableResult
+    func encodeDrawTextureCommand(renderPass: RenderCommandPass,
                                   texture: Texture,
                                   frame: CGRect,
                                   transform: CGAffineTransform = .identity,
                                   textureFrame: CGRect,
                                   textureTransform: CGAffineTransform = .identity,
                                   blendState: BlendState,
-                                  color: BackendColor) {
-        let trans = transform
-            .concatenating(self.transform)
-            .concatenating(self.viewTransform)
-        let color = color.float4
-        let makeVertex = { (x: Scalar, y: Scalar, u: Scalar, v: Scalar) in
-            _Vertex(position: Vector2(x, y).applying(trans).float2,
-                    texcoord: Vector2(u, v).applying(textureTransform).float2,
-                    color: color)
-        }
-
-        let invW = 1.0 / CGFloat(texture.width)
-        let invH = 1.0 / CGFloat(texture.height)
-
-        let uvMinX = textureFrame.minX * invW
-        let uvMaxX = textureFrame.maxX * invW
-        let uvMinY = textureFrame.minY * invH
-        let uvMaxY = textureFrame.maxY * invH
-
-        // Transform each corner once, preserving the original triangle order.
-        let bottomLeft = makeVertex(frame.minX, frame.maxY, uvMinX, uvMaxY)
-        let topLeft = makeVertex(frame.minX, frame.minY, uvMinX, uvMinY)
-        let bottomRight = makeVertex(frame.maxX, frame.maxY, uvMaxX, uvMaxY)
-        let topRight = makeVertex(frame.maxX, frame.minY, uvMaxX, uvMinY)
-        let vertices = [
-            bottomLeft, topLeft, bottomRight,
-            bottomRight, topLeft, topRight
-        ]
-
-        self.encodeDrawCommand(renderPass: renderPass,
-                               shader: .image,
-                               stencil: .ignore,
-                               vertices: vertices,
-                               texture: texture,
-                               blendState: blendState)
+                                  color: BackendColor,
+                                  usesImageAlpha: Bool = false,
+                                  quadraticSamplingBounds: CGRect? = nil) -> Bool {
+        drawingBackend.encodeTexture(renderPass: renderPass, texture: texture,
+            frame: frame,
+            transform: transform.concatenating(self.transform).concatenating(viewTransform),
+            textureFrame: textureFrame, textureTransform: textureTransform,
+            blendState: blendState, color: color, usesImageAlpha: usesImageAlpha,
+            quadraticSamplingBounds: quadraticSamplingBounds)
     }
 }
 
-private extension ImageDrawing {
-    func premultipliedTintColor(in environment: EnvironmentValues) -> BackendColor {
+extension ImageDrawing {
+    func tintColor(in environment: EnvironmentValues) -> BackendColor {
         guard let shading,
               shading.properties.count == 1,
               case let .color(color) = shading.properties[0] else {
             return .white
         }
-        let backendColor = color.backendColor(in: environment)
+        return color.backendColor(in: environment)
+    }
+
+    func premultipliedTintColor(in environment: EnvironmentValues) -> BackendColor {
+        let backendColor = tintColor(in: environment)
         return BackendColor(
             backendColor.r * backendColor.a,
             backendColor.g * backendColor.a,

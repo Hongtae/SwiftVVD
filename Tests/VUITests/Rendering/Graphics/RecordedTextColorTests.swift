@@ -47,9 +47,7 @@ final class RecordedTextColorTests: XCTestCase {
         context.commandBuffer.addCompletedHandler { _ in finished.fulfill() }
         XCTAssertTrue(context.commandBuffer.commit())
         wait(for: [finished], timeout: 10)
-        let buffer = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
-        let pointer = try XCTUnwrap(buffer.contents())
-        return Array(UnsafeRawBufferPointer(start: pointer, count: Int(size.width * size.height) * 4))
+        return try readGraphicsRGBA8(context.backdrop, device: device)
     }
 
     private func predicate(_ color: SIMD4<Float>) -> RBDisplayListPredicate {
@@ -348,7 +346,7 @@ final class RecordedTextColorTests: XCTestCase {
         branch.fill(Path(CGRect(x: 40, y: 16, width: 8, height: 8)), with: .color(.green))
         record.fill(Path(CGRect(x: 64, y: 16, width: 8, height: 8)), with: .color(.blue))
         let source = record.recording!.moveContents()
-        XCTAssertTrue(record.storage.state.pointee.style === style)
+        XCTAssertNil(record.storage.state.pointee.style)
         XCTAssertTrue(branch.storage.state.pointee.style?.next === style)
         XCTAssertTrue(source.items[0].state.style === source.items[2].state.style)
         XCTAssertTrue(source.items[1].state.style?.next === source.items[0].state.style)
@@ -384,11 +382,12 @@ final class RecordedTextColorTests: XCTestCase {
                            try render(device) { expected.draw(in: $0) })
             XCTAssertEqual(try render(device) { source.draw(in: $0) }, before)
             weak var retiredStyle: RBDisplayList.Style?
-            autoreleasepool {
-                let retired = predicate.copyFilteredDisplayList(source)
-                retiredStyle = recordedItems(in: retired)[0].state.style
+            var retired: (any RBDisplayListContents)? = predicate.copyFilteredDisplayList(source)
+            retiredStyle = recordedItems(in: retired!)[0].state.style
+            withExtendedLifetime(retired) {
                 XCTAssertNotNil(retiredStyle)
             }
+            retired = nil
             XCTAssertNil(retiredStyle)
         }
     }
@@ -503,7 +502,7 @@ final class RecordedTextColorTests: XCTestCase {
             let rerecorded = receiver.recording!.moveContents()
             XCTAssertTrue(rerecorded.items.allSatisfy { $0.state.style === rerecorded.items[0].state.style })
             XCTAssertFalse(rerecorded.items[0].state.style === source.items[0].state.style)
-            let expected = effectRecording(context, filters: receiverBlur ? [shadow(key), .blur(radius: 2)] : [shadow(key)])
+            let expected = effectRecording(context, filters: receiverBlur ? [.blur(radius: 2), shadow(key)] : [shadow(key)])
             XCTAssertEqual(try render(device) { rerecorded.draw(in: $0) },
                            try render(device) { expected.draw(in: $0) })
             let predicate = predicate(SIMD4(-1, -1, 0, wildcard))
@@ -512,7 +511,7 @@ final class RecordedTextColorTests: XCTestCase {
         }
     }
 
-    func testExecutionOnlyFiltersKeepDirectAndRecordedReplayEquivalent() throws {
+    func testColorFilterStylesKeepDirectAndRecordedReplayEquivalent() throws {
         let device = try device()
         let context = try context(device)
         let filters: [GraphicsContext.Filter] = [.colorMultiply(.green), .brightness(0.25)]
@@ -524,7 +523,8 @@ final class RecordedTextColorTests: XCTestCase {
         draw(&record)
         let source = record.recording!.moveContents()
         let style = try XCTUnwrap(source.items[0].state.style)
-        XCTAssertTrue(style is RBDisplayList.ExecutionFilterStyle)
+        XCTAssertTrue(style is RBDisplayList.ColorFilterStyle<RBColorStyle.Brightness>)
+        XCTAssertTrue(style.next is RBDisplayList.ColorFilterStyle<RBColorStyle.ColorMultiply>)
         XCTAssertFalse(style.supportsColorOperations)
         let expected = try render(device, draw)
         XCTAssertTrue(expected.contains { $0 != 0 })

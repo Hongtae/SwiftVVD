@@ -7,6 +7,9 @@
 
 #include "blend.hlsli"
 
+[[vk::combinedImageSampler]] [[vk::binding(0, 1)]] Texture2D<float4> coverageTexture;
+[[vk::combinedImageSampler]] [[vk::binding(0, 1)]] SamplerState coverageSampler;
+
 float4 blend(float4 src, float4 dst) {
     return src;
 }
@@ -17,7 +20,9 @@ float4 blend_copy(FragmentInput input) : SV_Target0
     float4 src = sampleSource(input.textureCoordinate);
     float4 dst = sampleDestination(input.textureCoordinate);
 
-    float4 rgba = blend(src, dst);
-    outFragColor = lerp(float4(dst.rgb * dst.a, dst.a), rgba, src.a * input.color.a);
+    float coverage = coverageTexture.Sample(coverageSampler, input.textureCoordinate).r;
+    // Source already contains raster and clip coverage. Opacity changes the
+    // copied color, not the destination area replaced by this operation.
+    outFragColor = blend(src * input.color, dst) + dst * (1.0 - coverage);
     return outFragColor;
 }

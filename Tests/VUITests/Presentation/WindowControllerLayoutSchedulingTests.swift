@@ -509,7 +509,7 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 usesPlatformWindow: true
             )
         }
-        let withGC: WindowContext.WithGraphicsContext = { _, handler in
+        let withGC: WindowContext.WithGraphicsContext = { request, handler in
             guard let commandBuffer = renderQueue.makeCommandBuffer(),
                   let context = GraphicsContext(
                     sceneResources: child.sceneResources,
@@ -521,6 +521,9 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                     commandBuffer: commandBuffer
                   ) else {
                 return XCTFail("Unable to create the scroll-view resource graphics context.")
+            }
+            if case let .drawing(clearColor) = request, let clearColor {
+                context.clear(with: clearColor)
             }
             handler(context)
             XCTAssertTrue(commandBuffer.commit())
@@ -2547,8 +2550,8 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
             )
         )
         var presentRequests = 0
-        let withGC: WindowContext.WithGraphicsContext = { needsPresent, _ in
-            if needsPresent {
+        let withGC: WindowContext.WithGraphicsContext = { request, _ in
+            if case .drawing = request {
                 presentRequests += 1
             }
         }
@@ -3700,7 +3703,7 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 sceneID: SceneID(LayoutSchedulingResolvedRemovalStatusRoot.self)
             )
         )
-        let withGC: WindowContext.WithGraphicsContext = { _, handler in
+        let withGC: WindowContext.WithGraphicsContext = { request, handler in
             guard let commandBuffer = renderQueue.makeCommandBuffer(),
                   let context = GraphicsContext(
                     sceneResources: controller.sceneResources,
@@ -3712,6 +3715,9 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                     commandBuffer: commandBuffer
                   ) else {
                 return XCTFail("Unable to create the text resource graphics context.")
+            }
+            if case let .drawing(clearColor) = request, let clearColor {
+                context.clear(with: clearColor)
             }
             handler(context)
             XCTAssertTrue(commandBuffer.commit())
@@ -3834,7 +3840,7 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 sceneID: SceneID(LayoutSchedulingAnimatedThenPlainStatusRoot.self)
             )
         )
-        let withGC: WindowContext.WithGraphicsContext = { _, handler in
+        let withGC: WindowContext.WithGraphicsContext = { request, handler in
             guard let commandBuffer = renderQueue.makeCommandBuffer(),
                   let context = GraphicsContext(
                     sceneResources: controller.sceneResources,
@@ -3846,6 +3852,9 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                     commandBuffer: commandBuffer
                   ) else {
                 return XCTFail("Unable to create the text resource graphics context.")
+            }
+            if case let .drawing(clearColor) = request, let clearColor {
+                context.clear(with: clearColor)
             }
             handler(context)
             XCTAssertTrue(commandBuffer.commit())
@@ -4546,7 +4555,7 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
         let scale: CGFloat = 1
         let resolutionWidth = Int(CGFloat(width) * scale)
         let resolutionHeight = Int(CGFloat(height) * scale)
-        let withGC: WindowContext.WithGraphicsContext = { _, handler in
+        let withGC: WindowContext.WithGraphicsContext = { request, handler in
             guard let commandBuffer = renderQueue.makeCommandBuffer(),
                   let context = GraphicsContext(
                     sceneResources: controller.sceneResources,
@@ -4561,6 +4570,9 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                     commandBuffer: commandBuffer
                   ) else {
                 return XCTFail("Unable to create the text resource graphics context.")
+            }
+            if case let .drawing(clearColor) = request, let clearColor {
+                context.clear(with: clearColor)
             }
             handler(context)
             XCTAssertTrue(commandBuffer.commit())
@@ -4789,7 +4801,7 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 sceneID: SceneID(LayoutSchedulingResolvedTextButtonRowRoot.self)
             )
         )
-        let withGC: WindowContext.WithGraphicsContext = { _, handler in
+        let withGC: WindowContext.WithGraphicsContext = { request, handler in
             guard let commandBuffer = renderQueue.makeCommandBuffer(),
                   let context = GraphicsContext(
                     sceneResources: controller.sceneResources,
@@ -4801,6 +4813,9 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                     commandBuffer: commandBuffer
                   ) else {
                 return XCTFail("Unable to create the text resource graphics context.")
+            }
+            if case let .drawing(clearColor) = request, let clearColor {
+                context.clear(with: clearColor)
             }
             handler(context)
             XCTAssertTrue(commandBuffer.commit())
@@ -4865,7 +4880,7 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 sceneID: SceneID(LayoutSchedulingResolvedContentGeometryRoot.self)
             )
         )
-        let withGC: WindowContext.WithGraphicsContext = { _, handler in
+        let withGC: WindowContext.WithGraphicsContext = { request, handler in
             guard let commandBuffer = renderQueue.makeCommandBuffer(),
                   let context = GraphicsContext(
                     sceneResources: controller.sceneResources,
@@ -4877,6 +4892,9 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                     commandBuffer: commandBuffer
                   ) else {
                 return XCTFail("Unable to create the text resource graphics context.")
+            }
+            if case let .drawing(clearColor) = request, let clearColor {
+                context.clear(with: clearColor)
             }
             handler(context)
             XCTAssertTrue(commandBuffer.commit())
@@ -5045,7 +5063,7 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 sceneID: SceneID(LayoutSchedulingResolvedAnimationLabSpringRoot.self)
             )
         )
-        let withGC: WindowContext.WithGraphicsContext = { _, handler in
+        let withGC: WindowContext.WithGraphicsContext = { request, handler in
             guard let commandBuffer = renderQueue.makeCommandBuffer(),
                   let context = GraphicsContext(
                     sceneResources: controller.sceneResources,
@@ -5057,6 +5075,9 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                     commandBuffer: commandBuffer
                   ) else {
                 return XCTFail("Unable to create the text resource graphics context.")
+            }
+            if case let .drawing(clearColor) = request, let clearColor {
+                context.clear(with: clearColor)
             }
             handler(context)
             XCTAssertTrue(commandBuffer.commit())
@@ -5148,7 +5169,7 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 sceneID: SceneID(LayoutSchedulingResolvedAnimationLabSpringRoot.self)
             )
         )
-        let withGC: WindowContext.WithGraphicsContext = { _, handler in
+        let withGC: WindowContext.WithGraphicsContext = { request, handler in
             guard let commandBuffer = renderQueue.makeCommandBuffer(),
                   let context = GraphicsContext(
                     sceneResources: controller.sceneResources,
@@ -5160,6 +5181,9 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                     commandBuffer: commandBuffer
                   ) else {
                 return XCTFail("Unable to create the text resource graphics context.")
+            }
+            if case let .drawing(clearColor) = request, let clearColor {
+                context.clear(with: clearColor)
             }
             handler(context)
             XCTAssertTrue(commandBuffer.commit())
@@ -5391,7 +5415,7 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 )
             )
         )
-        let withGC: WindowContext.WithGraphicsContext = { _, handler in
+        let withGC: WindowContext.WithGraphicsContext = { request, handler in
             guard let commandBuffer = renderQueue.makeCommandBuffer(),
                   let context = GraphicsContext(
                     sceneResources: controller.sceneResources,
@@ -5403,6 +5427,9 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                     commandBuffer: commandBuffer
                   ) else {
                 return XCTFail("Unable to create the text resource graphics context.")
+            }
+            if case let .drawing(clearColor) = request, let clearColor {
+                context.clear(with: clearColor)
             }
             handler(context)
             XCTAssertTrue(commandBuffer.commit())
@@ -5501,7 +5528,7 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 )
             )
         )
-        let withGC: WindowContext.WithGraphicsContext = { _, handler in
+        let withGC: WindowContext.WithGraphicsContext = { request, handler in
             guard let commandBuffer = renderQueue.makeCommandBuffer(),
                   let context = GraphicsContext(
                     sceneResources: controller.sceneResources,
@@ -5513,6 +5540,9 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                     commandBuffer: commandBuffer
                   ) else {
                 return XCTFail("Unable to create the text resource graphics context.")
+            }
+            if case let .drawing(clearColor) = request, let clearColor {
+                context.clear(with: clearColor)
             }
             handler(context)
             XCTAssertTrue(commandBuffer.commit())
@@ -5674,7 +5704,7 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 sceneID: SceneID(LayoutSchedulingAnimationLabReplacementRoot.self)
             )
         )
-        let withGC: WindowContext.WithGraphicsContext = { _, handler in
+        let withGC: WindowContext.WithGraphicsContext = { request, handler in
             guard let commandBuffer = renderQueue.makeCommandBuffer(),
                   let context = GraphicsContext(
                     sceneResources: controller.sceneResources,
@@ -5686,6 +5716,9 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                     commandBuffer: commandBuffer
                   ) else {
                 return XCTFail("Unable to create the text resource graphics context.")
+            }
+            if case let .drawing(clearColor) = request, let clearColor {
+                context.clear(with: clearColor)
             }
             handler(context)
             XCTAssertTrue(commandBuffer.commit())
@@ -6150,7 +6183,7 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 sceneID: SceneID(LayoutSchedulingContentTransitionRoot.self)
             )
         )
-        let withGC: WindowContext.WithGraphicsContext = { _, handler in
+        let withGC: WindowContext.WithGraphicsContext = { request, handler in
             guard let commandBuffer = renderQueue.makeCommandBuffer(),
                   let context = GraphicsContext(
                     sceneResources: controller.sceneResources,
@@ -6162,6 +6195,9 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                     commandBuffer: commandBuffer
                   ) else {
                 return XCTFail("Unable to create the text resource graphics context.")
+            }
+            if case let .drawing(clearColor) = request, let clearColor {
+                context.clear(with: clearColor)
             }
             handler(context)
             XCTAssertTrue(commandBuffer.commit())
@@ -6281,7 +6317,7 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 sceneID: SceneID(LayoutSchedulingRapidContentTextRoot.self)
             )
         )
-        let withGC: WindowContext.WithGraphicsContext = { _, handler in
+        let withGC: WindowContext.WithGraphicsContext = { request, handler in
             guard let commandBuffer = renderQueue.makeCommandBuffer(),
                   let context = GraphicsContext(
                     sceneResources: controller.sceneResources,
@@ -6293,6 +6329,9 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                     commandBuffer: commandBuffer
                   ) else {
                 return XCTFail("Unable to create the rapid text graphics context.")
+            }
+            if case let .drawing(clearColor) = request, let clearColor {
+                context.clear(with: clearColor)
             }
             handler(context)
             XCTAssertTrue(commandBuffer.commit())
@@ -6443,7 +6482,7 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
         )
         defer { appContext = previousAppContext }
         let pipelineStates = try XCTUnwrap(
-            GraphicsPipelineStates.sharedInstance(commandQueue: renderQueue)
+            RenderDeviceResources.sharedInstance(commandQueue: renderQueue)
         )
 
         let probe = LayoutSchedulingAnimationProbe()
@@ -6458,7 +6497,7 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 )
             )
         )
-        let withGC: WindowContext.WithGraphicsContext = { _, handler in
+        let withGC: WindowContext.WithGraphicsContext = { request, handler in
             _ = pipelineStates
             guard let commandBuffer = renderQueue.makeCommandBuffer(),
                   let context = GraphicsContext(
@@ -6473,6 +6512,9 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 return XCTFail(
                     "Unable to create asymmetric-transition graphics context."
                 )
+            }
+            if case let .drawing(clearColor) = request, let clearColor {
+                context.clear(with: clearColor)
             }
             handler(context)
             XCTAssertTrue(commandBuffer.commit())
@@ -6674,7 +6716,7 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 sceneID: SceneID(LayoutSchedulingSystemNumericTransitionRoot.self)
             )
         )
-        let withGC: WindowContext.WithGraphicsContext = { _, handler in
+        let withGC: WindowContext.WithGraphicsContext = { request, handler in
             guard let commandBuffer = renderQueue.makeCommandBuffer(),
                   let context = GraphicsContext(
                     sceneResources: controller.sceneResources,
@@ -6686,6 +6728,9 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                     commandBuffer: commandBuffer
                   ) else {
                 return XCTFail("Unable to create the numeric-text resource context.")
+            }
+            if case let .drawing(clearColor) = request, let clearColor {
+                context.clear(with: clearColor)
             }
             handler(context)
             XCTAssertTrue(commandBuffer.commit())
@@ -6752,7 +6797,7 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 sceneID: SceneID(LayoutSchedulingSymbolDrawTransitionRoot.self)
             )
         )
-        let withGC: WindowContext.WithGraphicsContext = { _, handler in
+        let withGC: WindowContext.WithGraphicsContext = { request, handler in
             guard let commandBuffer = renderQueue.makeCommandBuffer(),
                   let context = GraphicsContext(
                     sceneResources: controller.sceneResources,
@@ -6764,6 +6809,9 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                     commandBuffer: commandBuffer
                   ) else {
                 return XCTFail("Unable to create the symbol resource context.")
+            }
+            if case let .drawing(clearColor) = request, let clearColor {
+                context.clear(with: clearColor)
             }
             handler(context)
             XCTAssertTrue(commandBuffer.commit())
@@ -6855,7 +6903,7 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 sceneID: SceneID(LayoutSchedulingSymbolDrawLayoutRoot.self)
             )
         )
-        let withGC: WindowContext.WithGraphicsContext = { _, handler in
+        let withGC: WindowContext.WithGraphicsContext = { request, handler in
             guard let commandBuffer = renderQueue.makeCommandBuffer(),
                   let context = GraphicsContext(
                     sceneResources: controller.sceneResources,
@@ -6867,6 +6915,9 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                     commandBuffer: commandBuffer
                   ) else {
                 return XCTFail("Unable to create the symbol layout context.")
+            }
+            if case let .drawing(clearColor) = request, let clearColor {
+                context.clear(with: clearColor)
             }
             handler(context)
             XCTAssertTrue(commandBuffer.commit())
@@ -6981,7 +7032,7 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 sceneID: SceneID(LayoutSchedulingSymbolReplaceRoot.self)
             )
         )
-        let withGC: WindowContext.WithGraphicsContext = { _, handler in
+        let withGC: WindowContext.WithGraphicsContext = { request, handler in
             guard let commandBuffer = renderQueue.makeCommandBuffer(),
                   let context = GraphicsContext(
                     sceneResources: controller.sceneResources,
@@ -6993,6 +7044,9 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                     commandBuffer: commandBuffer
                   ) else {
                 return XCTFail("Unable to create the replacement resource context.")
+            }
+            if case let .drawing(clearColor) = request, let clearColor {
+                context.clear(with: clearColor)
             }
             handler(context)
             XCTAssertTrue(commandBuffer.commit())

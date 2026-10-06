@@ -198,6 +198,71 @@ final class TableSurfaceTests: XCTestCase {
         XCTAssertEqual(sortWrites, [[.forward]])
     }
 
+    func testDefaultStringComparisonAcrossColumnLabelFamilies() throws {
+        let unsorted = TableColumn(Text("Name"), value: \Row.name)
+        XCTAssertNil(unsorted.comparator)
+        typealias Column = TableColumn<Row, KeyPathComparator<Row>, Text, Text>
+        let title = String("Name")
+        let resource = LocalizedStringResource("Name")
+        let columns: [Column] = [
+            Column(LocalizedStringKey("Name"), value: \.name),
+            Column(title, value: \.name),
+            Column(resource, value: \.name),
+            Column(Text("Name"), value: \.name),
+            Column(LocalizedStringKey("Name"), value: \.name) { Text($0.name) },
+            Column(title, value: \.name) { Text($0.name) },
+            Column(resource, value: \.name) { Text($0.name) },
+            Column(Text("Name"), value: \.name) { Text($0.name) },
+        ]
+        let lower = Row(id: 1, name: "file2", score: 2)
+        let higher = Row(id: 2, name: "file10", score: 10)
+        for column in columns {
+            var comparator = try XCTUnwrap(column.comparator)
+            XCTAssertEqual(comparator.compare(lower, higher), .orderedAscending)
+            comparator.order = .reverse
+            XCTAssertEqual(comparator.compare(lower, higher), .orderedDescending)
+            XCTAssertEqual(comparator.compare(lower, lower), .orderedSame)
+        }
+    }
+
+    func testExplicitLexicalStringComparisonAcrossColumnLabelFamilies() throws {
+        typealias Column = TableColumn<Row, KeyPathComparator<Row>, Text, Text>
+        let columns: [Column] = [
+            Column(LocalizedStringKey("Name"), value: \.name, comparator: .lexical),
+            Column(String("Name"), value: \.name, comparator: .lexical),
+            Column(LocalizedStringResource("Name"), value: \.name, comparator: .lexical),
+            Column(Text("Name"), value: \.name, comparator: .lexical),
+        ]
+        let lower = Row(id: 1, name: "file2", score: 2)
+        let higher = Row(id: 2, name: "file10", score: 10)
+        for column in columns {
+            let comparator = try XCTUnwrap(column.comparator)
+            XCTAssertEqual(comparator.compare(lower, higher), .orderedDescending)
+        }
+    }
+
+    func testDefaultStringComparisonConsumesCurrentLocaleAndWidthOptions() throws {
+        typealias Column = TableColumn<Row, KeyPathComparator<Row>, Text, Text>
+        let column = Column(Text("Name"), value: \.name)
+        let comparator = try XCTUnwrap(column.comparator)
+        let options: String.CompareOptions = [
+            .numeric, .caseInsensitive, .widthInsensitive, .forcedOrdering,
+        ]
+        for (lhs, rhs) in [("Ａ", "A"), ("A", "a"), ("ä", "z"), ("e\u{301}", "é")] {
+            let expected = lhs.compare(rhs, options: options, locale: Locale.current)
+            XCTAssertEqual(
+                comparator.compare(Row(id: 1, name: lhs, score: 0), Row(id: 2, name: rhs, score: 0)),
+                expected
+            )
+        }
+        let integerColumn = Column(Text("Score"), value: \.score) { Text("\($0.score)") }
+        let integerComparator = try XCTUnwrap(integerColumn.comparator)
+        XCTAssertEqual(
+            integerComparator.compare(Row(id: 1, name: "", score: 2), Row(id: 2, name: "", score: 10)),
+            .orderedAscending
+        )
+    }
+
     @MainActor
     func testMountedPointerWritesSelectionAndSortOnce() throws {
         let size = CGSize(width: 320, height: 180)

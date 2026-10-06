@@ -251,9 +251,10 @@ final class TextForegroundStyleTests: XCTestCase {
                     .frame(width: 128, height: 80, alignment: .bottomTrailing))
                 let expected = try pixels(direct.list(), device: device, resources: direct.rendererHost.sceneResources)
                 let actual = try pixels(keyed.list(), device: device, resources: keyed.rendererHost.sceneResources)
-                // Offscreen color multiplication can round an RGB channel by one byte.
-                XCTAssertEqual(stride(from: 3, to: actual.count, by: 4).map { actual[$0] },
-                    stride(from: 3, to: expected.count, by: 4).map { expected[$0] })
+                // Normalized and Half offscreen targets can differ by one byte.
+                // Keep the occupied pixels identical and bound all RGBA channels.
+                XCTAssertEqual(stride(from: 3, to: actual.count, by: 4).map { actual[$0] != 0 },
+                    stride(from: 3, to: expected.count, by: 4).map { expected[$0] != 0 })
                 XCTAssertLessThanOrEqual(zip(actual, expected).map { abs(Int($0) - Int($1)) }.max()!, 1)
             }
         }
@@ -2188,8 +2189,7 @@ final class TextForegroundStyleTests: XCTestCase {
         commands.addCompletedHandler { _ in done.fulfill() }
         XCTAssertTrue(commands.commit())
         wait(for: [done], timeout: 15)
-        let buffer = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
-        return Array(UnsafeRawBufferPointer(start: try XCTUnwrap(buffer.contents()), count: Int(resolution.width * resolution.height) * 4))
+        return try readGraphicsRGBA8(context.backdrop, device: device)
     }
 
     private func drawingContents(in list: DisplayList) -> [(any RBDisplayListContents, RasterizationOptions)] {

@@ -434,42 +434,29 @@ final class GraphicsContextClipBoundsTests: XCTestCase {
         )
     }
 
-    func testRemappedClipBoundingRectTracksCurrentUserSpace() {
+    func testClipBoundingRectTracksCurrentUserSpaceWithoutChangingStoredBounds() throws {
+        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+        let queue = try XCTUnwrap(device.renderQueue())
+        let commands = try XCTUnwrap(queue.makeCommandBuffer())
+        var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
+            environment: .init(), viewport: CGRect(x: 0, y: 0, width: 64, height: 48),
+            contentOffset: .zero, contentScaleFactor: 1,
+            resolution: CGSize(width: 64, height: 48), commandBuffer: commands))
         let clip = CGRect(x: 10, y: 15, width: 30, height: 20)
         let translation = CGAffineTransform(translationX: 12, y: 7)
         let scale = CGAffineTransform(scaleX: 2, y: 0.5)
-
-        XCTAssertEqual(
-            GraphicsContext.remappedClipBoundingRect(
-                clip,
-                from: .identity,
-                to: translation
-            ),
-            CGRect(x: -2, y: 8, width: 30, height: 20)
-        )
-        XCTAssertEqual(
-            GraphicsContext.remappedClipBoundingRect(
-                clip,
-                from: .identity,
-                to: scale
-            ),
-            CGRect(x: 5, y: 30, width: 15, height: 40)
-        )
-        XCTAssertEqual(
-            GraphicsContext.remappedClipBoundingRect(
-                clip,
-                from: translation,
-                to: .identity
-            ),
-            CGRect(x: 22, y: 22, width: 30, height: 20)
-        )
-        XCTAssertTrue(
-            GraphicsContext.remappedClipBoundingRect(
-                .null,
-                from: .identity,
-                to: translation
-            ).isNull
-        )
+        context.clipBoundingRect = clip
+        context.transform = translation
+        XCTAssertEqual(context.clipBoundingRect, CGRect(x: -2, y: 8, width: 30, height: 20))
+        context.transform = scale
+        XCTAssertEqual(context.clipBoundingRect, CGRect(x: 5, y: 30, width: 15, height: 40))
+        context.transform = translation
+        context.clipBoundingRect = clip
+        context.transform = .identity
+        XCTAssertEqual(context.clipBoundingRect, CGRect(x: 22, y: 22, width: 30, height: 20))
+        context.clipBoundingRect = .null
+        context.transform = translation
+        XCTAssertTrue(context.clipBoundingRect.isNull)
     }
 
     func testResolvedLayerClipBoundingRectTracksOpacityAndInverseMode() {
@@ -558,7 +545,7 @@ final class GraphicsContextClipBoundsTests: XCTestCase {
         XCTAssertEqual(normal.count, 12)
         XCTAssertEqual(normal.alpha, 12 * 128)
         XCTAssertEqual(inverse.count, 64)
-        XCTAssertEqual(inverse.alpha, (52 * 255) + (12 * 128))
+        XCTAssertEqual(inverse.alpha, (50 * 255) + (2 * 235) + (12 * 128))
         XCTAssertEqual(nested.count, 9)
         XCTAssertEqual(nested.alpha, 9 * 255)
         XCTAssertEqual(halfMaskOpacity.count, normal.count)
@@ -1301,7 +1288,7 @@ final class GraphicsContextClipBoundsTests: XCTestCase {
         }
 
         XCTAssertEqual(pixel(x: 3, y: 3), [255, 56, 60, 255])
-        XCTAssertEqual(pixel(x: 10, y: 5), [0, 0, 0, 73])
+        XCTAssertEqual(pixel(x: 10, y: 5), [0, 0, 0, 133])
         XCTAssertEqual(pixel(x: 10, y: 6), [0, 0, 0, 133])
         XCTAssertEqual(pixel(x: 11, y: 6), [0, 0, 0, 0])
     }

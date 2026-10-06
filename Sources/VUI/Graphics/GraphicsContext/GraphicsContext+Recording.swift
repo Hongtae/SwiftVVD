@@ -11,20 +11,56 @@ extension GraphicsContext {
     struct DrawingClip {
         enum Contents {
             case path(Path, FillStyle, ClipOptions)
-            case layer(RBMovedDisplayListContents, Double, ClipOptions)
+            case layer(any RBLayerExecutionContents, Double, ClipOptions)
+            case item(RBDisplayList.ItemClip)
         }
 
         let transform: CGAffineTransform
         let contents: Contents
+        var alpha: Float = 1
+        var effect = RBDisplayList.Layer.Effect()
 
-        func apply(to context: inout GraphicsContext) {
+        // Sampled mask input queries the retained child without requiring
+        // another owning Layer around an ItemClip.
+        var sampledInputMinimumScale: Float? {
+            switch contents {
+            case .path:
+                return nil
+            case let .layer(contents, _, _):
+                return contents.blurInputMinimumScale
+            case let .item(clip):
+                guard let item = clip.item else { preconditionFailure("ItemClip has retired") }
+                return item.blurInputMinimumScale
+            }
+        }
+
+        func apply(to context: inout GraphicsContext, receivingBounds: CGRect? = nil) {
             switch contents {
             case let .path(path, style, options):
-                context.clip(to: path, style: style, options: options)
+                context.storage.shared.shape.setRenderingMode(style: style, shapeDistance: context.storage.shapeDistance)
+                context.clip(to: path, style: style, options: options, primitiveBounds: nil, opacity: alpha)
+            case let .item(clip):
+                guard let item = clip.item else { preconditionFailure("ItemClip has retired") }
+                let size = CGSize(width: context.viewport.width / context.contentScaleFactor,
+                                  height: context.viewport.height / context.contentScaleFactor)
+                var layer = context.recordingContext(size: size)
+                layer.transform = context.transform
+                layer.deviceClipBoundingRect = context.deviceClipBoundingRect
+                layer.storage.destinationList.builder.draw(item, in: layer)
+                context.clip(toLayer: layer.recording!.moveContents(), opacity: 1,
+                             options: clip.mode == 1 ? .inverse : [], receivingBounds: receivingBounds)
             case let .layer(contents, opacity, options):
-                context.clipToLayer(opacity: opacity, options: options) {
-                    contents.draw(in: $0)
-                }
+                let size = CGSize(width: context.viewport.width / context.contentScaleFactor,
+                                  height: context.viewport.height / context.contentScaleFactor)
+                var layer = context.recordingContext(size: size)
+                layer.transform = context.transform
+                layer.deviceClipBoundingRect = context.deviceClipBoundingRect
+                contents.draw(in: layer)
+                var effect = effect.copy(using: context.storage.destinationList.builder)
+                effect.applyTransform(RBDisplayList.CachedTransform(
+                    builder: context.storage.destinationList.builder, transform: context.transform))
+                context.clip(toLayer: layer.recording!.moveContents(), opacity: opacity,
+                             options: options, receivingBounds: receivingBounds, effect: effect)
             }
         }
     }
@@ -36,8 +72,11 @@ extension GraphicsContext {
         var environment: EnvironmentValues
         var style: RBDisplayList.Style?
         var filters: [(Filter, FilterOptions)] { style?.executionFilters ?? [] }
-        var clips: [DrawingClip]
-        var clipBoundingRect: CGRect
+        var clip: RBDisplayList.ClipNode?
+        var clips: [DrawingClip] { clip?.commands ?? [] }
+        var clipValues: [RBDisplayList.Clip] { clip?.values ?? [] }
+        var deviceClipBoundingRect: CGRect
+        var clipBoundingRect: CGRect { deviceClipBoundingRect.applying(transform.inverted()) }
 
         init(_ context: GraphicsContext) {
             transform = context.transform
@@ -45,12 +84,37 @@ extension GraphicsContext {
             blendMode = context.blendMode
             environment = context.environment.untrackedCopy()
             style = context.storage.state.pointee.style
-            clips = context.recordedClips
-            clipBoundingRect = context.clipBoundingRect
+            clip = context.storage.state.pointee.clip
+            deviceClipBoundingRect = context.deviceClipBoundingRect
         }
 
         func apply(to context: inout GraphicsContext) {
             let baseTransform = context.transform
+            if context.recording != nil, style == nil {
+                // Re-recording must preserve an inherited box even when no
+                // path command represents that boundary.
+                context.deviceClipBoundingRect = context.deviceClipBoundingRect
+                    .intersection(deviceClipBoundingRect.applying(baseTransform))
+            }
+            if let style {
+                var inputBounds = context.deviceClipBoundingRect
+                for style in style.executionStyles.reversed() {
+                    let basis = style.transform.concatenating(baseTransform)
+                    if RBDisplayList.Style.isFiniteInvertible(basis) {
+                        let local = inputBounds.applying(basis.inverted())
+                        let expanded = GraphicsContext.filterInputBounds(local, filter: style.executionFilter)
+                        if expanded != local { inputBounds = expanded.applying(basis) }
+                    }
+                }
+                context.deviceClipBoundingRect = inputBounds
+            }
+            if style != nil, !context.recordedClips.isEmpty {
+                context.copyOnWrite()
+                context.storage.state.pointee.clip = nil
+                context.storage.state.pointee.maskTexture = nil
+                context.storage.state.pointee.maskCoverageRect = nil
+                context.storage.state.pointee.clipScissorRect = nil
+            }
             for clip in clips {
                 context.transform = clip.transform.concatenating(baseTransform)
                 clip.apply(to: &context)
@@ -63,27 +127,34 @@ extension GraphicsContext {
 
         func bounds(_ geometry: CGRect) -> CGRect {
             guard opacity > 0, !geometry.isNull, !geometry.isEmpty else { return .null }
-            let bounds = geometry.intersection(clipBoundingRect).applying(transform)
-            guard RBDisplayList.Style.isFiniteInvertible(transform), clips.isEmpty else { return bounds }
-            return style?.bounds(bounds) ?? bounds
+            guard let style, RBDisplayList.Style.isFiniteInvertible(transform) else {
+                return geometry.applying(transform).intersection(deviceClipBoundingRect)
+            }
+            let clip = deviceClipBoundingRect
+            return GraphicsContext.filteredContentBounds(geometry.applying(transform).intersection(clip),
+                styles: style.executionStyles, limit: clip)
         }
     }
 
-    init(recording list: RBDisplayList, environment: EnvironmentValues, inputs: DrawingInputs) {
+    init(recording list: RBDisplayList, environment: EnvironmentValues, inputs: DrawingInputs,
+         sharingResourcesFrom source: Storage? = nil) {
         precondition(inputs.contentScaleFactor.isFinite && inputs.contentScaleFactor > 0,
                      "Recording requires a positive finite content scale.")
-        self.init(displayList: list, inputs: inputs, backend: nil, environment: environment)
+        self.init(displayList: list, inputs: inputs, backend: nil, environment: environment,
+                  sharingResourcesFrom: source)
         storage.state.pointee.isRecording = true
     }
 
-    func recordingContext(size: CGSize) -> GraphicsContext {
+    func recordingContext(size: CGSize, environment: EnvironmentValues? = nil,
+                          sharingResourcesFrom source: Storage? = nil) -> GraphicsContext {
         var context = GraphicsContext(
             recording: RBDisplayList(
                 viewport: viewport,
                 colorSpace: RBDrawingStateGetDefaultColorSpace(storage.state)
             ),
-            environment: environment,
-            inputs: storage.inputs
+            environment: environment ?? self.environment,
+            inputs: storage.inputs,
+            sharingResourcesFrom: source
         )
         context.symbols = symbols
         context.contentOffset = contentOffset
@@ -94,73 +165,178 @@ extension GraphicsContext {
     @discardableResult
     func record(bounds: CGRect, _ contents: RBDisplayList.Item.Contents) -> Bool {
         guard let recording else { return false }
-        var item = RBDisplayList.Item(state: DrawingState(self), contents: contents, geometryBounds: bounds)
-        if let shading = item.shading {
-            let resolved = resolvedDrawingShading(shading, bounds: item.shadingBounds)
-            item.replaceShading(resolved)
+        var command = RBDisplayList.Item.Recording(state: DrawingState(self), contents: contents,
+                                                   geometryBounds: bounds)
+        if let shading = command.shading {
+            let resolved = resolvedDrawingShading(shading, bounds: command.shadingBounds)
+            command.replaceShading(resolved)
             if case let .color(color)? = resolved.properties.first {
-                item.color = RecordedColor(color.resolve(in: environment))
+                command.color = RecordedColor(color.resolve(in: environment))
+            } else if case let .resolved(.fillColor(paint)) = resolved.storage {
+                command.color = paint.value
             }
         }
-        recording.append(item, bounds: item.bounds)
+        let item = RBDisplayList.Item.make(recording: command, using: recording.builder.heap)
+        recording.builder.append(item, state: storage.state)
         return true
+    }
+
+    func recordingLayerContext() -> GraphicsContext {
+        let state = storage.destinationList.builder.beginLayer(storage.state)
+        let shared: Storage.Shared
+        if storage.shared.colorSpace == state.pointee.defaultColorSpace {
+            shared = storage.shared
+        } else {
+            shared = Storage.Shared(list: storage.destinationList, environment: environment)
+        }
+        return GraphicsContext(storage: Storage(shared: shared, state: state,
+            inputs: storage.inputs, backend: nil, ownsState: false))
+    }
+
+    func finishRecordingLayer() -> RBLayerExecutionView {
+        let builder = storage.destinationList.builder
+        let layer = builder.endLayer(storage.state)
+        builder.deleteState(storage.state)
+        return RBLayerExecutionView(layer: layer, profile: builder.profile)
     }
 }
 
-extension RBDisplayList {
-    // Backend payloads remain inspectable without retaining a drawing context.
-    struct Item {
-        enum Contents {
-            case fill(Path, GraphicsContext.Shading, FillStyle)
-            case stroke(Path, GraphicsContext.Shading, StrokeStyle, isAntialiased: Bool)
-            case image(ImageDrawing, CGRect, FillStyle)
-            case text(GraphicsContext.TextDrawing, GraphicsContext.Shading)
-            case layer(RBMovedDisplayListContents, frame: CGRect?)
-            case projectiveLayer(RBMovedDisplayListContents, ProjectionTransform, CGRect)
-            case shaderLayer(RBMovedDisplayListContents, Shader.ResolvedShader, CGRect)
+extension RBDisplayList.Item {
+    var hasCompositableContent: Bool {
+        guard state.opacity > 0 else { return false }
+        if case let .layer(contents, _) = self.contents,
+           !contents.hasCompositableContent { return false }
+        if color?.components.w == 0 {
+            let generatesAlpha = (state.style?.executionStyles ?? []).contains {
+                switch $0.executionFilter.style {
+                case let .colorMatrix(matrix): matrix.a5 > 0
+                case let .shadow(_, _, _, _, options): options.contains(.invertsAlpha)
+                default: false
+                }
+            }
+            if !generatesAlpha { return false }
         }
+        return state.blendMode != .clear || (state.style?.executionStyles ?? []).contains {
+            guard case let .shadow(_, _, _, mode, options) = $0.executionFilter.style else { return false }
+            return mode != .clear && !options.intersection([.shadowOnly, .disablesGroup]).isEmpty
+        }
+    }
 
-        var state: GraphicsContext.DrawingState
-        var contents: Contents
-        var geometryBounds: CGRect
-        var bounds: CGRect { state.bounds(geometryBounds) }
-        var color: RecordedColor? = nil
+    func prepareRecordedColor(in context: GraphicsContext) -> Bool {
+        guard context.recording == nil else { return true }
+        if let recording, recording.preservesColorFunctionRange {
+            guard context.preserveExtendedColor() else { return false }
+            if let color = recording.color {
+                context.drawingBackend.colorInfo.include(color.components, linear: color.colorSpace == .linearSRGB)
+            }
+        }
+        if let item = self as? RBDisplayList.LayerItem, let layer = item.layer {
+            for child in layer.items {
+                if !child.prepareRecordedColor(in: context) { return false }
+            }
+        }
+        return true
+    }
 
-        func draw(in context: GraphicsContext, copyingStylesWith transform: CachedTransform) {
-            var context = context
-            state.apply(to: &context)
-            context.copyOnWrite()
-            context.storage.state.pointee.style = transform.transformStyle(state.style)
-            switch contents {
-            case let .fill(path, shading, style):
-                context.fill(path, with: shading, style: style)
-            case let .stroke(path, shading, style, antialiased):
-                context.stroke(path, with: shading, style: style, isAntialiased: antialiased)
-            case let .image(image, rect, style):
-                context.draw(image, in: rect, style: style)
-            case let .text(drawing, shading):
-                context.draw(drawing, shading: shading)
-            case let .layer(contents, frame):
-                if let frame {
-                    context.drawLayer(in: frame) { layer, _ in contents.draw(in: layer) }
-                } else {
-                    context.drawLayer { contents.draw(in: $0) }
-                }
-            case let .projectiveLayer(contents, transform, bounds):
-                context.drawProjectiveLayer(transform: transform, contentBounds: bounds) {
-                    contents.draw(in: $0)
-                }
-            case let .shaderLayer(contents, shader, frame):
-                // Re-record the layer as a typed group when the receiver is another list.
-                if context.record(bounds: frame, .shaderLayer(contents, shader, frame)) { return }
-                guard let layer = context.makeLayerContext() else {
+    func draw(in context: GraphicsContext, copyingStylesWith transform: RBDisplayList.CachedTransform) {
+        guard prepareRecordedColor(in: context) else { return }
+        var context = context
+        let receivingTransform = context.transform
+        // Environment overrides write directly to storage, so detach before
+        // installing captured state even when transform and opacity match.
+        context.copyOnWrite()
+        state.apply(to: &context)
+        if context.recording == nil, state.style == nil {
+            context.storage.state.pointee.clip = transform.transformClip(state.clip)
+        }
+        context.storage.state.pointee.style = transform.transformStyle(state.style)
+        if let item = self as? RBDisplayList.LayerItem,
+           item.effect.projection != nil || item.layer?.firstFilter != nil {
+            if let recording = context.recording {
+                let copy = item.copy(using: recording.builder) as! RBDisplayList.LayerItem
+                copy.applyTransform(transform, applyingOuterState: false)
+                var state = GraphicsContext.DrawingState(context)
+                // The retained children and Effect now own the receiving
+                // coordinates; replay must not apply that basis twice.
+                state.transform = .identity
+                copy.state = state
+                recording.builder.append(copy, state: context.storage.state)
+                return
+            } else if item.effect.projection != nil {
+                var effect = item.effect
+                effect.applyTransform(RBDisplayList.CachedTransform(
+                    builder: context.storage.destinationList.builder, transform: receivingTransform))
+                let contents = RBLayerExecutionView(layer: item.layer, profile: .init(rawValue: 0))
+                context.drawRecordedLayer(contents, transform: context.transform, effect: effect)
+                return
+            }
+        }
+        switch contents {
+        case let .shading(shading, bounds):
+            context.draw(shading: shading, bounds: bounds)
+        case let .fill(path, shading, style):
+            context.fill(path, with: shading, style: style)
+        case let .stroke(path, shading, style, antialiased, primitiveAntialiased):
+            context.stroke(path, with: shading, style: style, isAntialiased: antialiased,
+                           primitiveIsAntialiased: primitiveAntialiased)
+        case let .image(image, rect, style):
+            context.draw(image, in: rect, style: style)
+        case let .text(drawing, shading):
+            context.draw(drawing, shading: shading)
+        case let .layer(contents, frame):
+            // Retained filters belong to the layer. The command executor
+            // supplies their raster boundary until its task path is admitted.
+            if let item = self as? RBDisplayList.LayerItem, let layer = item.layer {
+                // A single operation consumes its Layer's filter in replay.
+                // This also supports a Clip that directly owns that Layer.
+                if layer.singleOperationColorMatrixFilter != nil {
                     contents.draw(in: context)
                     return
                 }
-                contents.draw(in: layer)
-                if !context.drawCustomShaderLayer(shader, sourceTexture: layer.backdrop, frame: frame) {
-                    contents.draw(in: context)
+                var filter = layer.firstFilter
+                var first: RBDisplayList.Style?
+                var last: RBDisplayList.Style?
+                while let current = filter {
+                    let style = current.executionStyle(bounds: context.deviceClipBoundingRect,
+                        using: context.storage.destinationList.builder)
+                    if let last { last.next = style }
+                    else { first = style }
+                    last = style
+                    filter = current.next
                 }
+                if let first {
+                    last!.next = context.storage.state.pointee.style
+                    var owned: RBDisplayList.Style? = first
+                    while let style = owned, style !== last!.next {
+                        context.storage.destinationList.builder.heap.ownObject(style)
+                        owned = style.next
+                    }
+                    context.storage.state.pointee.style = first
+                }
+            }
+            if let frame {
+                context.drawLayer(in: frame) { layer, _ in contents.draw(in: layer) }
+            } else if context.recording == nil {
+                // Retain the recorded group's clipped bounds. Re-recording
+                // its children into an expanded input changes selection.
+                context.drawRecordedLayer(contents, transform: context.transform)
+            } else {
+                context.drawLayer { contents.draw(in: $0) }
+            }
+        case let .projectiveLayer(contents, transform, bounds):
+            context.drawProjectiveLayer(transform: transform, contentBounds: bounds) {
+                contents.draw(in: $0)
+            }
+        case let .shaderLayer(contents, shader, frame):
+            // Re-record the layer as a typed group when the receiver is another list.
+            if context.record(bounds: frame, .shaderLayer(contents, shader, frame)) { return }
+            guard let layer = context.makeLayerContext() else {
+                contents.draw(in: context)
+                return
+            }
+            contents.draw(in: layer)
+            if !context.drawCustomShaderLayer(shader, sourceTexture: layer.backdrop, frame: frame) {
+                contents.draw(in: context)
             }
         }
     }

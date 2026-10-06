@@ -100,6 +100,43 @@ final class GraphicsContextStorageTests: XCTestCase {
         XCTAssertEqual(context.environment.colorScheme, .light)
     }
 
+    func testEnvironmentWritebackPublishesAfterInoutAccessReturns() throws {
+        enum Stop: Error { case requested }
+        for recorded in [false, true] {
+            for override in [false, true] {
+                for throwing in [false, true] {
+                    var original = try makeContext()
+                    if recorded {
+                        original = original.recordingContext(size: CGSize(width: 32, height: 24))
+                    }
+                    if override {
+                        var environment = EnvironmentValues()
+                        environment.colorScheme = .light
+                        original.environment = environment
+                    }
+                    var copy = original
+                    func update(_ values: inout EnvironmentValues) throws {
+                        XCTAssertEqual(original.environment.colorScheme, .light)
+                        values = EnvironmentValues()
+                        values.colorScheme = .dark
+                        XCTAssertEqual(values.colorScheme, .dark)
+                        XCTAssertEqual(original.environment.colorScheme, .light)
+                        if throwing { throw Stop.requested }
+                    }
+                    do {
+                        try update(&copy.environment)
+                        XCTAssertFalse(throwing)
+                    } catch {
+                        XCTAssertTrue(throwing)
+                    }
+                    XCTAssertTrue(copy.storage === original.storage)
+                    XCTAssertEqual(original.environment.colorScheme, .dark)
+                    XCTAssertEqual(copy.environment.colorScheme, .dark)
+                }
+            }
+        }
+    }
+
     func testChangedColorSpaceCreatesSharedWithEffectiveEnvironmentAndEmptyProvider() throws {
         var original = try makeContext()
         let provider = GraphicsContextSymbols()
@@ -167,7 +204,10 @@ final class GraphicsContextStorageTests: XCTestCase {
         XCTAssertEqual(copy.filters.count, 1)
         XCTAssertEqual(original.clipBoundingRect, original.viewport)
         copy.recordContentBounds(CGRect(x: 0, y: 0, width: 10, height: 10))
-        XCTAssertEqual(original.contentBoundingRect, copy.clipBoundingRect)
+        // The input crop precedes the blur; the shared destination tracks its
+        // expanded output within the clip captured by the filter.
+        XCTAssertEqual(original.contentBoundingRect, CGRect(x: 0, y: 0, width: 12, height: 14))
+        XCTAssertEqual(original.contentBoundingRect, copy.contentBoundingRect)
     }
 
     func testRecordingUsesANewDestinationAndValueCopiesAppendWithoutRetainingContext() throws {
@@ -229,7 +269,7 @@ final class GraphicsContextStorageTests: XCTestCase {
     }
 
     func testRetainedPrimitiveSymbolDoesNotOwnItsExecutionBackendOrContext() throws {
-        weak var backend: GraphicsContext.DrawingBackend?
+        weak var backend: RenderBackend?
         weak var storage: GraphicsContext.Storage?
         weak var shared: GraphicsContext.Storage.Shared?
         func makeSymbol() throws -> GraphicsContext.ResolvedSymbol {

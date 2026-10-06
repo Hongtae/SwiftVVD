@@ -55,9 +55,19 @@ final class GraphicsContextUploadBufferTests: XCTestCase {
         var allocations: [Allocation] = []
         var requests: [(length: Int, storageMode: StorageMode, cpuCacheMode: CPUCacheMode)] = []
         var metrics: [BufferMetrics] = []
+        var indexRequests = 0
+        var indexMetrics: [BufferMetrics] = []
 
         func makeBuffer(length: Int, storageMode: StorageMode,
                         cpuCacheMode: CPUCacheMode) -> GPUBuffer? {
+            // Keep the arena failure schedule independent of Device-owned
+            // immutable index storage, which is allocated when a Frame starts.
+            if length == 412 {
+                indexRequests += 1
+                let metric = BufferMetrics()
+                indexMetrics.append(metric)
+                return TestBuffer(device: self, length: length, mapped: true, metrics: metric)
+            }
             let index = requests.count
             requests.append((length, storageMode, cpuCacheMode))
             let allocation = index < allocations.count ? allocations[index] : .mapped()
@@ -79,7 +89,7 @@ final class GraphicsContextUploadBufferTests: XCTestCase {
         }
 
         func makeCommandQueue(flags: CommandQueueFlags) -> CommandQueue? { nil }
-        func makeShaderModule(from: VVD.Shader) -> ShaderModule? { nil }
+        func makeShaderModule(from: VVD.SPIRVModule) -> ShaderModule? { nil }
         func makeShaderBindingSet(layout: ShaderBindingSetLayout) -> ShaderBindingSet? { nil }
         func makeRenderPipelineState(descriptor: RenderPipelineDescriptor,
                                      reflection: UnsafeMutablePointer<PipelineReflection>?) -> RenderPipelineState? { nil }
@@ -95,7 +105,7 @@ final class GraphicsContextUploadBufferTests: XCTestCase {
         func makeSemaphore() -> GPUSemaphore? { nil }
     }
 
-    private func assertUploaded(_ slice: GraphicsContext.BufferSlice, equals bytes: [UInt8],
+    private func assertUploaded(_ slice: RBBufferRegion, equals bytes: [UInt8],
                                 file: StaticString = #filePath, line: UInt = #line) throws {
         let copied = try withExtendedLifetime(slice.buffer) {
             let contents = try XCTUnwrap(slice.buffer.contents(), file: file, line: line)
@@ -108,12 +118,15 @@ final class GraphicsContextUploadBufferTests: XCTestCase {
 
     func testArenaReusesMappingAndLengthWhileFlushingEveryCopy() throws {
         let device = TestDevice()
-        let arena = GraphicsContext.UploadBufferArena(device: device)
+        let owner = RBDevice(device: device)
+        let frame = RBRenderFrame(device: owner.rbDevice)
+        let arena = RenderUploadBufferArena(frame: frame)
+        defer { withExtendedLifetime((owner, frame)) {} }
         let empty: [UInt8] = []
         XCTAssertNil(empty.withUnsafeBytes { arena.copy($0, alignment: 1) })
         XCTAssertTrue(device.requests.isEmpty)
 
-        var uploads: [(GraphicsContext.BufferSlice, [UInt8])] = []
+        var uploads: [(RBBufferRegion, [UInt8])] = []
         var previousEnd = 0
         for index in 0..<32 {
             let bytes = (0..<(19 + index)).map { UInt8($0 + index) }
@@ -145,10 +158,13 @@ final class GraphicsContextUploadBufferTests: XCTestCase {
     func testArenaRolloverUsesActualCapacityAndPreservesOversizedSlices() throws {
         let device = TestDevice()
         device.allocations = [.mapped(extraCapacity: 64)]
-        let arena = GraphicsContext.UploadBufferArena(device: device)
+        let owner = RBDevice(device: device)
+        let frame = RBRenderFrame(device: owner.rbDevice)
+        let arena = RenderUploadBufferArena(frame: frame)
+        defer { withExtendedLifetime((owner, frame)) {} }
         let counts = [262144, 64, 1, 262145, 64]
         let offsets = [0, 262144, 0, 0, 262160]
-        var uploads: [(GraphicsContext.BufferSlice, [UInt8])] = []
+        var uploads: [(RBBufferRegion, [UInt8])] = []
         for (index, count) in counts.enumerated() {
             let bytes = [UInt8](repeating: UInt8(index + 1), count: count)
             let slice = try XCTUnwrap(bytes.withUnsafeBytes { arena.copy($0, alignment: 16) })
@@ -169,7 +185,10 @@ final class GraphicsContextUploadBufferTests: XCTestCase {
     func testArenaAllocationAndMappingFailuresKeepExistingStorageUsable() throws {
         let device = TestDevice()
         device.allocations = [.mapped(), .failure, .unmapped, .mapped()]
-        let arena = GraphicsContext.UploadBufferArena(device: device)
+        let owner = RBDevice(device: device)
+        let frame = RBRenderFrame(device: owner.rbDevice)
+        let arena = RenderUploadBufferArena(frame: frame)
+        defer { withExtendedLifetime((owner, frame)) {} }
         let firstBytes = [UInt8](repeating: 7, count: 16)
         let first = try XCTUnwrap(firstBytes.withUnsafeBytes { arena.copy($0, alignment: 16) })
         let largeBytes = [UInt8](repeating: 9, count: 262145)
@@ -194,30 +213,147 @@ final class GraphicsContextUploadBufferTests: XCTestCase {
         try assertUploaded(large, equals: largeBytes)
     }
 
-    func testArenaAndRetainedSliceKeepMappedBufferAlive() throws {
+    func testFrameOwnsUploadedBufferWhileArenaAndRegionBorrowIt() throws {
         let device = TestDevice()
-        var arena: GraphicsContext.UploadBufferArena? = .init(device: device)
+        let owner = RBDevice(device: device)
+        defer { withExtendedLifetime(owner) {} }
+        var frame: RBRenderFrame? = .init(device: owner.rbDevice)
+        var arena: RenderUploadBufferArena? = .init(frame: frame!)
         let bytes: [UInt8] = [2, 3, 5, 7]
-        var first: GraphicsContext.BufferSlice? = try XCTUnwrap(
-            bytes.withUnsafeBytes { arena!.copy($0, alignment: 16) }
-        )
-        weak var buffer: GPUBuffer?
-        buffer = first!.buffer
-        first = nil
-        XCTAssertNotNil(buffer)
-        XCTAssertFalse(device.metrics[0].released)
-
-        var survivor: GraphicsContext.BufferSlice? = try XCTUnwrap(
-            bytes.withUnsafeBytes { arena!.copy($0, alignment: 16) }
-        )
-        XCTAssertTrue(survivor!.buffer === buffer)
+        let region = try XCTUnwrap(arena!.copy(bytes))
+        weak var buffer = region.resource
+        XCTAssertEqual(region.size, bytes.count)
+        XCTAssertEqual(frame!.bufferSnapshot.count, 2)
+        XCTAssertNil(frame!.bufferSnapshot[0])
+        XCTAssertEqual(frame!.bufferID(region.resource), 1)
+        XCTAssertEqual(frame!.bufferSnapshot.count, 2)
         arena = nil
         XCTAssertNotNil(buffer)
-        XCTAssertFalse(device.metrics[0].released)
-        try assertUploaded(survivor!, equals: bytes)
-        survivor = nil
+        try assertUploaded(region, equals: bytes)
+        frame = nil
+        // A surviving region must not extend the wrapper or GPU object's lifetime.
         XCTAssertNil(buffer)
         XCTAssertTrue(device.metrics[0].released)
+        withExtendedLifetime(region) {}
+    }
+
+    func testFrameTableGrowthPreservesCapturedPrefixesWithoutRetainingCopies() throws {
+        let device = TestDevice()
+        let owner = RBDevice(device: device)
+        defer { withExtendedLifetime(owner) {} }
+        var frame: RBRenderFrame? = .init(device: owner.rbDevice)
+        var snapshots: [RBSharedVector<Unmanaged<RBBuffer>?>.Snapshot] = []
+        var weakBuffers: [WeakObject<RBBuffer>] = []
+        for index in 1...96 {
+            let gpu = try XCTUnwrap(device.makeBuffer(length: 64, storageMode: .shared,
+                                                      cpuCacheMode: .defaultCache))
+            let buffer = try XCTUnwrap(RBBuffer(buffer: gpu))
+            weakBuffers.append(WeakObject(buffer))
+            XCTAssertEqual(frame!.bufferID(buffer), UInt32(index))
+            XCTAssertEqual(frame!.bufferID(buffer), UInt32(index))
+            snapshots.append(frame!.bufferSnapshot)
+        }
+        for (index, snapshot) in snapshots.enumerated() {
+            XCTAssertEqual(snapshot.count, index + 2)
+            XCTAssertNil(snapshot[0])
+            for entry in 1..<snapshot.count {
+                XCTAssertTrue(snapshot[entry]!.takeUnretainedValue() === weakBuffers[entry - 1].value)
+            }
+        }
+        XCTAssertTrue(weakBuffers.allSatisfy { $0.value != nil })
+        frame = nil
+        XCTAssertTrue(weakBuffers.allSatisfy { $0.value == nil })
+        XCTAssertTrue(device.metrics.allSatisfy(\.released))
+        withExtendedLifetime(snapshots) {}
+    }
+
+    private final class WeakObject<T: AnyObject> {
+        weak var value: T?
+        init(_ value: T) { self.value = value }
+    }
+
+    func testLogicalDevicesKeepIndependentFrameCountersOnTheSameGPU() {
+        let gpu = TestDevice()
+        let first = RBDevice(device: gpu)
+        let second = RBDevice(device: gpu)
+        let a = RBRenderFrame(device: first.rbDevice)
+        let b = RBRenderFrame(device: first.rbDevice)
+        let c = RBRenderFrame(device: second.rbDevice)
+        XCTAssertEqual(a.frameID, 1)
+        XCTAssertEqual(b.frameID, 2)
+        XCTAssertEqual(c.frameID, 1)
+        XCTAssertEqual(gpu.indexRequests, 2)
+        XCTAssertFalse(first.rbDevice.indexBuffer === second.rbDevice.indexBuffer)
+        XCTAssertEqual(first.rbDevice.indexBuffer?.frameID, 0)
+        XCTAssertEqual(first.rbDevice.indexBuffer?.index, 0)
+        withExtendedLifetime((first, second, a, b, c)) {}
+    }
+
+    func testSharedIndexBufferHasDeviceStorageAndFrameRegistrationLifetime() throws {
+        let gpu = TestDevice()
+        var owner: RBDevice? = RBDevice(device: gpu)
+        var frame: RBRenderFrame? = RBRenderFrame(device: owner!.rbDevice)
+        XCTAssertEqual(gpu.indexRequests, 1)
+        XCTAssertEqual(frame!.bufferSnapshot.count, 1, "Creation does not register an unused resource")
+        let regions = owner!.rbDevice.indexRegions
+        XCTAssertEqual(regions.map(\.offset), [0, 128, 256, 384, 404])
+        XCTAssertEqual(regions.map(\.size), [128, 126, 128, 20, 8])
+        let values = regions.map {
+            Array(UnsafeBufferPointer(start: $0.resource.contents.advanced(by: $0.offset)
+                .assumingMemoryBound(to: UInt16.self), count: $0.size / 2))
+        }
+        XCTAssertEqual(values[0], Array(0..<64))
+        let triangles: [UInt16] = (0..<63).map { index in
+            UInt16((index / 3) * 4 + [1, 0, 2][index % 3])
+        }
+        XCTAssertEqual(values[1], triangles)
+        XCTAssertEqual(Array(values[2].prefix(9)), [1, 0, 2, 3, .max, 5, 4, 6, 7])
+        XCTAssertEqual(Array(values[2].suffix(4)), [49, 48, 50, 51])
+        XCTAssertEqual(values[3], [4, 0, 5, 1, 6, 2, 7, 3, 4, 0])
+        XCTAssertEqual(values[4], [5, 4, 6, 7])
+        XCTAssertEqual(gpu.indexMetrics[0].flushes, 1)
+        weak var buffer = regions[2].resource
+        XCTAssertEqual(frame!.bufferID(regions[2].resource), 1)
+        XCTAssertEqual(frame!.bufferID(regions[4].resource), 1)
+        XCTAssertEqual(frame!.bufferSnapshot.count, 2)
+        frame = nil
+        XCTAssertNotNil(buffer, "The Device retains the immutable storage across frames")
+        frame = RBRenderFrame(device: owner!.rbDevice)
+        XCTAssertEqual(frame!.bufferID(regions[2].resource), 1)
+        XCTAssertEqual(buffer?.frameID, frame!.frameID)
+        XCTAssertEqual(gpu.indexRequests, 1)
+        frame = nil
+        owner = nil
+        XCTAssertNil(buffer)
+        XCTAssertTrue(gpu.indexMetrics[0].released)
+        withExtendedLifetime(regions) {}
+    }
+
+    func testResourceStampPropagatesToParentWithoutRegisteringParent() throws {
+        let device = TestDevice()
+        let gpu = try XCTUnwrap(device.makeBuffer(length: 64, storageMode: .shared,
+                                                  cpuCacheMode: .defaultCache))
+        var parent: RBResource? = RBResource(object: gpu)
+        weak var weakParent = parent
+        let child = RBResource(object: gpu, parent: parent)
+        parent = nil
+        XCTAssertNotNil(weakParent)
+        child.setFrameID(1, age: 12)
+        XCTAssertEqual(child.frameID, 1)
+        XCTAssertEqual(child.age, 12)
+        XCTAssertEqual(weakParent?.frameID, 1)
+        XCTAssertEqual(weakParent?.age, 12)
+        XCTAssertEqual(weakParent?.index, 0)
+        weakParent?.index = 7
+        child.index = 3
+        child.setFrameID(1, age: 14)
+        XCTAssertEqual(child.age, 12)
+        XCTAssertEqual(child.index, 3)
+        XCTAssertEqual(weakParent?.index, 7)
+        child.setFrameID(2, age: 15)
+        XCTAssertEqual(child.index, 0)
+        XCTAssertEqual(weakParent?.index, 0)
+        XCTAssertEqual(weakParent?.age, 15)
     }
 
     private func makeContext(commandBuffer: CommandBuffer) throws -> GraphicsContext {
@@ -234,9 +370,10 @@ final class GraphicsContextUploadBufferTests: XCTestCase {
             throw XCTSkip("Graphics device unavailable")
         }
 
-        let arena = GraphicsContext.UploadBufferArena(
-            device: deviceContext.device
-        )
+        let owner = RBDevice(device: deviceContext.device)
+        let frame = RBRenderFrame(device: owner.rbDevice)
+        let arena = RenderUploadBufferArena(frame: frame)
+        defer { withExtendedLifetime((owner, frame)) {} }
         let firstBytes: [UInt8] = [1, 2, 3]
         let secondValues: [UInt64] = [0x0807_0605_0403_0201]
 
@@ -250,7 +387,7 @@ final class GraphicsContextUploadBufferTests: XCTestCase {
         XCTAssertTrue(firstSlice.buffer === secondSlice.buffer)
         XCTAssertEqual(firstSlice.offset, 0)
         XCTAssertEqual(
-            secondSlice.offset % GraphicsContext.UploadBufferArena.allocationAlignment,
+            secondSlice.offset % RenderUploadBufferArena.allocationAlignment,
             0
         )
         XCTAssertGreaterThanOrEqual(
@@ -279,20 +416,61 @@ final class GraphicsContextUploadBufferTests: XCTestCase {
         )
     }
 
-    func testContextCopiesAndLayersShareScratchWithoutSharingIndependentRoots() throws {
+    private func objectIdentity(_ value: Any,
+                                file: StaticString = #filePath,
+                                line: UInt = #line) -> ObjectIdentifier {
+        XCTAssertEqual(Mirror(reflecting: value).displayStyle, .class,
+                       "GPU identity check requires a reference-backed implementation",
+                       file: file, line: line)
+        return ObjectIdentifier(value as AnyObject)
+    }
+
+    func testCopiesAndLayersPreserveExecutionResourceBoundaries() throws {
         guard let device = makeGraphicsDeviceContext() else {
             throw XCTSkip("Graphics device unavailable")
         }
         let queue = try XCTUnwrap(device.renderQueue())
         let context = try makeContext(commandBuffer: XCTUnwrap(queue.makeCommandBuffer()))
-        let copy = context
+        var copy = context
+        copy.opacity = 0.5
         let layer = try XCTUnwrap(context.makeLayerContext())
         let sizedLayer = try XCTUnwrap(context.makeLayerContext(CGSize(width: 8, height: 8)))
         let independent = try makeContext(commandBuffer: XCTUnwrap(queue.makeCommandBuffer()))
+        XCTAssertFalse(context.storage === copy.storage)
+        XCTAssertTrue(context.drawingBackend === copy.drawingBackend)
+        for child in [layer, sizedLayer] {
+            XCTAssertFalse(context.drawingBackend === child.drawingBackend)
+            XCTAssertFalse(context.renderTargets === child.renderTargets)
+            XCTAssertTrue(context.drawingBackend.renderFrame === child.drawingBackend.renderFrame)
+            XCTAssertFalse(objectIdentity(context.bindingSet1) == objectIdentity(child.bindingSet1))
+            XCTAssertFalse(objectIdentity(context.bindingSet2) == objectIdentity(child.bindingSet2))
+            XCTAssertTrue(objectIdentity(context.commandBuffer) == objectIdentity(child.commandBuffer))
+            XCTAssertTrue(context.deviceResources === child.deviceResources)
+            XCTAssertTrue(context.uploadBufferArena === child.uploadBufferArena)
+            XCTAssertTrue(context.drawingBackend.colorInfo === child.drawingBackend.colorInfo)
+        }
+        XCTAssertFalse(context.uploadBufferArena === independent.uploadBufferArena)
+        XCTAssertFalse(context.drawingBackend.colorInfo === independent.drawingBackend.colorInfo)
         XCTAssertTrue(context.pathGeometryScratch === copy.pathGeometryScratch)
         XCTAssertTrue(context.pathGeometryScratch === layer.pathGeometryScratch)
         XCTAssertTrue(context.pathGeometryScratch === sizedLayer.pathGeometryScratch)
         XCTAssertFalse(context.pathGeometryScratch === independent.pathGeometryScratch)
+
+        // A window may reuse targets in a later submission without reusing
+        // the preceding submission's bindings, queued pass or color decision.
+        let nextFrame = try XCTUnwrap(GraphicsContext(
+            sceneResources: SceneResources(), environment: .init(),
+            viewport: context.viewport, contentOffset: .zero, contentScaleFactor: 1,
+            renderTargets: context.renderTargets,
+            commandBuffer: XCTUnwrap(queue.makeCommandBuffer())))
+        XCTAssertTrue(context.renderTargets === nextFrame.renderTargets)
+        XCTAssertFalse(context.drawingBackend === nextFrame.drawingBackend)
+        XCTAssertFalse(context.drawingBackend.renderFrame === nextFrame.drawingBackend.renderFrame)
+        XCTAssertFalse(objectIdentity(context.commandBuffer) == objectIdentity(nextFrame.commandBuffer))
+        XCTAssertFalse(objectIdentity(context.bindingSet1) == objectIdentity(nextFrame.bindingSet1))
+        XCTAssertFalse(objectIdentity(context.bindingSet2) == objectIdentity(nextFrame.bindingSet2))
+        XCTAssertFalse(context.uploadBufferArena === nextFrame.uploadBufferArena)
+        XCTAssertFalse(context.drawingBackend.colorInfo === nextFrame.drawingBackend.colorInfo)
     }
 
     func testScratchReuseDoesNotOverwriteEarlierUploads() throws {
@@ -302,7 +480,7 @@ final class GraphicsContextUploadBufferTests: XCTestCase {
         let queue = try XCTUnwrap(device.renderQueue())
         let context = try makeContext(commandBuffer: XCTUnwrap(queue.makeCommandBuffer()))
         func upload(_ path: Path) throws -> (
-            vertices: GraphicsContext.BufferSlice, indices: GraphicsContext.BufferSlice,
+            vertices: RBBufferRegion, indices: RBBufferRegion,
             vertexBytes: [UInt8], indexBytes: [UInt8]
         ) {
             let geometry = context.pathGeometryScratch.makeGeometry(path: path, transform: .identity)

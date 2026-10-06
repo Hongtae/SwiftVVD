@@ -1,0 +1,55 @@
+//
+//  File: RBDisplayListClip+Rendering.swift
+//  Author: Hongtae Kim (tiff2766@gmail.com)
+//
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
+//
+
+import Foundation
+import VVD
+
+extension RBDisplayList.GenericClip where Coverage == RBCoverage.Primitive {
+    func canRenderCoverage(viewport: CGRect) -> Bool {
+        guard mode <= 1, alpha.isFinite, (0...1).contains(alpha),
+              (2...5).contains(coverage.kind), coverage.mode <= 1,
+              coverage.flags == 0, coverage.strokeWidth == 0, coverage.blurDistance == 0,
+              RBDisplayList.Style.isFiniteInvertible(transform) else { return false }
+        return coverage.lowering(pixelTransform: pixelTransform, clipBounds: viewport,
+                                 mayDiscardAlpha: false, requiresClipCoverage: true) != nil
+    }
+
+    func renderCoverage(in pass: RBRenderPass, offset: SIMD2<Int32>, first: Bool) -> Bool {
+        guard let scissor = pass.scissor else { return true }
+        var pixels = pixelTransform
+        pixels.tx += CGFloat(offset.x)
+        pixels.ty += CGFloat(offset.y)
+        let region = CGRect(x: Int(scissor.x), y: Int(scissor.y),
+                            width: Int(scissor.z), height: Int(scissor.w))
+        let preservesOutside = mode == 1 && !first
+        guard let lowering = coverage.lowering(pixelTransform: pixels, clipBounds: region,
+            mayDiscardAlpha: preservesOutside, requiresClipCoverage: !preservesOutside) else { return false }
+        let draw = RBPrimitiveColorDraw(lowering: lowering,
+            color: SIMD4(repeating: Float(Float16(alpha))),
+            transform: pixels.concatenating(pass.pixelToClip), viewport: pass.viewport)
+        var constants = draw.constants
+        constants.append(Data(count: max(0, 40 - constants.count)))
+        if pass.clipDepthState == .write {
+            withUnsafeBytes(of: pass.depth) { constants.append(contentsOf: $0) }
+        }
+        let blend = first ? BlendState(sourceBlendFactor: .one, destinationBlendFactor: .zero,
+                                      blendOperation: .add) : .multiply
+        let shader: _Shader = pass.clipDepthState == .write
+            ? (mode == 1 ? .primitiveCoverageInverseDepth : .primitiveCoverageDepth)
+            : (mode == 1 ? .primitiveCoverageInverse : .primitiveCoverage)
+        return pass.append(shader: shader,
+            vertices: draw.vertices, blend: blend, constants: constants,
+            state: SIMD2(4, UInt32(mode == 1 ? (first ? 21 : 22) : (first ? 19 : 20)) << 16),
+            bounds: draw.bounds, scissor: scissor, read: first ? 0 : 1, write: 1,
+            indexDraws: pass.device.primitiveIndexDraws(hasInnerMesh: draw.hasInnerMesh),
+            depthState: pass.clipDepthState)
+    }
+
+    private var pixelTransform: CGAffineTransform {
+        CGAffineTransform(scaleX: CGFloat(coverage.aspect), y: 1).concatenating(transform)
+    }
+}

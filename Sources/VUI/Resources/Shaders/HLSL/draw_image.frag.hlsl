@@ -9,5 +9,7 @@
 
 float4 draw_image(FragmentInput input) : SV_Target0
 {
-    return sampleImage(input.textureCoordinate) * input.color;
+    float4 sample = f16tof32(f32tof16(sampleImage(input.textureCoordinate)) & 0xffffu);
+    float4 color = f16tof32(f32tof16(input.color) & 0xffffu);
+    return f16tof32(f32tof16(sample * color) & 0xffffu);
 }
