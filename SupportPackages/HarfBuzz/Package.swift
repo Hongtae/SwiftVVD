@@ -30,6 +30,7 @@ let package = Package(
                 .define("HAVE_FT_SET_VAR_BLEND_COORDINATES", to: "1"),
                 .define("_CRT_SECURE_NO_WARNINGS", .when(platforms: [.windows])),
                 .define("_CRT_NONSTDC_NO_WARNINGS", .when(platforms: [.windows])),
+                .define("_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH", .when(platforms:[.windows])),
             ]
         ),
     ],

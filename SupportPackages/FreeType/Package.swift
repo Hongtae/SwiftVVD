@@ -70,6 +70,7 @@ let package = Package(
             publicHeadersPath: "include",
             cSettings: [
                 .define("_CRT_SECURE_NO_WARNINGS", .when(platforms:[.windows])),
+                .define("_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH", .when(platforms:[.windows])),
                 .define("FT2_BUILD_LIBRARY"),
                 .define("FT_CONFIG_OPTION_USE_PNG"),
                 .define("FT_DEBUG_LEVEL_ERROR", .when(configuration:.debug)),

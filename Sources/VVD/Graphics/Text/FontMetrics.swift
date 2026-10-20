@@ -9,63 +9,6 @@ import Foundation
 internal import FreeType
 internal import HarfBuzz
 
-extension Font {
-    public struct GlyphMetrics: Sendable {
-        public let index: UInt32        // glyph index (FT_UInt)
-        public let advance: CGSize      // distance to next glyph
-        public let bearing: CGPoint     // offset from baseline (left, top)
-        public let size: CGSize         // glyph size (width, height)
-        public let ascender: CGFloat    // upper distance from baseline
-        public let descender: CGFloat   // lower distance from baseline (negative direction)
-    }
-
-    /// The outline representation reported by the selected font driver.
-    public enum OutlineFormat: Hashable, Sendable {
-        case trueType
-        case compactFontFormat
-        case other
-    }
-
-    /// Distances above and below the baseline in font design units.
-    /// Fractional and signed variation adjustments are preserved.
-    public struct ClippingMetrics: Hashable, Sendable {
-        public let ascent: Double
-        public let descent: Double
-    }
-
-    /// Unscaled horizontal metrics selected by the font backend.
-    /// Values use font design units and include the active variation's adjustments.
-    public struct DesignMetrics: Hashable, Sendable {
-        public let outlineFormat: OutlineFormat
-        public let unitsPerEM: Int
-        public let ascender: Int
-        public let descender: Int
-        public let height: Int
-
-        /// Independent capital-letter height in design units, when available.
-        /// This includes selected variation and missing-table metric resolution.
-        public let capHeight: Int?
-
-        /// Independent clipping distances, when the selected face provides them.
-        /// These use unitsPerEM and retain fractional variation adjustments.
-        public let clipping: ClippingMetrics?
-
-        /// The signed gap between the descent and the next line's ascent.
-        public var lineGap: Int { height - (ascender - descender) }
-    }
-
-    public struct SizeMetrics: Sendable {
-        public let xPixelsPerEM: Int
-        public let yPixelsPerEM: Int
-        public let xScale: CGFloat
-        public let yScale: CGFloat
-        public let ascender: CGFloat
-        public let descender: CGFloat
-        public let height: CGFloat
-        public let maxAdvance: CGFloat
-    }
-}
-
 /// Reads clipping distances and composition metrics without changing the selected face.
 /// The caller must hold the face's existing state lock for the entire read.
 enum FontMetricsReader {
@@ -263,8 +206,11 @@ private struct FontTable {
     private let bytes: [UInt8]
     private let start: Int
     var isEmpty: Bool { start == bytes.count }
+    var count: Int { bytes.count - start }
 
     init() { bytes = []; start = 0 }
+
+    init(data: any DataProtocol) { bytes = Array(data); start = 0 }
 
     init(face: FT_Face, tag: FT_ULong) {
         var size: FT_ULong = 0
@@ -370,5 +316,152 @@ private struct VariationStore {
             sum = sum.addingProduct(scalar(region: region, coordinates: coordinates), Double(value))
         }
         return sum
+    }
+}
+
+/// Reads only source-program metrics; it neither interprets glyph charstrings
+/// nor chooses a glyph's private dictionary from a CID font.
+enum CFFMetricsReader {
+    static func read(face: FT_Face, fontIndex: Int,
+                     source: () -> (any FixedAddressStorageData)?) -> Font.CFFMetrics? {
+        guard FT_Get_Font_Format(face).map({ String(cString: $0) }) == "CFF" else { return nil }
+        let table = FontTable(face: face, tag: 0x4346_4620)
+        if !table.isEmpty { return read(table, fontIndex: 0) }
+        // An SFNT face without CFF1 can contain CFF2. Its FontDICT/variation
+        // selection is a different contract from a font-wide CFF1 program.
+        guard face.pointee.face_flags & FT_FACE_FLAG_SFNT == 0,
+              let data = source() else { return nil }
+        return read(FontTable(data: data), fontIndex: fontIndex)
+    }
+
+    private static func read(_ table: FontTable, fontIndex: Int) -> Font.CFFMetrics? {
+        guard table.contains(0, count: 4), table.uint8(0) == 1,
+              table.uint8(2) >= 4, (1...4).contains(table.uint8(3)) else { return nil }
+        var position = Int(table.uint8(2))
+        guard let names = index(table, position: &position),
+              let tops = index(table, position: &position), names.count == tops.count,
+              tops.indices.contains(fontIndex),
+              let top = dictionary(table, range: tops[fontIndex]),
+              top[0x0c1e] == nil, top[0x0c24] == nil, top[0x0c25] == nil,
+              top[0x0c18] == nil, top[0x0c14] == nil else { return nil }
+        let matrix = top[0x0c07] ?? [0.001, 0, 0, 0.001, 0, 0]
+        guard matrix.count == 6 else { return nil }
+        var horizontal = 0.0, vertical = 0.0
+        if let entry = top[18] {
+            guard entry.count == 2, let size = Int(exactly: entry[0]),
+                  let offset = Int(exactly: entry[1]), table.contains(offset, count: size),
+                  let values = dictionary(table, range: offset..<(offset + size)) else { return nil }
+            if let value = values[10] {
+                guard value.count == 1 else { return nil }
+                horizontal = value[0]
+            }
+            if let value = values[11] {
+                guard value.count == 1 else { return nil }
+                vertical = value[0]
+            }
+        }
+        return Font.CFFMetrics(
+            fontMatrix: AffineTransform2(basis: Matrix2(matrix[0], matrix[1], matrix[2], matrix[3]),
+                                        origin: Vector2(matrix[4], matrix[5])),
+            standardHorizontalStem: horizontal, standardVerticalStem: vertical)
+    }
+
+    private static func index(_ table: FontTable, position: inout Int) -> [Range<Int>]? {
+        guard table.contains(position, count: 2) else { return nil }
+        let count = Int(table.uint16(position))
+        position += 2
+        if count == 0 { return [] }
+        guard table.contains(position, count: 1) else { return nil }
+        let width = Int(table.uint8(position))
+        position += 1
+        guard (1...4).contains(width), table.contains(position, count: count + 1, stride: width)
+        else { return nil }
+        let base = position + (count + 1) * width
+        var ranges: [Range<Int>] = []
+        var previous = 0
+        for index in 0...count {
+            var offset: UInt32 = 0
+            for byte in 0..<width { offset = offset << 8 | UInt32(table.uint8(position + byte)) }
+            position += width
+            guard let value = Int(exactly: offset), value > 0,
+                  table.contains(base, count: value - 1) else { return nil }
+            if index == 0 {
+                guard value == 1 else { return nil }
+            } else {
+                guard value >= previous else { return nil }
+                ranges.append((base + previous - 1)..<(base + value - 1))
+            }
+            previous = value
+        }
+        position = base + previous - 1
+        return ranges
+    }
+
+    private static func dictionary(_ table: FontTable, range: Range<Int>) -> [UInt16: [Double]]? {
+        guard table.contains(range.lowerBound, count: range.count) else { return nil }
+        var position = range.lowerBound
+        var operands: [Double] = []
+        var result: [UInt16: [Double]] = [:]
+        func read(_ count: Int) -> UInt32? {
+            guard count <= range.upperBound - position else { return nil }
+            var value: UInt32 = 0
+            for _ in 0..<count {
+                value = value << 8 | UInt32(table.uint8(position))
+                position += 1
+            }
+            return value
+        }
+        while position < range.upperBound {
+            guard let byte = read(1) else { return nil }
+            let number: Double
+            switch byte {
+            case 32...246: number = Double(Int(byte) - 139)
+            case 247...250:
+                guard let next = read(1) else { return nil }
+                number = Double((byte - 247) * 256 + next + 108)
+            case 251...254:
+                guard let next = read(1) else { return nil }
+                number = -Double((byte - 251) * 256 + next + 108)
+            case 28:
+                guard let value = read(2) else { return nil }
+                number = Double(Int16(bitPattern: UInt16(value)))
+            case 29:
+                guard let value = read(4) else { return nil }
+                number = Double(Int32(bitPattern: value))
+            case 30:
+                var text = ""
+                var finished = false
+                while !finished {
+                    guard let value = read(1) else { return nil }
+                    for nibble in [value >> 4, value & 15] {
+                        switch nibble {
+                        case 0...9: text.append(Character(String(nibble)))
+                        case 10: text.append(".")
+                        case 11: text.append("E")
+                        case 12: text.append("E-")
+                        case 14: text.append("-")
+                        case 15: finished = true
+                        default: return nil
+                        }
+                        if finished { break }
+                    }
+                }
+                guard let value = Double(text), value.isFinite else { return nil }
+                number = value
+            case 0...21:
+                var key = UInt16(byte)
+                if byte == 12 {
+                    guard let next = read(1) else { return nil }
+                    key = 0x0c00 | UInt16(next)
+                }
+                result[key] = operands
+                operands.removeAll(keepingCapacity: true)
+                continue
+            default: return nil
+            }
+            guard operands.count < 48 else { return nil }
+            operands.append(number)
+        }
+        return operands.isEmpty ? result : nil
     }
 }

@@ -103,7 +103,7 @@ the call. If the buffer already has a message callback, that callback runs
 first and its cancellation result retains precedence.
 
 The consumer is the package shaping implementation in
-[`../../Sources/VVD/Graphics/Font.swift`](../../Sources/VVD/Graphics/Font.swift).
+[`../../Sources/VVD/Graphics/Text/FontFace.swift`](../../Sources/VVD/Graphics/Text/FontFace.swift).
 It validates that boundaries are strictly increasing Unicode-scalar offsets
 inside the input before invoking the adapter.
 
