@@ -24,6 +24,13 @@ enum _Shader {
     case pathInteriorTask
     case pathExteriorTask
     case pathColorTask
+    case pathCoverageTask
+    case pathCoverageDepthTask
+    case glyphMaskTask
+    case glyphColorMaskTask
+    case glyphColorPlaneTask
+    case glyphCoverageTask
+    case glyphCoverageDepthTask
     case primitiveGradientTask
     case pathImageTask
     case pathGradientTask
@@ -202,6 +209,16 @@ extension _Shader {
 }
 
 extension _Shader {
+    var isGlyphTask: Bool {
+        isGlyphCoverageTask || self == .glyphColorMaskTask || self == .glyphColorPlaneTask
+    }
+
+    var isGlyphCoverageTask: Bool {
+        self == .glyphMaskTask || self == .glyphCoverageTask || self == .glyphCoverageDepthTask
+    }
+
+    var isPathCoverageTask: Bool { self == .pathCoverageTask || self == .pathCoverageDepthTask }
+
     var isPathPaint: Bool { self == .pathColorTask || self == .pathEvenOddColorTask || self == .pathGradientTask || self == .pathImageTask }
 }
 
@@ -210,6 +227,7 @@ extension _Shader {
         switch self {
         case .primitiveColor, .primitiveColorHard, .primitiveColorStroke, .primitiveColorInverse,
              .primitiveMaskedColor, .taskImage, .pathColorTask, .pathEvenOddColorTask,
+             .glyphColorMaskTask, .glyphColorPlaneTask,
              .primitiveGradientTask, .pathGradientTask, .pathImageTask, .taskColorMatrix, .taskThreshold, .textureThreshold, .textureThresholdMasked, .layerImage, .layerImageMasked, .layerImageFiltered: true
         default: false
         }

@@ -150,6 +150,53 @@ final class TextGlyphCompositionTests: XCTestCase {
         }
     }
 
+    func testRegisteredSourcesRetainOpaqueBitmapGroups() throws {
+        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
+        let previous = appContext
+        appContext = StyleTestAppContext(graphicsDeviceContext: device)
+        defer { appContext = previous }
+        for scale: CGFloat in [1, 2] {
+            for alpha in [1.0, 0.5] {
+                let text = Text(verbatim: "AAA").font(.custom("Roboto-Regular", size: 23))
+                    .foregroundColor(.red.opacity(alpha)).kerning(-16)
+                    + Text(verbatim: "BBB BBB").font(.custom("Roboto-Regular", size: 31))
+                        .foregroundColor(.red.opacity(alpha)).kerning(-16)
+                var images: [String: [UInt8]] = [:]
+                for mode in ["ordinary", "line", "run", "slice"] {
+                    let child = mode == "ordinary" ? AnyView(text)
+                        : AnyView(text.textRenderer(GlyphCompositionRenderer(mode: mode, opacity: 1)))
+                    let value = child.lineLimit(1).minimumScaleFactor(1)
+                        .padding(.top, 16).padding(.leading, 16)
+                        .frame(width: 128, height: 128, alignment: .topLeading)
+                    var environment = EnvironmentValues()
+                    environment.defaultFontRenderingMode = .bitmap()
+                    environment.displayScale = scale
+                    environment._contentScaleFactor = scale
+                    let rendererHost = TestViewRendererHost()
+                    let host = ViewGraph(rootViewType: AnyView.self, content: AnyView(value),
+                        rendererHost: rendererHost, initialEnvironment: environment)
+                    rendererHost.storage = host
+                    host.setSize(CGSize(width: 128, height: 128))
+                    host.updateOutputs(at: .zero)
+                    let list = try host.data.withCurrent { try XCTUnwrap(host.displayList()) }
+                    let label = "registered scale=\(scale) alpha=\(alpha) \(mode)"
+                    let direct = try render(list, device: device, resources: rendererHost.sceneResources,
+                                            environment: environment, replay: false)
+                    let replay = try render(list, device: device, resources: rendererHost.sceneResources,
+                                            environment: environment, replay: true)
+                    compare(direct, replay, label: label)
+                    images[mode] = direct
+                }
+                let label = "registered scale=\(scale) alpha=\(alpha)"
+                compare(images["ordinary"]!, images["line"]!, label: label)
+                compare(images["line"]!, images["run"]!, label: label)
+                XCTAssertNotEqual(images["line"]!, images["slice"]!, label)
+                XCTAssertTrue(stride(from: 3, to: images["line"]!.count, by: 4)
+                    .contains { images["line"]![$0] != 0 }, label)
+            }
+        }
+    }
+
     private func compare(_ actual: [UInt8], _ expected: [UInt8], label: String,
                          file: StaticString = #filePath, line: UInt = #line) {
         let pairs = zip(actual, expected)

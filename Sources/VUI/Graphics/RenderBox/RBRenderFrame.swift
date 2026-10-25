@@ -9,6 +9,15 @@ import Foundation
 import VVD
 
 final class RBRenderFrame {
+    enum RegionType: UInt32 {
+        case glyphBitmap = 1
+    }
+
+    private struct RegionKey: Hashable {
+        let type: RegionType
+        let identifier: UInt32
+    }
+
     struct EncoderData {
         unowned let frame: RBRenderFrame
         let descriptor: RenderCommandPass.Descriptor
@@ -24,6 +33,7 @@ final class RBRenderFrame {
     let frameID: UInt32
     let age: UInt32
     private let buffers = RBSharedVector<Unmanaged<RBBuffer>?>()
+    private var cachedRegions: [RegionKey: RBBufferRegion] = [:]
     var bufferSnapshot: RBSharedVector<Unmanaged<RBBuffer>?>.Snapshot { buffers.snapshot }
     private var functions: RBSharedVector<Unmanaged<RBFunction>?>? = .init()
     var functionSnapshot: RBSharedVector<Unmanaged<RBFunction>?>.Snapshot { functions!.snapshot }
@@ -81,6 +91,19 @@ final class RBRenderFrame {
             buffer.index = UInt32(buffers.append(.passRetained(buffer)))
         }
         return buffer.index
+    }
+
+    func cachedRegion(type: RegionType, identifier: UInt32) -> RBBufferRegion? {
+        dispatchPrecondition(condition: .onQueue(device.queue))
+        return cachedRegions[RegionKey(type: type, identifier: identifier)]
+    }
+
+    func setCachedRegion(_ region: RBBufferRegion, type: RegionType, identifier: UInt32) {
+        dispatchPrecondition(condition: .onQueue(device.queue))
+        // Allocation registers the resource before publication. The region
+        // table borrows that owner and never retains the CPU bitmap.
+        precondition(region.resource.frameID == frameID && region.resource.index != 0)
+        cachedRegions[RegionKey(type: type, identifier: identifier)] = region
     }
 
     func functionID(_ function: RBFunction) -> UInt32 {

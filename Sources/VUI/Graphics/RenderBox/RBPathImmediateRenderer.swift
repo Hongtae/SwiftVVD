@@ -40,6 +40,14 @@ struct RBPathImmediateRenderer {
         }
     }
 
+    func renderCoverage(alpha: Float, inverse: Bool, first: Bool, params: RBRenderParams) -> Bool {
+        buffers.withUnsafeBufferPointer { buffers in
+            let record = RBPathRenderer.Record(buffers: buffers, bounds: bounds, transform: .identity)
+            return RBPathRenderer(pass: pass, records: [record], rule: rule, mode: mode)
+                .renderCoverage(alpha: alpha, inverse: inverse, first: first, params: params)
+        }
+    }
+
     func render(_ paint: RBFill.Custom, coordinates: [SIMD2<Float>],
                 alpha: Float16, masked: Bool,
                 images: [Result<RBTexture, any Error>]?, params: RBRenderParams) -> Bool {

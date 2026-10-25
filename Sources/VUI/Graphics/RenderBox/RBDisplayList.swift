@@ -237,6 +237,8 @@ extension RBDisplayList.Item {
                 guard let item = clip.item else { preconditionFailure("ItemClip has retired") }
                 guard let child = item.blurInputMinimumScale else { return nil }
                 minimum = max(minimum, child)
+            case let .glyphs(clip):
+                minimum = max(minimum, clip.minScale())
             }
         }
         return minimum

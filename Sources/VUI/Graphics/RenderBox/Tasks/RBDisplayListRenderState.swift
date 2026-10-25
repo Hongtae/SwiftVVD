@@ -256,6 +256,7 @@ extension RBDisplayList {
                 }
             }
             let color = source is GenericItem<RBCoverage.Primitive, RBFill.Color> ||
+                source is GenericItem<RBCoverage.Glyphs, RBFill.Color> ||
                 source is GenericItem<RBCoverage.Path, RBFill.Color> ||
                 source is GenericItem<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color>
             if let primitive = source as? GenericItem<RBCoverage.Primitive, RBFill.Color>,

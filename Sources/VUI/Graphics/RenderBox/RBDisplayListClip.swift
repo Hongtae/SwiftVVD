@@ -54,13 +54,24 @@ extension RBCoverage.Stroke: RBClipCoverageValue where Path == RBCoverage.Stroke
                   coverageTransform: inout CGAffineTransform) -> Bool { false }
 }
 
+extension RBCoverage.Glyphs: RBClipCoverageValue {
+    func rectangular(transform: CGAffineTransform) -> Bool { false }
+    func simplify(transform: CGAffineTransform, coverage: inout RBCoverage.Primitive,
+                  coverageTransform: inout CGAffineTransform) -> Bool { false }
+}
+
 extension RBDisplayList {
     class Clip: RBHeapObject {
+        enum Execution {
+            case command(GraphicsContext.DrawingClip)
+            case glyphs(RBRecordedGlyphMask)
+        }
+
         struct Header {
             var bounds: RBRect
             var mode: UInt8
             var flags: UInt8
-            var command: GraphicsContext.DrawingClip?
+            fileprivate var execution: Execution?
         }
 
         struct Record<Value> {
@@ -94,10 +105,22 @@ extension RBDisplayList {
         }
 
         var command: GraphicsContext.DrawingClip {
-            guard let command = header.pointee.command else {
+            switch header.pointee.execution {
+            case let .command(command):
+                return command
+            case .glyphs:
+                guard let clip = self as? GenericClip<RBCoverage.Glyphs> else {
+                    preconditionFailure("A Glyph execution input requires its typed Clip.")
+                }
+                return GraphicsContext.DrawingClip(transform: .identity, contents: .glyphs(clip))
+            case nil:
                 preconditionFailure("A concrete Clip must provide its execution command.")
             }
-            return command
+        }
+
+        var recordedGlyphMask: RBRecordedGlyphMask? {
+            if case let .glyphs(mask) = header.pointee.execution { return mask }
+            return nil
         }
 
         var drawingCommand: GraphicsContext.DrawingClip { command }
@@ -107,8 +130,9 @@ extension RBDisplayList {
         }
 
         init<Value>(heap: RBHeap.Storage?, bounds: RBRect, mode: UInt8, flags: UInt8,
-                    command: GraphicsContext.DrawingClip? = nil, value: Value) {
-            let value = Record(header: Header(bounds: bounds, mode: mode, flags: flags, command: command), value: value)
+                    command: GraphicsContext.DrawingClip? = nil, execution: Execution? = nil, value: Value) {
+            let value = Record(header: Header(bounds: bounds, mode: mode, flags: flags,
+                                              execution: execution ?? command.map(Execution.command)), value: value)
             let pointer: UnsafeMutablePointer<Record<Value>>
             if let heap {
                 allocationOwner = ObjectIdentifier(heap)
@@ -153,7 +177,7 @@ extension RBDisplayList {
         final func release() {
             guard let record else { preconditionFailure("Clip payload already retired") }
             destroy()
-            header.pointee.command = nil
+            header.pointee.execution = nil
             self.record = nil
             destroyRecord(record)
         }
@@ -208,6 +232,8 @@ extension RBDisplayList {
                                  command: command, ownsPrimaryLayer: heap != nil && !(contents is RBMovedDisplayListContents))
             case let .item(clip):
                 return clip
+            case let .glyphs(clip):
+                return clip
             }
         }
 
@@ -244,8 +270,14 @@ extension RBDisplayList {
             return command
         }
 
-        init(heap: RBHeap.Storage? = nil, coverage: Coverage, transform: CGAffineTransform, alpha: Float,
-             mode: UInt8, command: GraphicsContext.DrawingClip, additionalFlags: UInt8 = 0) {
+        convenience init(heap: RBHeap.Storage? = nil, coverage: Coverage, transform: CGAffineTransform, alpha: Float,
+                         mode: UInt8, command: GraphicsContext.DrawingClip, additionalFlags: UInt8 = 0) {
+            self.init(heap: heap, coverage: coverage, transform: transform, alpha: alpha,
+                      mode: mode, execution: .command(command), additionalFlags: additionalFlags)
+        }
+
+        fileprivate init(heap: RBHeap.Storage?, coverage: Coverage, transform: CGAffineTransform, alpha: Float,
+                         mode: UInt8, execution: Execution, additionalFlags: UInt8 = 0) {
             var coverage = heap.map { coverage.copy(in: $0) } ?? coverage
             let bounds: RBRect
             var flags: UInt8 = 0
@@ -255,7 +287,7 @@ extension RBDisplayList {
                 bounds = coverage.bounds(transform: transform, flags: [])
                 if alpha == 1, coverage.rectangular(transform: transform) { flags |= 1 }
             }
-            super.init(heap: heap, bounds: bounds, mode: mode, flags: flags | additionalFlags, command: command,
+            super.init(heap: heap, bounds: bounds, mode: mode, flags: flags | additionalFlags, execution: execution,
                        value: Value(coverage: coverage, transform: transform, alpha: alpha))
         }
 
@@ -283,9 +315,14 @@ extension RBDisplayList {
                 result = visitor.result
             }
             if result == nil {
-                let command = GraphicsContext.DrawingClip(transform: basis, contents: command.contents)
+                let execution: Execution
+                if let mask = recordedGlyphMask {
+                    execution = .glyphs(mask.copy(using: transform))
+                } else {
+                    execution = .command(GraphicsContext.DrawingClip(transform: basis, contents: command.contents))
+                }
                 result = GenericClip(heap: transform.builder.heap, coverage: coverage, transform: basis,
-                                     alpha: alpha, mode: mode, command: command)
+                                     alpha: alpha, mode: mode, execution: execution)
             }
             let clip = result!
             clip.flags |= (flags & 4) | (prepared ? 4 : 0)
@@ -415,9 +452,16 @@ extension RBDisplayList {
                 is GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color> ||
                 (contents.rootLayer?.singleItem as? LayerItem)?.layer?.singleItem
                     is GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color>
+            let preparesGlyphs = contents.rootLayer?.singleItem is GenericItem1<RBCoverage.Glyphs, RBFill.Color> ||
+                (contents.rootLayer?.singleItem as? LayerItem)?.layer?.singleItem
+                    is GenericItem1<RBCoverage.Glyphs, RBFill.Color>
+            let preparesColorPath = contents.rootLayer?.singleItem is GenericItem1<RBCoverage.Path, RBFill.Color> ||
+                (contents.rootLayer?.singleItem as? LayerItem)?.layer?.singleItem
+                    is GenericItem1<RBCoverage.Path, RBFill.Color>
             if let source = contents.rootLayer,
                effect.layerEffect is GenericEffect<RBCustomEffect> ||
-                builder.profile.rawValue != 0 && effect.isEmpty && (preparesCustom || preparesColorStroke) {
+                builder.profile.rawValue != 0 && effect.isEmpty &&
+                (preparesCustom || preparesColorStroke || preparesGlyphs || preparesColorPath) {
                 let layer = source.copy(using: builder)
                 let basis = layerTransform(using: transform)
                 let copiedMode: UInt8 = inverse ? (mode == 0 ? 1 : 0) : mode
@@ -998,5 +1042,13 @@ final class RBListNode<Value> {
         self.storage = storage
         retainedValue = nil
         retainedNext = nil
+    }
+}
+
+extension RBDisplayList.GenericClip where Coverage == RBCoverage.Glyphs {
+    convenience init(heap: RBHeap.Storage, coverage: Coverage, transform: CGAffineTransform,
+                     alpha: Float, mode: UInt8, glyphMask: RBRecordedGlyphMask) {
+        self.init(heap: heap, coverage: coverage, transform: transform, alpha: alpha,
+                  mode: mode, execution: .glyphs(glyphMask))
     }
 }

@@ -271,8 +271,7 @@ final class RBFill {
 
         init?(_ gradient: ResolvedGradient, geometry: GraphicsContext.GradientGeometry,
               options: GraphicsContext.GradientOptions = [], in heap: RBHeap.Storage) {
-            guard gradient.colorSpace != .perceptual,
-                  gradient.headroom == nil || gradient.headroom == 1 else { return nil }
+            guard gradient.headroom == nil || gradient.headroom == 1 else { return nil }
             source = gradient
             self.geometry = geometry
             self.options = options
@@ -283,7 +282,7 @@ final class RBFill {
             }
             isUniform = uniform
             transform = nil
-            let space: RBColorSpace = gradient.colorSpace == .device ? .sRGB : .linearSRGB
+            let space: RBColorSpace = gradient.colorSpace == .linear ? .linearSRGB : .sRGB
             colorSpace = space
             let values = gradient.stops.enumerated().map { index, stop in
                 let color = stop.color
@@ -348,7 +347,7 @@ final class RBFill {
 
         var resolved: ResolvedGradient {
             var gradient = source
-            let space: RBColorSpace = source.colorSpace == .device ? .sRGB : .linearSRGB
+            let space: RBColorSpace = source.colorSpace == .linear ? .linearSRGB : .sRGB
             for index in stopStorage.indices {
                 var color = Color(value: RecordedColor(SIMD4<Float>(stopStorage[index].color), colorSpace: colorSpace))
                 color.convert(to: space, usingHalfTransfer: true)
@@ -357,7 +356,21 @@ final class RBFill {
             return gradient
         }
 
+        var usesPerceptualInterpolation: Bool {
+            source.colorSpace == .perceptual && !options.contains(.linearColor)
+        }
+
         static func recording(_ shading: GraphicsContext.Shading, in heap: RBHeap.Storage) -> Self? {
+            guard let (gradient, geometry, options) = recordingParameters(shading) else { return nil }
+            return Self(gradient, geometry: geometry, options: options, in: heap)
+        }
+
+        static func canRecord(_ shading: GraphicsContext.Shading) -> Bool {
+            recordingParameters(shading) != nil
+        }
+
+        private static func recordingParameters(_ shading: GraphicsContext.Shading)
+            -> (ResolvedGradient, GraphicsContext.GradientGeometry, GraphicsContext.GradientOptions)? {
             let gradient: ResolvedGradient
             let geometry: GraphicsContext.GradientGeometry
             let options: GraphicsContext.GradientOptions
@@ -372,7 +385,13 @@ final class RBFill {
             guard [0, 1, 2, 4].contains(options.rawValue) else { return nil }
             // Other counts and interpolation metadata retain the command bridge
             // until their construction and receiving paths are admitted.
-            guard options.rawValue & ~7 == 0, gradient.colorSpace == .device,
+            let supportedSpace: Bool
+            if case .axial = geometry {
+                supportedSpace = gradient.colorSpace == .device || gradient.colorSpace == .perceptual
+            } else {
+                supportedSpace = gradient.colorSpace == .device
+            }
+            guard supportedSpace, gradient.headroom == nil || gradient.headroom == 1,
                   [2, 3, 7].contains(gradient.stops.count),
                   gradient.stops.allSatisfy({ stop in
                       stop.location.isFinite && (0...1).contains(stop.location) && stop.interpolation == nil &&
@@ -387,7 +406,7 @@ final class RBFill {
                 Float($0.location) < Float($1.location)
             })
             else { return nil }
-            return Self(gradient, geometry: geometry, options: options, in: heap)
+            return (gradient, geometry, options)
         }
     }
 }

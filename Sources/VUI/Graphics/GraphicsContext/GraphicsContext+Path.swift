@@ -1045,6 +1045,23 @@ extension GraphicsContext {
             // Preserve the mode selected before replayed clips or offscreen
             // inputs prepare another path in the shared scratch shape.
             primitive.isAntialiased = primitive.isAntialiased && primitiveIsAntialiased
+            if primitive.kind == 2, primitive.strokeWidth > 0,
+               storage.state.pointee.maskTexture != nil {
+                // A masked rectangle stroke receives its own integer bounds.
+                // The expanded hard mesh can otherwise paint an extra column
+                // outside the stroke when the clip preserves outside pixels.
+                let pixels = CGAffineTransform(translationX: contentOffset.x, y: contentOffset.y)
+                    .concatenating(CGAffineTransform(scaleX: contentScaleFactor, y: contentScaleFactor))
+                    .concatenating(CGAffineTransform(translationX: viewport.minX, y: viewport.minY))
+                if let bounds = Self.pathClipBounds(for: Path(strokeBounds),
+                    transform: transform.concatenating(pixels), viewport: viewport) {
+                    let scissor = bounds.isNull || bounds.isEmpty
+                        ? ScissorRect(x: 0, y: 0, width: 0, height: 0)
+                        : ScissorRect(x: Int(bounds.minX), y: Int(bounds.minY),
+                                      width: Int(bounds.width), height: Int(bounds.height))
+                    pass.encoder.setScissorRect(clippedSourceScissor(scissor))
+                }
+            }
             let encoded = encodePrimitive(renderPass: pass, primitive: primitive,
                                           transform: transform, blendState: .opaque)
             pass.end()
@@ -1149,7 +1166,7 @@ extension GraphicsContext {
               recordedClips.allSatisfy({ clip in
             switch clip.contents {
             case .path: return true
-            case .layer, .item:
+            case .layer, .item, .glyphs:
                 return clip.hardRectangleLayer != nil
             }
         }) else { return nil }

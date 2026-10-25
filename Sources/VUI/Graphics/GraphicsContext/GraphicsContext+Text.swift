@@ -96,24 +96,42 @@ extension GraphicsContext {
             return .color(color)
         }
 
-        func drawComponent(_ contents: TextDrawing.Contents, shading: Shading) {
+        func drawComponent(_ contents: TextDrawing.Contents, shading: Shading,
+                           glyphSource: RBGlyphSource? = nil) {
             // Decoration paths retain fractional line placement through rasterization.
             let componentSnapOrigin: Bool
             if case .decoration = contents { componentSnapOrigin = false }
             else { componentSnapOrigin = snapOrigin }
-            self.draw(TextDrawing(contents: contents, origin: drawing.origin,
+            var component = TextDrawing(contents: contents, origin: drawing.origin,
                 scale: 1 / drawing.source.scaleFactor, frame: rect,
                 snapOrigin: componentSnapOrigin, snappingOrigin: snappingOrigin,
-                clipBounds: clipBounds), shading: shading)
+                clipBounds: clipBounds)
+            // The glyph service quantizes subpixel placement itself. Snapping
+            // this affine first loses the fractional phase of subsequent glyphs.
+            if let glyphSource, let placement = textDrawingPlacement(frame: rect, origin: drawing.origin,
+                snapOrigin: false, snappingOrigin: snappingOrigin,
+                clipBounds: clipBounds && recording == nil) {
+                let basis = CGAffineTransform(translationX: placement.rect.minX + drawing.origin.x,
+                    y: placement.rect.minY + drawing.origin.y)
+                    .scaledBy(x: component.scale, y: component.scale)
+                let source = RBGlyphSource(font: glyphSource.font, glyphs: glyphSource.glyphs,
+                    positions: glyphSource.positions, transform: glyphSource.transform.concatenating(basis),
+                    dilationVector: glyphSource.dilationVector,
+                    shouldDrawBitmapRuns: glyphSource.shouldDrawBitmapRuns)
+                component.glyphSource = source
+                component.glyphBasis = source.transform
+            }
+            self.draw(component, shading: shading)
         }
         for background in drawing.backgrounds {
             drawComponent(.background(background.frame), shading: .color(background.color))
         }
-        for line in drawing.lineRanges {
+        for (lineIndex, line) in drawing.lineRanges.enumerated() {
             for batch in drawing.vectorBatches[line.vectorBatches] {
                 drawComponent(.vectorGlyphs(batch.paths), shading: runShading(batch.foregroundColor))
             }
             var firstBatch = line.batches.lowerBound
+            var submittedGlyphRuns: Set<Int> = []
             while firstBatch < line.batches.upperBound {
                 let first = drawing.batches[firstBatch]
                 if first.colorGlyphs {
@@ -128,8 +146,15 @@ extension GraphicsContext {
                     endBatch += 1
                 }
                 drawComponent(.glyphs(Array(drawing.batches[firstBatch..<endBatch])),
-                    shading: runShading(first.foregroundColor))
+                    shading: runShading(first.foregroundColor),
+                    glyphSource: drawing.glyphRuns[.init(line: lineIndex, run: first.runIndex)]?.source)
+                submittedGlyphRuns.insert(first.runIndex)
                 firstBatch = endBatch
+            }
+            for key in drawing.glyphRuns.keys.filter({ $0.line == lineIndex && !submittedGlyphRuns.contains($0.run) })
+                .sorted(by: { $0.run < $1.run }) {
+                let run = drawing.glyphRuns[key]!
+                drawComponent(.glyphs([]), shading: runShading(run.foregroundColor), glyphSource: run.source)
             }
             let colorGlyphs = drawing.batches[line.batches].filter { $0.colorGlyphs }
             if !colorGlyphs.isEmpty || !line.attachments.isEmpty {
@@ -187,6 +212,10 @@ extension GraphicsContext {
         let snapOrigin: Bool
         let snappingOrigin: CGPoint?
         let clipBounds: Bool
+        var glyphSource: RBGlyphSource? = nil
+        // Legacy batches keep their pixel placement; the typed Item stores
+        // the corresponding font-space affine independently.
+        var glyphBasis: CGAffineTransform? = nil
 
         var shadingBounds: CGRect {
             guard case let .decoration(decoration) = contents else { return frame }
@@ -286,9 +315,11 @@ extension GraphicsContext {
     }
 
     func draw(_ drawing: TextDrawing, shading: Shading) {
+        if drawGradientGlyphRoot(drawing, shading: shading) { return }
         if recording != nil, record(bounds: drawing.bounds, .text(drawing, shading)) { return }
         if storage.state.pointee.style != nil, drawWithExtendedFilterInput(bounds: drawing.bounds,
             content: { $0.draw(drawing, shading: shading) }) { return }
+        if drawGlyphRoot(drawing, shading: shading) { return }
         guard let placement = textDrawingPlacement(frame: drawing.frame, origin: drawing.origin,
             snapOrigin: drawing.snapOrigin, snappingOrigin: drawing.snappingOrigin,
             clipBounds: drawing.clipBounds) else { return }

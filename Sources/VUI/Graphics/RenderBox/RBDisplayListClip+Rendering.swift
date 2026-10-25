@@ -8,6 +8,26 @@
 import Foundation
 import VVD
 
+extension RBDisplayList.GenericClip where Coverage == RBCoverage.Path {
+    func canRenderCoverage(viewport: CGRect) -> Bool {
+        guard mode <= 1, alpha.isFinite, (0...1).contains(alpha),
+              coverage.rule <= 1, coverage.mode <= 1, coverage.scalar == 0 else { return false }
+        let basis = coverage.transform.map { $0.concatenating(transform) } ?? transform
+        return RBPathAccumulator.buffer(for: coverage.path, transform: basis, clip: viewport) != nil
+    }
+
+    func renderCoverage(in pass: RBRenderPass, offset: SIMD2<Int32>, first: Bool,
+                        params: RBRenderParams) -> Bool {
+        precondition(coverage.rule <= 1 && coverage.mode <= 1)
+        var pixels = transform
+        pixels.tx += CGFloat(offset.x)
+        pixels.ty += CGFloat(offset.y)
+        guard let immediate = RBPathImmediateRenderer(coverage: coverage, transform: pixels,
+            pass: pass, arena: params.uploadBufferArena) else { return false }
+        return immediate.renderCoverage(alpha: alpha, inverse: mode == 1, first: first, params: params)
+    }
+}
+
 extension RBDisplayList.GenericClip where Coverage == RBCoverage.Primitive {
     func canRenderCoverage(viewport: CGRect) -> Bool {
         guard mode <= 1, alpha.isFinite, (0...1).contains(alpha),

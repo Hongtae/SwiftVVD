@@ -171,6 +171,41 @@ extension RenderBackend {
             opacity: opacity, inverse: true, sourceFrame: frame)
     }
 
+    // Command paint consumers still take a sampled scalar mask. Prepare that
+    // transport with the typed Glyph Clip renderer, keeping raw font coverage
+    // and Frame bitmap ownership out of the legacy text-batch executor.
+    func preparedGlyphClipMask(_ clip: RBDisplayList.GenericClip<RBCoverage.Glyphs>,
+                               pixels: CGAffineTransform, viewport: CGRect) -> Texture? {
+        let builder = RBDisplayList.Builder()
+        builder.setProfile(.init(rawValue: 2))
+        let transform = RBDisplayList.CachedTransform(builder: builder, transform: pixels)
+        guard let node = transform.transformClip(RBDisplayList.ClipNode(clip: clip, next: nil)),
+              node.next == nil,
+              let glyphs = node.clip as? RBDisplayList.GenericClip<RBCoverage.Glyphs>,
+              glyphs.canRenderCoverage(),
+              let texture = commandBuffer.device.makeTexture(descriptor: TextureDescriptor(
+                textureType: .type2D, pixelFormat: .r16Float,
+                width: renderTargets.width, height: renderTargets.height,
+                usage: [.renderTarget, .sampled])) else { return nil }
+        var coverage = RBCoverage.Primitive(path: Path(viewport))!
+        coverage.mode = 1
+        let item = RBDisplayList.GenericItem(coverage: coverage,
+            fill: RBFill.Color(value: RecordedColor(SIMD4(repeating: 1), colorSpace: .sRGB)),
+            transform: .identity, clip: node)
+        let layer = RBDisplayList.Layer(flags: 2)
+        layer.appendItem(item)
+        let params = RBRenderParams(frame: renderFrame, commandBuffer: commandBuffer,
+            deviceResources: deviceResources, uploadBufferArena: uploadBufferArena,
+            format: .r16Float, size: SIMD2(Int32(renderTargets.width), Int32(renderTargets.height)),
+            colorSpace: .sRGB, workingColorSpace: .sRGB)
+        let input = RBDisplayList.Renderable(layer: layer,
+            options: .init(transform: .identity, pixels: .identity, opacity: 1, viewport: viewport),
+            bounds: RBBounds(RBRect(viewport)), origin: .zero, initialState: .clear)
+        defer { withExtendedLifetime(builder) {} }
+        guard RBDisplayList.render(input, params: params, textureFactory: { texture }) == true else { return nil }
+        return texture
+    }
+
     func preparedPrimitiveClipMask(_ clip: RBDisplayList.GenericClip<RBCoverage.Primitive>,
                                    pixels: CGAffineTransform, viewport: CGRect,
                                    preservesOutside: Bool) -> Texture? {

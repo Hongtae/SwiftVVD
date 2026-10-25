@@ -816,6 +816,14 @@ struct ResolvedTextSource {
     }
 
     final class Drawing {
+        struct GlyphRunKey: Hashable {
+            let line: Int
+            let run: Int
+        }
+        struct GlyphRun {
+            let source: RBGlyphSource
+            let foregroundColor: Color?
+        }
         struct Vertex {
             var position: CGPoint
             var texcoord: Float2
@@ -911,6 +919,7 @@ struct ResolvedTextSource {
         var backgrounds: [Background]
         var decorations: [Decoration]
         var layout: Text.Layout?
+        var glyphRuns: [GlyphRunKey: GlyphRun] = [:]
 
         init(
             source: ResolvedTextSource,
@@ -1385,6 +1394,15 @@ struct ResolvedTextSource {
         var backgrounds: [Drawing.Background] = []
         var decorations: [Drawing.Decoration] = []
         var lineRanges = Array(repeating: Drawing.LineRanges(), count: lineGlyphs.count)
+        struct RawRun {
+            let input: RBGlyphFont.Input
+            let anchor: CGPoint
+            let foregroundColor: Color?
+            var ids: [UInt16] = []
+            var positions: [SIMD2<Float>] = []
+        }
+        var rawRuns: [Drawing.GlyphRunKey: RawRun] = [:]
+        var unsupportedRuns: Set<Drawing.GlyphRunKey> = []
         var currentLine = 0
         var currentRun = 0
         var firstVectorBatch = 0
@@ -1491,6 +1509,32 @@ struct ResolvedTextSource {
                     currentRun += 1
                 }
                 defer { glyphIndex += 1 }
+                // Capture source operands before glyph lookup prepares an
+                // atlas entry or the following code constructs ready quads.
+                let key = Drawing.GlyphRunKey(line: index, run: currentRun)
+                if !unsupportedRuns.contains(key) {
+                    if let id = glyph.glyphIndex.flatMap(UInt16.init(exactly:)),
+                       id != UInt16.max, glyph.positionOffset == .zero,
+                       let input = glyph.face.glyphSourceInput,
+                       input.shouldDrawBitmapRuns != nil {
+                        let point = CGPoint(x: baseline.x - glyph.contentOffset.x, y: baseline.y)
+                        var run = rawRuns[key] ?? RawRun(input: input, anchor: point,
+                                                        foregroundColor: glyph.foregroundColor)
+                        let position = SIMD2(Float(Double(point.x - run.anchor.x) / input.pixelsPerEm.x),
+                                             Float(Double(run.anchor.y - point.y) / input.pixelsPerEm.y))
+                        if run.input.font !== input.font || !position.x.isFinite || !position.y.isFinite {
+                            rawRuns[key] = nil
+                            unsupportedRuns.insert(key)
+                        } else {
+                            run.ids.append(id)
+                            run.positions.append(position)
+                            rawRuns[key] = run
+                        }
+                    } else {
+                        rawRuns[key] = nil
+                        unsupportedRuns.insert(key)
+                    }
+                }
                 switch glyph.content {
                 case .unresolved:
                     let content: TypefaceGlyph?
@@ -1673,7 +1717,7 @@ struct ResolvedTextSource {
             lineRanges[quad.lineIndex].batches = firstBatch..<batches.count
         }
 
-        return Drawing(
+        let drawing = Drawing(
             source: self,
             origin: origin,
             lineGlyphs: lineGlyphs,
@@ -1685,6 +1729,24 @@ struct ResolvedTextSource {
             backgrounds: backgrounds,
             decorations: decorations
         )
+        for (key, run) in rawRuns {
+            let color = run.foregroundColor?.resolve(
+                in: fontResolutionContext?.environment ?? EnvironmentValues())
+            let defaultForeground = color.map {
+                $0.linearRed == -1 && $0.linearGreen == -1 && $0.linearBlue == -1
+            } ?? true
+            // Unstyled source text retains its black-source coverage even
+            // when the caller replaces its draw-time shading.
+            let dilation: Float = defaultForeground ? 0.019333332777023315 : 0.027666665613651276
+            let source = RBGlyphSource(font: run.input.font, glyphs: run.ids,
+                positions: run.positions, transform: CGAffineTransform(
+                    a: CGFloat(run.input.pixelsPerEm.x), b: 0, c: 0,
+                    d: -CGFloat(run.input.pixelsPerEm.y), tx: run.anchor.x, ty: run.anchor.y),
+                dilationVector: SIMD2(repeating: dilation),
+                shouldDrawBitmapRuns: run.input.shouldDrawBitmapRuns!)
+            drawing.glyphRuns[key] = Drawing.GlyphRun(source: source, foregroundColor: run.foregroundColor)
+        }
+        return drawing
     }
 
     static func forEachGlyph(

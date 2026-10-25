@@ -20,6 +20,7 @@ struct PrimitiveGradient {
     float parameter0; float parameter1; float parameter2;
     uint color0; uint color1; uint color2; uint color3; uint palette;
     uint state;
+    uint blendState;
 };
 [[vk::push_constant]] ConstantBuffer<PrimitiveGradient> paint;
 struct GradientInput {

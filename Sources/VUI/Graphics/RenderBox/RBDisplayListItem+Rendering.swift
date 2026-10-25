@@ -114,6 +114,9 @@ extension RBDisplayList.Item {
         if let item = self as? RBDisplayList.LayerItem {
             return item.canPrepareChild(options: options)
         }
+        if let color = self as? RBDisplayList.GenericItem1<RBCoverage.Glyphs, RBFill.Color> {
+            return color.canRenderGlyphs(options: options)
+        }
         if let color = self as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color> {
             return color.canRenderPrimitive(options: options)
         }
@@ -147,7 +150,7 @@ extension RBDisplayList.Item {
         return false
     }
 
-    func canRenderClips(options: RBDisplayList.RenderingOptions) -> Bool {
+    func canRenderClips(options: RBDisplayList.RenderingOptions, allowsPath: Bool = false) -> Bool {
         if let clip {
             // Task clip bounds and geometry must already share pixel space.
             guard options.transform == .identity, options.pixels == .identity
@@ -158,6 +161,10 @@ extension RBDisplayList.Item {
                 guard count < 64 else { return false }
                 if let primitive = current.clip as? RBDisplayList.GenericClip<RBCoverage.Primitive> {
                     guard primitive.canRenderCoverage(viewport: options.viewport) else { return false }
+                } else if let path = current.clip as? RBDisplayList.GenericClip<RBCoverage.Path> {
+                    guard allowsPath, path.canRenderCoverage(viewport: options.viewport) else { return false }
+                } else if let glyphs = current.clip as? RBDisplayList.GenericClip<RBCoverage.Glyphs> {
+                    guard glyphs.canRenderCoverage() else { return false }
                 } else if let mask = current.clip as? RBDisplayList.LayerClip {
                     guard mask.canMakeTask(options: options) else { return false }
                 } else if let item = current.clip as? RBDisplayList.ItemClip {

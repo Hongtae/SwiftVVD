@@ -402,6 +402,7 @@ struct BundledFontProvider: TypefaceProvider {
             comparisonCoordinates: resolved.comparison,
             syntheticWeight: logicalEmbolden)
         selectedFont.variationExtras = resolved.extras
+        selectedFont.descriptor.construction = .registered
         if let opticalConstruction {
             selectedFont.opticalConstruction = opticalConstruction
             selectedFont.descriptor.postScriptName = opticalConstruction.postScriptName
@@ -661,6 +662,7 @@ struct ExternalFontProvider: TypefaceProvider {
             comparisonCoordinates: selection.comparisonCoordinates(requested: merged.extras ?? [:]),
             syntheticWeight: logicalEmbolden)
         selectedFont.variationExtras = merged.extras
+        selectedFont.descriptor.construction = .direct
         layoutFont.setPointSize(
             size,
             dpi: (UInt32(defaultDPI), UInt32(defaultDPI))

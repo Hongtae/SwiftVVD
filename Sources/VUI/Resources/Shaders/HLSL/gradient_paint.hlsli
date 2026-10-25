@@ -84,6 +84,12 @@ float4 gradientColor(float value, uint fill) {
             if (!(color.a > f16tof32(0x1419))) return 0;
             color.rgb = h(color.rgb / color.a);
         }
+        if ((fill & 4) != 0) {
+            float3 cubed = h(color.rgb * h(color.rgb * color.rgb));
+            float3 result = h(cubed.y * f16tof32(uint3(0xc29e, 0x4138, 0xb9a1)));
+            result = h(mad(cubed.x, f16tof32(uint3(0x4414, 0xbd13, 0x9c4c)), result));
+            color.rgb = h(mad(cubed.z, f16tof32(uint3(0x3364, 0xb576, 0x3ed5)), result));
+        }
         uint3 bins = f32tof16(abs(color.rgb)) >> 3;
         float3 midpoint = f16tof32((bins << 3) | 4);
         float3 encoded = h(linearToSrgb(midpoint));

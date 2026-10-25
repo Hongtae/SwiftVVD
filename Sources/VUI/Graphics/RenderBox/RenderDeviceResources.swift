@@ -89,7 +89,7 @@ class RenderDeviceResources {
 
             var pipelineDescriptor = RenderPipelineDescriptor()
             let positionedDepth = rs.hasPassAttachments && rs.depthFormat.isDepthFormat &&
-                !rs.shader.isPathTask && !rs.shader.isPathPaint && !rs.shader.isStrokeTask && rs.shader != .primitiveGradientTask
+                !rs.shader.isPathTask && !rs.shader.isPathPaint && !rs.shader.isStrokeTask && !rs.shader.isGlyphTask && !rs.shader.isPathCoverageTask && rs.shader != .primitiveGradientTask
             pipelineDescriptor.vertexFunction = positionedDepth
                 ? shaderFunctions[.projectiveImage]?.vertexFunction : shader.vertexFunction
             precondition(rs.colorOutput == 0 || rs.colorOutput == 2 && rs.shader.supportsLayerOutput)
@@ -131,10 +131,21 @@ class RenderDeviceResources {
                     : BlendState(sourceBlendFactor: .one, destinationBlendFactor: .one,
                                  blendOperation: .add, writeMask: .green)
             }
-            if rs.shader.isPathPaint {
+            if rs.shader.isPathPaint || rs.shader == .glyphColorPlaneTask {
                 var reset = BlendState.opaque
                 reset.writeMask = .green
                 pipelineDescriptor.colorAttachments[1].blendState = reset
+            }
+            if rs.shader.isGlyphCoverageTask || rs.shader.isPathCoverageTask {
+                var disabled = BlendState.opaque
+                disabled.writeMask = []
+                pipelineDescriptor.colorAttachments[0].blendState = disabled
+                pipelineDescriptor.colorAttachments[2].blendState = disabled
+                pipelineDescriptor.colorAttachments[1].blendState = rs.shader == .glyphMaskTask
+                    ? BlendState(sourceBlendFactor: .one, destinationBlendFactor: .one,
+                                 blendOperation: .max, writeMask: .green)
+                    : BlendState(sourceBlendFactor: .one, destinationBlendFactor: .zero,
+                                 blendOperation: .add, writeMask: [.red, .green])
             }
             if rs.shader.isStrokeTask {
                 var disabled = BlendState.opaque
@@ -152,7 +163,7 @@ class RenderDeviceResources {
                 pipelineDescriptor.vertexDescriptor.layouts = [
                     .init(stepRate: .vertex, stride: MemoryLayout<Float2>.stride)
                 ]
-            } else if rs.shader == .pathExterior || rs.shader == .pathResolve || rs.shader.isPathTask || rs.shader.isPathPaint || rs.shader.isStrokeTask || rs.shader == .primitiveGradientTask {
+            } else if rs.shader == .pathExterior || rs.shader == .pathResolve || rs.shader.isPathTask || rs.shader.isPathPaint || rs.shader.isStrokeTask || rs.shader.isGlyphTask || rs.shader.isPathCoverageTask || rs.shader == .primitiveGradientTask {
                 pipelineDescriptor.vertexDescriptor.attributes = []
                 pipelineDescriptor.vertexDescriptor.layouts = []
             } else if rs.shader == .strokeLines || rs.shader == .strokeJoins ||
@@ -236,7 +247,7 @@ class RenderDeviceResources {
                     rs.shader == .strokeJoinsSmooth ||
                     rs.shader == .pathExterior ? .triangleStrip : .triangle
             if rs.shader == .pathEdgesTask { pipelineDescriptor.primitiveTopology = .line }
-            if rs.shader == .pathExteriorTask || rs.shader.isPathPaint || rs.shader.isStrokeTask || rs.shader == .primitiveGradientTask {
+            if rs.shader == .pathExteriorTask || rs.shader.isPathPaint || rs.shader.isStrokeTask || rs.shader.isGlyphTask || rs.shader.isPathCoverageTask || rs.shader == .primitiveGradientTask {
                 pipelineDescriptor.primitiveTopology = .triangleStrip
             }
             pipelineDescriptor.triangleFillMode = .fill
@@ -339,6 +350,8 @@ class RenderDeviceResources {
             case .none: break
             case .pathMark:
                 descriptor.frontFaceStencil = StencilDescriptor(depthStencilPassOperation: .replace)
+            case .pathClear:
+                descriptor.frontFaceStencil = StencilDescriptor(depthStencilPassOperation: .zero)
             case .pathTest:
                 descriptor.frontFaceStencil = StencilDescriptor(stencilCompareFunction: .equal,
                     depthStencilPassOperation: .replace, readMask: 1, writeMask: 2)
@@ -550,6 +563,23 @@ class RenderDeviceResources {
                 shaderFunctions[.pathColorTask] = ShaderFunctions(
                     vertexFunction: try loadShader("path_paint_task.vert"),
                     fragmentFunction: try loadShader("path_color_task.frag"))
+                shaderFunctions[.glyphMaskTask] = ShaderFunctions(
+                    vertexFunction: try loadShader("glyph_mask_task.vert"),
+                    fragmentFunction: try loadShader("glyph_mask_task.frag"))
+                shaderFunctions[.glyphColorMaskTask] = ShaderFunctions(
+                    vertexFunction: try loadShader("glyph_mask_task.vert"),
+                    fragmentFunction: try loadShader("glyph_color_mask_task.frag"))
+                shaderFunctions[.glyphColorPlaneTask] = ShaderFunctions(
+                    vertexFunction: try loadShader("path_paint_task.vert"),
+                    fragmentFunction: try loadShader("glyph_color_plane_task.frag"))
+                for (kind, name) in [(_Shader.glyphCoverageTask, "glyph_coverage_task"),
+                                     (.glyphCoverageDepthTask, "glyph_coverage_depth_task"),
+                                     (.pathCoverageTask, "path_coverage_task"),
+                                     (.pathCoverageDepthTask, "path_coverage_depth_task")] {
+                    shaderFunctions[kind] = ShaderFunctions(
+                        vertexFunction: try loadShader("path_paint_task.vert"),
+                        fragmentFunction: try loadShader("\(name).frag"))
+                }
                 shaderFunctions[.primitiveGradientTask] = ShaderFunctions(
                     vertexFunction: try loadShader("primitive_gradient_task.vert"),
                     fragmentFunction: try loadShader("primitive_gradient_task.frag"))
@@ -690,6 +720,8 @@ class RenderDeviceResources {
                     (.primitiveMaskedColor, "primitive_masked_color", true),
                     (.taskImage, "task_image", true),
                     (.pathColorTask, "path_color_task", true),
+                    (.glyphColorMaskTask, "glyph_color_mask_task", false),
+                    (.glyphColorPlaneTask, "glyph_color_plane_task", false),
                     (.pathEvenOddColorTask, "path_even_odd_color_task", true),
                     (.primitiveGradientTask, "primitive_gradient_task", false),
                     (.pathGradientTask, "path_gradient_task", false),

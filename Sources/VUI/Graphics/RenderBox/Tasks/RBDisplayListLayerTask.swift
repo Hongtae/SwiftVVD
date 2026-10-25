@@ -309,6 +309,10 @@ extension RBDisplayList {
                     let contains: Bool
                     if let clip = current.clip as? GenericClip<RBCoverage.Primitive> {
                         contains = clip.contains(query)
+                    } else if let clip = current.clip as? GenericClip<RBCoverage.Path> {
+                        contains = clip.contains(query)
+                    } else if current.clip is GenericClip<RBCoverage.Glyphs> {
+                        contains = false
                     } else if let clip = current.clip as? ItemClip {
                         contains = clip.contains(query)
                     } else if let clip = current.clip as? LayerClip {
@@ -399,6 +403,14 @@ extension RBDisplayList {
                     if info.mask & bit == 0, current.clip.flags & 1 == 0, current.clip.mode == mode {
                         if let clip = current.clip as? GenericClip<RBCoverage.Primitive> {
                             guard clip.renderCoverage(in: pass, offset: offset, first: first) else { return false }
+                        } else if let clip = current.clip as? GenericClip<RBCoverage.Path> {
+                            guard let params = state.params,
+                                  clip.renderCoverage(in: pass, offset: offset, first: first, params: params)
+                            else { return false }
+                        } else if let clip = current.clip as? GenericClip<RBCoverage.Glyphs> {
+                            guard let params = state.params,
+                                  clip.renderCoverage(in: pass, offset: offset, first: first, params: params)
+                            else { return false }
                         } else if let clip = current.clip as? ItemClip {
                             guard clip.render(state, in: pass, offset: offset, first: first) else { return false }
                         } else if let clip = current.clip as? LayerClip,

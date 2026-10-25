@@ -1,5 +1,5 @@
 import XCTest
-import VVD
+@testable import VVD
 @testable import VUI
 
 final class GraphicsContextUploadBufferTests: XCTestCase {
@@ -504,5 +504,316 @@ final class GraphicsContextUploadBufferTests: XCTestCase {
                 XCTAssertEqual(copied, bytes)
             }
         }
+    }
+}
+
+
+extension GraphicsContextUploadBufferTests {
+    private struct GlyphFixture: Decodable {
+        struct Sample: Decodable {
+            struct Bitmap: Decodable {
+                let alias: Int
+                let header: [UInt32]
+                let bytes: [UInt8]
+            }
+            let index: Int
+            let emSize: Double
+            let variant: Double
+            let resetBefore: Bool
+            let maximum: UInt64
+            let bitmaps: [Bitmap]
+        }
+        let version: Int
+        let fontPath: String
+        let fontSHA256: String
+        let cases: [Sample]
+    }
+
+    private func glyphFixture() throws -> GlyphFixture {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "glyph_font_service", withExtension: "json"))
+        let fixture = try JSONDecoder().decode(GlyphFixture.self, from: Data(contentsOf: url))
+        XCTAssertEqual(fixture.version, 1)
+        XCTAssertEqual(fixture.cases.count, 23)
+        return fixture
+    }
+
+    private func glyphFont(_ fixture: GlyphFixture) throws -> RBGlyphFont {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        let data = try Data(contentsOf: root.appendingPathComponent("Sources/VUI/Resources/Fonts/" + fixture.fontPath))
+        XCTAssertEqual(SHA256.hash(data: data).string, fixture.fontSHA256)
+        let font = try XCTUnwrap(VVD.Font(data: data))
+        font.setPointSize(12, dpi: (72, 72))
+        return try XCTUnwrap(RBGlyphFont.snapshot(font: font, scale: 1)).font
+    }
+
+    private func glyphBitmaps(_ font: RBGlyphFont, device: RBDevice.Device,
+                              size: Double = 12, variant: Double = 0) throws -> [GlyphBitmap] {
+        try XCTUnwrap(device.withGlyphAccess(font: font, linear: SIMD4(size, 0, 0, size),
+            dilation: SIMD2(repeating: 0.027666665613651276 + variant * 0.0001)) { lock in
+                try XCTUnwrap(lock.lockBitmaps([36, 36, 37, 3, 0x10024]))
+            })
+    }
+
+    private func glyphPixels(_ bitmap: GlyphBitmap) -> [UInt8] {
+        (0..<Int(bitmap.info.rows)).flatMap { row in
+            bitmap.bytes[row * bitmap.pitch..<row * bitmap.pitch + Int(bitmap.info.width)]
+        }
+    }
+
+    func testGlyphRegionsPreserveCompleteServiceBytesAndGenerationReuse() throws {
+        GlyphFontCache.shared.reset()
+        defer {
+            GlyphFontCache.shared.reset()
+            GlyphFontCache.shared.maximum.store(16_000_000, ordering: .relaxed)
+        }
+        let fixture = try glyphFixture()
+        let font = try glyphFont(fixture)
+        let gpu = TestDevice()
+        let owner = RBDevice(device: gpu)
+        let frame = RBRenderFrame(device: owner.rbDevice)
+        let arena = RenderUploadBufferArena(frame: frame)
+        var aliases: [UInt32: Int] = [:]
+        var regions: [UInt32: RBBufferRegion] = [:]
+        var exports: [[String: Any]] = []
+        try owner.rbDevice.withQueueContext {
+            // A preceding non-glyph upload must not enter the glyph cache.
+            let prefix = try XCTUnwrap(arena.copy([UInt8](repeating: 0xa5, count: 3)))
+            var end = prefix.offset + prefix.size
+            for sample in fixture.cases {
+                if sample.resetBefore { GlyphFontCache.shared.reset() }
+                GlyphFontCache.shared.maximum.store(sample.maximum, ordering: .relaxed)
+                let bitmaps = try glyphBitmaps(font, device: owner.rbDevice,
+                                              size: sample.emSize, variant: sample.variant)
+                var values: [[String: Any]] = []
+                for (bitmap, reference) in zip(bitmaps, sample.bitmaps) {
+                    if aliases[bitmap.generation] == nil { aliases[bitmap.generation] = aliases.count + 1 }
+                    XCTAssertEqual(aliases[bitmap.generation], reference.alias)
+                    let uploaded = frame.glyphBitmapRegion(bitmap, using: arena)
+                    let bytes = glyphPixels(bitmap)
+                    if bytes.isEmpty {
+                        XCTAssertNil(uploaded)
+                        XCTAssertNil(frame.cachedRegion(type: .glyphBitmap, identifier: bitmap.generation))
+                    } else {
+                        let region = try XCTUnwrap(uploaded)
+                        XCTAssertEqual(region.size, bytes.count)
+                        if let prior = regions[bitmap.generation] {
+                            XCTAssertTrue(prior.resource === region.resource)
+                            XCTAssertEqual(prior.offset, region.offset)
+                            XCTAssertEqual(prior.size, region.size)
+                        } else {
+                            XCTAssertEqual(region.offset, end)
+                            end += region.size
+                            regions[bitmap.generation] = region
+                        }
+                        try assertUploaded(region, equals: bytes)
+                        XCTAssertLessThanOrEqual(zip(bytes, reference.bytes).map { abs(Int($0) - Int($1)) }.max()!, 1)
+                    }
+                    values.append(["alias": reference.alias, "bytes": bytes,
+                                   "offset": uploaded?.offset as Any? ?? NSNull(), "size": uploaded?.size ?? 0])
+                }
+                exports.append(["case": sample.index, "bitmaps": values])
+            }
+            try assertUploaded(prefix, equals: [0xa5, 0xa5, 0xa5])
+            XCTAssertEqual(frame.bufferSnapshot.count, 2)
+            XCTAssertEqual(gpu.requests.count, 1)
+            XCTAssertEqual(gpu.metrics[0].flushes, regions.count + 1)
+        }
+        XCTAssertEqual(aliases.count, 64)
+        XCTAssertEqual(regions.count, 48)
+        if let path = ProcessInfo.processInfo.environment["VVD_GLYPH_REGION_EXPORT"] {
+            try JSONSerialization.data(withJSONObject: exports, options: [.sortedKeys]).write(to: URL(fileURLWithPath: path))
+        }
+        withExtendedLifetime((owner, frame, font)) {}
+    }
+
+    func testGlyphRegionMissAfterFailureRetriesWithoutPublishingAnOwner() throws {
+        let font = try glyphFont(glyphFixture())
+        let gpu = TestDevice()
+        gpu.allocations = [.failure, .unmapped, .mapped()]
+        let owner = RBDevice(device: gpu)
+        let frame = RBRenderFrame(device: owner.rbDevice)
+        let arena = RenderUploadBufferArena(frame: frame)
+        let bitmaps = try glyphBitmaps(font, device: owner.rbDevice)
+        try owner.rbDevice.withQueueContext {
+            XCTAssertNil(frame.glyphBitmapRegion(bitmaps[3], using: arena))
+            XCTAssertTrue(gpu.requests.isEmpty)
+            for _ in 0..<2 {
+                XCTAssertNil(frame.glyphBitmapRegion(bitmaps[0], using: arena))
+                XCTAssertNil(frame.cachedRegion(type: .glyphBitmap, identifier: bitmaps[0].generation))
+                XCTAssertEqual(frame.bufferSnapshot.count, 1)
+            }
+            XCTAssertTrue(gpu.metrics[0].released)
+            let region = try XCTUnwrap(frame.glyphBitmapRegion(bitmaps[0], using: arena))
+            try assertUploaded(region, equals: glyphPixels(bitmaps[0]))
+            XCTAssertEqual(frame.bufferSnapshot.count, 2)
+            XCTAssertEqual(gpu.requests.count, 3)
+            XCTAssertNotNil(frame.glyphBitmapRegion(bitmaps[1], using: arena))
+            XCTAssertEqual(gpu.requests.count, 3)
+            XCTAssertEqual(gpu.metrics.last?.flushes, 1)
+        }
+        withExtendedLifetime((owner, frame, font)) {}
+    }
+
+    func testGlyphRegionCacheSurvivesArenaRolloverAndTableGrowth() throws {
+        let font = try glyphFont(glyphFixture())
+        let gpu = TestDevice()
+        let owner = RBDevice(device: gpu)
+        let frame = RBRenderFrame(device: owner.rbDevice)
+        let arena = RenderUploadBufferArena(frame: frame)
+        let bitmap = try glyphBitmaps(font, device: owner.rbDevice)[0]
+        try owner.rbDevice.withQueueContext {
+            let first = try XCTUnwrap(frame.glyphBitmapRegion(bitmap, using: arena))
+            let snapshot = frame.bufferSnapshot
+            for _ in 0..<24 { XCTAssertNotNil(arena.allocate(length: 262_145, alignment: 16)) }
+            XCTAssertEqual(snapshot.count, 2)
+            XCTAssertEqual(frame.bufferSnapshot.count, 26)
+            XCTAssertTrue(snapshot[1]?.takeUnretainedValue() === first.resource)
+            let again = try XCTUnwrap(frame.glyphBitmapRegion(bitmap, using: arena))
+            XCTAssertTrue(again.resource === first.resource)
+            XCTAssertEqual(again.offset, first.offset)
+            XCTAssertEqual(gpu.requests.count, 25)
+            XCTAssertEqual(gpu.metrics[0].flushes, 1)
+            try assertUploaded(again, equals: glyphPixels(bitmap))
+        }
+        withExtendedLifetime((owner, frame, font)) {}
+    }
+
+    func testGlyphRegionsBelongToEachFrameWhileCPUGenerationIsShared() throws {
+        let font = try glyphFont(glyphFixture())
+        let gpu = TestDevice()
+        let owners = [RBDevice(device: gpu), RBDevice(device: gpu)]
+        let frames = [RBRenderFrame(device: owners[0].rbDevice), RBRenderFrame(device: owners[0].rbDevice),
+                      RBRenderFrame(device: owners[1].rbDevice)]
+        var regions: [RBBufferRegion] = []
+        var generation: UInt32?
+        for frame in frames {
+            try frame.device.withQueueContext {
+                let bitmaps = try glyphBitmaps(font, device: frame.device)
+                if let generation { XCTAssertEqual(generation, bitmaps[0].generation) }
+                else { generation = bitmaps[0].generation }
+                XCTAssertNil(frame.cachedRegion(type: .glyphBitmap, identifier: bitmaps[0].generation))
+                let region = try XCTUnwrap(frame.glyphBitmapRegion(bitmaps[0], using: RenderUploadBufferArena(frame: frame)))
+                XCTAssertFalse(regions.contains { $0.resource === region.resource })
+                regions.append(region)
+                try assertUploaded(region, equals: glyphPixels(bitmaps[0]))
+                XCTAssertEqual(frame.bufferSnapshot.count, 2)
+            }
+        }
+        XCTAssertEqual(gpu.requests.count, 3)
+        XCTAssertEqual(gpu.metrics.map(\.flushes), [1, 1, 1])
+        withExtendedLifetime((owners, frames, font)) {}
+    }
+
+    func testGlyphRegionRetainsNeitherCPUInputNorItsFrameBuffer() throws {
+        let gpu = TestDevice()
+        let owner = RBDevice(device: gpu)
+        var frame: RBRenderFrame? = RBRenderFrame(device: owner.rbDevice)
+        let arena = RenderUploadBufferArena(frame: frame!)
+        weak var weakFont: RBGlyphFont?
+        weak var weakBitmap: GlyphBitmap?
+        weak var weakBuffer: RBBuffer?
+        let region = try owner.rbDevice.withQueueContext { () throws -> RBBufferRegion in
+            let font = try glyphFont(glyphFixture())
+            let bitmap = try glyphBitmaps(font, device: owner.rbDevice)[0]
+            weakFont = font
+            weakBitmap = bitmap
+            let region = try XCTUnwrap(frame!.glyphBitmapRegion(bitmap, using: arena))
+            weakBuffer = region.resource
+            return region
+        }
+        XCTAssertNil(weakFont)
+        XCTAssertNil(weakBitmap)
+        XCTAssertNotNil(weakBuffer)
+        frame = nil
+        XCTAssertNil(weakBuffer)
+        XCTAssertTrue(gpu.metrics[0].released)
+        // Keep borrowed values alive without dereferencing their retired owner.
+        withExtendedLifetime((arena, region, owner)) {}
+    }
+
+    func testGlyphRegionsReachMetalAfterCPUOwnersRetireAndOnResubmission() throws {
+        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+        let owner = RBDevice(device: device.device)
+        let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+        weak var weakFrame: RBRenderFrame?
+        weak var weakWrapper: RBBuffer?
+        weak var weakGPUBuffer: GPUBuffer?
+        weak var weakFont: RBGlyphFont?
+        weak var weakBitmap: GlyphBitmap?
+        GlyphFontCache.shared.reset()
+        defer {
+            GlyphFontCache.shared.reset()
+            GlyphFontCache.shared.maximum.store(16_000_000, ordering: .relaxed)
+        }
+        var expected: [(sample: Int, alias: Int, offset: Int?, pixels: [UInt8])] = []
+        var frameOwner: RBRenderFrame? = RBRenderFrame(device: owner.rbDevice, commandBuffer: commands)
+        let readback = try owner.rbDevice.withQueueContext { () throws -> GPUBuffer in
+            let frame = frameOwner!
+            let arena = RenderUploadBufferArena(frame: frame)
+            let fixture = try glyphFixture()
+            let font = try glyphFont(fixture)
+            weakFrame = frame
+            weakFont = font
+            var source: GPUBuffer?
+            _ = try XCTUnwrap(arena.copy([UInt8](repeating: 0xa5, count: 3)))
+            for sample in fixture.cases {
+                if sample.resetBefore { GlyphFontCache.shared.reset() }
+                GlyphFontCache.shared.maximum.store(sample.maximum, ordering: .relaxed)
+                let bitmaps = try glyphBitmaps(font, device: owner.rbDevice,
+                                              size: sample.emSize, variant: sample.variant)
+                weakBitmap = bitmaps[0]
+                for (bitmap, reference) in zip(bitmaps, sample.bitmaps) {
+                    let region = frame.glyphBitmapRegion(bitmap, using: arena)
+                    if let region {
+                        weakWrapper = region.resource
+                        if let source { XCTAssertTrue(source === region.buffer) }
+                        else { source = region.buffer }
+                    } else {
+                        XCTAssertEqual(bitmap.info.width * bitmap.info.rows, 0)
+                    }
+                    expected.append((sample.index, reference.alias, region?.offset, glyphPixels(bitmap)))
+                }
+            }
+            let buffer = try XCTUnwrap(source)
+            weakGPUBuffer = buffer
+            let readback = try XCTUnwrap(device.device.makeBuffer(length: buffer.length, storageMode: .shared,
+                                                                cpuCacheMode: .defaultCache))
+            let copy = try XCTUnwrap(commands.makeCopyCommandEncoder())
+            // Blit the complete allocation; glyph offsets and sizes can be odd.
+            copy.copy(from: buffer, sourceOffset: 0, to: readback, destinationOffset: 0, size: buffer.length)
+            copy.endEncoding()
+            return readback
+        }
+        frameOwner = nil
+        XCTAssertNil(weakFrame)
+        XCTAssertNil(weakWrapper)
+        XCTAssertNil(weakFont)
+        XCTAssertNil(weakBitmap)
+        XCTAssertNotNil(weakGPUBuffer)
+        let completed = DispatchSemaphore(value: 0)
+        commands.addCompletedHandler { _ in completed.signal() }
+        var captures: [[[String: Any]]] = []
+        for _ in 0..<2 {
+            XCTAssertTrue(commands.commit())
+            XCTAssertEqual(completed.wait(timeout: .now() + 10), .success)
+            let bytes = try XCTUnwrap(readback.contents())
+            var capture: [[String: Any]] = []
+            for value in expected {
+                let pixels = value.offset.map {
+                    Array(UnsafeRawBufferPointer(start: bytes.advanced(by: $0), count: value.pixels.count))
+                } ?? []
+                XCTAssertEqual(pixels, value.pixels)
+                capture.append(["case": value.sample, "alias": value.alias, "bytes": pixels,
+                                "offset": value.offset as Any? ?? NSNull(), "size": pixels.count])
+            }
+            XCTAssertEqual(capture.count, 115)
+            captures.append(capture)
+            XCTAssertNotNil(weakGPUBuffer)
+        }
+        if let path = ProcessInfo.processInfo.environment["VVD_GLYPH_REGION_GPU_EXPORT"] {
+            try JSONSerialization.data(withJSONObject: captures, options: [.sortedKeys]).write(to: URL(fileURLWithPath: path))
+        }
+        withExtendedLifetime(owner) {}
     }
 }

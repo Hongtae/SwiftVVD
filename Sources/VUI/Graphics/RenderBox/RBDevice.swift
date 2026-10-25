@@ -99,6 +99,7 @@ final class RBDevice: @unchecked Sendable {
         let encoderQueue = DispatchQueue(label: "renderbox.encoder", qos: .userInteractive)
         private let queueContext = DispatchSpecificKey<UInt8>()
         private var frameID: UInt32 = 0
+        private var glyphAccess: GlyphLock?
         private let completionLock = NSLock()
         private var completedFrameID: UInt32 = 0
         private let collectionLock = NSLock()
@@ -125,6 +126,25 @@ final class RBDevice: @unchecked Sendable {
         func withQueueContext<Result>(_ body: () throws -> Result) rethrows -> Result {
             if DispatchQueue.getSpecific(key: queueContext) != nil { return try body() }
             return try queue.sync(execute: body)
+        }
+
+        func glyphLock() -> GlyphLock {
+            dispatchPrecondition(condition: .onQueue(queue))
+            if glyphAccess == nil { glyphAccess = GlyphLock() }
+            return glyphAccess!
+        }
+
+        func withGlyphAccess<Result>(font: RBGlyphFont, linear: SIMD4<Double>,
+                                     translation: SIMD2<Double> = .zero, style: UInt32 = 0x43d,
+                                     dilation: SIMD2<Double>,
+                                     _ body: (GlyphLock) throws -> Result) rethrows -> Result? {
+            try withQueueContext {
+                let lock = glyphLock()
+                guard lock.access(font: font.backend, linear: linear, translation: translation,
+                                  style: style, dilation: dilation) else { return nil }
+                defer { lock.unlock() }
+                return try body(lock)
+            }
         }
 
         static var currentAge: UInt32 {

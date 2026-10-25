@@ -10,7 +10,8 @@ import VVD
 
 extension RBRenderPass {
     func renderPrimitive(_ coverage: RBCoverage.Primitive, gradient: RBFill.Gradient,
-                         transform: CGAffineTransform, alpha: Float, params: RBRenderParams) -> Bool {
+                         transform: CGAffineTransform, alpha: Float, masked: Bool = false,
+                         params: RBRenderParams) -> Bool {
         var primitive = RBShader.PrimitiveGlobals()
         guard let lowered = coverage.setGlobals(&primitive, transform: transform, in: self) else { return false }
         if lowered.drawBounds.isEmpty { return true }
@@ -42,17 +43,19 @@ extension RBRenderPass {
             let isOpaque = opaque && (index != 0 || lowered.kind == 1)
             if index != 0 { logicalState = (logicalState & ~UInt32(15 << 6)) | 1 << 6 }
             guard let pipeline = resources.renderState(shader: .primitiveGradientTask,
-                colorFormat: colorFormat, depthFormat: depthFormat, blendState: isOpaque ? .opaque : colorBlend,
+                colorFormat: colorFormat, depthFormat: depthFormat, blendState: isOpaque && !masked ? .opaque : colorBlend,
                 sampleCount: 1, hasPassAttachments: true, layerFormat: descriptor.layerFormat,
                 colorOutput: outputAttachment),
                 let depth = resources.depthStencilState(depth: .read, stencil: .none) else { return false }
             let indexID = frame.bufferID(mesh.region.resource), indexOffset = mesh.region.offset
             let count = mesh.count, stateWord = logicalState
+            let blendWord = blendStateBits(opaque: isOpaque) | (masked ? 16384 : 0)
             if queue == nil { queue = frame.acquireQueue() }
             queue!.operations.append(.init(bounds: bounds,
-                state: SIMD2(stateWord, blendStateBits(opaque: isOpaque)),
+                state: SIMD2(stateWord, blendWord),
                 scissor: commandScissor(scissor), indexBufferID: indexID, buffers: buffers,
-                read: read, write: read, flags: 0x40, textures: textures, encode: { state in
+                read: read | 0x20 | (masked ? 0x10 : 0), write: read,
+                flags: 0x40 | RBDepthState.read.rawValue, textures: textures, encode: { state in
                     guard let encoder = state.renderPass?.encoder else {
                         preconditionFailure("A Primitive paint requires its active pass.")
                     }
@@ -77,7 +80,7 @@ extension RBRenderPass {
                     encoder.setResource(bindings, index: 0)
                     encoder.pushConstant(stages: [.vertex, .fragment], offset: 0,
                         data: UnsafeRawBufferPointer(start: globals.contents.advanced(by: offset), count: length))
-                    withUnsafeBytes(of: stateWord) {
+                    withUnsafeBytes(of: SIMD2(stateWord, blendWord)) {
                         encoder.pushConstant(stages: [.vertex, .fragment], offset: 140, data: $0)
                     }
                     encoder.drawIndexed(indexCount: count, indexType: .uint16,
@@ -91,8 +94,8 @@ extension RBRenderPass {
 
 extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fill == RBFill.Gradient {
     func canRenderGradient(options: RBDisplayList.RenderingOptions) -> Bool {
-        guard style == nil, clip == nil, options.receiverClip == nil, blendMode == .normal,
-              (2...8).contains(coverage.kind), coverage.flags == 0, coverage.mode <= 1,
+        guard style == nil, blendMode == .normal,
+              (1...8).contains(coverage.kind), coverage.flags == 0, coverage.mode <= 1,
               coverage.blurDistance == 0, coverage.strokeWidth.isFinite, coverage.strokeWidth >= 0,
               alpha.isFinite, (0...1).contains(alpha), fill.colorSpace == .sRGB,
               fill.canPrepareGeometry, options.viewport.origin == .zero else { return false }
@@ -100,13 +103,17 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         guard RBDisplayList.Style.isFiniteInvertible(pixels),
               fill.transform.map({ RBDisplayList.Style.isFiniteInvertible($0.pointee.cgAffineTransform) }) ?? true
         else { return false }
+        if coverage.kind == 1 {
+            return coverage.strokeWidth == 0 && canRenderClips(options: options, allowsPath: true)
+        }
+        guard clip == nil, options.receiverClip == nil else { return false }
         return coverage.lowering(pixelTransform: CGAffineTransform(scaleX: CGFloat(coverage.aspect), y: 1)
             .concatenating(pixels), clipBounds: options.viewport) != nil
     }
 
     func renderGradient(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
                         offset: SIMD2<Int32>, masked: Bool, blend: RBBlendFunction) -> Bool {
-        precondition(!masked && blend == .normal)
+        precondition(blend == .normal)
         guard let context = state.context, let params = state.params else {
             preconditionFailure("A Primitive item requires its active task and rendering parameters.")
         }
@@ -115,6 +122,6 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         pixels.tx += CGFloat(offset.x)
         pixels.ty += CGFloat(offset.y)
         return pass.renderPrimitive(coverage, gradient: fill, transform: pixels,
-            alpha: Float(alpha * Float16(options.opacity)), params: params)
+            alpha: Float(alpha * Float16(options.opacity)), masked: masked, params: params)
     }
 }

@@ -41,6 +41,13 @@ extension RBCoverage.Primitive {
         let clip = CGRect(x: Int(scissor.x), y: Int(scissor.y),
                           width: Int(scissor.z), height: Int(scissor.w))
         let pixels = CGAffineTransform(scaleX: CGFloat(aspect), y: 1).concatenating(transform)
+        if kind == 1 {
+            var plane = Self()
+            plane.kind = 2
+            plane.mode = 1
+            plane.rect = RBRect(clip).applying(pixels.inverted())
+            return plane.setGlobals(&globals, transform: pixels, in: pass)
+        }
         guard let lowered = lowering(pixelTransform: pixels, clipBounds: clip) else { return nil }
         let matrix = lowered.pixelTransform ?? pixels
         let sx = Float(2 / pass.viewport.width), sy = Float(-2 / pass.viewport.height)

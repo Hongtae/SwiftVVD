@@ -15,6 +15,7 @@ enum RBDepthState: UInt8 {
 enum RBStencilState: UInt8 {
     case none = 0
     case pathMark = 1
+    case pathClear = 2
     case pathReset = 6
     case pathTest = 7
 }

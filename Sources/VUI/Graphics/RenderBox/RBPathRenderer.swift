@@ -42,6 +42,12 @@ struct RBPathRenderer {
         }
     }
 
+    func renderCoverage(alpha: Float, inverse: Bool, first: Bool, params: RBRenderParams) -> Bool {
+        resolve(CoveragePaint(alpha: alpha, inverse: inverse, first: first,
+                              coverage: rule == 1 ? .evenOdd : .nonZero),
+                mayDiscardShape: inverse && !first, params: params)
+    }
+
     func render(_ gradient: RBFill.Gradient, transform: RBAffineTransform,
                 alpha: Float, params: RBRenderParams) -> Bool {
         withUnsafePointer(to: gradient) { gradient in
@@ -69,29 +75,31 @@ struct RBPathRenderer {
                   params: RBRenderParams) -> Bool
     }
 
-    private func resolve(_ paint: any Paint, params: RBRenderParams) -> Bool {
+    private func resolve(_ paint: any Paint, mayDiscardShape: Bool = true, params: RBRenderParams) -> Bool {
         precondition(records.count == 1 && records[0].buffers.count == 1)
         guard let scissor = pass.scissor else { return true }
         let record = records[0]
         let buffer = record.buffers[0]
-        var integerBounds = RBBounds(record.bounds)
+        var integerBounds = mayDiscardShape ? RBBounds(record.bounds) : pass.bounds
+        integerBounds.intersect(pass.bounds)
         integerBounds.intersect(.init(origin: SIMD2(Int32(scissor.x), Int32(scissor.y)),
                                      size: SIMD2(Int32(scissor.z), Int32(scissor.w))))
         guard !integerBounds.isEmpty else { return true }
         let bounds = CGRect(x: Int(integerBounds.origin.x), y: Int(integerBounds.origin.y),
                             width: Int(integerBounds.size.x), height: Int(integerBounds.size.y))
         let hasStencil = pass.depthFormat.isStencilFormat
+        let marksStencil = hasStencil && mayDiscardShape
         let interior = mode == 0 && Int64(integerBounds.size.x) * Int64(integerBounds.size.y) >= 16384
             && hasStencil
         let stages: [(shader: _Shader, index: Int, count: Int, edges: Int, stencil: RBStencilState, reference: UInt32)]
         if mode == 1 {
-            stages = [(.pathInteriorTask, 1, 63, 21, hasStencil ? .pathMark : .none, hasStencil ? 1 : 0)]
+            stages = [(.pathInteriorTask, 1, 63, 21, marksStencil ? .pathMark : .none, marksStencil ? 1 : 0)]
         } else if interior {
             stages = [(.pathEdgesTask, 0, 64, 32, .pathMark, 1),
                       (.pathInteriorTask, 1, 63, 21, .pathTest, 2),
                       (.pathExteriorTask, 2, 64, 13, .pathTest, 3)]
         } else {
-            stages = [(.pathExteriorTask, 2, 64, 13, hasStencil ? .pathMark : .none, hasStencil ? 1 : 0)]
+            stages = [(.pathExteriorTask, 2, 64, 13, marksStencil ? .pathMark : .none, marksStencil ? 1 : 0)]
         }
         let center = record.bounds.origin + record.bounds.size * 0.5
         let transform = record.transform
@@ -129,7 +137,7 @@ struct RBPathRenderer {
             let instanceCount = (buffer.edges + stage.edges - 1) / stage.edges
             let marking = stage.shader == .pathEdgesTask
             let read: UInt8 = marking ? 0x20 : interior ? 0x29 : 0x28
-            let write: UInt8 = marking ? 1 : hasStencil ? 9 : 8
+            let write: UInt8 = marking ? 1 : stage.stencil != .none ? 9 : 8
             pass.queue!.operations.append(.init(bounds: bounds,
                 state: SIMD2(UInt32(23 + stage.index), marking ? 0 : 720896),
                 scissor: pass.commandScissor(scissor),
@@ -160,7 +168,64 @@ struct RBPathRenderer {
         }
         pass.bufferBindings[1] = .init()
         return paint.fill(in: pass, bounds: bounds.insetBy(dx: -1, dy: -1),
-                          stencil: hasStencil ? .pathReset : .none, params: params)
+                          stencil: marksStencil ? .pathReset : interior ? .pathClear : .none, params: params)
+    }
+
+    private struct CoveragePaint: Paint {
+        let alpha: Float
+        let inverse: Bool
+        let first: Bool
+        let coverage: RBShader.AccumulatorCoverageState
+
+        func fill(in pass: RBRenderPass, bounds: CGRect, stencil: RBStencilState,
+                  params: RBRenderParams) -> Bool {
+            let sx = 2 / Float(pass.viewport.width), sy = -2 / Float(pass.viewport.height)
+            let x = Float(bounds.origin.x) - Float(pass.viewport.minX)
+            let y = Float(bounds.origin.y) - Float(pass.viewport.minY)
+            let globals: [Float] = [Float(bounds.width) * sx, -0.0, 0, Float(bounds.height) * sy,
+                Float(-1).addingProduct(x, sx), Float(1).addingProduct(y, sy), pass.depth, 0, 0]
+            var bytes = globals.withUnsafeBytes { Data($0) }
+            let flags: UInt32 = (inverse ? 1 : 0) | (first ? 0 : 2) | (coverage == .evenOdd ? 4 : 0)
+            let tail: [UInt32] = [UInt32(Float16(alpha).bitPattern), flags]
+            bytes.append(tail.withUnsafeBytes { Data($0) })
+            let writesDepth = pass.clipDepthState == .write && pass.depthFormat.isDepthFormat
+            guard let region = bytes.withUnsafeBytes({ params.uploadBufferArena.copy($0, alignment: 4) }),
+                  let pipeline = params.deviceResources.renderState(
+                    shader: writesDepth ? .pathCoverageDepthTask : .pathCoverageTask,
+                    colorFormat: pass.colorFormat, depthFormat: pass.depthFormat, blendState: .opaque,
+                    sampleCount: 1, hasPassAttachments: true, layerFormat: pass.descriptor.layerFormat),
+                  let depth = params.deviceResources.depthStencilState(depth: writesDepth ? .write : .none,
+                                                                       stencil: stencil),
+                  let scissor = pass.scissor else { return false }
+            let identifier = pass.frame.bufferID(region.resource), offset = region.offset, length = region.size
+            let index = pass.device.indexRegions[2]
+            let indexID = pass.frame.bufferID(index.resource), indexOffset = index.offset
+            pass.bufferBindings[0] = .init(identifier: identifier, offset: offset, length: length)
+            if pass.queue == nil { pass.queue = pass.frame.acquireQueue() }
+            pass.queue!.operations.append(.init(bounds: bounds,
+                state: SIMD2(17 | (coverage.rawValue << 6),
+                             UInt32(inverse ? (first ? 21 : 22) : (first ? 19 : 20)) << 16),
+                scissor: pass.commandScissor(scissor), indexBufferID: indexID, buffers: pass.commandBuffers,
+                read: 8 | (first ? 0 : 0x10) | (writesDepth ? 0x20 : 0) | (stencil == .pathReset ? 1 : 0),
+                write: 0x18 | (writesDepth ? 0x20 : 0) | (stencil == .none ? 0 : 1),
+                flags: writesDepth ? 0x42 : 0x40, stencil: stencil,
+                encode: { state in
+                    guard let encoder = state.renderPass?.encoder else {
+                        preconditionFailure("Path coverage requires its active pass.")
+                    }
+                    encoder.setRenderPipelineState(pipeline)
+                    encoder.setDepthStencilState(depth)
+                    encoder.setStencilReferenceValue(0)
+                    encoder.setCullMode(.none)
+                    encoder.setScissorRect(.init(x: Int(scissor.x), y: Int(scissor.y),
+                                                width: Int(scissor.z), height: Int(scissor.w)))
+                    encoder.pushConstant(stages: [.vertex, .fragment], offset: 0, data: UnsafeRawBufferPointer(
+                        start: state.buffer(at: identifier)!.contents.advanced(by: offset), count: length))
+                    encoder.drawIndexed(indexCount: 4, indexType: .uint16, indexBuffer: state.buffer(at: indexID)!.buffer,
+                        indexBufferOffset: indexOffset, instanceCount: 1, baseVertex: 0, baseInstance: 0)
+                }))
+            return true
+        }
     }
 
     private struct ColorPaint: Paint {

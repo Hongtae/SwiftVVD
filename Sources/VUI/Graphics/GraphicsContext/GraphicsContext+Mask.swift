@@ -409,6 +409,24 @@ extension GraphicsContext {
             )
             return
         }
+        let glyphSource = contents.rootLayer?.singleItem is RBDisplayList.GenericItem1<RBCoverage.Glyphs, RBFill.Color> ||
+            (contents.rootLayer?.singleItem as? RBDisplayList.LayerItem)?.layer?.singleItem
+                is RBDisplayList.GenericItem1<RBCoverage.Glyphs, RBFill.Color>
+        if effect.isEmpty, options.subtracting(.inverse).isEmpty, glyphSource {
+            let builder = RBDisplayList.Builder()
+            builder.setProfile(.init(rawValue: 2))
+            let command = DrawingClip(transform: .identity,
+                contents: .layer(contents, opacity, options), effect: effect)
+            let clip = RBDisplayList.Clip.make(command)
+            let receiving = RBDisplayList.CachedTransform(builder: builder)
+                .transformClip(RBDisplayList.ClipNode(clip: clip, next: nil))
+            if let receiving, receiving.next == nil,
+               let glyphs = receiving.clip as? RBDisplayList.GenericClip<RBCoverage.Glyphs>,
+               applyGlyphClip(glyphs, command: command, layerBounds: bounds) {
+                withExtendedLifetime(builder) {}
+                return
+            }
+        }
         if effect.projection == nil, options.subtracting(.inverse).isEmpty,
            let imageMask = drawingBackend.preparedImageClipMask(contents, builder: storage.destinationList.builder,
                pixels: CGAffineTransform(translationX: contentOffset.x, y: contentOffset.y)
@@ -725,6 +743,42 @@ extension GraphicsContext {
         } else {
             Log.error("GraphicsContext error: failed to create new context.")
         }
+    }
+
+    // Bridge a prepared Glyph Clip to paint consumers that still sample masks.
+    // The command retains its existing owner; the temporary receiving copy is
+    // consumed synchronously and its GPU resources belong to the Frame.
+    mutating func applyGlyphClip(_ clip: RBDisplayList.GenericClip<RBCoverage.Glyphs>,
+                                command: DrawingClip, layerBounds: CGRect) -> Bool {
+        guard recording == nil else { return false }
+        let pixels = CGAffineTransform(translationX: contentOffset.x, y: contentOffset.y)
+            .concatenating(CGAffineTransform(scaleX: contentScaleFactor, y: contentScaleFactor))
+            .concatenating(CGAffineTransform(translationX: viewport.minX, y: viewport.minY))
+        let logicalSize = viewport.size / contentScaleFactor
+        let canonicalView = CGAffineTransform(translationX: contentOffset.x, y: contentOffset.y)
+            .concatenating(CGAffineTransform(scaleX: 1 / logicalSize.width, y: 1 / logicalSize.height))
+            .concatenating(CGAffineTransform(scaleX: 2, y: -2))
+            .concatenating(CGAffineTransform(translationX: -1, y: 1))
+        guard viewTransform == canonicalView else { return false }
+        finish()
+        guard let mask = drawingBackend.preparedGlyphClipMask(clip, pixels: pixels, viewport: viewport),
+              let combined = _resolveR8MaskTexture(maskTexture, mask) else { return false }
+        let coverage = storage.state.pointee.maskCoverageRect
+        let scissor = storage.state.pointee.clipScissorRect
+        maskTexture = combined
+        storage.state.pointee.maskCoverageRect = coverage
+        storage.state.pointee.clipScissorRect = scissor
+        deviceClipBoundingRect = Self.resolvedLayerClipBoundingRect(deviceClipBoundingRect,
+            layerBounds: layerBounds, opacity: Double(clip.alpha), options: clip.mode == 1 ? .inverse : [])
+        if case let .glyphs(source) = command.contents {
+            // Typed commands already belong to a Heap. Receive an independent
+            // copy instead of registering that source in the destination again.
+            storage.state.pointee.clip = RBDisplayList.CachedTransform(builder: storage.destinationList.builder)
+                .transformClip(source, tail: storage.state.pointee.clip)
+        } else {
+            pushClip(command)
+        }
+        return true
     }
 
     // A single image contributes sampled alpha directly to coverage. Avoid

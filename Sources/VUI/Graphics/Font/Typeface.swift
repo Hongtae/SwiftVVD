@@ -80,6 +80,7 @@ protocol Typeface {
     var identifier: String { get }
     var isEmojiFallback: Bool { get }
     var hasColorGlyphs: Bool { get }
+    var glyphSourceInput: RBGlyphFont.Input? { get }
 
     func isEqual(to: any Typeface) -> Bool
     func hashIdentity(into hasher: inout Hasher)
@@ -92,6 +93,7 @@ extension Typeface {
     var featureCatalog: VVD.FontFeatures? { nil }
     var isEmojiFallback: Bool { false }
     var hasColorGlyphs: Bool { false }
+    var glyphSourceInput: RBGlyphFont.Input? { nil }
     func glyph(at index: UInt32) -> TypefaceGlyph? { nil }
     func glyphBounds(at index: UInt32) -> CGRect? { nil }
     func allowsMarkComposition(at index: UInt32) -> Bool { false }
@@ -464,6 +466,7 @@ struct TextureTypeface: VVDFontBackedTypeface {
     let textureFont: VVD.TextureFont
     private let layoutMetrics: ScaleInvariantTypefaceMetrics?
     let decorationMetrics: TypefaceDecorationMetrics?
+    private let glyphFont: RBGlyphFont.Provider?
     typealias GlyphData = VVD.TextureFont.GlyphData
 
     init(
@@ -487,9 +490,17 @@ struct TextureTypeface: VVDFontBackedTypeface {
         self.layoutMetrics = layoutMetrics
         self.decorationMetrics = layoutMetrics?.decorationMetrics ??
             typefaceDecorationMetrics(for: textureFont)
+        if !textureFont.hasColor, textureFont.boldStrength == 0,
+           textureFont.outlineThickness == 0, logicalEmbolden == 0 {
+            glyphFont = RBGlyphFont.Provider(font: layoutMetrics?.font ?? textureFont,
+                scale: layoutMetrics?.renderScale ?? 1, descriptor: self.selectedFont?.descriptor)
+        } else {
+            glyphFont = nil
+        }
     }
 
     var font: VVD.Font { textureFont }
+    var glyphSourceInput: RBGlyphFont.Input? { glyphFont?.value }
 
     func withSize(_ size: CGFloat, selectedFont: SelectedFont? = nil,
                   coordinates requestedCoordinates: [UInt32: CGFloat]? = nil) -> Self? {

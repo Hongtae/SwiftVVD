@@ -199,7 +199,16 @@ extension RBDisplayList {
             let typedPaintStyle = state.style == nil || state.style is ColorMatrixStyle
             let typedImageStyle = typedPaintStyle || state.style is FilterStyle<RBFilter.GaussianBlur>
             let item: Item
-            if case let .layer(contents, frame: nil) = recording.contents,
+            if case let .text(drawing, shading) = recording.contents,
+               case .glyphs = drawing.contents, let source = drawing.glyphSource,
+               shading.properties.count == 1, case .color = shading.properties[0],
+               let color = recording.color {
+                let sourceHeap = RBHeap.Storage.make(inlineCapacity: 256)
+                let coverage = source.makeCoverage(in: sourceHeap)
+                item = GenericItem(coverage: coverage.copy(in: heap), fill: RBFill.Color(value: color),
+                    transform: source.transform.concatenating(state.transform), clip: state.clip)
+                withExtendedLifetime(sourceHeap) {}
+            } else if case let .layer(contents, frame: nil) = recording.contents,
                contents.rootLayer != nil {
                 item = LayerItem(contents: contents)
             } else if case let .stroke(path, shading, strokeStyle, isAntialiased, _) = recording.contents,
@@ -223,6 +232,14 @@ extension RBDisplayList {
                         bounds: RBRect(bounds.isNull ? path.boundingBoxOfPath : bounds),
                         flags: shader.options.contains(.dithersColor) ? 1 : 0),
                     transform: state.transform, clip: state.clip)
+            } else if case let .shading(shading, _) = recording.contents, state.style == nil,
+                      let paint = RBFill.Gradient.recording(shading, in: heap) {
+                var coverage = RBCoverage.Primitive()
+                coverage.kind = 1
+                coverage.mode = 1
+                coverage.rect = .infinite
+                item = GenericItem(coverage: coverage, fill: paint,
+                                   transform: state.transform, clip: state.clip)
             } else if case .shading = recording.contents, state.style == nil, let color = recording.color {
                 var coverage = RBCoverage.Primitive()
                 coverage.kind = 1
@@ -305,6 +322,12 @@ extension RBDisplayList {
                 item = Item(clip: state.clip)
             }
             item.recording = recording
+            if item is GenericItem1<RBCoverage.Glyphs, RBFill.Color>,
+               case let .text(value, shading) = item.recording!.contents {
+                var drawing = value
+                drawing.glyphSource = nil
+                item.recording!.contents = .text(drawing, shading)
+            }
             if item is LayerItem {
                 // The retained owner supplies the execution view. Do not keep
                 // another command payload that can disagree with its layer.
@@ -620,6 +643,9 @@ extension RBDisplayList {
                              masked: Bool, blend: RBBlendFunction) -> Bool {
             // Select the admitted generic specialization here; the task calls
             // the item virtual without knowing its concrete coverage or paint.
+            if let item = self as? GenericItem1<RBCoverage.Glyphs, RBFill.Color> {
+                return item.renderGlyphs(state, in: pass, offset: offset, masked: masked, blend: blend)
+            }
             if let item = self as? GenericItem1<RBCoverage.Primitive, RBFill.Color> {
                 return item.renderPrimitive(state, in: pass, offset: offset, masked: masked, blend: blend)
             }
@@ -683,7 +709,12 @@ extension RBDisplayList {
 
         override func updateRecording() {
             if let recording {
-                transform = recording.state.transform
+                if coverage is RBCoverage.Glyphs,
+                   case let .text(drawing, _) = recording.contents, let basis = drawing.glyphBasis {
+                    transform = basis.concatenating(recording.state.transform)
+                } else {
+                    transform = recording.state.transform
+                }
                 if let color = recording.color { fill.replaceColor(color) }
             }
         }
@@ -694,13 +725,22 @@ extension RBDisplayList {
         }
 
         override var canMakeClip: Bool {
+            if coverage is RBCoverage.Path, fill is RBFill.Color, fill.clipAlpha != nil,
+               style == nil, let recording, case .fill = recording.contents { return true }
+            if coverage is RBCoverage.Glyphs, fill is RBFill.Color, fill.clipAlpha != nil,
+               style == nil, let recording, case .text = recording.contents { return true }
             if coverage is RBCoverage.Stroke<RBCoverage.StrokeablePath>, fill is RBFill.Color,
                fill.clipAlpha != nil,
                let recording, case .stroke = recording.contents { return true }
             if self is GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Custom>,
                style == nil, recording != nil { return true }
             if self is GenericItem1<RBCoverage.Primitive, RBFill.Image>, style == nil, recording != nil { return true }
-            if self is GenericItem1<RBCoverage.Primitive, RBFill.Gradient>, style == nil, recording != nil { return true }
+            if self is GenericItem1<RBCoverage.Primitive, RBFill.Gradient>, style == nil, let recording {
+                // Infinite paint retains its attached coverage. It cannot be
+                // converted by the finite fill's direct Primitive clip path.
+                if case .shading = recording.contents { return false }
+                return true
+            }
             guard coverage is RBCoverage.Primitive, fill.clipAlpha != nil, let recording,
                   case .fill = recording.contents else { return false }
             return true
@@ -708,6 +748,17 @@ extension RBDisplayList {
 
         override func makeClip(using builder: Builder, alpha: Float, mode: UInt8,
                                into clips: inout RBVector<4, Clip>) {
+            if let coverage = coverage as? RBCoverage.Path,
+               fill is RBFill.Color, let paintAlpha = fill.clipAlpha,
+               style == nil, let recording, case let .fill(path, _, style) = recording.contents {
+                let command = GraphicsContext.DrawingClip(transform: transform,
+                    contents: .path(path, style, mode == 1 ? .inverse : []))
+                let clip = GenericClip(heap: builder.heap, coverage: coverage, transform: transform,
+                                       alpha: (alpha * paintAlpha) * Float(self.alpha), mode: mode, command: command)
+                clips.append(clip)
+                destroy()
+                return
+            }
             if (self is GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Custom> ||
                 self is GenericItem1<RBCoverage.Primitive, RBFill.Image> ||
                 self is GenericItem1<RBCoverage.Primitive, RBFill.Gradient> && fill.clipAlpha == nil),
@@ -723,6 +774,19 @@ extension RBDisplayList {
                                     mode == 1 ? .inverse : []))
                 let clip = GenericClip(heap: builder.heap, coverage: stroke, transform: transform,
                                        alpha: (alpha * paintAlpha) * Float(self.alpha), mode: mode, command: command)
+                clips.append(clip)
+                destroy()
+                return
+            }
+            if let glyphs = coverage as? RBCoverage.Glyphs,
+               fill is RBFill.Color, let paintAlpha = fill.clipAlpha,
+               style == nil, let recording, case .text = recording.contents {
+                var maskRecording = recording
+                maskRecording.state.opacity = Double(self.alpha)
+                let clip = GenericClip<RBCoverage.Glyphs>(heap: builder.heap,
+                    coverage: glyphs, transform: transform,
+                    alpha: (alpha * paintAlpha) * Float(self.alpha), mode: mode,
+                    glyphMask: RBRecordedGlyphMask(recording: maskRecording, layerAlpha: alpha))
                 clips.append(clip)
                 destroy()
                 return

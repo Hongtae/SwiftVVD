@@ -11,6 +11,12 @@ import VVD
 /// Selected face inputs retained independently of device resources.
 /// Device resources and rendering modes do not identify a font for character composition.
 struct SelectedFont {
+    enum Construction: Equatable {
+        case direct
+        case registered
+        case supplied
+    }
+
     enum Source: Equatable {
         case file(URL, faceIndex: Int, namedInstance: Int?)
         case data(ExternalFontData, faceIndex: Int)
@@ -32,6 +38,7 @@ struct SelectedFont {
 
     struct Descriptor: Equatable {
         let source: Source
+        var construction: Construction = .supplied
         var postScriptName: String?
         var derivesOpticalSize = false
         var isSystemFont = false

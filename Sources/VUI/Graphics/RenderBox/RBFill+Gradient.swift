@@ -33,11 +33,25 @@ extension RBFill.Gradient {
     private func setGradientColor(_ globals: inout Data, alpha: Float,
                                   in pass: RBRenderPass, params: RBRenderParams) -> Bool {
         precondition(stopStorage.count >= 2)
-        let interpolation: RBColorSpace = options.contains(.linearColor) ? .linearSRGB : colorSpace
+        let perceptual = usesPerceptualInterpolation
+        let interpolation: RBColorSpace = options.contains(.linearColor) || perceptual ? .linearSRGB : colorSpace
         let colors = stopStorage.map { stop -> SIMD4<Float16> in
             var color = RBFill.Color(value: RecordedColor(SIMD4<Float>(stop.color), colorSpace: colorSpace))
             color.convert(to: interpolation, usingHalfTransfer: true)
             var result = SIMD4<Float16>(color.value.components)
+            if perceptual {
+                let rgb = SIMD3<Float>(Float(result.x), Float(result.y), Float(result.z))
+                let coefficients: [SIMD3<Float>] = [
+                    SIMD3(0.4122214615345001, 0.5363325476646423, 0.05144599452614784),
+                    SIMD3(0.21190349757671356, 0.6806995272636414, 0.10739696025848389),
+                    SIMD3(0.08830246329307556, 0.2817188501358032, 0.6299787163734436)]
+                for i in 0..<3 {
+                    let c = coefficients[i]
+                    let value = (rgb.x * c.x).addingProduct(rgb.y, c.y).addingProduct(rgb.z, c.z)
+                    let root = pow(abs(value), Float(1) / 3)
+                    result[i] = Float16(value < 0 ? -root : root)
+                }
+            }
             result.w = Float16(Float(stop.color.w) * alpha)
             for i in 0..<3 { result[i] *= result.w }
             return result
@@ -124,9 +138,10 @@ extension RBFill.Gradient {
         var fill = kind << 3
         if !isUniform { fill |= stopStorage.count <= 6 ? 128 : 256 }
         else if stopStorage.count > 2 { fill |= 384 }
-        if options.contains(.linearColor) {
+        if options.contains(.linearColor) || usesPerceptualInterpolation {
             fill |= 1
             if alpha == 1 && isOpaque { fill |= 2 }
+            if usesPerceptualInterpolation { fill |= 4 }
         }
         state = (state & 0xffff) | (fill << 16)
     }

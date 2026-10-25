@@ -75,6 +75,8 @@ extension GraphicsContext {
                 paintAlpha = Float16(item.fill.value.components.w)
             } else if let item = item as? RBDisplayList.GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color> {
                 paintAlpha = Float16(item.fill.value.components.w)
+            } else if let item = item as? RBDisplayList.GenericItem1<RBCoverage.Glyphs, RBFill.Color> {
+                paintAlpha = Float16(item.fill.value.components.w)
             } else if let item = item as? RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Color> {
                 paintAlpha = Float16(item.fill.value.components.w)
             } else if let item = item as? RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Gradient> {
@@ -156,6 +158,49 @@ extension GraphicsContext {
         guard drawPreparedRoot(layer, recordsContentBounds: false) else { return false }
         recordContentBounds(item.bounds(flags: []).cgRect,
             transparent: Float16(paint.value.components.w) * Float16(opacity) == 0)
+        return true
+    }
+
+    func drawGradientGlyphRoot(_ drawing: TextDrawing, shading: Shading) -> Bool {
+        guard drawing.glyphSource != nil, !drawing.clipBounds,
+              case .glyphs = drawing.contents, storage.state.pointee.style == nil else { return false }
+        switch shading.storage {
+        case .gradient, .resolved(.gradient), .resolved(.fillGradient): break
+        default: return false
+        }
+        guard let resolved = shading.resolve(in: storage, levels: 1) else { return false }
+        let paint = Shading(storage: .resolved(resolved))
+        guard RBFill.Gradient.canRecord(paint) else { return false }
+        // The layer owns context opacity. The inner retained Color content
+        // supplies only coverage and is converted when its Clip is prepared.
+        drawLayer { layer in
+            layer.clipToLayer { mask in
+                mask.draw(drawing, shading: .color(.white))
+            }
+            layer.draw(shading: paint, bounds: drawing.bounds)
+        }
+        return true
+    }
+
+    func drawGlyphRoot(_ drawing: TextDrawing, shading: Shading) -> Bool {
+        guard drawing.glyphSource != nil, !drawing.clipBounds,
+              case .glyphs = drawing.contents, storage.state.pointee.style == nil,
+              shading.properties.count == 1, case let .color(color) = shading.properties[0]
+        else { return false }
+        var state = DrawingState(self)
+        state.transform = .identity
+        state.opacity = 1
+        state.clip = nil
+        state.style = nil
+        var command = RBDisplayList.Item.Recording(state: state,
+            contents: .text(drawing, shading), geometryBounds: drawing.bounds)
+        command.color = RecordedColor(color.resolve(in: environment))
+        let item = RBDisplayList.Item.make(recording: command, using: storage.destinationList.builder.heap)
+        guard item is RBDisplayList.GenericItem1<RBCoverage.Glyphs, RBFill.Color> else { return false }
+        let layer = RBDisplayList.Layer(flags: 0x100)
+        layer.appendItem(item)
+        guard drawPreparedRoot(layer, recordsContentBounds: false) else { return false }
+        recordContentBounds(drawing.bounds, transparent: command.color!.components.w * Float(opacity) == 0)
         return true
     }
 

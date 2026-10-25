@@ -313,6 +313,7 @@ extension RBDisplayList {
                items.allSatisfy({ item in
                    item.recording != nil && item.style == nil && item.blendMode == .normal &&
                        (item is GenericItem1<RBCoverage.Primitive, RBFill.Color> ||
+                        item is GenericItem1<RBCoverage.Glyphs, RBFill.Color> ||
                         item is GenericItem1<RBCoverage.Primitive, RBFill.Image> ||
                         item is GenericItem1<RBCoverage.Primitive, RBFill.Gradient>)
                }) {
@@ -709,6 +710,8 @@ extension RBDisplayList {
                   item is GenericItem1<RBCoverage.Primitive, RBFill.Color> ||
                   item is GenericItem1<RBCoverage.Path, RBFill.Color> ||
                   item is GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color> ||
+                  item is GenericItem1<RBCoverage.Glyphs, RBFill.Color> ||
+                  item is GenericItem1<RBCoverage.Primitive, RBFill.Gradient> ||
                   item is GenericItem1<RBCoverage.Path, RBFill.Gradient> ||
                   item is GenericItem1<RBCoverage.Path, RBFill.Image> ||
                   item is GenericItem1<RBCoverage.Primitive, RBFill.Image> ||

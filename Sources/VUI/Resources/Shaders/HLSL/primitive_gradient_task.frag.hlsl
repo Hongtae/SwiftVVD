@@ -11,6 +11,7 @@
 #include "primitive_gradient_task.hlsli"
 #include "gradient_paint.hlsli"
 #include "primitive_distance.hlsli"
+[[vk::input_attachment_index(1)]] [[vk::binding(7, 0)]] SubpassInput<float2> accumulator;
 
 float cubicCoverage(float t) { return h(h(t * t) * h(mad(t, -2, 3))); }
 float primitiveCoverage(float2 p) {
@@ -40,5 +41,7 @@ float4 primitive_gradient_task(GradientInput input) : COLOR_OUTPUT {
     float3 n = h(float3((noise >> 16) & 255, (noise >> 8) & 255, noise & 255) / 255.0);
     float3 offset = h(mad(n, f16tof32(0x2004), f16tof32(0x9c04)));
     color.rgb = h(mad(offset, color.a, color.rgb));
-    return h(color * primitiveCoverage(input.primitivePosition));
+    float coverage = primitiveCoverage(input.primitivePosition);
+    if ((paint.blendState & 16384) != 0) coverage = h(coverage * accumulator.SubpassLoad().x);
+    return h(color * coverage);
 }

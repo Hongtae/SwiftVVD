@@ -55,6 +55,8 @@ final class RenderPassCommandRecorder: RenderCommandEncoder {
     private var fragmentConstants: Data?
     private(set) var drawFragmentConstantUpdates: [Data?] = []
     private(set) var indexBindings: [(buffer: ObjectIdentifier, offset: Int, instances: Int)] = []
+    private var stencilReference: UInt32 = 0
+    private(set) var drawStencilReferences: [UInt32] = []
     init(_ base: any RenderCommandEncoder) { self.base = base }
     var commandBuffer: any CommandBuffer { base.commandBuffer }
     var isCompleted: Bool { base.isCompleted }
@@ -91,7 +93,10 @@ final class RenderPassCommandRecorder: RenderCommandEncoder {
     func setBlendColor(red: Float, green: Float, blue: Float, alpha: Float) {
         base.setBlendColor(red: red, green: green, blue: blue, alpha: alpha)
     }
-    func setStencilReferenceValue(_ value: UInt32) { base.setStencilReferenceValue(value) }
+    func setStencilReferenceValue(_ value: UInt32) {
+        stencilReference = value
+        base.setStencilReferenceValue(value)
+    }
     func setStencilReferenceValues(front: UInt32, back: UInt32) {
         base.setStencilReferenceValues(front: front, back: back)
     }
@@ -117,6 +122,7 @@ final class RenderPassCommandRecorder: RenderCommandEncoder {
         if let scissor = scissors.last { drawScissors.append(scissor) }
         if captureVertices {
             drawBindings.append(resourceBindings)
+            drawStencilReferences.append(stencilReference)
             drawFragmentConstantUpdates.append(fragmentConstants)
             fragmentConstants = nil
         }
@@ -135,6 +141,7 @@ final class RenderPassCommandRecorder: RenderCommandEncoder {
         if let scissor = scissors.last { drawScissors.append(scissor) }
         if captureVertices {
             drawBindings.append(resourceBindings)
+            drawStencilReferences.append(stencilReference)
             drawFragmentConstantUpdates.append(fragmentConstants)
             fragmentConstants = nil
         }

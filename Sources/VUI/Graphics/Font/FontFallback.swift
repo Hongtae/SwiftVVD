@@ -114,6 +114,7 @@ final class TerminalFallbackTypeface: Typeface {
 
 final class ShapingFeatureTypeface: Typeface {
     func resolveIfNeeded() -> Bool { base.resolveIfNeeded() }
+    var glyphSourceInput: RBGlyphFont.Input? { base.glyphSourceInput }
 
     private struct Selection: Sendable {
         let catalog: VVD.FontFeatures
@@ -295,6 +296,7 @@ final class ShapingFeatureTypeface: Typeface {
 }
 
 final class DeferredTypeface: Typeface {
+    var glyphSourceInput: RBGlyphFont.Input? { resolved?.glyphSourceInput }
     private struct State: @unchecked Sendable {
         var resolved: Typeface? = nil
     }

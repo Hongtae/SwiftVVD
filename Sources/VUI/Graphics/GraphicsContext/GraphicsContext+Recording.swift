@@ -13,6 +13,7 @@ extension GraphicsContext {
             case path(Path, FillStyle, ClipOptions)
             case layer(any RBLayerExecutionContents, Double, ClipOptions)
             case item(RBDisplayList.ItemClip)
+            case glyphs(RBDisplayList.GenericClip<RBCoverage.Glyphs>)
         }
 
         let transform: CGAffineTransform
@@ -31,6 +32,8 @@ extension GraphicsContext {
             case let .item(clip):
                 guard let item = clip.item else { preconditionFailure("ItemClip has retired") }
                 return item.blurInputMinimumScale
+            case let .glyphs(clip):
+                return clip.minScale()
             }
         }
 
@@ -61,6 +64,12 @@ extension GraphicsContext {
                     builder: context.storage.destinationList.builder, transform: context.transform))
                 context.clip(toLayer: layer.recording!.moveContents(), opacity: opacity,
                              options: options, receivingBounds: receivingBounds, effect: effect)
+            case let .glyphs(clip):
+                if context.applyGlyphClip(clip, command: self, layerBounds: clip.bounds.cgRect) { return }
+                guard let mask = clip.recordedGlyphMask else {
+                    preconditionFailure("A Glyph Clip requires its active batch executor.")
+                }
+                mask.apply(to: &context, mode: clip.mode, receivingBounds: receivingBounds)
             }
         }
     }
@@ -281,7 +290,16 @@ extension RBDisplayList.Item {
                            primitiveIsAntialiased: primitiveAntialiased)
         case let .image(image, rect, style):
             context.draw(image, in: rect, style: style)
-        case let .text(drawing, shading):
+        case let .text(value, shading):
+            var drawing = value
+            if context.recording != nil,
+               let item = self as? RBDisplayList.GenericItem1<RBCoverage.Glyphs, RBFill.Color>,
+               let font = item.coverage.font, let basis = drawing.glyphBasis {
+                drawing.glyphSource = RBGlyphSource(font: font,
+                    glyphs: Array(item.coverage.glyphs), positions: Array(item.coverage.positions), transform: basis,
+                    dilationVector: item.coverage.dilationVector,
+                    shouldDrawBitmapRuns: item.coverage.flags & 1 != 0)
+            }
             context.draw(drawing, shading: shading)
         case let .layer(contents, frame):
             // Retained filters belong to the layer. The command executor
