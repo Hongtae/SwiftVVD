@@ -49,11 +49,9 @@ final class RBFill {
     }
 
     static func imageResource(_ shading: GraphicsContext.ResolvedShading) -> AnyObject? {
-        // Ready GPU source identity follows the backing texture. Presentation
-        // wrappers keep independent metadata and producer dependencies.
         switch shading {
-        case let .fillImage(paint): paint.image.texture.map { $0 as AnyObject }
-        case let .tiledImage(image, _, _, _): image.texture.map { $0 as AnyObject }
+        case let .fillImage(paint): paint.image.sourceResource
+        case let .tiledImage(image, _, _, _): image.sourceResource
         default: nil
         }
     }
@@ -73,12 +71,24 @@ final class RBFill {
     }
 
     struct Image {
-        var image: GraphicsImage
+        var image: GraphicsImage {
+            didSet { reloadContents() }
+        }
+        private var component: UInt8?
+        private var headroom: SIMD2<Float16> = .zero
         var transform: CGAffineTransform
         var tint: SIMD4<Float16>
-        var usesImageAlpha: Bool
+        var flags: UInt8 = 0
+        var usesImageAlpha: Bool {
+            get { flags & 1 != 0 }
+            set { flags = newValue ? flags | 1 : flags & ~1 }
+        }
+        var dithersColor: Bool { flags & 2 != 0 }
         var destinationRect: CGRect? = nil
         var window = RBRect(origin: .zero, size: SIMD2(repeating: 1))
+        // Source setter mode and prepared shader mode belong to different
+        // stages. Interpolation occupies neither of these coordinate fields.
+        var sourceCoordinateMode: UInt8 = 0
         var coordinateMode: UInt32 = 1
 
         init(image: GraphicsImage, transform: CGAffineTransform, tint: SIMD4<Float>,
@@ -88,6 +98,53 @@ final class RBFill {
             self.tint = SIMD4<Float16>(tint)
             self.usesImageAlpha = usesImageAlpha
             self.destinationRect = destinationRect
+            if let resizing = image.resizingInfo {
+                if resizing.capInsets != EdgeInsets() {
+                    sourceCoordinateMode = resizing.mode == .tile ? 6 : 5
+                } else if resizing.mode == .tile {
+                    sourceCoordinateMode = 2
+                }
+            }
+            reloadContents()
+        }
+
+        private mutating func reloadContents() {
+            headroom = .zero
+            guard case let .texture(source) = image.contents else {
+                component = nil
+                return
+            }
+            if case let .bitmap(requiredComponent, limits) = source.metadataSource {
+                component = requiredComponent
+                headroom = limits
+                return
+            }
+            guard source.metadataSource == .gpuTexture, let texture = source.texture else {
+                component = nil
+                return
+            }
+            // Required source precision is independent of sample encoding,
+            // tint and the receiving target's working color space.
+            switch texture.pixelFormat {
+            case .r8Unorm, .rg8Unorm, .rgba8Unorm, .rgba8Unorm_srgb,
+                 .bgra8Unorm, .bgra8Unorm_srgb:
+                component = 1
+            case .r16Unorm, .rg16Unorm, .rgba16Unorm,
+                 .rgb10a2Unorm, .bgr10a2Unorm:
+                component = 2
+            case .r16Float, .r32Float, .rg16Float, .rg32Float,
+                 .rgba16Float, .rgba32Float, .rg11b10Float, .rgb9e5Float:
+                component = 5
+            default:
+                component = nil
+            }
+        }
+
+        var colorInfo: RBColorInfo? {
+            guard let component else { return nil }
+            var result = RBColorInfo()
+            result.image(component: component, headroom: headroom)
+            return result
         }
 
         func prepareTint(in space: RBColorSpace, alpha: Float16 = 1) -> SIMD4<Float> {
@@ -168,6 +225,14 @@ final class RBFill {
     struct Color {
         var value: RecordedColor
 
+        func isWhite(in space: RBColorSpace) -> Bool {
+            guard value.components.w == 1 else { return false }
+            var color = self
+            color.convert(to: space)
+            let threshold = Float(bitPattern: 0x3a83126f)
+            return (0..<3).allSatisfy { abs(color.value.components[$0] - 1) < threshold }
+        }
+
         func prepare(in space: RBColorSpace) -> SIMD4<Float16> {
             let input = value.components
             // The invalid-color sentinel is checked before conversion and
@@ -202,7 +267,7 @@ final class RBFill {
             let input = value.components
             value = RecordedColor(
                 SIMD4(convert(input.x), convert(input.y), convert(input.z), input.w),
-                colorSpace: space)
+                colorSpace: space, headroom: value.headroom)
         }
 
         mutating func appendColorFunction(_ function: RBColorMatrixFn,
@@ -264,10 +329,18 @@ final class RBFill {
         private(set) var colorSpace: RBColorSpace
         let options: GraphicsContext.GradientOptions
         let isUniform: Bool
-        let isOpaque: Bool
+        private(set) var isOpaque: Bool
         // The command executor still consumes resolved interpolation metadata.
         // The arena span owns the mutable Half color operands independently.
         private var source: ResolvedGradient
+
+        var colorInfo: RBColorInfo {
+            var info = RBColorInfo()
+            info.colors(stopStorage.baseAddress.map(UnsafeRawPointer.init),
+                count: stopStorage.count, stride: MemoryLayout<Stop>.stride,
+                colorSpace: colorSpace, headroom: SIMD2(1, 0))
+            return info
+        }
 
         init?(_ gradient: ResolvedGradient, geometry: GraphicsContext.GradientGeometry,
               options: GraphicsContext.GradientOptions = [], in heap: RBHeap.Storage) {
@@ -333,16 +406,26 @@ final class RBFill {
         mutating func appendColorFunction(_ function: RBColorMatrixFn,
                                           options: GraphicsContext.FilterOptions,
                                           isPremultiplied: Bool) {
-            let linear = options.contains(.linearColor)
-            let space: RBColorSpace = linear ? .linearSRGB : .sRGB
-            let matrix = function.colorMatrix(options: options)
+            _ = appendColorFunction(function,
+                flags: .init(options: options, isPremultiplied: isPremultiplied))
+        }
+
+        mutating func appendColorFunction(_ function: RBColorMatrixFn,
+                                          flags: RBColorFilterFlags) -> Float {
+            let space = flags.colorSpace(colorSpace)
+            var matrix = function.colorMatrix(options: space == .linearSRGB ? .linearColor : [])
+            let premultiplied = flags.contains(.premultiplied)
+            let factor = flags.contains(.extractAlpha)
+                ? matrix.removeAlphaFactor(premultiplied: premultiplied) : 1
             for index in stopStorage.indices {
                 var color = Color(value: RecordedColor(SIMD4<Float>(stopStorage[index].color), colorSpace: colorSpace))
                 color.convert(to: space, usingHalfTransfer: true)
-                color.applyColorMatrix(matrix, isPremultiplied: isPremultiplied)
+                color.applyColorMatrix(matrix, isPremultiplied: premultiplied)
                 stopStorage[index].color = SIMD4<Float16>(color.value.components)
             }
             colorSpace = space
+            isOpaque = stopStorage.allSatisfy { $0.color.w == 1 }
+            return factor
         }
 
         var resolved: ResolvedGradient {

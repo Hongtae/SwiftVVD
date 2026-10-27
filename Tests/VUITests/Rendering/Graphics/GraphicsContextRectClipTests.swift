@@ -23,7 +23,7 @@ final class GraphicsContextRectClipTests: XCTestCase {
                         buffer: any CommandBuffer) throws -> [UInt8] {
         let completed = expectation(description: "GPU completed")
         buffer.addCompletedHandler { _ in completed.fulfill() }
-        XCTAssertTrue(buffer.commit())
+        XCTAssertNoThrow(try buffer.commit())
         wait(for: [completed], timeout: 10)
         return try readGraphicsRGBA8(context.backdrop, device: device)
     }
@@ -222,8 +222,11 @@ final class GraphicsContextRectClipTests: XCTestCase {
             context.clear(with: .white)
             if reflected { context.transform = CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 25, ty: 0) }
             let rect = CGRect(x: 2, y: 2, width: 20, height: 16)
+            let precedingDepthPasses = buffer.descriptors.filter {
+                $0.depthStencilAttachment.renderTarget != nil
+            }.count
             context.clip(to: reference ? polygon(rect) : Path(rect))
-            XCTAssertEqual(buffer.descriptors.filter { $0.depthStencilAttachment.renderTarget != nil }.count,
+            XCTAssertEqual(buffer.descriptors.filter { $0.depthStencilAttachment.renderTarget != nil }.count - precedingDepthPasses,
                            reference ? 1 : 0)
             if effect { context.addFilter(.shadow(color: .black.opacity(0.7), radius: 2, x: 4, y: 2)) }
             for x in 0..<6 {

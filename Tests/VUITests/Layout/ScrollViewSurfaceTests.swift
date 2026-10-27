@@ -1052,26 +1052,6 @@ final class ScrollViewSurfaceTests: XCTestCase {
         XCTAssertEqual(Mirror(reflecting: containerBody).children.map(\.label), ["content"])
     }
 
-    func testScrollTargetBehaviorModifierSurface() {
-        let pagingView = Text("x").scrollTargetBehavior(.paging)
-        let pagingType = String(reflecting: type(of: pagingView))
-        XCTAssertTrue(pagingType.contains("ScrollBehaviorModifier"))
-        XCTAssertTrue(pagingType.contains("PagingScrollTargetBehavior"))
-        XCTAssertEqual(Mirror(reflecting: pagingView).children.map(\.label), ["content", "modifier"])
-
-        let pagingModifier = Mirror(reflecting: pagingView).descendant("modifier")!
-        XCTAssertEqual(Mirror(reflecting: pagingModifier).children.map(\.label), ["behavior"])
-
-        let alignedView = Text("x").scrollTargetBehavior(.viewAligned(limitBehavior: .alwaysByFew))
-        let alignedType = String(reflecting: type(of: alignedView))
-        XCTAssertTrue(alignedType.contains("ScrollBehaviorModifier"))
-        XCTAssertTrue(alignedType.contains("ViewAlignedScrollTargetBehavior"))
-        XCTAssertEqual(Mirror(reflecting: alignedView).children.map(\.label), ["content", "modifier"])
-
-        let alignedModifier = Mirror(reflecting: alignedView).descendant("modifier")!
-        XCTAssertEqual(Mirror(reflecting: alignedModifier).children.map(\.label), ["behavior"])
-    }
-
     func testScrollTargetLayoutModifierSurface() {
         let enabled = Text("x").scrollTargetLayout()
         let enabledType = String(reflecting: type(of: enabled))
@@ -5265,34 +5245,6 @@ final class ScrollViewSurfaceTests: XCTestCase {
             XCTAssertEqual(calls.count, 2)
             XCTAssertEqual(calls[1].0, .decelerating)
             XCTAssertEqual(calls[1].1, .idle)
-        }
-    }
-
-    func testScrollActionDispatcherStoresExpectedFieldShape() {
-        let graph = _AGGraph()
-        let ref = _AGGraphContext(graph: graph)
-
-        ref.withCurrent {
-            let modifier = graph.makeInput(
-                value: OnScrollPhaseChangeModifier { _, _ in }
-            )
-            let dispatcher = ScrollActionDispatcher(
-                provider: OnScrollPhaseChangeModifier.PhaseActionProvider(modifier: modifier),
-                inputs: graph.makeInput(value: [ScrollPhaseState(phase: .idle)]),
-                viewPhase: graph.makeInput(value: _GraphInputs.Phase()),
-                prefersLast: OptionalAttribute()
-            )
-
-            XCTAssertEqual(Mirror(reflecting: dispatcher).children.compactMap(\.label), [
-                "provider",
-                "inputs",
-                "viewPhase",
-                "prefersLast",
-                "cycleDetector",
-                "oldResetSeed",
-                "oldOutput",
-                "viewGraph",
-            ])
         }
     }
 

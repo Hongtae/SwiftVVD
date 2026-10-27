@@ -7,45 +7,6 @@
 
 import Foundation
 
-// Half-precision color operands used by recorded command operations.
-struct RecordedColor {
-    var components: SIMD4<Float>
-    let colorSpace: RBColorSpace
-
-    init(_ components: SIMD4<Float>, colorSpace: RBColorSpace) {
-        precondition(colorSpace == .sRGB || colorSpace == .linearSRGB)
-        self.components = SIMD4(components.x, components.y, components.z, components.w)
-        for i in 0..<4 { self.components[i] = Float(Float16(components[i])) }
-        self.colorSpace = colorSpace
-    }
-
-    init(_ color: Color.Resolved) {
-        self.init(SIMD4(color.red, color.green, color.blue, color.opacity), colorSpace: .sRGB)
-    }
-
-    var resolved: Color.Resolved {
-        Color.Resolved(colorSpace: colorSpace == .sRGB ? .sRGB : .sRGBLinear,
-            red: components.x, green: components.y, blue: components.z, opacity: components.w)
-    }
-
-    func matches(_ source: RecordedColor) -> Bool {
-        var pattern = components
-        if colorSpace != source.colorSpace {
-            let color = resolved
-            pattern = source.colorSpace == .sRGB
-                ? SIMD4(color.red, color.green, color.blue, color.opacity)
-                : SIMD4(color.linearRed, color.linearGreen, color.linearBlue, color.opacity)
-            for i in 0..<4 { pattern[i] = Float(Float16(pattern[i])) }
-        }
-        for i in 0..<4 where components[i] != -32768 {
-            if !(abs(pattern[i] - source.components[i]) < Float(bitPattern: 0x3b008081)) {
-                return false
-            }
-        }
-        return true
-    }
-}
-
 final class RBDisplayListPredicate: NSObject, NSCopying {
     private indirect enum Term {
         case color(RecordedColor)
@@ -239,7 +200,7 @@ extension RBDisplayList.Item {
         case let .layer(contents, _):
             for item in contents.items { item.requireColorOperations(receivingTransform: effectiveTransform) }
         case let .image(image, _, _):
-            precondition(image.texture != nil && image.shading == nil && image.image.maskColor == nil,
+            precondition(image.hasRasterSource && image.shading == nil && image.image.maskColor == nil,
                 "Color operations require an unshaded texture image.")
         case .projectiveLayer, .shaderLayer:
             preconditionFailure("Color operations on this layer are not implemented.")

@@ -14,7 +14,7 @@ final class RBPathGradientTaskTests: XCTestCase {
         let frame = context.drawingBackend.renderFrame
         let pass = try XCTUnwrap(RBRenderPass(frame: frame, commandBuffer: commands,
             backdrop: context.backdrop, viewport: context.viewport, deviceResources: context.deviceResources,
-            uploadBufferArena: context.uploadBufferArena, initialState: .clear, usesDepth: true, extraAttachments: .coverage))
+            uploadBufferArena: context.uploadBufferArena, initialState: .clear, extraAttachments: [.coverage, .stencil]))
         let params = RBRenderParams(frame: frame, commandBuffer: commands,
             deviceResources: context.deviceResources, uploadBufferArena: context.uploadBufferArena,
             format: context.backdrop.pixelFormat, size: SIMD2(144, 144))
@@ -47,7 +47,7 @@ final class RBPathGradientTaskTests: XCTestCase {
         let frame = context.drawingBackend.renderFrame
         let pass = try XCTUnwrap(RBRenderPass(frame: frame, commandBuffer: commands,
             backdrop: context.backdrop, viewport: context.viewport, deviceResources: context.deviceResources,
-            uploadBufferArena: context.uploadBufferArena, initialState: .clear, usesDepth: true, extraAttachments: .coverage))
+            uploadBufferArena: context.uploadBufferArena, initialState: .clear, extraAttachments: [.coverage, .stencil]))
         let params = RBRenderParams(frame: frame, commandBuffer: commands,
             deviceResources: context.deviceResources, uploadBufferArena: context.uploadBufferArena,
             format: context.backdrop.pixelFormat, size: SIMD2(144, 144))
@@ -221,7 +221,7 @@ final class RBPathGradientTaskTests: XCTestCase {
     private func complete(_ commands: CommandBuffer) {
         let done = expectation(description: "Gradient Path GPU completion")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 15)
     }
 }

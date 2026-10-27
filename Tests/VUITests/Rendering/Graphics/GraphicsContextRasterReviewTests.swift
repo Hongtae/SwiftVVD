@@ -34,7 +34,7 @@ final class GraphicsContextRasterReviewTests: XCTestCase {
                 }
                 let done = expectation(description: "review readback")
                 commands.addCompletedHandler { _ in done.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 wait(for: [done], timeout: 10)
                 let pixels = try readGraphicsRGBA8(
                     context.backdrop, device: device)

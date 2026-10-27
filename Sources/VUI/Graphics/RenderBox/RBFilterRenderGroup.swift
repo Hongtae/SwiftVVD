@@ -13,7 +13,7 @@ extension RBFilter {
     // leave work for the next axis; nil terminates encoding without replay.
     protocol MultipassRenderer: AnyObject {
         func render(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
-                    index: Int, origin: SIMD2<Int32>, source: Texture,
+                    index: Int, origin: SIMD2<Int32>, source: RBTexture,
                     sourceOrigin: SIMD2<Int32>, flags: UInt32) -> Bool?
     }
 
@@ -60,6 +60,8 @@ extension RBFilter {
         // while it owns the renderers created by those filter calls.
         var currentFilter: Unmanaged<RBDisplayList.LayerFilter>?
         var mode: UInt8 = 0
+        private var temporaryOwner: RBTexture.Owner?
+        var temporaryResource: RBTexture? { temporaryOwner?.resource }
 
         init(params: RBRenderParams) { self.params = params }
 
@@ -84,12 +86,13 @@ extension RBFilter {
             precondition(currentFilter == nil)
             precondition(mode == 0)
             guard !entries.isEmpty else { return true }
-            // Only ordinary unary, single-sample filters have an executor.
-            // Other subgroup formats and color conversion require their own
-            // preparation and resource contracts before admission.
+            // Ordinary unary filters can reopen the backdrop through its
+            // encoded/linear view pair. Other subgroup formats stay excluded.
             precondition(entries.allSatisfy {
                 $0.format == nil && $0.samples == 1 && $0.sampleBase == 0 &&
-                    $0.flags == 0 && $0.colorSpace == pass.colorSpace && !$0.processed
+                    $0.flags & ~1 == 0 && !$0.processed &&
+                    ($0.colorSpace == pass.colorSpace ||
+                     $0.colorSpace == .linearSRGB && pass.colorSpace == .sRGB)
             })
             var head: MultipassInfo?
             for entry in entries {
@@ -107,7 +110,7 @@ extension RBFilter {
             var current: MultipassInfo? = head
             while let entry = current {
                 packer.add(size: entry.size, alignmentMask: entry.sampleBase,
-                           payload: entry, key: UInt64(entry.colorSpace.rawValue) << 2)
+                           payload: entry, key: UInt64(entry.colorSpace == .linearSRGB ? 1 : 17) << 2)
                 current = entry.next
             }
             packer.pack()
@@ -115,15 +118,68 @@ extension RBFilter {
             defer { pass.bounds = originalBounds }
             var bin = packer.bins
             while let packed = bin {
-                guard let texture = params.frame.allocateTaskTexture(format: pass.colorFormat,
-                    size: packed.size, mipLevels: 1, commandBuffer: params.commandBuffer),
+                let requestedColor = (packed.items!.payload as! MultipassInfo).colorSpace
+                let filteredPass: RBRenderPass
+                if requestedColor == pass.colorSpace || pass.colorFormat == .r16Float {
+                    // Scalar alpha has no color transfer. Keep the original
+                    // pass while the temporary retains its requested space.
+                    filteredPass = pass
+                } else {
+                    let viewFormat: PixelFormat
+                    switch (pass.colorFormat, requestedColor) {
+                    case (.bgra8Unorm, .linearSRGB): viewFormat = .bgra8Unorm_srgb
+                    case (.rgba8Unorm, .linearSRGB): viewFormat = .rgba8Unorm_srgb
+                    case (.rgba16Float, .linearSRGB): viewFormat = .rgba16Float
+                    default: return false
+                    }
+                    guard let view = pass.device.withQueueContext({
+                        pass.device.allocateSharedTextureView(pass.backdropResource,
+                            format: viewFormat, colorSpace: requestedColor)
+                    }) else { return false }
+                    var item = packed.items
+                    while let current = item {
+                        let entry = current.payload as! MultipassInfo
+                        pass.bounds = entry.clip
+                        // Opaque normalization consumes the sampled alpha in
+                        // the final blur pass, without pre/post alpha resolves.
+                        if entry.flags & 1 == 0 {
+                            guard pass.resolveSRGBAlpha() else { return false }
+                        }
+                        item = current.next
+                    }
+                    params.frame.flushPass(pass, final: true)
+                    guard let reopened = RBRenderPass(frame: params.frame,
+                        commandBuffer: params.commandBuffer, backdrop: view.resource.texture,
+                        viewport: pass.viewport, deviceResources: params.deviceResources,
+                        uploadBufferArena: params.uploadBufferArena, extraAttachments: .layer,
+                        allocatesOptionalAttachments: false, colorSpace: requestedColor,
+                        backdropResource: view.resource) else { return false }
+                    for attachment in [RBRenderPass.Attachment.coverage, .depthStencil] {
+                        if let resource = pass.attachments[attachment.rawValue].owner?.resource {
+                            reopened.setAttachment(attachment, texture: resource, makeAliasable: false)
+                        }
+                    }
+                    filteredPass = reopened
+                }
+                defer { if filteredPass !== pass { filteredPass.finish() } }
+                precondition(temporaryResource == nil)
+                temporaryOwner = params.frame.allocateTaskTexture(format: filteredPass.colorFormat,
+                    size: packed.size, mipLevels: 1, colorSpace: requestedColor,
+                    commandBuffer: params.commandBuffer)
+                var temporaryAliased = false
+                defer {
+                    if !temporaryAliased { temporaryResource?.makeAliasable() }
+                    temporaryOwner = nil
+                }
+                guard let temporaryResource,
                       let temporary = RBRenderPass(frame: params.frame, commandBuffer: params.commandBuffer,
-                    backdrop: texture, viewport: CGRect(x: 0, y: 0,
+                    backdrop: temporaryResource.texture, viewport: CGRect(x: 0, y: 0,
                         width: Int(packed.size.x), height: Int(packed.size.y)),
                     deviceResources: params.deviceResources, uploadBufferArena: params.uploadBufferArena,
-                    usesDepth: true, colorSpace: pass.colorSpace) else { return false }
+                    colorSpace: requestedColor,
+                    backdropResource: temporaryResource) else { return false }
                 defer { temporary.finish() }
-                var sourcePass = pass
+                var sourcePass = filteredPass
                 var destinationPass = temporary
                 var index = 0
                 var pending: Bool
@@ -131,8 +187,7 @@ extension RBFilter {
                     // Ending this encoder preserves the logical pass. Its
                     // attachment can be sampled before that pass is reopened.
                     params.frame.flushPass(sourcePass, final: true)
-                    guard let source = sourcePass.descriptor.value.colorAttachments[0].renderTarget
-                    else { return false }
+                    let source = sourcePass.backdropResource
                     pending = false
                     var item = packed.items
                     while let packedItem = item {
@@ -163,6 +218,20 @@ extension RBFilter {
                     swap(&sourcePass, &destinationPass)
                     index += 1
                 } while pending
+                if filteredPass !== pass {
+                    temporary.finish()
+                    temporaryResource.makeAliasable()
+                    temporaryAliased = true
+                    var item = packed.items
+                    while let current = item {
+                        let entry = current.payload as! MultipassInfo
+                        filteredPass.bounds = entry.clip
+                        if entry.flags & 1 == 0 {
+                            guard filteredPass.resolveSRGBAlpha() else { return false }
+                        }
+                        item = current.next
+                    }
+                }
                 bin = packed.next
             }
             return true

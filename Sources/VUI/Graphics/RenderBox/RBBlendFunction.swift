@@ -35,11 +35,31 @@ struct RBBlendFunction: Equatable {
         return code < 45 && UInt64(0x18f3ff005fff) & (1 << code) != 0
     }
 
+    var isPublicColorBlend: Bool { Self.publicFunctions.contains(rawValue) }
+
+    var publicBlendMode: GraphicsContext.BlendMode? {
+        Self.publicFunctions.firstIndex(of: rawValue).map {
+            GraphicsContext.BlendMode(rawValue: Int32($0))
+        }
+    }
+
+    func blendingIntoZero() -> Self {
+        let code = function
+        guard code <= 56 else { return Self(6) }
+        let bit = UInt64(1) << code
+        if bit & 0x000b5fffff04fe55 != 0 { return .normal }
+        if bit & 0x00c4000000020000 != 0 { return self }
+        precondition(bit & 0x0100000000f80000 == 0,
+                     "An attachment blend cannot be reduced as an ordinary paint.")
+        return Self(6)
+    }
+
     var ignoresAlpha: Bool { function >= 48 && function < 51 }
 
-    // Prepared ordinary roots currently admit only this inline function.
     // Public blend-mode values belong to a separate representation.
     static let normal = Self(10)
+    static let multiply = Self(102)
+    static let plusLighter = Self(174)
 
     static func layerStart(flags: UInt32) -> Self {
         Self(UInt64(flags & 1) << 2 ^ 6)

@@ -259,7 +259,7 @@ extension GraphicsContext {
             }
             bounds = bounds.applying(CGAffineTransform(translationX: frame.minX + origin.x,
                 y: frame.minY + origin.y).scaledBy(x: scale, y: scale))
-            return clipped && clipBounds ? bounds.intersection(frame) : bounds
+            return clipped && clipBounds ? bounds.intersectionBounds(frame) : bounds
         }
     }
 
@@ -362,12 +362,14 @@ extension GraphicsContext {
                     transform: glyphContext.transform.concatenating(glyphContext.viewTransform),
                     pathTransform: transform)
                 if glyphContext.isSourceGeometryOutsideDestination(geometry.vertices) { return }
+                let prepared = glyphContext.prepareShadingForDrawing(glyphShading, bounds: rect)
                 guard let pass = glyphContext.beginRenderPass(enableStencil: true,
                     enableMSAA: !environment.disableMSAA) else { return }
                 if let scissor = placement.scissor { pass.encoder.setScissorRect(glyphContext.clippedSourceScissor(scissor)) }
                 if glyphContext.drawingBackend.encodeStencilPathFillCommand(renderPass: pass, geometry: geometry) {
                     hasDrawnGlyphs = true
-                    glyphContext.encodeShadingBoxCommand(renderPass: pass, shading: glyphShading,
+                    glyphContext.encodeShadingBoxCommand(renderPass: pass, resolvedShading: prepared.shading,
+                        preparedImages: prepared.images,
                         stencil: .testNonZero, blendState: .opaque, bounds: rect)
                     pass.end()
                     glyphContext.drawSource(coverage: .fill(path.applying(transform),
@@ -411,6 +413,7 @@ extension GraphicsContext {
                     colorGlyphs: false)
                 pass.end()
             } else {
+                let prepared = glyphContext.prepareShadingForDrawing(glyphShading, bounds: rect)
                 guard let pass = glyphContext.beginRenderPass(enableStencil: false) else { return }
                 hasDrawnGlyphs = !vertices.isEmpty
                 if let scissor = placement.scissor { pass.encoder.setScissorRect(glyphContext.clippedSourceScissor(scissor)) }
@@ -421,7 +424,8 @@ extension GraphicsContext {
                     colorGlyphs: false, blendState: coverageBlend)
                 let fillBlend = glyphColor == nil ? BlendState.multiply : BlendState(
                     sourceRGBBlendFactor: .destinationAlpha, sourceAlphaBlendFactor: .destinationAlpha)
-                glyphContext.encodeShadingBoxCommand(renderPass: pass, shading: glyphShading,
+                glyphContext.encodeShadingBoxCommand(renderPass: pass, resolvedShading: prepared.shading,
+                    preparedImages: prepared.images,
                     stencil: .ignore, blendState: fillBlend, bounds: rect,
                     solidColorBounds: glyphContext.bitmapShadingBounds(vertices, color: glyphColor))
                 pass.end()
@@ -440,10 +444,13 @@ extension GraphicsContext {
             for attachment in attachments {
                 let texture: Texture
                 if let resource = attachment.resource {
-                    guard let ready = resource.texture(for: pass.encoder) else { continue }
+                    guard let ready = drawingBackend.renderFrame.withQueueContext({
+                        resource.texture(for: pass.encoder)
+                    }) else { continue }
                     texture = ready
                 } else {
-                    texture = attachment.texture
+                    guard let ready = attachment.texture else { continue }
+                    texture = ready
                 }
                 encodeDrawTextureCommand(renderPass: pass, texture: texture,
                     frame: attachment.frame, transform: transform, textureFrame: attachment.textureFrame,

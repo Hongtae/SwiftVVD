@@ -130,7 +130,9 @@ final class RBStyledClipOwnershipTests: XCTestCase {
         XCTAssertEqual(style.transform, basis)
         XCTAssertNil(style.next)
         XCTAssertNil(style.clip)
-        XCTAssertEqual(style.filterOptions, scenario / 48 % 2 == 0 ? [] : .linearColor)
+        // Alpha thresholds consume alpha without a color-operation option.
+        let expectedOptions: GraphicsContext.FilterOptions = scenario / 4 % 12 == 10 || scenario / 48 % 2 == 0 ? [] : .linearColor
+        XCTAssertEqual(style.filterOptions, expectedOptions)
         try checkPayload(style, family: scenario / 4 % 12)
         let registrations = heap.withUnsafeMutablePointerToHeader { pointer in
             var result: [UnsafeMutableRawPointer] = []
@@ -364,7 +366,8 @@ final class RBStyledClipOwnershipTests: XCTestCase {
             try checkPayload(style, family: scenario / 4 % 15)
             XCTAssertEqual(style.transform, sourceBasis)
             XCTAssertNil(style.clip)
-            XCTAssertEqual(style.filterOptions, scenario / 60 % 2 == 0 ? [] : .linearColor)
+            let expectedOptions: GraphicsContext.FilterOptions = scenario / 4 % 15 == 10 || scenario / 60 % 2 == 0 ? [] : .linearColor
+            XCTAssertEqual(style.filterOptions, expectedOptions)
             owned.append(style)
             if layout != 0 {
                 let contrast = try XCTUnwrap(style.next as? RBDisplayList.ColorFilterStyle<RBColorStyle.Contrast>)

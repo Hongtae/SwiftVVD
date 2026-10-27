@@ -47,7 +47,7 @@ final class RBLayerItemReceivingTests: XCTestCase {
     }
 
     private func resources(_ device: GraphicsDevice) throws -> RenderDeviceResources {
-        // Receiving uses these five real modules. Loading the complete catalog
+        // Receiving uses these six real modules. Loading the complete catalog
         // would also gate this component test on unrelated Path capabilities.
         let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
             .appendingPathComponent("../../../../Sources/VUI/Resources/Shaders/SPIRV").standardized
@@ -56,20 +56,21 @@ final class RBLayerItemReceivingTests: XCTestCase {
             let entry = try XCTUnwrap(source.functions.first)
             return try XCTUnwrap(device.makeShaderModule(from: source)?.makeFunction(name: entry.name, stage: entry.stage))
         }
-        let vertex = try function("default.vert")
+        let vertex = try function("default_vertex.vert")
         let projective = try function("projective.vert")
         let color = try function("vertex_color.frag")
-        let point = try function("layer_image.frag")
-        let filtered = try function("layer_image_filtered.frag")
+        let plane = try function("pass_plane.frag")
+        let point = try function("layer_image.rte16.p16c.frag")
+        let filtered = try function("layer_image_filtered.rte16.p16c.frag")
         let linear = try XCTUnwrap(device.makeSamplerState(descriptor: SamplerDescriptor(minFilter: .linear, magFilter: .linear)))
         let pixel = try XCTUnwrap(device.makeSamplerState(descriptor: SamplerDescriptor(
             minFilter: .linear, magFilter: .linear, normalizedCoordinates: false)))
         let nearest = try XCTUnwrap(device.makeSamplerState(descriptor: SamplerDescriptor()))
         let mask = try XCTUnwrap(device.makeTexture(descriptor: TextureDescriptor(
             textureType: .type2D, pixelFormat: .r8Unorm, width: 1, height: 1, usage: .sampled)))
-        let buffer = try XCTUnwrap(device.makeBuffer(length: 16, storageMode: .shared, cpuCacheMode: .defaultCache))
+        let buffer = try XCTUnwrap(device.makeBuffer(length: 32 * 32 * 4, storageMode: .shared, cpuCacheMode: .defaultCache))
         return RenderDeviceResources(device: device, shaderFunctions: [
-            .passPlane: .init(vertexFunction: vertex, fragmentFunction: color),
+            .passPlane: .init(vertexFunction: vertex, fragmentFunction: plane),
             .projectiveImage: .init(vertexFunction: projective, fragmentFunction: color),
             .layerImage: .init(vertexFunction: vertex, fragmentFunction: point),
             .layerImageFiltered: .init(vertexFunction: vertex, fragmentFunction: filtered)
@@ -150,9 +151,9 @@ final class RBLayerItemReceivingTests: XCTestCase {
                         textureType: .type2D, pixelFormat: format,
                         width: Int(reference.targetSize[0]), height: Int(reference.targetSize[1]),
                         usage: [.renderTarget, .sampled, .copySource])))
-                    let frame = RBRenderFrame(device: resources.renderDevice.rbDevice, commandBuffer: commands)
+                    let frame = RBRenderFrame(device: resources.renderDevice, commandBuffer: commands)
                     let arena = RenderUploadBufferArena(frame: frame)
-                    try resources.renderDevice.rbDevice.queue.sync {
+                    try resources.renderDevice.queue.sync {
                         let state = RBDisplayList.RenderState(frame: frame)
                         defer { XCTAssertTrue(state.finish()) }
                         let viewport = CGRect(x: 0, y: 0, width: target.width, height: target.height)
@@ -171,7 +172,7 @@ final class RBLayerItemReceivingTests: XCTestCase {
                             format: .bgra8Unorm, outputBounds: bounds(reference.output), scale: 1, colorSpace: .sRGB))
                         child.outsetsInput = reference.flags[0] != 0
                         let owner = RBRenderTaskTexture(heap: state.heap)
-                        owner.install(source)
+                        owner.install(RBTexture.Owner(RBTexture(texture: source)))
                         child.assign(to: owner, origin: SIMD2(reference.origin[0], reference.origin[1]))
                         XCTAssertEqual(child.size, SIMD2(reference.taskSize[0], reference.taskSize[1]))
                         XCTAssertEqual(child.scale, 1)
@@ -185,7 +186,7 @@ final class RBLayerItemReceivingTests: XCTestCase {
                         let pass = try XCTUnwrap(RBRenderPass(frame: frame, commandBuffer: commands,
                             backdrop: target, viewport: viewport, deviceResources: resources,
                             uploadBufferArena: arena, initialState: .clear,
-                            usesDepth: true, colorSpace: .sRGB))
+                            extraAttachments: .depth, colorSpace: .sRGB))
                         pass.depth = reference.depth
                         pass.scale = 1
                         let previousBounds = pass.bounds
@@ -261,7 +262,7 @@ final class RBLayerItemReceivingTests: XCTestCase {
     private func complete(_ command: CommandBuffer) {
         let done = expectation(description: "layer receiving")
         command.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(command.commit())
+        XCTAssertNoThrow(try command.commit())
         wait(for: [done], timeout: 10)
     }
 
@@ -289,7 +290,7 @@ final class RBLayerItemReceivingTests: XCTestCase {
                 let texture = try XCTUnwrap(device.device.makeTexture(descriptor: TextureDescriptor(
                     textureType: .type2D, pixelFormat: .rgba8Unorm, width: 4, height: 4, usage: .sampled)))
                 var taskTexture: RBRenderTaskTexture? = RBRenderTaskTexture(heap: .make(inlineCapacity: 0))
-                taskTexture!.install(texture)
+                taskTexture!.install(RBTexture.Owner(RBTexture(texture: texture)))
                 owner = taskTexture
                 resource = taskTexture!.resource
                 XCTAssertTrue(taskTexture!.texture === texture)
@@ -322,7 +323,7 @@ final class RBLayerItemReceivingTests: XCTestCase {
                         let target = try XCTUnwrap(device.device.makeTexture(descriptor: TextureDescriptor(
                             textureType: .type2D, pixelFormat: format, width: 24, height: 20,
                             usage: [.renderTarget, .copySource, .sampled])))
-                        let frame = RBRenderFrame(device: resources.renderDevice.rbDevice, commandBuffer: commands)
+                        let frame = RBRenderFrame(device: resources.renderDevice, commandBuffer: commands)
                         let arena = RenderUploadBufferArena(frame: frame)
                         let params = RBRenderParams(frame: frame, commandBuffer: commands,
                             deviceResources: resources, uploadBufferArena: arena, format: format, size: SIMD2(24, 20))

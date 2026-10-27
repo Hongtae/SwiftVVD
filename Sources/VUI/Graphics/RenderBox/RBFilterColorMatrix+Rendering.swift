@@ -9,7 +9,7 @@ import Foundation
 
 extension RBFilter.ColorMatrix {
     var canRenderPrepared: Bool {
-        guard options.isEmpty else { return false }
+        guard options.subtracting(.linearColor).isEmpty else { return false }
         if isPremultiplied {
             // Color operands have additional premultiplied materialization.
             // Admit only explicit matrices until that receiver is connected.
@@ -19,14 +19,16 @@ extension RBFilter.ColorMatrix {
                 node = value.next
             }
         }
-        return function.materialize(options: []).isFinite
+        return function.materialize(options: options).isFinite
     }
 
     private func globals() -> (state: UInt32, constants: Data) {
-        let matrix = function.materialize(options: [])
+        let matrix = function.materialize(options: options)
         var columns = matrix.columns
         let kind: UInt32
-        var flags: UInt32 = 0
+        // The receiving pass stores encoded sRGB. A linear operation recovers
+        // straight color before decoding and associates the encoded result.
+        var flags: UInt32 = options.contains(.linearColor) ? 3 : 0
         if matrix.isDiagonal {
             kind = 0
             columns[0] = SIMD4(matrix.c0.x, matrix.c1.y, matrix.c2.z, matrix.c3.w)
@@ -40,10 +42,14 @@ extension RBFilter.ColorMatrix {
             kind = 3
         } else {
             kind = 4
-            if !isPremultiplied { flags = 8 }
+            flags |= isPremultiplied ? (flags & 1) << 2 : ((flags & 1) << 3) ^ 8
         }
-        if kind < 2 && !isPremultiplied {
-            for i in 0..<3 { columns[0][i] *= columns[0].w }
+        if kind < 2 {
+            if isPremultiplied {
+                flags |= (flags & 1) << 2
+            } else if flags & 5 != 1 && flags & 8 == 0 {
+                for i in 0..<3 { columns[0][i] *= columns[0].w }
+            }
         }
         let state = 28 | kind << 21 | flags << 16
         var words = columns.flatMap { value in
@@ -57,6 +63,7 @@ extension RBFilter.ColorMatrix {
     func render(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
                 group: RBFilter.RenderGroup, offset: SIMD2<Int32>) -> Bool {
         precondition(canRenderPrepared && pass.colorSpace == .sRGB)
+        guard let bindings = state.params?.deviceResources.imageTransferBindings else { return false }
         let globals = globals()
         guard let scissor = pass.scissor else { return true }
         let bounds = CGRect(x: Int(pass.bounds.origin.x), y: Int(pass.bounds.origin.y),
@@ -66,6 +73,7 @@ extension RBFilter.ColorMatrix {
                 blend: .opaque, constants: globals.constants,
                 state: SIMD2(globals.state, pass.blendStateBits(opaque: true)),
                 bounds: bounds, scissor: scissor,
-                read: pass.outputAttachment == 2 ? 4 : 2, write: pass.outputAttachment == 2 ? 4 : 2)
+                read: pass.outputAttachment == 2 ? 4 : 2, write: pass.outputAttachment == 2 ? 4 : 2,
+                bindings: bindings)
     }
 }

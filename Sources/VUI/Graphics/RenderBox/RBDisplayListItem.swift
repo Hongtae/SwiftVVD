@@ -61,11 +61,14 @@ extension RBDisplayList {
             // Consuming a color Style must preserve the command executor's
             // floating-point target requirement until the prepared task owns it.
             var preservesColorFunctionRange = false
+            // Command-only sources keep the original precision transition
+            // when a receiving copy consumes their color function.
+            var usesCommandColorFunctionInput = true
 
             func retainImageResources(in heap: RBHeap.Storage) {
-                // Recorded commands carry ready sources beside typed payloads.
-                // Their receiving Contents owns the source independently.
-                if case let .image(image, _, _) = contents, let source = image.texture {
+                // A bitmap source retains its header even without backing;
+                // supplied GPU sources retain the actual resource instead.
+                if case let .image(image, _, _) = contents, let source = image.image.sourceResource {
                     heap.ownResource(source)
                 } else if case let .resolved(shading) = shading?.storage,
                           let source = RBFill.imageResource(shading) {
@@ -165,6 +168,8 @@ extension RBDisplayList {
 
         func hasNoEffect() -> Bool { false }
 
+        func copyShadow(using builder: Builder, style: ShadowStyle) -> Item? { nil }
+
         // Unknown command metadata prevents whole-chain admission. It must
         // never be interpreted as an ordinary, zero-headroom paint.
         var colorInfo: RBColorInfo? { nil }
@@ -194,12 +199,54 @@ extension RBDisplayList {
             return bounds
         }
 
-        static func make(recording: Recording, using heap: RBHeap.Storage) -> Item {
+        static func make(recording: Recording, using heap: RBHeap.Storage,
+                         cullingBounds: RBRect?, source: RBShape? = nil) -> Item? {
+            // Select coverage before paint construction and Heap ownership.
+            // Retain the whole selected shape; selection does not crop ink.
+            // Other coverage families retain their existing construction path.
+            if let cullingBounds, case let .fill(path, _, style) = recording.contents,
+               var coverage = RBCoverage.Primitive(path: path) {
+                coverage.mode = style.isAntialiased ? 0 : 1
+                if !cullingBounds.intersects(coverage.bounds(transform: .identity, flags: [])) {
+                    return nil
+                }
+            }
+            return make(recording: recording, using: heap, source: source)
+        }
+
+        static func make(recording: Recording, using heap: RBHeap.Storage, source: RBShape? = nil) -> Item {
             let state = recording.state
-            let typedPaintStyle = state.style == nil || state.style is ColorMatrixStyle
-            let typedImageStyle = typedPaintStyle || state.style is FilterStyle<RBFilter.GaussianBlur>
+            // Alpha offsets need the command adapter's clipped input texture;
+            // the typed shading receiver cannot preserve that boundary yet.
+            let typedGradientShading = state.style == nil || state.style.map { style in
+                guard let function = style.colorMatrixFunction else { return false }
+                let flags = RBColorFilterFlags(options: style.filterOptions,
+                    isPremultiplied: style.isPremultipliedColorFilter)
+                return !function.test(.hasAlphaOffset, flags: flags)
+            } == true
+            let shape: RBShape?
+            if let source {
+                shape = source
+            } else {
+                switch recording.contents {
+                case let .stroke(path, _, style, _, primitiveAntialiased):
+                    let value = RBShape()
+                    value.setRenderingMode(style: .init(antialiased: primitiveAntialiased), shapeDistance: .nan)
+                    value.setStrokedPath(path, style: style)
+                    shape = value
+                case let .fill(path, _, style):
+                    let value = RBShape()
+                    value.setPath(path, style: style, shapeDistance: .nan)
+                    shape = value
+                default: shape = nil
+                }
+            }
+            let factory = ItemFactory(recording: recording, heap: heap)
+            shape?.data?.apply(factory)
             let item: Item
-            if case let .text(drawing, shading) = recording.contents,
+            if let prepared = factory.result {
+                item = prepared
+            } else if case let .text(drawing, shading) = recording.contents,
                case .glyphs = drawing.contents, let source = drawing.glyphSource,
                shading.properties.count == 1, case .color = shading.properties[0],
                let color = recording.color {
@@ -211,28 +258,7 @@ extension RBDisplayList {
             } else if case let .layer(contents, frame: nil) = recording.contents,
                contents.rootLayer != nil {
                 item = LayerItem(contents: contents)
-            } else if case let .stroke(path, shading, strokeStyle, isAntialiased, _) = recording.contents,
-                      shading.properties.count == 1, case .color = shading.properties[0],
-                      let color = recording.color,
-                      let coverage = RBCoverage.Stroke<RBCoverage.StrokeablePath>(
-                        path: path, style: strokeStyle, mode: isAntialiased ? 0 : 1, heap: heap),
-                      !coverage.path.dash.isEmpty || !coverage.path.path.isSingleLine {
-                item = GenericItem(coverage: coverage, fill: RBFill.Color(value: color),
-                                   transform: state.transform, clip: state.clip)
-            } else if case let .stroke(path, shading, strokeStyle, isAntialiased, primitiveIsAntialiased) = recording.contents,
-                      case let .resolved(.shader(resolved, bounds)) = shading.storage,
-                      let shader = resolved.rbShader,
-                      var coverage = RBCoverage.Stroke<RBCoverage.StrokeablePath>(
-                        path: path, style: strokeStyle, mode: isAntialiased ? 0 : 1, heap: heap) {
-                // Line execution admission is separate from the shape mode
-                // that its receiving Primitive must preserve.
-                if coverage.path.path.isSingleLine { coverage.mode = primitiveIsAntialiased ? 0 : 1 }
-                item = GenericItem(coverage: coverage,
-                    fill: RBFill.Custom(closure: shader.closure,
-                        bounds: RBRect(bounds.isNull ? path.boundingBoxOfPath : bounds),
-                        flags: shader.options.contains(.dithersColor) ? 1 : 0),
-                    transform: state.transform, clip: state.clip)
-            } else if case let .shading(shading, _) = recording.contents, state.style == nil,
+            } else if case let .shading(shading, _) = recording.contents, typedGradientShading,
                       let paint = RBFill.Gradient.recording(shading, in: heap) {
                 var coverage = RBCoverage.Primitive()
                 coverage.kind = 1
@@ -240,7 +266,7 @@ extension RBDisplayList {
                 coverage.rect = .infinite
                 item = GenericItem(coverage: coverage, fill: paint,
                                    transform: state.transform, clip: state.clip)
-            } else if case .shading = recording.contents, state.style == nil, let color = recording.color {
+            } else if case .shading = recording.contents, let color = recording.color {
                 var coverage = RBCoverage.Primitive()
                 coverage.kind = 1
                 coverage.mode = 1
@@ -253,6 +279,7 @@ extension RBDisplayList {
                 coverage.mode = fillStyle.isAntialiased ? 0 : 1
                 item = GenericItem(coverage: coverage, fill: RBFill.Color(value: color),
                                    transform: state.transform, clip: state.clip)
+                item.headerFlags |= 0x80
             } else if case let .fill(path, shading, fillStyle) = recording.contents,
                       case .path = path.storage,
                       shading.properties.count == 1, case .color = shading.properties[0],
@@ -264,22 +291,22 @@ extension RBDisplayList {
                       case let .resolved(.fillColor(paint)) = shading.storage {
                 item = GenericItem(coverage: RBCoverage.Path(path: path, style: fillStyle),
                     fill: paint, transform: state.transform, clip: state.clip)
-            } else if case let .fill(path, shading, fillStyle) = recording.contents, typedPaintStyle,
+            } else if case let .fill(path, shading, fillStyle) = recording.contents,
                       var coverage = RBCoverage.Primitive(path: path),
                       let paint = RBFill.Gradient.recording(shading, in: heap) {
                 coverage.mode = fillStyle.isAntialiased ? 0 : 1
                 item = GenericItem(coverage: coverage, fill: paint, transform: state.transform, clip: state.clip)
-            } else if case let .fill(path, shading, fillStyle) = recording.contents, typedPaintStyle,
+            } else if case let .fill(path, shading, fillStyle) = recording.contents,
                       case .path = path.storage,
                       let paint = RBFill.Gradient.recording(shading, in: heap) {
                 item = GenericItem(coverage: RBCoverage.Path(path: path, style: fillStyle),
                     fill: paint, transform: state.transform, clip: state.clip)
-            } else if case let .fill(path, shading, fillStyle) = recording.contents, typedImageStyle,
-                      case let .resolved(.fillImage(paint)) = shading.storage,
-                      var coverage = RBCoverage.Primitive(path: path) {
+            } else if case let .fill(path, shading, fillStyle) = recording.contents,
+                      var coverage = RBCoverage.Primitive(path: path),
+                      let paint = RBFill.Image.recording(shading) {
                 coverage.mode = fillStyle.isAntialiased ? 0 : 1
                 item = GenericItem(coverage: coverage, fill: paint, transform: state.transform, clip: state.clip)
-            } else if case let .fill(path, shading, fillStyle) = recording.contents, typedImageStyle,
+            } else if case let .fill(path, shading, fillStyle) = recording.contents,
                       case .path = path.storage,
                       let paint = RBFill.Image.recording(shading) {
                 item = GenericItem(coverage: RBCoverage.Path(path: path, style: fillStyle),
@@ -303,8 +330,8 @@ extension RBDisplayList {
                         bounds: RBRect(bounds.isNull ? path.boundingBoxOfPath : bounds),
                         flags: shader.options.contains(.dithersColor) ? 1 : 0),
                     transform: state.transform, clip: state.clip)
-            } else if case let .image(image, rect, fillStyle) = recording.contents, typedImageStyle,
-                      image.texture != nil, rect.width > 0, rect.height > 0,
+            } else if case let .image(image, rect, fillStyle) = recording.contents,
+                      case .texture = image.image.contents, rect.width > 0, rect.height > 0,
                       image.shading == nil || image.shading.map({ if case .color = $0.storage { true } else { false } }) == true,
                       var coverage = RBCoverage.Primitive(path: Path(rect)) {
                 coverage.rect = RBRect(rect)
@@ -338,6 +365,7 @@ extension RBDisplayList {
             item.alpha = Float16(state.opacity)
             item.blendMode = state.blendMode
             recording.retainImageResources(in: heap)
+            withExtendedLifetime(shape) {}
             return item
         }
 
@@ -388,7 +416,7 @@ extension RBDisplayList {
             guard recording != nil else { return false }
             switch contents {
             case let .image(image, rect, _):
-                return image.texture != nil && rect.width > 0 && rect.height > 0
+                return image.hasRasterSource && rect.width > 0 && rect.height > 0
             case let .shading(shading, _):
                 switch shading.storage {
                 case .gradient, .resolved(.gradient), .resolved(.fillGradient): break
@@ -467,7 +495,16 @@ extension RBDisplayList {
                 preconditionFailure("A layer item requires its receiving task context.")
             }
             let key = UInt(bitPattern: Unmanaged.passUnretained(self).toOpaque())
-            guard let child = context.pointee.task.findTask(key: key, serial: 0) else { return true }
+            guard let child = context.pointee.task.findTask(key: key, serial: 0) else {
+                // An empty child ROI leaves the recorded item in the receiving
+                // task. Copy still consumes that pass's complete drawing bounds.
+                guard blend == RBBlendFunction(blendMode: .copy) else { return true }
+                guard effect.isEmpty, !masked else { return false }
+                guard let scissor = pass.scissor else { return true }
+                let bounds = pass.bounds.rect.cgRect
+                return pass.renderPlane(rect: bounds, transform: pass.pixelToClip,
+                    color: .zero, bounds: bounds, scissor: scissor, blend: blend)
+            }
             return child.render(state, in: pass, offset: offset, bounds: child.outputBounds,
                 effect: effect, masked: masked, alpha: Float(alpha), blend: blend)
         }
@@ -564,7 +601,7 @@ extension RBDisplayList {
                 return
             }
             let contents = executionContents
-            if contents.profile.rawValue != 0, effect.layerEffect?.permitsAlphaOnlyInput != false { layer?.discardColor() }
+            if contents.profile.rawValue != 0 { layer?.discardColor(effect) }
             self.layer = nil
             executionContents = RBLayerExecutionView(layer: nil, profile: contents.profile)
             let opacity = alpha * Float(self.alpha)
@@ -626,6 +663,13 @@ extension RBDisplayList {
         }
 
         override var colorInfo: RBColorInfo? {
+            if let custom = fill as? RBFill.Custom {
+                var result = RBColorInfo()
+                custom.closure.colorInfo(&result)
+                return result
+            }
+            if let gradient = fill as? RBFill.Gradient { return gradient.colorInfo }
+            if let image = fill as? RBFill.Image { return image.colorInfo }
             guard let color = fill as? RBFill.Color else { return nil }
             var result = RBColorInfo()
             result.color(color.value)
@@ -650,6 +694,9 @@ extension RBDisplayList {
                 return item.renderPrimitive(state, in: pass, offset: offset, masked: masked, blend: blend)
             }
             if let item = self as? GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color> {
+                return item.renderStroke(state, in: pass, offset: offset, masked: masked, blend: blend)
+            }
+            if let item = self as? GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Gradient> {
                 return item.renderStroke(state, in: pass, offset: offset, masked: masked, blend: blend)
             }
             if let item = self as? GenericItem1<RBCoverage.Path, RBFill.Color> {
@@ -685,13 +732,28 @@ extension RBDisplayList {
                 return true
             }
             guard let image = fill as? RBFill.Image else { return true }
-            return state.prepareImage(image, for: self)
+            return state.prepareImage(image, receiving: RBAffineTransform(transform), for: self)
         }
 
-        override func canAppendColorFunction(_ function: RBColorMatrixFn, flags: RBColorFilterFlags) -> Bool { fill is RBFill.Color }
+        override func canAppendColorFunction(_ function: RBColorMatrixFn, flags: RBColorFilterFlags) -> Bool {
+            if fill is RBFill.Color { return true }
+            // Premultiplied Gradient operations retain their input texture
+            // boundary until typed receiving preserves the same precision.
+            return fill is RBFill.Gradient && !flags.contains(.premultiplied)
+        }
 
         override func appendColorFunction(_ function: RBColorMatrixFn, flags: RBColorFilterFlags,
                                           using builder: Builder) -> Float {
+            if var paint = fill as? RBFill.Gradient {
+                let factor = paint.appendColorFunction(function, flags: flags)
+                fill = paint as! Fill
+                if recording != nil {
+                    recording!.preservesColorFunctionRange = true
+                    recording!.replaceShading(.init(storage: .resolved(.fillGradient(
+                        paint.resolved, paint.geometry, paint.options))))
+                }
+                return factor
+            }
             guard var paint = fill as? RBFill.Color else {
                 preconditionFailure("This paint has no color function receiver.")
             }
@@ -812,6 +874,23 @@ extension RBDisplayList {
             return self
         }
 
+        override func copyShadow(using builder: Builder, style: ShadowStyle) -> Item? {
+            guard let source = self as? GenericItem<RBCoverage.Primitive, RBFill.Color>,
+                  style.canPreparePrimitive(source) else { return nil }
+            var alpha = Float(Float16(source.fill.value.components.w))
+            var inverse = RBAffineTransform(source.transform)
+            guard inverse.invert() else { return nil }
+            let relative = RBAffineTransform(style.transform) * inverse
+            guard let coverage = source.coverage.makeShadow(relative: relative.cgAffineTransform,
+                radius: style.radius, alpha: &alpha) else { return nil }
+            let output = style.makePrimitive(using: builder, coverage: coverage, alpha: alpha,
+                transform: source.transform, itemAlpha: Float(source.alpha), blendMode: source.blendMode)
+            output.style = source.style
+            output.clip = source.clip
+            output.headerFlags = source.headerFlags
+            return output
+        }
+
         override func copy(using builder: Builder) -> Item {
             if builder.profile.rawValue != 0, headerFlags & 0x80 == 0,
                coverage is RBCoverage.Path || coverage is RBCoverage.Stroke<RBCoverage.StrokeablePath> {
@@ -856,13 +935,19 @@ extension RBDisplayList {
 extension RBDisplayList.GenericItem where Coverage == RBCoverage.Primitive {
     fileprivate func simplifyPrimitive(using builder: RBDisplayList.Builder) {
         guard let clip else { return }
-        // Recorded gradient/custom paint still uses its command coordinate
-        // carrier. Color and Image can carry the reduced coverage there.
-        guard recording == nil || fill is RBFill.Color || fill is RBFill.Image else { return }
+        // Recorded Custom paint can carry reduced coverage while its paint
+        // basis stays unchanged. Other command paints still need their own
+        // coordinate carrier before accepting a transformed replacement.
+        guard recording == nil || fill is RBFill.Color || fill is RBFill.Image || fill is RBFill.Custom
+        else { return }
         let originalCoverage = coverage
+        var reduced = coverage
         var transform = self.transform
-        let remaining = clip.simplifyCoverage(&coverage, transform: &transform)
+        let remaining = clip.simplifyCoverage(&reduced, transform: &transform)
         guard remaining !== clip else { return }
+        guard recording == nil || fill is RBFill.Color || fill is RBFill.Image || transform == self.transform
+        else { return }
+        coverage = reduced
         self.clip = remaining
         let changedCoverage = coverage != originalCoverage || transform != self.transform
         if transform != self.transform {

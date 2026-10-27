@@ -1,3 +1,4 @@
+import Synchronization
 import Foundation
 import XCTest
 import VVD
@@ -6,18 +7,18 @@ import VVD
 final class GraphicsContextSamplerBindingTests: XCTestCase {
     private func waitForCompletion(_ buffer: CommandBuffer) throws {
         let condition = NSCondition()
-        var completed = false
+        let completed = Mutex(false)
         buffer.addCompletedHandler { _ in
             condition.lock()
-            completed = true
+            completed.withLock { $0 = true }
             condition.broadcast()
             condition.unlock()
         }
         condition.lock()
         defer { condition.unlock() }
-        XCTAssertTrue(buffer.commit())
+        XCTAssertNoThrow(try buffer.commit())
         let timeout = Date(timeIntervalSinceNow: 5)
-        while !completed {
+        while !completed.withLock({ $0 }) {
             if !condition.wait(until: timeout) {
                 XCTFail("GPU command buffer timed out")
                 break

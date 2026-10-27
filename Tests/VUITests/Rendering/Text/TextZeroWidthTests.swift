@@ -132,7 +132,7 @@ final class TextZeroWidthTests: XCTestCase {
         content(context)
         let done = expectation(description: "Mounted text completion")
         buffer.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(buffer.commit())
+        XCTAssertNoThrow(try buffer.commit())
         wait(for: [done], timeout: 5)
         let staging = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
         let pointer = try XCTUnwrap(staging.contents())

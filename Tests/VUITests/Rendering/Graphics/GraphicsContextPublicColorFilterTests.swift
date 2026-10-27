@@ -6,6 +6,76 @@ import XCTest
 final class GraphicsContextPublicColorFilterTests: XCTestCase {
     private var retainedDeviceResources: AnyObject?
 
+    func testPreparedGradientColorRangeReachesLayerAndFrame() throws {
+        let sourceHeap = RBHeap.Storage.make(inlineCapacity: 64)
+        let receivingHeap = RBHeap.Storage.make(inlineCapacity: 64)
+        let gradient = ResolvedGradient(stops: [
+            .init(color: .init(colorSpace: .sRGB, red: 0.9, green: 0.2, blue: 0.4, opacity: 0.3), location: 0),
+            .init(color: .init(colorSpace: .sRGB, red: 0.1, green: 0.8, blue: 0.6, opacity: 0.9), location: 1)
+        ], colorSpace: .device, headroom: nil)
+        let source = try XCTUnwrap(RBFill.Gradient(gradient,
+            geometry: .axial(.zero, CGPoint(x: 1, y: 0)), in: sourceHeap))
+        var paint = source.copy(in: receivingHeap)
+        XCTAssertEqual(paint.appendColorFunction(
+            RBColorStyle.MatrixFn(RBColorStyle.Contrast(amount: 1.4)), flags: [.nonlinear]), 1)
+        let coverage = try XCTUnwrap(RBCoverage.Primitive(path: Path(CGRect(x: 0, y: 0, width: 16, height: 16))))
+        let item = RBDisplayList.GenericItem(coverage: coverage, fill: paint,
+            transform: .identity, clip: nil)
+        let layer = RBDisplayList.Layer(taking: [item], flags: 0x100)
+        let info = try XCTUnwrap(layer.colorInfo)
+        XCTAssertEqual(info.flags & 2, 2)
+        XCTAssertEqual(info.headroom, 1)
+        XCTAssertEqual(source.colorInfo.flags & 2, 0)
+        XCTAssertEqual(source.stops.map { $0.value.components.w }, paint.stops.map { $0.value.components.w })
+        let frame = RenderColorInfo()
+        frame.include(source.colorInfo)
+        XCTAssertFalse(frame.hasExtendedColor)
+        frame.include(info)
+        XCTAssertTrue(frame.hasExtendedColor)
+
+        let sentinel = SIMD4<Float16>(-1, -1, 0, 0)
+        var solid = RBColorInfo()
+        solid.color(RecordedColor(SIMD4<Float>(sentinel), colorSpace: .sRGB))
+        XCTAssertEqual(solid.flags & 2, 0)
+        var colors = RBColorInfo()
+        withUnsafePointer(to: sentinel) {
+            colors.colors(UnsafeRawPointer($0), count: 1,
+                stride: MemoryLayout<SIMD4<Float16>>.stride,
+                colorSpace: .sRGB, headroom: SIMD2(1, 0))
+        }
+        XCTAssertEqual(colors.flags & 2, 2)
+        XCTAssertEqual(colors.headroom, 1)
+        withExtendedLifetime((sourceHeap, receivingHeap)) {}
+    }
+
+    func testGradientFunctionAlphaExtractionAndOpacityPreserveSourceStops() throws {
+        let heap = RBHeap.Storage.make(inlineCapacity: 64)
+        let gradient = ResolvedGradient(stops: [
+            .init(color: .init(colorSpace: .sRGB, red: 0.8, green: 0.3, blue: 0.1, opacity: 1), location: 0),
+            .init(color: .init(colorSpace: .sRGB, red: 0.1, green: 0.6, blue: 0.9, opacity: 1), location: 1)
+        ], colorSpace: .device, headroom: nil)
+        let source = try XCTUnwrap(RBFill.Gradient(gradient, geometry: .axial(.zero, CGPoint(x: 1, y: 0)), in: heap))
+        let colors = source.stops.map { $0.value.components }
+        var matrix = ColorMatrix.identity
+        matrix.a4 = 0.5
+        let half = RBColorStyle.MatrixFn(RBColorStyle.Matrix(matrix: matrix))
+        var extracted = source.copy(in: heap)
+        XCTAssertEqual(extracted.appendColorFunction(half, flags: [.nonlinear, .extractAlpha]), 0.5)
+        XCTAssertEqual(extracted.stops.map { $0.value.components }, colors)
+        XCTAssertTrue(extracted.isOpaque)
+        var retained = source.copy(in: heap)
+        XCTAssertEqual(retained.appendColorFunction(half, flags: [.nonlinear]), 1)
+        XCTAssertEqual(retained.stops.map { $0.value.components.w }, [0.5, 0.5])
+        XCTAssertFalse(retained.isOpaque)
+        matrix.a4 = 2
+        let twice = RBColorStyle.MatrixFn(RBColorStyle.Matrix(matrix: matrix))
+        XCTAssertEqual(retained.appendColorFunction(twice, flags: [.nonlinear]), 1)
+        XCTAssertTrue(retained.isOpaque)
+        XCTAssertEqual(source.stops.map { $0.value.components }, colors)
+        XCTAssertTrue(source.isOpaque)
+        withExtendedLifetime(heap) {}
+    }
+
     func testSingleColorPaintFunctionsRetainHalfOrderAndFloatConversion() {
         let color = RecordedColor(SIMD4(0.8, 0.3, 0.1, 0.5), colorSpace: .sRGB)
         var matrix = ColorMatrix()
@@ -152,7 +222,7 @@ final class GraphicsContextPublicColorFilterTests: XCTestCase {
             XCTAssertEqual(commands.encoders.reduce(0) { $0 + $1.drawScissors.count }, clearDraws + 1)
             let done = expectation(description: "transparent root readback")
             commands.addCompletedHandler { _ in done.fulfill() }
-            XCTAssertTrue(commands.commit())
+            XCTAssertNoThrow(try commands.commit())
             wait(for: [done], timeout: 10)
             let pixels = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
             XCTAssertEqual(pixels, Array(repeating: [UInt8](arrayLiteral: 25, 51, 77, 255), count: 256).flatMap { $0 })
@@ -233,7 +303,7 @@ final class GraphicsContextPublicColorFilterTests: XCTestCase {
         context.finish()
         let completed = expectation(description: "public color filter readback")
         commands.addCompletedHandler { _ in completed.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [completed], timeout: 10)
         // A premultiplied matrix may intentionally produce RGB above alpha.
         // RGBA8 render targets clamp each channel independently.

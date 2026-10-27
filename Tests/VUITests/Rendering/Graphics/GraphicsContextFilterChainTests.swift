@@ -167,7 +167,9 @@ private func rqScenes() -> [RQScene] {
                         if clear { child.blendMode = .clear }
                         child.fill(Path(rqShape), with: .color(clear ? .white : .clear))
                     }
-                    XCTAssertTrue(c.clipBoundingRect.isNull)
+                    let expected = !clear && c.recording?.builder.profile.rawValue == 0 ? rqShape : CGRect.null
+                    XCTAssertEqual(c.clipBoundingRect, expected,
+                        "clear=\(clear), recorded=\(c.recording != nil)")
                     rqFill(&c, rqFull)
                 }))
     }
@@ -204,7 +206,7 @@ final class GraphicsContextFilterChainTests: XCTestCase {
         }
         let done = expectation(description: "Filter chain readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         return try readGraphicsRGBA8(c.backdrop, device: device)
     }

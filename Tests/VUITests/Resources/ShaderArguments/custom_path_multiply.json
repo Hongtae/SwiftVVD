@@ -1,0 +1,162 @@
+[
+  {
+    "scene": 0,
+    "antialiased": 0,
+    "opacity": 1.0,
+    "clip": 0,
+    "failure": -1,
+    "seedOnly": false
+  },
+  {
+    "scene": 1,
+    "antialiased": 0,
+    "opacity": 1.0,
+    "clip": 1,
+    "failure": -1,
+    "seedOnly": false
+  },
+  {
+    "scene": 2,
+    "antialiased": 0,
+    "opacity": 1.0,
+    "clip": 2,
+    "failure": -1,
+    "seedOnly": false
+  },
+  {
+    "scene": 3,
+    "antialiased": 0,
+    "opacity": 0.6,
+    "clip": 0,
+    "failure": -1,
+    "seedOnly": false
+  },
+  {
+    "scene": 4,
+    "antialiased": 0,
+    "opacity": 0.6,
+    "clip": 1,
+    "failure": -1,
+    "seedOnly": false
+  },
+  {
+    "scene": 5,
+    "antialiased": 0,
+    "opacity": 0.6,
+    "clip": 2,
+    "failure": -1,
+    "seedOnly": false
+  },
+  {
+    "scene": 6,
+    "antialiased": 1,
+    "opacity": 1.0,
+    "clip": 0,
+    "failure": -1,
+    "seedOnly": false
+  },
+  {
+    "scene": 7,
+    "antialiased": 1,
+    "opacity": 1.0,
+    "clip": 1,
+    "failure": -1,
+    "seedOnly": false
+  },
+  {
+    "scene": 8,
+    "antialiased": 1,
+    "opacity": 1.0,
+    "clip": 2,
+    "failure": -1,
+    "seedOnly": false
+  },
+  {
+    "scene": 9,
+    "antialiased": 1,
+    "opacity": 0.6,
+    "clip": 0,
+    "failure": -1,
+    "seedOnly": false
+  },
+  {
+    "scene": 10,
+    "antialiased": 1,
+    "opacity": 0.6,
+    "clip": 1,
+    "failure": -1,
+    "seedOnly": false
+  },
+  {
+    "scene": 11,
+    "antialiased": 1,
+    "opacity": 0.6,
+    "clip": 2,
+    "failure": -1,
+    "seedOnly": false
+  },
+  {
+    "scene": 12,
+    "antialiased": 0,
+    "opacity": 1.0,
+    "clip": 2,
+    "failure": 0,
+    "seedOnly": false
+  },
+  {
+    "scene": 13,
+    "antialiased": 0,
+    "opacity": 1.0,
+    "clip": 2,
+    "failure": 1,
+    "seedOnly": false
+  },
+  {
+    "scene": 14,
+    "antialiased": 0,
+    "opacity": 1.0,
+    "clip": 2,
+    "failure": 2,
+    "seedOnly": false
+  },
+  {
+    "scene": 15,
+    "antialiased": 1,
+    "opacity": 1.0,
+    "clip": 2,
+    "failure": 0,
+    "seedOnly": false
+  },
+  {
+    "scene": 16,
+    "antialiased": 1,
+    "opacity": 1.0,
+    "clip": 2,
+    "failure": 1,
+    "seedOnly": false
+  },
+  {
+    "scene": 17,
+    "antialiased": 1,
+    "opacity": 1.0,
+    "clip": 2,
+    "failure": 2,
+    "seedOnly": false
+  },
+  {
+    "scene": 18,
+    "antialiased": 0,
+    "opacity": 1.0,
+    "clip": 2,
+    "failure": -1,
+    "seedOnly": true
+  },
+  {
+    "scene": 19,
+    "antialiased": 1,
+    "opacity": 1.0,
+    "clip": 2,
+    "failure": -1,
+    "seedOnly": true
+  }
+]

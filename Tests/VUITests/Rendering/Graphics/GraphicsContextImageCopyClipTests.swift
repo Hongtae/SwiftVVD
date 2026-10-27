@@ -78,7 +78,7 @@ final class GraphicsContextImageCopyClipTests: XCTestCase {
         context.finish()
         let completed = expectation(description: "copy child clip readback")
         commands.addCompletedHandler { _ in completed.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [completed], timeout: 10)
         let pixels = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
         if let output = ProcessInfo.processInfo.environment["VUI_IMAGE_COPY_CHILD_CAPTURE_DIRECTORY"] {

@@ -126,7 +126,7 @@ extension RBCoverage {
 
 extension RBCoverage.Stroke: RBStrokeGenerator where Path == RBCoverage.StrokeablePath {
     init?(path: VUI.Path, style: StrokeStyle, mode: UInt8, heap: RBHeap.Storage) {
-        guard case let .path(box) = path.storage, style.lineWidth.isFinite, style.lineWidth > 0,
+        guard style.lineWidth.isFinite, style.lineWidth > 0,
               style.miterLimit.isFinite, style.dashPhase.isFinite,
               style.dash.allSatisfy(\.isFinite) else { return nil }
         var pattern = style.dash.map { abs(Float($0)) }
@@ -137,8 +137,19 @@ extension RBCoverage.Stroke: RBStrokeGenerator where Path == RBCoverage.Strokeab
         if !(total > Float(bitPattern: 0x34000000)) { pattern.removeAll() }
         // Mixed zero intervals retain their existing executor until admitted.
         guard pattern.allSatisfy({ $0 > 0 }) else { return nil }
+        let retained: RBPath
+        switch path.storage {
+        case let .path(box): retained = RBPath(box)
+        case let .ellipse(rect) where rect.width != rect.height:
+            retained = RBPath.ellipse(rect)
+        case let .roundedRect(rounded) where !style.dash.isEmpty:
+            guard case let .uniform(radius) = rounded.radii, radius.isFinite, radius != 0 else { return nil }
+            retained = RBPath.roundedRectElement(rounded.rect,
+                cornerSize: CGSize(width: radius, height: radius), continuous: rounded.style == .continuous)
+        default: return nil
+        }
         self = pattern.withUnsafeBufferPointer {
-            Self(path: .init(path: RBPath(box), transform: nil, width: Float(style.lineWidth),
+            Self(path: .init(path: retained, transform: nil, width: Float(style.lineWidth),
                             phase: Float(style.dashPhase), dash: $0, heap: heap),
                  cap: style.lineCap, join: style.lineJoin == .miter && style.miterLimit <= 0 ? .bevel : style.lineJoin,
                  mode: mode, miterLimit: Float(style.miterLimit))

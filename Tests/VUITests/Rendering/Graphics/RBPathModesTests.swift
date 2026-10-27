@@ -5,6 +5,8 @@ import VVD
 final class RBPathModesTests: XCTestCase {
     private var retainedResources: RenderDeviceResources?
 
+    override func tearDownWithError() throws { retainedResources = nil }
+
     private static var path: Path {
         var path = Path(roundedRect: CGRect(x: 3.25, y: 4.5, width: 21.5, height: 19.25), cornerRadius: 3.5)
         path.addRoundedRect(in: CGRect(x: 4.25, y: 5.5, width: 19.5, height: 17.25),
@@ -41,7 +43,7 @@ final class RBPathModesTests: XCTestCase {
     private func complete(_ commands: CommandBuffer) {
         let done = expectation(description: "GPU completed")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
     }
 
@@ -99,7 +101,9 @@ final class RBPathModesTests: XCTestCase {
                     XCTAssertEqual(zip(pixels, try XCTUnwrap(immediate)).filter { $0 != $1 }.count, 0, key)
                 } else { immediate = pixels }
                 let pattern = (profile >= 2 ? [63] : scale == 1 ? [64] : [64, 63, 64]) + [4]
-                XCTAssertTrue(commands.encoders.contains { $0.indexDraws.map(\.count) == pattern }, key)
+                XCTAssertTrue(commands.encoders.contains {
+                    $0.pathIndexDrawCounts(orderedAccumulation: receiver.deviceResources.usesOrderedPathAccumulation) == pattern
+                }, key)
                 withExtendedLifetime((contents, drawing)) {}
             }
             ordinal += 1
@@ -118,14 +122,19 @@ final class RBPathModesTests: XCTestCase {
             let context = try context(commands, scale: scale)
             context.finish()
             let frame = context.drawingBackend.renderFrame
-            // Substitute only this receiver's attachment factory. Logical
-            // Device, Frame, queue and actual GPU resources retain their owners.
-            commands.deviceOverride = DepthOnlyDevice(commands.device)
-            let pass = RBRenderPass(frame: frame, commandBuffer: commands, backdrop: context.backdrop,
-                viewport: context.viewport, deviceResources: context.deviceResources,
-                uploadBufferArena: context.uploadBufferArena, usesDepth: true, extraAttachments: .coverage)
-            commands.deviceOverride = nil
-            let receiving = try XCTUnwrap(pass)
+            // Supply a depth-only receiver while preserving logical Device,
+            // Frame, command-buffer and texture ownership identities.
+            let receiving = try XCTUnwrap(RBRenderPass(frame: frame, commandBuffer: commands,
+                backdrop: context.backdrop, viewport: context.viewport,
+                deviceResources: context.deviceResources, uploadBufferArena: context.uploadBufferArena,
+                extraAttachments: .coverage))
+            let depth = try XCTUnwrap(device.device.makeTexture(descriptor: .init(
+                textureType: .type2D, pixelFormat: .depth32Float,
+                width: context.backdrop.width, height: context.backdrop.height, usage: .renderTarget)))
+            let resource = RBTexture(texture: depth, colorSpace: .sRGB)
+            resource.ownerContext = frame.device
+            receiving.setAttachment(.depthStencil, texture: resource)
+            receiving.descriptor.value.depthStencilAttachment.loadAction = .clear
             XCTAssertEqual(receiving.depthFormat, .depth32Float)
             let size = Int32(32 * scale)
             let params = RBRenderParams(frame: frame, commandBuffer: commands,
@@ -155,37 +164,12 @@ final class RBPathModesTests: XCTestCase {
             let key = "\(profile)-\(scale)-\(paint)-\(clipped)"
             try check(readGraphicsRGBA8(context.backdrop, device: device),
                       against: expected[ordinal], key: key, category: "depth-only")
-            XCTAssertTrue(commands.encoders.contains { $0.indexDraws.map(\.count) == [profile >= 2 ? 63 : 64, 4] })
+            XCTAssertTrue(commands.encoders.contains {
+                $0.pathIndexDrawCounts(orderedAccumulation: context.deviceResources.usesOrderedPathAccumulation) == [profile >= 2 ? 63 : 64, 4]
+            })
             ordinal += 1
         } } } }
         XCTAssertEqual(ordinal, expected.count)
     }
 
-    private final class DepthOnlyDevice: GraphicsDevice, @unchecked Sendable {
-        let base: GraphicsDevice
-        init(_ base: GraphicsDevice) { self.base = base }
-        var name: String { base.name }
-        var features: GraphicsDeviceFeatures { base.features }
-        func makeCommandQueue(flags: CommandQueueFlags) -> CommandQueue? { base.makeCommandQueue(flags: flags) }
-        func makeShaderModule(from module: SPIRVModule) -> ShaderModule? { base.makeShaderModule(from: module) }
-        func makeShaderBindingSet(layout: ShaderBindingSetLayout) -> ShaderBindingSet? { base.makeShaderBindingSet(layout: layout) }
-        func makeRenderPipelineState(descriptor: RenderPipelineDescriptor, reflection: UnsafeMutablePointer<PipelineReflection>?) -> RenderPipelineState? {
-            base.makeRenderPipelineState(descriptor: descriptor, reflection: reflection)
-        }
-        func makeComputePipelineState(descriptor: ComputePipelineDescriptor, reflection: UnsafeMutablePointer<PipelineReflection>?) -> ComputePipelineState? {
-            base.makeComputePipelineState(descriptor: descriptor, reflection: reflection)
-        }
-        func makeDepthStencilState(descriptor: DepthStencilDescriptor) -> DepthStencilState? { base.makeDepthStencilState(descriptor: descriptor) }
-        func makeBuffer(length: Int, storageMode: StorageMode, cpuCacheMode: CPUCacheMode) -> GPUBuffer? {
-            base.makeBuffer(length: length, storageMode: storageMode, cpuCacheMode: cpuCacheMode)
-        }
-        func makeTexture(descriptor: TextureDescriptor) -> Texture? { base.makeTexture(descriptor: descriptor) }
-        func makeTransientRenderTarget(type: TextureType, pixelFormat: PixelFormat, width: Int, height: Int, depth: Int, sampleCount: Int) -> Texture? {
-            base.makeTransientRenderTarget(type: type, pixelFormat: pixelFormat == .depth32Float_stencil8 ? .depth32Float : pixelFormat,
-                width: width, height: height, depth: depth, sampleCount: sampleCount)
-        }
-        func makeSamplerState(descriptor: SamplerDescriptor) -> SamplerState? { base.makeSamplerState(descriptor: descriptor) }
-        func makeEvent() -> GPUEvent? { base.makeEvent() }
-        func makeSemaphore() -> GPUSemaphore? { base.makeSemaphore() }
-    }
 }

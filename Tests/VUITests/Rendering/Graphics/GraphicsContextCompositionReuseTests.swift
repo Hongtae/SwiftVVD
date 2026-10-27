@@ -103,7 +103,7 @@ final class GraphicsContextCompositionReuseTests: XCTestCase {
         XCTAssertEqual(commands.descriptors.count, repetitions)
         let done = expectation(description: "GPU completed")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         return try outputs.map { texture in
             let buffer = try XCTUnwrap(device.makeCPUAccessible(texture: texture))
@@ -293,7 +293,7 @@ final class GraphicsContextCompositionReuseTests: XCTestCase {
         }
         let done = expectation(description: "GPU completed")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         return try snapshots.map { buffer in
             Array(UnsafeRawBufferPointer(start: try XCTUnwrap(buffer.contents()), count: initial.count))

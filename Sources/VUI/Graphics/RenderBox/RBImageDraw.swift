@@ -14,14 +14,19 @@ struct RBImageDraw {
     let vertices: [_Vertex]
     let constants: Data
     let hasInnerMesh: Bool
+    let hasPartialCoverage: Bool
     let bounds: CGRect
 
     init?(coverage: RBCoverage.Primitive, image: RBFill.Image,
           itemTransform: CGAffineTransform, tint: SIMD4<Float>, viewport: CGRect,
           scissor: CGRect, flags: UInt32, depth: Float, coverageOnly: Bool) {
         let pixels = CGAffineTransform(scaleX: CGFloat(coverage.aspect), y: 1).concatenating(itemTransform)
-        guard let lowering = coverage.lowering(pixelTransform: pixels, clipBounds: scissor,
+        guard var lowering = coverage.lowering(pixelTransform: pixels, clipBounds: scissor,
             mayDiscardAlpha: !coverageOnly, requiresClipCoverage: coverageOnly) else { return nil }
+        // Prepare the view basis from pixel-space operands before narrowing
+        // the viewport mapping. Combining both transforms in Double changes
+        // nearest sampling at texel boundaries.
+        if lowering.pixelTransform == nil { lowering.pixelTransform = pixels }
         let geometry = RBPrimitiveColorDraw(lowering: lowering, color: SIMD4(repeating: 1),
             transform: pixels.concatenating(CGAffineTransform(a: 2 / viewport.width, b: 0, c: 0,
                 d: -2 / viewport.height, tx: -1 - 2 * viewport.minX / viewport.width,
@@ -35,16 +40,21 @@ struct RBImageDraw {
                            Float((inverse.x.y * halfSize.x + inverse.origin.y).addingProduct(inverse.y.y, halfSize.y)))
         vertices = geometry.vertices.map { vertex in
             let p = vertex.position
-            let uv = SIMD2(origin.x.addingProduct(p.1, y.x).addingProduct(p.0, x.x),
+            var uv = SIMD2(origin.x.addingProduct(p.1, y.x).addingProduct(p.0, x.x),
                            origin.y.addingProduct(p.1, y.y).addingProduct(p.0, x.y))
+            if image.coordinateMode == 2 { uv = (uv - image.window.origin) / image.window.size }
             return _Vertex(position: p, texcoord: vertex.texcoord, color: (uv.x, uv.y, 0, 1))
         }
         var constants = geometry.constants
         constants.append(Data(count: max(0, 40 - constants.count)))
-        let imageWords = (tint.x, tint.y, tint.z, tint.w, flags, lowering.alpha, depth)
+        let imageFlags = flags | (image.coordinateMode == 2 ? 32 : 0)
+        let imageWords = (tint.x, tint.y, tint.z, tint.w, imageFlags, lowering.alpha, depth)
         withUnsafeBytes(of: imageWords) { constants.append(contentsOf: $0) }
+        let window = (image.window.origin.x, image.window.origin.y, image.window.size.x, image.window.size.y)
+        withUnsafeBytes(of: window) { constants.append(contentsOf: $0) }
         self.constants = constants
         hasInnerMesh = geometry.hasInnerMesh
+        hasPartialCoverage = lowering.mode != 1 && lowering.kind != 1
         bounds = geometry.bounds
     }
 
@@ -52,9 +62,9 @@ struct RBImageDraw {
                         image: RBFill.Image) -> Bool {
         let resources = backend.deviceResources
         guard case let .texture(resource) = image.image.contents,
-              let texture = resource.texture(for: pass.encoder),
-              let bindings = resources.makeImageBindingSet(texture, interpolation: image.image.interpolation),
-              let pipeline = resources.renderState(shader: .imageCoverageMask,
+              let texture = backend.prepareImageTexture(resource),
+              let bindings = resources.makeImageBindingSet(texture.gpuTexture, interpolation: image.image.interpolation),
+              let pipeline = resources.renderState(frame: backend.renderFrame, shader: .imageCoverageMask,
                 colorFormat: pass.colorFormat, depthFormat: pass.depthFormat,
                 blendState: .opaque, sampleCount: pass.sampleCount),
               let depth = resources.depthStencilState(.ignore),

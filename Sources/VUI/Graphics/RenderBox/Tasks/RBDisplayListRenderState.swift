@@ -15,6 +15,9 @@ extension RBDisplayList {
         let opacity: Double
         let viewport: CGRect
         var receiverClip: ClipNode? = nil
+        // The receiving format or singleton Color admission permits this range.
+        // Preparation can consume a Style and change RGB after early checks.
+        var permitsExtendedPrimitiveColor = false
     }
 
     struct Renderable {
@@ -43,31 +46,46 @@ extension RBDisplayList {
         // Keep the prepared wrappers through Frame registration even if a
         // producer completion collects the Device cache in between. Results
         // live only in this task; the recorded paint/Closure remains unchanged.
-        private var customImages: [ObjectIdentifier: [Result<RBTexture, any Error>]] = [:]
+        private var customImages: [ObjectIdentifier: [Result<RBTexture.Owner, any Error>]] = [:]
 
         func prepareCustomImages(_ closure: RBCustomShader.Closure, for item: AnyObject) {
-            customImages[ObjectIdentifier(item)] = frame.device.queue.sync { closure.prepare(in: frame) }
+            guard let params else {
+                preconditionFailure("Custom image preparation requires the active render parameters.")
+            }
+            customImages[ObjectIdentifier(item)] = frame.withQueueContext { closure.prepare(params) }
         }
 
-        func preparedCustomImages(for item: AnyObject) -> [Result<RBTexture, any Error>] {
+        func preparedCustomImages(for item: AnyObject) -> [Result<RBTexture.Owner, any Error>] {
             guard let images = customImages[ObjectIdentifier(item)] else {
                 preconditionFailure("Custom image preparation must precede drawing.")
             }
             return images
         }
-        private var images: [ObjectIdentifier: RBTexture] = [:]
+        // A prepared nil bitmap is distinct from an unprepared item. Its
+        // drawing consumer selects the Device default without preparing again.
+        private var images: [ObjectIdentifier: RBTexture.Owner?] = [:]
 
-        func prepareImage(_ image: RBFill.Image, for item: Item) -> Bool {
-            guard let texture = frame.device.withQueueContext({ image.prepare(in: frame) }) else { return false }
-            images[ObjectIdentifier(item)] = texture
+        func prepareImage(_ image: RBFill.Image, receiving: RBAffineTransform, for item: Item) -> Bool {
+            guard let params else {
+                preconditionFailure("Image preparation requires the active render parameters.")
+            }
+            let texture = frame.device.withQueueContext { image.prepare(params, receiving: receiving) }
+            if texture == nil {
+                guard case let .texture(source) = image.image.contents, source.bitmapSource != nil else { return false }
+            }
+            images.updateValue(texture, forKey: ObjectIdentifier(item))
             return true
         }
 
-        func preparedImage(for item: Item) -> RBTexture {
+        func preparedImage(for item: Item) -> RBTexture? {
             guard let texture = images[ObjectIdentifier(item)] else {
                 preconditionFailure("Image preparation must precede drawing.")
             }
-            return texture
+            if let texture { return texture.resource }
+            guard let params else {
+                preconditionFailure("Image drawing requires the active render parameters.")
+            }
+            return frame.device.withQueueContext { frame.device.invalidTexture(on: params.commandBuffer) }
         }
         private(set) var rootTextures: [RootTexture] = []
         private(set) var rootTasks: [LayerTask] = []
@@ -136,10 +154,38 @@ extension RBDisplayList {
         deinit { precondition(finished && context == nil) }
     }
 
+    // Published image Contents already own their pixel-space preparation.
+    // Tasks borrow that root; copying it would prepare its filters again.
+    static func render(_ contents: Contents, params: RBRenderParams,
+                       textureFactory: @escaping () -> Texture?) -> Bool? {
+        guard contents.profile.rawValue != 0 else { return nil }
+        let bounds = RBBounds(origin: .zero, size: params.size)
+        let viewport = CGRect(x: 0, y: 0, width: Int(params.size.x), height: Int(params.size.y))
+        let renderable = Renderable(layer: contents.rootLayer,
+            options: RenderingOptions(transform: .identity, pixels: .identity,
+                                      opacity: 1, viewport: viewport),
+            bounds: bounds, origin: .zero, initialState: .clear)
+        defer {
+            params.frame.endEncoding()
+            withExtendedLifetime(contents) {}
+        }
+        return params.frame.device.withQueueContext {
+            let state = RenderState(frame: params.frame)
+            guard state.addTexture(params: params, factory: textureFactory, renderable: renderable) else {
+                _ = state.finish()
+                return nil
+            }
+            return state.finish()
+        }
+    }
+
     // Nil means preparation rejected this command family before any encoding.
     // A false result means encoding failed and must not be replayed a second time.
     static func render(_ renderable: Renderable, params: RBRenderParams,
+                       sourceProfile: Contents.Profile? = nil,
+                       prepareTarget: ((RBColorInfo?) -> RBRenderParams?)? = nil,
                        textureFactory: @escaping () -> Texture?) -> Bool? {
+        var params = params
         let options = renderable.options
         guard options.opacity.isFinite, (0...1).contains(options.opacity),
               Style.isFiniteInvertible(options.transform), Style.isFiniteInvertible(options.pixels)
@@ -147,8 +193,8 @@ extension RBDisplayList {
         guard [.bgra8Unorm, .rgba8Unorm, .rgba16Float, .bgra8Unorm_srgb].contains(params.format) ||
             params.format == .r16Float && renderable.layer.flags & 2 != 0
         else { return nil }
-        let preparesLayers = renderable.layer.items.contains { $0 is LayerItem }
-        let preparesUnstyledLayers = renderable.layer.items.contains {
+        var preparesLayers = renderable.layer.items.contains { $0 is LayerItem }
+        var preparesUnstyledLayers = renderable.layer.items.contains {
             $0 is LayerItem && $0.style == nil
         }
         func containsPreparedPaint(_ layer: Layer) -> Bool {
@@ -157,6 +203,7 @@ extension RBDisplayList {
                    item is GenericItem<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color> ||
                    item is GenericItem<RBCoverage.Path, RBFill.Image> ||
                    item is GenericItem<RBCoverage.Primitive, RBFill.Image> ||
+                   item is GenericItem<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Gradient> ||
                    item is GenericItem<RBCoverage.Path, RBFill.Gradient> ||
                    item is GenericItem<RBCoverage.Primitive, RBFill.Gradient> ||
                    item is GenericItem<RBCoverage.Path, RBFill.Custom> ||
@@ -172,10 +219,77 @@ extension RBDisplayList {
             }
             return false
         }
+        let singleColorSource = sourceProfile.map { $0.rawValue != 0 } == true &&
+            renderable.layer.permitsSingleColorFunctionSource
+        let extendedTarget = params.format == .rgba16Float && params.workingColorSpace == .sRGB
+        let preparesExtendedTarget = prepareTarget != nil && params.workingColorSpace == .sRGB
         func canReceive(_ source: Item, inChild: Bool = false, allowsChildPaint: Bool = true,
                         allowsInnerPaintFilter: Bool = false) -> Bool {
-            guard source.blendMode == .normal,
-                  source.recording?.preservesColorFunctionRange != true else { return false }
+            guard singleColorSource || extendedTarget || preparesExtendedTarget || source.recording?.preservesColorFunctionRange != true else { return false }
+            if let paint = source as? GenericItem1<RBCoverage.Primitive, RBFill.Color>,
+               (0..<3).contains(where: { !(0...1).contains(paint.fill.value.components[$0]) }) {
+                guard paint.blendMode == .normal, params.workingColorSpace == .sRGB,
+                      singleColorSource && [.rgba8Unorm, .bgra8Unorm].contains(params.format) ||
+                        (extendedTarget || preparesExtendedTarget) && paint.fill.value.components.indices.allSatisfy({
+                            Float16(paint.fill.value.components[$0]).isFinite
+                        }) else { return false }
+            }
+            // The receiver clip belongs to the root Item. A child group
+            // applies it when compositing, after its paints have rendered.
+            let hasPaintClip = source.clip != nil || !inChild && options.receiverClip != nil
+            if source is GenericItem<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Gradient> {
+                guard !inChild, renderable.layer.flags & 2 == 0 else { return false }
+            }
+            if let gradient = source as? GenericItem<RBCoverage.Primitive, RBFill.Gradient>,
+               gradient.coverage.kind != 1, hasPaintClip {
+                guard !inChild, renderable.layer.flags & 2 == 0, params.workingColorSpace == .sRGB,
+                      [.rgba8Unorm, .bgra8Unorm].contains(params.format) else { return false }
+            }
+            if source is GenericItem<RBCoverage.Path, RBFill.Color> ||
+                source is GenericItem<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color> ||
+                source is GenericItem<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Gradient> ||
+                source is GenericItem<RBCoverage.Path, RBFill.Gradient> ||
+                source is GenericItem<RBCoverage.Path, RBFill.Image>,
+               hasPaintClip {
+                // Child Path colors use the task's ClipInfo and coverage
+                // attachment before the enclosing Layer's filter is applied.
+                guard !inChild || source is GenericItem<RBCoverage.Path, RBFill.Color>,
+                      renderable.layer.flags & 2 == 0, params.workingColorSpace == .sRGB,
+                      [.rgba8Unorm, .bgra8Unorm].contains(params.format) else { return false }
+            }
+            if source.blendMode != .normal {
+                let customMultiply = source.blendMode == .multiply &&
+                    (source is GenericItem1<RBCoverage.Primitive, RBFill.Custom> ||
+                     source is GenericItem1<RBCoverage.Path, RBFill.Custom>)
+                let customCopy = source.blendMode == .copy &&
+                    (source is GenericItem1<RBCoverage.Primitive, RBFill.Custom> ||
+                     source is GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Custom>)
+                let copyLayer = source is LayerItem && source.blendMode == .copy &&
+                    (source.style == nil || source.style is AlphaThresholdStyle) &&
+                    (source.clip == nil || source.clip!.isRectangular)
+                // Connected paint blends keep their Item and prepared clip in
+                // the complete root. Other paints and child targets retain
+                // their separate receiving contracts.
+                guard RBBlendFunction(blendMode: source.blendMode) != nil, !inChild || customMultiply,
+                      copyLayer || customCopy || customMultiply || source is GenericItem<RBCoverage.Primitive, RBFill.Color> ||
+                        source is GenericItem<RBCoverage.Primitive, RBFill.Image> ||
+                        source is GenericItem<RBCoverage.Primitive, RBFill.Gradient> ||
+                        (source as? GenericItem1<RBCoverage.Primitive, RBFill.Custom>).map({
+                            $0.blendMode == .copy || $0.blendMode == .clear
+                        }) == true ||
+                        source is GenericItem<RBCoverage.Path, RBFill.Color> ||
+                        source is GenericItem<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color> ||
+                        source is GenericItem<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Gradient> ||
+                        source is GenericItem<RBCoverage.Path, RBFill.Gradient> ||
+                        source is GenericItem<RBCoverage.Path, RBFill.Image>,
+                      copyLayer || source.style == nil,
+                      customCopy || options.receiverClip == nil || options.receiverClip!.isRectangular &&
+                        (source is GenericItem1<RBCoverage.Primitive, RBFill.Color> ||
+                         source is GenericItem1<RBCoverage.Primitive, RBFill.Gradient> ||
+                         source is GenericItem1<RBCoverage.Primitive, RBFill.Custom>),
+                      renderable.layer.flags & 2 == 0, params.workingColorSpace == .sRGB,
+                      [.rgba8Unorm, .bgra8Unorm].contains(params.format) else { return false }
+            }
             let image = (source as? GenericItem1<RBCoverage.Path, RBFill.Image>)?.fill.image ??
                 (source as? GenericItem1<RBCoverage.Primitive, RBFill.Image>)?.fill.image
             if let image, ![.none, .low].contains(image.interpolation) { return false }
@@ -190,11 +304,30 @@ extension RBDisplayList {
                           threshold.canPrepareLayerClip,
                           Style.isFiniteInvertible(threshold.transform) else { return false }
                 } else if let matrix = style as? ColorMatrixStyle {
-                    guard style.next == nil, !matrix.isPremultiplied, !matrix.usesDefaultColorSpace else { return false }
+                    guard style.next == nil || source is LayerItem && style.canPrepareLayerFilterChain,
+                          !matrix.usesDefaultColorSpace,
+                          !matrix.isPremultiplied || source is LayerItem else { return false }
+                } else if let multiply = style as? ColorFilterStyle<RBColorStyle.ColorMultiply> {
+                    guard multiply.clip == nil, multiply.filterOptions.isEmpty else { return false }
+                    if let threshold = multiply.next as? AlphaThresholdStyle {
+                        // The receiving copy lowers RGB into the child paints
+                        // and extracts alpha into the wrapper before Threshold.
+                        guard source is LayerItem, threshold.next == nil,
+                              threshold.effect.canRenderPrepared, threshold.filterOptions.isEmpty,
+                              threshold.canPrepareLayerClip,
+                              Style.isFiniteInvertible(threshold.transform) else { return false }
+                    } else {
+                        guard multiply.next == nil,
+                              source is GenericItem<RBCoverage.Path, RBFill.Color> else { return false }
+                    }
                 } else if let blur = style as? FilterStyle<RBFilter.GaussianBlur> {
-                    guard allowsInnerPaintFilter, blur.canPrepareImage,
-                          source is GenericItem1<RBCoverage.Path, RBFill.Image> ||
-                            source is GenericItem1<RBCoverage.Primitive, RBFill.Image> else { return false }
+                    if source is LayerItem {
+                        guard blur.canPrepareLayerFilter || blur.canPrepareLayerThreshold else { return false }
+                    } else {
+                        guard allowsInnerPaintFilter, blur.canPrepareImageLayerFilter,
+                              source is GenericItem1<RBCoverage.Path, RBFill.Image> ||
+                                source is GenericItem1<RBCoverage.Primitive, RBFill.Image> else { return false }
+                    }
                 } else if let threshold = style as? AlphaThresholdStyle {
                     guard style.next == nil, source is LayerItem, threshold.effect.canRenderPrepared,
                           threshold.filterOptions.isEmpty,
@@ -202,51 +335,129 @@ extension RBDisplayList {
                 } else { return false }
             }
             if let group = source as? LayerItem, let child = group.layer {
+                // An empty child still owns its filters. Inline preparation
+                // retains their full output bounds and consumes the cleared
+                // layer attachment before the ending Spill composites it.
                 let hasThreshold = group.style is AlphaThresholdStyle || containsThreshold(child)
                 // A connected color filter keeps the complete child target
                 // transition, including a plain Primitive source.
                 let hasColorFilter = child.firstFilter is GenericFilter<RBFilter.ColorMatrix>
-                if !inChild, group.style == nil, !containsPreparedPaint(child), !hasThreshold,
+                var connectedFilters = true
+                var retainedFilter = child.firstFilter
+                while let current = retainedFilter {
+                    guard current.canRenderPrepared,
+                          current is GenericFilter<RBFilter.GaussianBlur> ||
+                            current is GenericFilter<RBFilter.ColorMatrix> else {
+                        connectedFilters = false
+                        break
+                    }
+                    retainedFilter = current.next
+                }
+                let hasPrimitiveBlur: Bool
+                if group.style == nil, let blur = child.firstFilter as? GenericFilter<RBFilter.GaussianBlur>,
+                   connectedFilters, blur.canRenderPrepared, child.scale.isFinite,
+                   child.scale >= 0, child.scale <= 1,
+                   child.firstItem != nil, child.items.allSatisfy({ item in
+                       guard let paint = item as? GenericItem1<RBCoverage.Primitive, RBFill.Color> else { return false }
+                       return paint.style == nil && paint.clip == nil && paint.alpha == 1 && paint.blendMode == .normal
+                   }) {
+                    hasPrimitiveBlur = true
+                } else {
+                    hasPrimitiveBlur = false
+                }
+                if !inChild, group.style == nil, group.blendMode != .copy,
+                   !containsPreparedPaint(child), !hasThreshold,
                    !(group.effect.layerEffect is GenericEffect<RBCustomEffect>) {
                     let primitiveColors = child.items.allSatisfy {
                         $0 is GenericItem<RBCoverage.Primitive, RBFill.Color>
                     }
-                    guard hasColorFilter && primitiveColors ||
+                    guard hasPrimitiveBlur || hasColorFilter && primitiveColors ||
                           child.firstFilter == nil && child.items.count > 1 else { return false }
                 }
-                // An outer color function must not create alpha here.
-                if !inChild, let style = group.style as? ColorMatrixStyle {
-                    guard let function = style.colorMatrixFunction,
-                          !function.test(.hasAlphaOffset, flags: .init(options: style.filterOptions))
-                    else { return false }
-                }
+                // The receiving copy prepares children before applying an
+                // outer color function. Alpha-producing matrices stay on
+                // that Layer as filters after its child paint is prepared.
                 // Connected retained filters preserve their task's target and
                 // the wrapper's separate opacity consumer.
                 let hasImageBlur: Bool
-                if allowsInnerPaintFilter, let blur = child.firstFilter as? GenericFilter<RBFilter.GaussianBlur>,
-                   blur.next == nil, blur.canRenderPrepared, child.scale == 0 || child.scale == 1,
+                if !inChild || allowsInnerPaintFilter,
+                   let blur = child.firstFilter as? GenericFilter<RBFilter.GaussianBlur>,
+                   blur.next == nil, blur.canRenderPrepared, child.scale.isFinite,
+                   child.scale >= 0, child.scale <= 1,
                    child.singleItem is GenericItem1<RBCoverage.Path, RBFill.Image> ||
                     child.singleItem is GenericItem1<RBCoverage.Primitive, RBFill.Image> {
                     hasImageBlur = true
                 } else {
                     hasImageBlur = false
                 }
+                let hasCustomBlur = group.style == nil && child.canPrepareCustomGaussian
+                let hasCustomColorFilter: Bool
+                if group.style == nil, child.scale == 0,
+                   let matrix = child.firstFilter as? GenericFilter<RBFilter.ColorMatrix>,
+                   matrix.next == nil,
+                   matrix.filter.options.isEmpty || matrix.filter.options == .linearColor,
+                   !matrix.filter.isPremultiplied ||
+                    matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Matrix>,
+                   matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Matrix> ||
+                    matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Brightness> ||
+                    matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Saturation> ||
+                    matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Contrast> ||
+                    matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.HueRotation> ||
+                    matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.AlphaMultiply> ||
+                    matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.ColorMultiply>,
+                   matrix.filter.function.next == nil ||
+                    matrix.filter.options.isEmpty && !matrix.filter.isPremultiplied &&
+                        matrix.filter.function.isBrightnessContrastPair,
+                   matrix.canRenderPrepared,
+                   let paint = child.singleItem,
+                   paint.style == nil, paint.blendMode == .normal,
+                   paint is GenericItem1<RBCoverage.Primitive, RBFill.Custom> ||
+                    paint is GenericItem1<RBCoverage.Path, RBFill.Custom> {
+                    hasCustomColorFilter = true
+                } else {
+                    hasCustomColorFilter = false
+                }
+                let hasThresholdBlur: Bool
+                if group.style == nil,
+                   let threshold = child.firstFilter as? GenericFilter<RBAlphaThresholdEffect>,
+                   threshold.canRenderPrepared, threshold.next != nil,
+                   child.scale == 0 || child.scale == 1 {
+                    var filter = threshold.next
+                    var supported = true
+                    while let current = filter {
+                        guard let blur = current as? GenericFilter<RBFilter.GaussianBlur>,
+                              blur.canRenderPrepared else {
+                            supported = false
+                            break
+                        }
+                        filter = current.next
+                    }
+                    hasThresholdBlur = supported
+                } else {
+                    hasThresholdBlur = false
+                }
                 if preparesUnstyledLayers {
                     var filter = child.firstFilter
                     while let current = filter {
                         guard current is GenericFilter<RBFilter.ColorMatrix> ||
-                              current is GenericFilter<RBAlphaThresholdEffect> || hasImageBlur else { return false }
+                              current is GenericFilter<RBAlphaThresholdEffect> || hasImageBlur || hasPrimitiveBlur ||
+                              hasCustomBlur ||
+                              hasThresholdBlur && current is GenericFilter<RBFilter.GaussianBlur> else { return false }
                         filter = current.next
                     }
                 }
-                guard group.effect.isEmpty, child.scale == 0 || hasImageBlur,
-                      params.workingColorSpace == .sRGB,
-                      [.rgba8Unorm, .bgra8Unorm].contains(params.format) else { return false }
+                let ordinaryTarget = params.workingColorSpace == .sRGB &&
+                    [.rgba8Unorm, .bgra8Unorm].contains(params.format)
+                let floatingImageBlur = hasImageBlur && params.format == .rgba16Float &&
+                    params.workingColorSpace == .linearSRGB && params.colorSpace == .linearSRGB
+                let floatingPrimitiveBlur = hasPrimitiveBlur && extendedTarget && params.colorSpace == .sRGB
+                guard group.effect.isEmpty, child.scale == 0 || hasImageBlur || hasThresholdBlur || hasPrimitiveBlur || hasCustomBlur,
+                      ordinaryTarget || floatingImageBlur || floatingPrimitiveBlur else { return false }
                 // Multiple filtered paints retain a middle task with separate
                 // Spill scopes. A single filtered paint keeps its command
                 // receiver until its root target transition is supported.
                 let allowsPaint = allowsChildPaint && group.style == nil &&
-                    (child.firstFilter == nil || hasImageBlur || allowsInnerPaintFilter &&
+                    (child.firstFilter == nil || hasImageBlur || hasPrimitiveBlur || hasCustomBlur || hasCustomColorFilter || allowsInnerPaintFilter &&
                         child.firstFilter is GenericFilter<RBFilter.ColorMatrix> &&
                         child.firstFilter?.next == nil)
                 let allowsInnerFilter = allowsPaint && child.firstFilter == nil && child.items.count > 1
@@ -260,7 +471,7 @@ extension RBDisplayList {
                 source is GenericItem<RBCoverage.Path, RBFill.Color> ||
                 source is GenericItem<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color>
             if let primitive = source as? GenericItem<RBCoverage.Primitive, RBFill.Color>,
-               primitive.coverage.strokeWidth > 0,
+               primitive.coverage.strokeWidth > 0 || primitive.coverage.blurDistance > 0,
                params.workingColorSpace != .sRGB || ![.rgba8Unorm, .bgra8Unorm].contains(params.format) {
                 return false
             }
@@ -268,11 +479,12 @@ extension RBDisplayList {
             if let matrix = source.style as? ColorMatrixStyle {
                 childPaintStyle = allowsInnerPaintFilter && Float16(matrix.matrix.a5) != 0
             } else if let blur = source.style as? FilterStyle<RBFilter.GaussianBlur> {
-                childPaintStyle = allowsInnerPaintFilter && blur.canPrepareImage
+                childPaintStyle = allowsInnerPaintFilter && blur.canPrepareImageLayerFilter
             } else {
                 childPaintStyle = source.style == nil
             }
             guard color || (!inChild || allowsChildPaint && childPaintStyle) && (source is GenericItem<RBCoverage.Primitive, RBFill.Gradient> ||
+                source is GenericItem<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Gradient> ||
                 source is GenericItem<RBCoverage.Path, RBFill.Gradient> ||
                 source is GenericItem<RBCoverage.Path, RBFill.Image> ||
                 source is GenericItem<RBCoverage.Primitive, RBFill.Image> ||
@@ -286,13 +498,31 @@ extension RBDisplayList {
             }
             return true
         }
-        guard renderable.layer.items.allSatisfy({ canReceive($0) }) else { return nil }
+        if sourceProfile != nil {
+            func canCopy(_ item: Item) -> Bool {
+                guard singleColorSource || extendedTarget || preparesExtendedTarget || item.recording?.preservesColorFunctionRange != true,
+                      item.style?.executionStyles.allSatisfy({
+                          Style.isFiniteInvertible($0.transform)
+                      }) != false,
+                      item.recording != nil || item is LayerItem || canReceive(item)
+                else { return false }
+                return (item as? LayerItem)?.layer?.items.allSatisfy(canCopy) ?? true
+            }
+            guard renderable.layer.items.allSatisfy(canCopy) else { return nil }
+        } else {
+            guard renderable.layer.items.allSatisfy({ canReceive($0) }) else { return nil }
+        }
         // The receiving bridge keeps logical replay and pixel preparation as
         // separate copy stages. The task consumes their owned result, while
         // the source layer remains available for replay and metadata.
         let logicalBuilder = Builder()
+        if sourceProfile != nil { logicalBuilder.setProfile(.init(rawValue: 2)) }
         let pixelBuilder = Builder()
         pixelBuilder.setProfile(.init(rawValue: 2))
+        defer {
+            params.frame.endEncoding()
+            withExtendedLifetime((logicalBuilder, pixelBuilder)) {}
+        }
         let logical = CachedTransform(builder: logicalBuilder, transform: options.transform,
                                       outerClip: options.receiverClip)
         let pixels = CachedTransform(builder: pixelBuilder, transform: options.pixels)
@@ -305,35 +535,70 @@ extension RBDisplayList {
                 for item in child.items { discardCommands(item) }
             }
         }
-        for source in renderable.layer.items {
-            let replay = source.copy(using: logicalBuilder)
-            replay.applyTransform(logical, applyingOuterState: true)
+        let logicalLayer = Layer(flags: layer.flags)
+        if let sourceProfile {
+            // Complete Contents first enter one recording receiver. Its copy
+            // prepares children before the outer transform and Style draw.
+            for source in renderable.layer.items {
+                if sourceProfile.rawValue == 0, source.hasNoEffect() { continue }
+                let item = source.copy(using: logicalBuilder)
+                item.applyTransform(logical, applyingOuterState: true)
+                logicalBuilder.draw(item, in: logicalLayer)
+            }
+            preparesLayers = logicalLayer.items.contains { $0 is LayerItem }
+            preparesUnstyledLayers = logicalLayer.items.contains { $0 is LayerItem && $0.style == nil }
+            guard logicalLayer.items.allSatisfy({ canReceive($0) }) else { return nil }
+        }
+        let sources = sourceProfile == nil ? renderable.layer.items : logicalLayer.items
+        for source in sources {
+            let replay: Item
+            if sourceProfile == nil {
+                replay = source.copy(using: logicalBuilder)
+                replay.applyTransform(logical, applyingOuterState: true)
+            } else {
+                replay = source
+            }
             // Every admitted paint crosses the final receiving Heap. Child
             // copies simplify inside Layer.copy before their pixel transform;
             // roots simplify in draw after applying that transform.
             discardCommands(replay)
             let item = replay.copy(using: pixelBuilder)
             item.applyTransform(pixels, applyingOuterState: true)
-            var receiving = renderable.bounds
-            receiving.intersect(RBBounds(item.bounds(flags: [])))
-            if let clip = item.clip { receiving.intersect(RBBounds(clip.bounds)) }
-            if receiving.isEmpty { continue }
+            if item.style == nil {
+                var receiving = renderable.bounds
+                receiving.intersect(RBBounds(item.bounds(flags: [])))
+                if let clip = item.clip { receiving.intersect(RBBounds(clip.bounds)) }
+                if receiving.isEmpty { continue }
+            }
+            // Style drawing can generate output from an empty source. Let it
+            // install its retained filter before task bounds select the draw.
             pixelBuilder.draw(item, in: layer)
         }
         // Copying, clip simplification and style lowering may still inspect
         // replay metadata. Once those stages finish, every admitted receiver
         // owns its coverage, paint and header without the source command.
         for item in layer.items { discardCommands(item) }
-        defer { withExtendedLifetime((logicalBuilder, pixelBuilder)) {} }
+        if let prepareTarget {
+            guard let receiving = prepareTarget(layer.colorInfo),
+                  receiving.frame === params.frame,
+                  receiving.size == params.size else { return nil }
+            params = receiving
+        }
         let prepared = Renderable(layer: layer,
             options: RenderingOptions(transform: .identity, pixels: .identity,
-                                      opacity: options.opacity, viewport: options.viewport),
+                                      opacity: options.opacity, viewport: options.viewport,
+                                      permitsExtendedPrimitiveColor: singleColorSource || params.format == .rgba16Float),
             bounds: renderable.bounds, origin: renderable.origin, initialState: renderable.initialState)
-        let state = RenderState(frame: params.frame)
-        guard state.addTexture(params: params, factory: textureFactory, renderable: prepared) else {
-            _ = state.finish()
-            return nil
+        // Cache preparation, binding capture and Frame registration share one
+        // Device scope. Collection must not purge a prepared Buffer between
+        // these steps while its last-use stamp still belongs to an older Frame.
+        return params.frame.device.withQueueContext {
+            let state = RenderState(frame: params.frame)
+            guard state.addTexture(params: params, factory: textureFactory, renderable: prepared) else {
+                _ = state.finish()
+                return nil
+            }
+            return state.finish()
         }
-        return state.finish()
     }
 }

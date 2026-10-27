@@ -35,7 +35,7 @@ final class GraphicsContextTextTests: XCTestCase {
                 }
                 let completed = expectation(description: "Supplied font copy readback")
                 commands.addCompletedHandler { _ in completed.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 wait(for: [completed], timeout: 15)
                 let buffer = try XCTUnwrap(device.makeCPUAccessible(texture: drawing.backdrop))
                 return Array(UnsafeRawBufferPointer(start: try XCTUnwrap(buffer.contents()), count: 320 * 80 * 4))

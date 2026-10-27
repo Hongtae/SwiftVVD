@@ -4,6 +4,21 @@ import XCTest
 @testable import VUI
 
 final class RBRenderGroupTests: XCTestCase {
+    private var deviceServices: GraphicsTestDeviceServiceScope!
+    private var device: GraphicsDeviceContext!
+
+    override func setUp() async throws {
+        deviceServices = await GraphicsTestDeviceServiceScope()
+        device = try makeGraphicsTestDeviceContext()
+        try await deviceServices.register(device)
+    }
+
+    override func tearDown() async throws {
+        device = nil
+        try await deviceServices.finish()
+        deviceServices = nil
+    }
+
     private final class Renderer: RBFilter.MultipassRenderer {
         let blur: RBFilter.BlurRenderer
         var visit: (RBDisplayList.RenderState, RBRenderPass, Int, SIMD2<Int32>, Texture, SIMD2<Int32>) -> Void = { _, _, _, _, _, _ in }
@@ -12,16 +27,16 @@ final class RBRenderGroupTests: XCTestCase {
             blur = .init(radii: SIMD2(repeating: 2), size: SIMD2(Int(size.x), Int(size.y)))
         }
         func render(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
-                    index: Int, origin: SIMD2<Int32>, source: Texture,
+                    index: Int, origin: SIMD2<Int32>, source: RBTexture,
                     sourceOrigin: SIMD2<Int32>, flags: UInt32) -> Bool? {
-            visit(state, pass, index, origin, source, sourceOrigin)
+            visit(state, pass, index, origin, source.texture, sourceOrigin)
             return rejects ? nil : blur.render(state, in: pass, index: index, origin: origin,
                                                source: source, sourceOrigin: sourceOrigin, flags: flags)
         }
     }
 
     private func resources(_ device: GraphicsDevice) throws -> RenderDeviceResources {
-        // These real pipelines need five modules. Loading unrelated Path or
+        // These real pipelines need six modules. Loading unrelated Path or
         // custom shaders would make their optional capabilities a test gate.
         let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
             .appendingPathComponent("../../../../Sources/VUI/Resources/Shaders/SPIRV").standardized
@@ -30,43 +45,54 @@ final class RBRenderGroupTests: XCTestCase {
             let entry = try XCTUnwrap(source.functions.first)
             return try XCTUnwrap(device.makeShaderModule(from: source)?.makeFunction(name: entry.name, stage: entry.stage))
         }
-        let vertex = try function("default.vert")
+        let vertex = try function("default_vertex.vert")
         let projective = try function("projective.vert")
         let color = try function("vertex_color.frag")
-        let blur = try function("task_blur.frag")
-        let matrix = try function("task_color_matrix.frag")
+        let plane = try function("pass_plane.frag")
+        let blur = try function("task_blur.rte16.p16c.frag")
+        let matrix = try function("task_color_matrix.rte16.frag")
         let sampler = try XCTUnwrap(device.makeSamplerState(descriptor: SamplerDescriptor(minFilter: .linear, magFilter: .linear)))
         let pixel = try XCTUnwrap(device.makeSamplerState(descriptor: SamplerDescriptor(
             minFilter: .linear, magFilter: .linear, normalizedCoordinates: false)))
         let texture = try XCTUnwrap(device.makeTexture(descriptor: TextureDescriptor(
             textureType: .type2D, pixelFormat: .r8Unorm, width: 1, height: 1, usage: .sampled)))
         let buffer = try XCTUnwrap(device.makeBuffer(length: 16, storageMode: .shared, cpuCacheMode: .defaultCache))
+        let tableBytes = RBColorTransferTables.shared.values.withUnsafeBytes { Data($0) }
+        let tables = try XCTUnwrap(device.makeBuffer(length: tableBytes.count,
+            storageMode: .shared, cpuCacheMode: .defaultCache))
+        let tableContents = try XCTUnwrap(tables.contents())
+        tableBytes.withUnsafeBytes {
+            tableContents.copyMemory(from: $0.baseAddress!, byteCount: $0.count)
+        }
+        tables.flush()
         return RenderDeviceResources(device: device, shaderFunctions: [
-            .passPlane: .init(vertexFunction: vertex, fragmentFunction: color),
+            .passPlane: .init(vertexFunction: vertex, fragmentFunction: plane),
             .projectiveImage: .init(vertexFunction: projective, fragmentFunction: color),
             .taskBlur: .init(vertexFunction: vertex, fragmentFunction: blur),
             .taskColorMatrix: .init(vertexFunction: vertex, fragmentFunction: matrix)
         ], bindingLayout1: .init(bindings: [.init(binding: 0, type: .textureSampler, arrayLength: 1)]),
             bindingLayout2: .init(bindings: []), defaultSampler: sampler, pixelSampler: pixel,
-            nearestSampler: sampler, defaultMaskTexture: texture, gradientNoiseBuffer: buffer)
+            nearestSampler: sampler, defaultMaskTexture: texture, gradientNoiseBuffer: buffer, colorTransferBuffer: tables)
     }
 
-    private func withPass(format: PixelFormat = .rgba8Unorm, _ body: (RBDisplayList.RenderState, RBRenderParams, RBRenderPass,
+    private func withPass(format: PixelFormat = .rgba8Unorm, deviceOverride: GraphicsDeviceContext? = nil,
+                         _ body: (RBDisplayList.RenderState, RBRenderParams, RBRenderPass,
                                   Texture, RenderPassCountingCommandBuffer) throws -> Void) throws -> [UInt8] {
-        let device = try makeGraphicsTestDeviceContext()
+        let device = try XCTUnwrap(deviceOverride ?? device)
         let resources = try resources(device.device)
         defer { withExtendedLifetime(resources) {} }
         let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(device.renderQueue()?.makeCommandBuffer()))
-        let frame = RBRenderFrame(device: resources.renderDevice.rbDevice, commandBuffer: commands)
+        let frame = RBRenderFrame(device: resources.renderDevice, commandBuffer: commands)
         let params = RBRenderParams(frame: frame, commandBuffer: commands, deviceResources: resources,
             uploadBufferArena: RenderUploadBufferArena(frame: frame), format: format, size: SIMD2(80, 48))
         let state = RBDisplayList.RenderState(frame: frame)
         state.params = params
-        let texture = try XCTUnwrap(frame.allocateTaskTexture(format: params.format,
-            size: params.size, mipLevels: 1, commandBuffer: commands))
+        let resource = try XCTUnwrap(frame.allocateTaskTexture(format: params.format,
+            size: params.size, mipLevels: 1, colorSpace: .sRGB, commandBuffer: commands))
+        let texture = resource.resource.texture
         let pass = try XCTUnwrap(RBRenderPass(frame: frame, commandBuffer: commands, backdrop: texture,
             viewport: CGRect(x: 0, y: 0, width: 80, height: 48), deviceResources: resources,
-            uploadBufferArena: params.uploadBufferArena, initialState: .clear, usesDepth: true, colorSpace: .sRGB))
+            uploadBufferArena: params.uploadBufferArena, initialState: .clear, extraAttachments: [.coverage, .layer, .depthStencil], colorSpace: .sRGB))
         defer {
             pass.finish()
             state.params = nil
@@ -74,13 +100,57 @@ final class RBRenderGroupTests: XCTestCase {
         }
         try body(state, params, pass, texture, commands)
         pass.finish()
+        frame.endEncoding()
         let complete = expectation(description: "encoded group completion")
         commands.addCompletedHandler { _ in complete.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [complete], timeout: 20)
         let staging = try XCTUnwrap(device.makeCPUAccessible(texture: texture))
         let contents = try XCTUnwrap(staging.contents())
         return Array(UnsafeRawBufferPointer(start: contents, count: 80 * 48 * (format == .rgba16Float ? 8 : 4)))
+    }
+
+    private final class AliasObservingDevice: GraphicsDeviceFeatureMask, @unchecked Sendable {
+        // Installed and consumed only inside this test's CPU encoding scope.
+        var onAlias: ((Texture) -> Void)?
+        override func willMakeTextureAliasable(_ texture: Texture) { onAlias?(texture) }
+    }
+
+    func testTemporaryPassRetiresBeforeScratchAlias() throws {
+        for format: PixelFormat in [.rgba8Unorm, .rgba16Float] {
+            let gpu = AliasObservingDevice(device.device, features: device.device.features)
+            let context = GraphicsDeviceContext(device: gpu)
+            var observations: [Int] = []
+            let bytes = try withPass(format: format, deviceOverride: context) { state, params, pass, _, _ in
+                let group = RBFilter.RenderGroup(params: params)
+                defer { group.destroy() }
+                weak var scratch: RBTexture?
+                gpu.onAlias = { texture in
+                    guard let resource = scratch,
+                          GraphicsDeviceFeatureMask.unwrappedTexture(resource.texture) === texture else { return }
+                    observations.append(resource.ownerCount)
+                }
+                defer { gpu.onAlias = nil }
+                XCTAssertTrue(pass.fill(SIMD4(0, 1, 0, 1), bounds: pass.bounds))
+                let task = try task(state, size: SIMD2(15, 20), origin: SIMD2(40, 7))
+                let renderer = Renderer(size: task.size)
+                renderer.visit = { _, _, index, _, _, _ in
+                    if index == 0 { scratch = group.temporaryResource }
+                }
+                XCTAssertTrue(task.withTaskContext(state) {
+                    group.addMultipassRenderer(state, in: pass, renderer: renderer,
+                        origin: SIMD2(40, 7), size: task.size, colorSpace: pass.colorSpace)
+                    return true
+                })
+                XCTAssertTrue(group.resolve(in: pass, state: state))
+                XCTAssertEqual(observations, [2], "Only Group and Frame retain scratch at early alias")
+                XCTAssertEqual(scratch?.ownerCount, 1, "Frame alone keeps the later sampled source alive")
+            }
+            let pixel: [UInt8] = format == .rgba16Float
+                ? [Float16(0), 1, 0, 1].withUnsafeBytes { Array($0) }
+                : [0, 255, 0, 255]
+            XCTAssertEqual(bytes, Array(repeating: pixel, count: 80 * 48).flatMap { $0 })
+        }
     }
 
     private func task(_ state: RBDisplayList.RenderState, size: SIMD2<Int32>,
@@ -99,6 +169,7 @@ final class RBRenderGroupTests: XCTestCase {
         var visits: [Int] = []
         weak var firstRenderer: Renderer?
         weak var secondRenderer: Renderer?
+        weak var temporaryResource: RBTexture?
         let bytes = try withPass { state, params, pass, texture, commands in
             let group = RBFilter.RenderGroup(params: params)
             defer { group.destroy() }
@@ -111,6 +182,18 @@ final class RBRenderGroupTests: XCTestCase {
                 let renderer = Renderer(size: sizes[i])
                 if i == 0 { firstRenderer = renderer } else { secondRenderer = renderer }
                 renderer.visit = { active, destination, index, origin, source, sourceOrigin in
+                    XCTAssertNotNil(group.temporaryResource)
+                    XCTAssertEqual(group.temporaryResource?.colorSpace, pass.colorSpace)
+                    XCTAssertEqual(group.temporaryResource?.frameID, state.frame.frameID)
+                    XCTAssertEqual(group.temporaryResource?.age, state.frame.age)
+                    XCTAssertEqual(group.temporaryResource?.parent?.frameID, state.frame.frameID)
+                    XCTAssertEqual(group.temporaryResource?.parent?.age, state.frame.age)
+                    if index == 0 {
+                        XCTAssertTrue(destination.backdropResource === group.temporaryResource)
+                    }
+                    if temporaryResource == nil { temporaryResource = group.temporaryResource }
+                    XCTAssertTrue(temporaryResource === group.temporaryResource)
+                    if index == 1 { XCTAssertTrue(source === temporaryResource?.texture) }
                     XCTAssertTrue(active === state)
                     XCTAssertTrue(active.context!.pointee.task === task)
                     XCTAssertEqual(active.context!.pointee.rootBounds.origin, origins[i])
@@ -139,6 +222,9 @@ final class RBRenderGroupTests: XCTestCase {
             pass.depth = 5
             pass.scale = 1
             XCTAssertTrue(group.resolve(in: pass, state: state))
+            XCTAssertNil(group.temporaryResource)
+            XCTAssertEqual(temporaryResource?.ownerCount, 1,
+                           "The sampled source belongs to Frame after Group ownership ends")
             XCTAssertNil(state.context)
             XCTAssertFalse(pass.isFinished)
             XCTAssertEqual(pass.bounds.origin, original.origin)
@@ -167,10 +253,12 @@ final class RBRenderGroupTests: XCTestCase {
             }
         }
         XCTAssertEqual(bytes, expected, "Packed neighbors and padding must never enter another region's taps.")
+        XCTAssertNil(temporaryResource, "The wrapper retires after its receiving Frame")
     }
 
     func testFailedRendererRestoresContextBoundsAndReleasesAtEncodingScope() throws {
         weak var borrowed: Renderer?
+        weak var temporaryResource: RBTexture?
         _ = try withPass { state, params, pass, _, _ in
             let group = RBFilter.RenderGroup(params: params)
             defer { group.destroy() }
@@ -182,6 +270,8 @@ final class RBRenderGroupTests: XCTestCase {
             renderer!.rejects = true
             var calls = 0
             renderer!.visit = { active, _, _, _, _, _ in
+                temporaryResource = group.temporaryResource
+                XCTAssertNotNil(temporaryResource)
                 calls += 1
                 XCTAssertNotNil(active.context!.pointee.previous)
                 XCTAssertTrue(active.context!.pointee.previous!.pointee.task === task)
@@ -196,6 +286,8 @@ final class RBRenderGroupTests: XCTestCase {
             XCTAssertTrue(task.withTaskContext(state) {
                 let incoming = state.context
                 XCTAssertFalse(group.resolve(in: pass, state: state))
+                XCTAssertNil(group.temporaryResource)
+                XCTAssertNil(temporaryResource)
                 XCTAssertEqual(state.context, incoming)
                 return true
             })
@@ -238,7 +330,7 @@ final class RBRenderGroupTests: XCTestCase {
             XCTAssertNotNil(borrowedChild)
             let owner = RBDisplayList.RenderState.PackedTexture(heap: state.heap, format: params.format,
                 colorSpace: pass.colorSpace, size: params.size, mipLevels: 1)
-            owner.install(texture)
+            owner.install(RBTexture.Owner(RBTexture(texture: texture)))
             task.assign(to: owner, origin: .zero)
             owner.tasks = task
             XCTAssertTrue(pass.fill(SIMD4(0, 0, 1, 1), bounds: pass.bounds))
@@ -263,7 +355,7 @@ final class RBRenderGroupTests: XCTestCase {
         _ = try withPass { state, params, _, texture, commands in
             let task = try task(state, size: params.size, origin: .zero)
             task.layer.appendFilter(RBDisplayList.GenericFilter(RBFilter.ColorMatrix(options: .linearColor,
-                function: RBColorStyle.MatrixFn(RBColorStyle.Brightness(amount: 0.25)))))
+                function: RBColorStyle.MatrixFn(RBColorStyle.Brightness(amount: .infinity)))))
             XCTAssertFalse(state.addTexture(params: params, factory: { texture }, renderable: .init(
                 layer: task.layer, options: task.options, bounds: task.outputBounds, origin: .zero)))
             XCTAssertTrue(commands.descriptors.isEmpty)

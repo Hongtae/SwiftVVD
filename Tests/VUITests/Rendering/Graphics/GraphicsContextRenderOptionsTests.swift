@@ -82,7 +82,7 @@ final class GraphicsContextRenderOptionsTests: XCTestCase {
         } else { paint(&c) }
         let done = expectation(description: "render options readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         return try readGraphicsRGBA8(c.backdrop, device: device)
     }
@@ -204,8 +204,9 @@ final class GraphicsContextRenderOptionsTests: XCTestCase {
                                 color: Color(.sRGB, red: 1, green: 0, blue: 0, opacity: alpha))
                         }
                         let index = (24 * 64 + 28) * 4
-                        let expected: UInt8 = alpha == 0 ? 0 : radius == 0 ? 64 : 255
-                        XCTAssertEqual(Array(data[index..<index + 4]), [expected, 0, 0, expected])
+                        let expected: UInt8 = alpha == 0 ? 0 : radius == 0 ? 64 : linear ? 125 : 255
+                        let expectedAlpha: UInt8 = alpha == 0 ? 0 : radius == 0 ? 64 : 255
+                        XCTAssertEqual(Array(data[index..<index + 4]), [expected, 0, 0, expectedAlpha])
                         XCTAssertEqual(Array(data[(24 * 64 + 4) * 4..<(24 * 64 + 5) * 4]), [0, 0, 0, 0])
                     }
                 }

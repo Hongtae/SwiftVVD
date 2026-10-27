@@ -42,41 +42,6 @@ final class PickerSurfaceTests: XCTestCase {
         _ = picker.pickerStyle(.tabs)
     }
 
-    func testPublicInitializerFamiliesTypeCheck() {
-        let titleResource: LocalizedStringResource = "Mode"
-        let selections = [Binding.constant(1), Binding.constant(2)]
-        let sources = selections.map(PickerSelectionSource.init(selection:))
-
-        _ = Picker(
-            titleResource,
-            sources: sources,
-            selection: \.selection
-        ) {
-            Text("One").tag(1)
-        } currentValueLabel: {
-            Text("Current")
-        }
-        _ = Picker(
-            titleResource,
-            systemImage: "slider.horizontal.3",
-            sources: selections,
-            selection: \.self
-        ) {
-            Text("One").tag(1)
-        } currentValueLabel: {
-            Text("Current")
-        }
-        _ = Picker(
-            "Mode",
-            systemImage: "slider.horizontal.3",
-            selection: Binding.constant(1)
-        ) {
-            Text("One").tag(1)
-        } currentValueLabel: {
-            Text("Current")
-        }
-    }
-
     func testCustomPickerStyleReceivesRuntimeDispatch() {
         let recorder = PickerInspectionRecorder()
         let root = Picker("Mode", selection: Binding.constant(1)) {

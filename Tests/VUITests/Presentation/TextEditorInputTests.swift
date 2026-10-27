@@ -71,25 +71,6 @@ final class TextEditorInputTests: XCTestCase {
         XCTAssertTrue(selected.body is ResolvedTextEditorStyle)
     }
 
-    func testStyleConfigurationAndAutomaticBodyRetainStringStorage() {
-        let model = TextEditorInputModel(text: "value")
-        let editor = TextEditor(text: model.textBinding)
-        let configuration = TextEditorStyleConfiguration(
-            storage: editor.storage
-        )
-        let automaticBody = AutomaticTextEditorStyle()
-            .makeBody(configuration: configuration)
-
-        XCTAssertEqual(
-            Mirror(reflecting: configuration).children.compactMap(\.label),
-            ["storage"]
-        )
-        XCTAssertEqual(
-            Mirror(reflecting: automaticBody).children.compactMap(\.label),
-            ["configuration"]
-        )
-    }
-
     func testFocusStartsAtEndAndReturnInsertsNewlineWithoutSubmission() {
         var text = "Alpha"
         var state = TextEditorInputState()

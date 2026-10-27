@@ -24,6 +24,7 @@ enum _Shader {
     case pathInteriorTask
     case pathExteriorTask
     case pathColorTask
+    case pathBlendColorTask
     case pathCoverageTask
     case pathCoverageDepthTask
     case glyphMaskTask
@@ -32,8 +33,11 @@ enum _Shader {
     case glyphCoverageTask
     case glyphCoverageDepthTask
     case primitiveGradientTask
+    case primitiveBlendGradientTask
     case pathImageTask
+    case pathBlendImageTask
     case pathGradientTask
+    case pathBlendGradientTask
     case pathEvenOddColorTask
     case vertexColor    // vertex color
     case vertexColorLinear
@@ -55,6 +59,8 @@ enum _Shader {
     case primitiveColorStroke
     case primitiveColorInverse
     case primitiveMaskedColor
+    case primitiveBlendColor
+    case primitiveMaskedBlendColor
     case planeScalarColor
     case primitiveScalarColor
     case primitiveScalarColorHard
@@ -65,6 +71,8 @@ enum _Shader {
     case primitiveCoverageDepth
     case primitiveCoverageInverseDepth
     case imageMaskCoverageDepth
+    case imageMaskFilteredCoverage
+    case imageMaskFilteredCoverageDepth
     case primitiveGroup
     case image          // texture with tint color
     case imageQuadratic
@@ -72,9 +80,11 @@ enum _Shader {
     case imagePrimitive
     case imagePrimitiveBlend
     case taskImage
+    case taskBlendImage
     case layerImage
     case layerImageMasked
     case layerImageFiltered
+    case layerImageFilteredMasked
     case taskImageCoverage
     case imageCoverageMask
     case taskImageCoverageDepth
@@ -95,7 +105,11 @@ enum _Shader {
     case filterAlphaThreshold
     case filterBlur
     case taskBlur
+    case taskBlurResample
+    case imageLevel
+    case textureCopy
     case taskColorMatrix
+    case taskResolveAlpha
     case textureThreshold
     case textureThresholdMasked
     case taskThreshold
@@ -147,7 +161,8 @@ extension _Shader {
     var isPrimitiveCoverage: Bool {
         self == .primitiveCoverage || self == .primitiveCoverageInverse || self == .imageMaskCoverage ||
             self == .primitiveCoverageDepth || self == .primitiveCoverageInverseDepth || self == .imageMaskCoverageDepth ||
-            self == .taskImageCoverage || self == .taskImageCoverageDepth
+            self == .taskImageCoverage || self == .taskImageCoverageDepth ||
+            self == .imageMaskFilteredCoverage || self == .imageMaskFilteredCoverageDepth
     }
 }
 
@@ -219,16 +234,16 @@ extension _Shader {
 
     var isPathCoverageTask: Bool { self == .pathCoverageTask || self == .pathCoverageDepthTask }
 
-    var isPathPaint: Bool { self == .pathColorTask || self == .pathEvenOddColorTask || self == .pathGradientTask || self == .pathImageTask }
+    var isPathPaint: Bool { self == .pathColorTask || self == .pathBlendColorTask || self == .pathEvenOddColorTask || self == .pathGradientTask || self == .pathBlendGradientTask || self == .pathImageTask || self == .pathBlendImageTask }
 }
 
 extension _Shader {
     var supportsLayerOutput: Bool {
         switch self {
         case .primitiveColor, .primitiveColorHard, .primitiveColorStroke, .primitiveColorInverse,
-             .primitiveMaskedColor, .taskImage, .pathColorTask, .pathEvenOddColorTask,
+             .primitiveMaskedColor, .taskImage, .pathColorTask, .pathEvenOddColorTask, .pathBlendColorTask,
              .glyphColorMaskTask, .glyphColorPlaneTask,
-             .primitiveGradientTask, .pathGradientTask, .pathImageTask, .taskColorMatrix, .taskThreshold, .textureThreshold, .textureThresholdMasked, .layerImage, .layerImageMasked, .layerImageFiltered: true
+             .primitiveGradientTask, .pathGradientTask, .pathImageTask, .taskColorMatrix, .taskThreshold, .textureThreshold, .textureThresholdMasked, .layerImage, .layerImageMasked, .layerImageFiltered, .layerImageFilteredMasked: true
         default: false
         }
     }

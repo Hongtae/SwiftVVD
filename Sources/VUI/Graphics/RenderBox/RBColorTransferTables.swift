@@ -10,6 +10,7 @@ import Foundation
 final class RBColorTransferTables: Sendable {
     static let shared = RBColorTransferTables()
     let values: [UInt16]
+    let srgb8Transport: Data
 
     private init() {
         guard let url = Bundle.module.url(forResource: "color_transfer_half", withExtension: "bin",
@@ -20,6 +21,12 @@ final class RBColorTransferTables: Sendable {
         values = data.withUnsafeBytes { bytes in
             (0..<8192).map { UInt16(littleEndian: bytes.loadUnaligned(fromByteOffset: $0 * 2, as: UInt16.self)) }
         }
+        guard let transportURL = Bundle.module.url(forResource: "srgb8_transport", withExtension: "bin",
+                                                    subdirectory: "Data"),
+              let transport = try? Data(contentsOf: transportURL), transport.count == 4608 else {
+            preconditionFailure("Missing or invalid sRGB storage transport tables.")
+        }
+        srgb8Transport = transport
     }
 
     func transfer(_ input: Float16, linear: Bool) -> Float16 {

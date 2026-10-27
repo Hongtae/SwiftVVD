@@ -91,9 +91,23 @@ extension GraphicsContext {
             record(bounds: frame, .layer(contents, frame: frame))
             return
         }
+        try rasterizeLayer(in: frame) { receiver, size in
+            // The callback owns one recording destination. Prepare its complete
+            // root only after every consumer has contributed its clip domain.
+            var layer = receiver.recordingContext(size: size)
+            try content(&layer, size)
+            let contents = layer.recording!.moveContents()
+            contents.draw(in: receiver)
+        }
+    }
+
+    // Execution-only input for the sized compositor. Drawing callbacks enter
+    // through drawLayer, which records them before replay into this receiver.
+    func rasterizeLayer(in frame: CGRect, content: (inout GraphicsContext, CGSize) throws -> Void) rethrows {
+        precondition(recording == nil)
         // Recording must retain the layer for its eventual destination. Only
         // unfiltered execution can be culled from the source geometry alone.
-        if filters.isEmpty {
+        if !hasFilters {
             // Use the texture composite's clip-space mapping, including the
             // caller transform, content offset and logical-to-pixel scale.
             let bounds = frame.applying(transform.concatenating(viewTransform))
@@ -122,7 +136,11 @@ extension GraphicsContext {
     }
 
     public func drawLayer(content: (inout GraphicsContext) throws -> Void) rethrows {
-        let source = recordingLayerContext()
+        try drawLayer(flags: 0, content: content)
+    }
+
+    func drawLayer(flags: UInt32, content: (inout GraphicsContext) throws -> Void) rethrows {
+        let source = recordingLayerContext(flags: flags)
         var layer = source
         defer {
             // Release the callback's resulting value before closing the
@@ -157,11 +175,15 @@ extension GraphicsContext {
         if effect.isEmpty, drawWithPreparedStyle(content: { receiver in
             var receiver = receiver
             let source: any RBLayerExecutionContents
-            if contentsTransform != .identity, let layer = contents.rootLayer {
+            if let layer = contents.rootLayer {
                 let builder = receiver.storage.destinationList.builder
+                // The temporary recording owns its LayerItem. A rejected
+                // preparation must leave the original group available.
                 let copied = layer.copy(using: builder)
-                copied.applyTransform(RBDisplayList.CachedTransform(builder: builder,
-                                                                    transform: contentsTransform))
+                if contentsTransform != .identity {
+                    copied.applyTransform(RBDisplayList.CachedTransform(builder: builder,
+                                                                        transform: contentsTransform))
+                }
                 source = RBLayerExecutionView(layer: copied, profile: builder.profile)
             } else {
                 source = contents
@@ -223,7 +245,7 @@ extension GraphicsContext {
             var clipBounds = deviceClipBoundingRect
             for style in styles {
                 clips += style.clipValues
-                clipBounds = clipBounds.intersection(style.clipBoundingRect)
+                clipBounds = clipBounds.intersectionBounds(style.clipBoundingRect)
             }
             guard preserveExtendedColor() else { return true }
             for index in items.indices {
@@ -262,6 +284,9 @@ extension GraphicsContext {
            drawWithExtendedFilterInput(
             bounds: bounds.applying(transform.inverted()),
             minimumScale: contents.blurInputMinimumScale,
+            // The group already tried preparation with its recording bridge.
+            // This closure is the raster executor and requires a backend.
+            preparesStyle: false,
             content: { $0.drawRecordedLayer(contents, transform: contentsTransform, effect: effect) }) { return }
         // Keep the unmasked input extent separate from the final group domain.
         // A cropped source still composites transparent pixels over the entire
@@ -296,7 +321,7 @@ extension GraphicsContext {
             let pixels = viewTransform.concatenating(CGAffineTransform(
                 a: viewport.width * 0.5, b: 0, c: 0, d: -viewport.height * 0.5,
                 tx: viewport.midX, ty: viewport.midY))
-            let domain = bounds.intersection(deviceClipBoundingRect)
+            let domain = bounds.intersectionBounds(deviceClipBoundingRect)
             let extent = domain.applying(pixels).integral.insetBy(dx: -1, dy: -1)
             if !domain.isNull, !domain.isEmpty,
                [extent.minX, extent.minY, extent.width, extent.height].allSatisfy(\.isFinite),
@@ -312,7 +337,7 @@ extension GraphicsContext {
                 CGAffineTransform(a: viewport.width * 0.5, b: 0,
                                   c: 0, d: -viewport.height * 0.5,
                                   tx: viewport.midX, ty: viewport.midY))
-            let extent = sourceBounds.applying(worldToPixels).intersection(viewport)
+            let extent = sourceBounds.applying(worldToPixels).intersectionBounds(viewport)
                 .integral.insetBy(dx: -1, dy: -1)
             if [extent.minX, extent.minY, extent.width, extent.height].allSatisfy(\.isFinite),
                extent.width > 0, extent.height > 0,
@@ -372,7 +397,7 @@ extension GraphicsContext {
         // recorded does not carry this receiving geometry.
         var destination = self
         if let clip = storage.state.pointee.clip {
-            let bounds = context.contentBoundsState.bounds.intersection(deviceClipBoundingRect)
+            let bounds = context.contentBoundsState.bounds.intersectionBounds(deviceClipBoundingRect)
             guard let clipped = resolvingClips(clip, primitiveBounds: bounds) else { return }
             destination = clipped
         }
@@ -397,7 +422,7 @@ extension GraphicsContext {
                     context.contentBoundsState.compositableBounds,
                 sourceIsFiltered: effect.projection != nil)
             self.recordContentBounds(context.contentBoundsState.bounds.applying(transform.inverted()),
-                transparent: filters.isEmpty && !context.contentBoundsState.hasCompositableContent)
+                transparent: !hasFilters && !context.contentBoundsState.hasCompositableContent)
         }
     }
 
@@ -465,12 +490,12 @@ extension GraphicsContext {
             clipBoundingRect,
             applying: inverse
         ) ?? contentBounds
-        var sourceBounds = visibleBounds.intersection(contentBounds)
+        var sourceBounds = visibleBounds.intersectionBounds(contentBounds)
         guard !sourceBounds.isNull, !sourceBounds.isEmpty else { return nil }
 
         let pixelLength = 1 / contentScaleFactor
         sourceBounds = sourceBounds.insetBy(dx: -pixelLength, dy: -pixelLength)
-            .intersection(contentBounds.insetBy(dx: -pixelLength, dy: -pixelLength))
+            .intersectionBounds(contentBounds.insetBy(dx: -pixelLength, dy: -pixelLength))
         let minX = floor(sourceBounds.minX * contentScaleFactor) / contentScaleFactor
         let minY = floor(sourceBounds.minY * contentScaleFactor) / contentScaleFactor
         let maxX = ceil(sourceBounds.maxX * contentScaleFactor) / contentScaleFactor

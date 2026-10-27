@@ -76,7 +76,7 @@ final class GraphicsContextFilterExecutionBoundaryTests: XCTestCase {
                 context.finish()
                 let done = expectation(description: "filter boundary readback")
                 commands.addCompletedHandler { _ in done.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 wait(for: [done], timeout: 10)
                 let actual = try readGraphicsRGBA8(context.backdrop, device: device)
                 if let directory = ProcessInfo.processInfo.environment["VUI_FILTER_BOUNDARY_CAPTURE_DIRECTORY"] {

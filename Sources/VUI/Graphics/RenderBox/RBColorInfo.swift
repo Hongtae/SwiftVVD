@@ -28,8 +28,38 @@ struct RBColorInfo: Equatable {
     mutating func color(_ color: RecordedColor) {
         let input = SIMD4<Float16>(color.components)
         if input.x == -1 && input.y == -1 { return }
+        includeColor(input, colorSpace: color.colorSpace)
+        includeHeadroom(color.headroom)
+    }
+
+    mutating func image(component: UInt8, headroom: SIMD2<Float16>) {
+        switch component {
+        case 2, 4: flags |= 1
+        case 3: flags |= 3
+        case 5:
+            if headroom.x == 0 { flags |= 4 }
+        default: break
+        }
+        includeHeadroom(headroom)
+    }
+
+    mutating func colors(_ colors: UnsafeRawPointer?, count: Int, stride: Int,
+                         colorSpace: RBColorSpace?, headroom: SIMD2<Float16>) {
+        if flags & 2 == 0, let colorSpace, count > 0 {
+            precondition(colors != nil)
+            for index in 0..<count {
+                let color = colors!.advanced(by: index * stride)
+                    .loadUnaligned(as: SIMD4<Float16>.self)
+                includeColor(color, colorSpace: colorSpace)
+                if flags & 2 != 0 { break }
+            }
+        }
+        includeHeadroom(headroom)
+    }
+
+    private mutating func includeColor(_ input: SIMD4<Float16>, colorSpace: RBColorSpace) {
         guard flags & 2 == 0 else { return }
-        let linear = color.colorSpace == .linearSRGB
+        let linear = colorSpace == .linearSRGB
         let lower: SIMD3<Float16> = linear
             ? SIMD3(-0.050872802734375, -0.033111572265625, -0.0100250244140625)
             : SIMD3(-0.25, -0.199951171875, -0.0999755859375)

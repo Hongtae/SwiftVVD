@@ -24,6 +24,8 @@ final class RBFunctionLibrary {
     private let modules: SourceModules
     private(set) var functions: [RBFunction.Signature: RBFunction] = [:]
     private(set) var isProtected = false
+    private(set) var frameID: UInt32 = 0
+    private(set) var age: UInt32 = 0
 
     init(device: RBDevice.Device, source: RBCustomShader.Library,
          name: String, usage: Shader.UsageType) throws {
@@ -59,6 +61,19 @@ final class RBFunctionLibrary {
         let function = RBFunction(signature: signature, info: info, library: self)
         functions[signature] = function
         return function
+    }
+
+    func setFrameID(_ frameID: UInt32, age: UInt32) {
+        dispatchPrecondition(condition: .onQueue(device.queue))
+        self.frameID = frameID
+        self.age = age
+    }
+
+    func prune(before threshold: UInt32) {
+        dispatchPrecondition(condition: .onQueue(device.queue))
+        functions = functions.filter { _, function in
+            function.isProtected || function.age > threshold
+        }
     }
 
     static func prepareSource(_ shader: VVD.SPIRVModule, device: GraphicsDevice?,

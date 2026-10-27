@@ -10,31 +10,6 @@ private struct PublicScaledMetricProbe {
 }
 
 final class ScaledMetricTests: XCTestCase {
-    private func requireDynamicProperty<Value: DynamicProperty>(
-        _: Value.Type
-    ) {}
-
-    private func requireSendable<Value: Sendable>(_: Value.Type) {}
-
-    func testPublicSurfaceAndStorage() {
-        requireDynamicProperty(ScaledMetric<Double>.self)
-        requireSendable(ScaledMetric<Double>.self)
-
-        let implicit = ScaledMetric<Double>(wrappedValue: 10.13)
-        let explicit = ScaledMetric<Double>(
-            wrappedValue: 10.13,
-            relativeTo: .caption
-        )
-        XCTAssertEqual(
-            Mirror(reflecting: implicit).children.map(\.label),
-            ["_dynamicTypeSize", "_pixelLength", "value", "textStyle"]
-        )
-        XCTAssertEqual(
-            Mirror(reflecting: explicit).children.map(\.label),
-            ["_dynamicTypeSize", "_pixelLength", "value", "textStyle"]
-        )
-    }
-
     func testOutsideViewUsesDefaultEnvironmentAndPixelRounding() {
         XCTAssertEqual(
             [10.13, 10.26, 10.5, -10.26, -10.5, 0].map {

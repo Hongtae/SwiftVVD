@@ -13,17 +13,134 @@ protocol RecordedFilter {
     var executionFilter: GraphicsContext.Filter { get }
     var supportsColorOperations: Bool { get }
     func bounds(_ bounds: RBRect, basis: RBAffineTransform) -> RBRect
+    func mapROI(_ bounds: inout RBRect, basis: inout RBAffineTransform,
+                transform: RBAffineTransform)
 }
 
 extension RBDisplayList.FilterStyle where Filter == RBFilter.GaussianBlur {
-    // The connected Image receiver uses ordinary, unreduced blur passes.
-    var canPrepareImage: Bool {
-        guard next == nil, clip == nil, filterOptions.isEmpty,
+    var canPrepareLayerFilter: Bool {
+        clip == nil && canPrepareDefaultLayerFilter &&
+            (next?.canPrepareLayerFilterChain ?? true)
+    }
+
+    var canPreparePrimitiveLayerFilter: Bool {
+        guard next == nil, canPrepareDefaultLayerFilter else { return false }
+        guard let clip else { return true }
+        guard clip.next == nil, clip.clip.mode == 0,
+              let primitive = clip.clip as? RBDisplayList.GenericClip<RBCoverage.Primitive> else { return false }
+        return primitive.alpha == 1 && primitive.transform == transform &&
+            primitive.coverage.kind == 2 && primitive.coverage.mode == 1 &&
+            primitive.coverage.flags == 0 && primitive.coverage.aspect == 1 &&
+            primitive.coverage.cornerRadii == .zero &&
+            primitive.coverage.strokeWidth == 0 && primitive.coverage.blurDistance == 0
+    }
+
+    var canPrepareImageLayerFilter: Bool {
+        next == nil && (canPrepareLayerClip ||
+            clip?.containsOnlyCoverageClips(allowingInverse: true, allowingPaths: true) == true) &&
+            canPrepareDefaultLayerFilter
+    }
+
+    func canPreparePrimitiveColor(_ paint: RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color>) -> Bool {
+        let coverage = paint.coverage
+        let hard = coverage.kind == 2 && coverage.flags == 0 &&
+            coverage.blurDistance == 0 && coverage.cornerRadii == .zero
+        let shadow = coverage.kind == 3 && coverage.flags == 6 &&
+            coverage.blurDistance.isFinite && coverage.blurDistance > 0
+        let captured = hard && next == nil && canPrepareDefaultLayerFilter &&
+            clip?.containsOnlyColorGaussianClips(transform: transform) == true
+        return (canPreparePrimitiveLayerFilter || captured) &&
+            paint.alpha == 1 && Self.isFiniteInvertible(paint.transform) &&
+            transform.a == paint.transform.a && transform.b == paint.transform.b &&
+            transform.c == paint.transform.c && transform.d == paint.transform.d &&
+            coverage.mode == 1 && coverage.aspect == 1 && coverage.strokeWidth == 0 &&
+            (hard || shadow) && paint.fill.value.colorSpace == .sRGB &&
+            paint.fill.value.components.indices.allSatisfy {
+                paint.fill.value.components[$0].isFinite &&
+                    (0...1).contains(paint.fill.value.components[$0])
+            }
+    }
+
+    var canPrepareLayerThreshold: Bool {
+        guard clip == nil, let threshold = next as? RBDisplayList.AlphaThresholdStyle,
+              threshold.next == nil, threshold.effect.canRenderPrepared,
+              threshold.filterOptions.isEmpty, threshold.canPrepareLayerClip,
+              Self.isFiniteInvertible(threshold.transform) else { return false }
+        return canPrepareOrdinaryLayerFilter
+    }
+
+    private var canPrepareOrdinaryLayerFilter: Bool {
+        let basis = RBAffineTransform(transform)
+        let radii = filter.radii * basis.scale2()
+        return canPrepareDefaultLayerFilter && filter.layerScale(basis.scale()) == 1 &&
+            radii.x <= 5.25 && radii.y <= 5.25
+    }
+
+    fileprivate var canPrepareDefaultLayerFilter: Bool {
+        guard filterOptions.subtracting(.linearColor).isEmpty,
               Self.isFiniteInvertible(transform), filter.canRenderPrepared else { return false }
         let basis = RBAffineTransform(transform)
         var prepared = filter
         prepared.radii *= basis.scale2()
-        return filter.layerScale(basis.scale()) == 1 && prepared.canRenderPrepared
+        let scale = filter.layerScale(basis.scale())
+        return scale.isFinite && scale > 0 && prepared.canRenderPrepared
+    }
+}
+
+extension RBDisplayList.Style {
+    var canPrepareBrightnessContrastChain: Bool {
+        guard let next, next.next == nil, clip == nil, next.clip == nil,
+              filterOptions.isEmpty, next.filterOptions.isEmpty,
+              transform == next.transform, Self.isFiniteInvertible(transform) else { return false }
+        return self is RBDisplayList.ColorFilterStyle<RBColorStyle.Brightness> &&
+                next is RBDisplayList.ColorFilterStyle<RBColorStyle.Contrast> ||
+            self is RBDisplayList.ColorFilterStyle<RBColorStyle.Contrast> &&
+                next is RBDisplayList.ColorFilterStyle<RBColorStyle.Brightness>
+    }
+
+    var canPrepareCustomGaussianChain: Bool {
+        guard let next, next.next == nil,
+              transform == next.transform, Self.isFiniteInvertible(transform) else { return false }
+        let blur = (self as? RBDisplayList.FilterStyle<RBFilter.GaussianBlur>) ??
+            (next as? RBDisplayList.FilterStyle<RBFilter.GaussianBlur>)
+        let color = self is RBDisplayList.FilterStyle<RBFilter.GaussianBlur> ? next : self
+        guard let blur, blur.canPrepareDefaultLayerFilter,
+              color is RBDisplayList.ColorFilterStyle<RBColorStyle.Brightness> ||
+                color is RBDisplayList.ColorFilterStyle<RBColorStyle.Saturation> ||
+                color is RBDisplayList.ColorFilterStyle<RBColorStyle.Contrast> ||
+                color is RBDisplayList.ColorFilterStyle<RBColorStyle.HueRotation> ||
+                color is RBDisplayList.ColorFilterStyle<RBColorStyle.AlphaMultiply> ||
+                color is RBDisplayList.ColorFilterStyle<RBColorStyle.ColorMultiply> ||
+                color is RBDisplayList.ColorMatrixStyle,
+              color.filterOptions.isEmpty || color.filterOptions == .linearColor,
+              let function = color.colorMatrixFunction,
+              RBFilter.ColorMatrix(options: color.filterOptions, function: function,
+                  isPremultiplied: color.isPremultipliedColorFilter).canRenderPrepared else { return false }
+        return [clip, next.clip].allSatisfy { node in
+            guard let node else { return true }
+            guard node.next == nil, node.clip.mode == 0,
+                  let primitive = node.clip as? RBDisplayList.GenericClip<RBCoverage.Primitive> else { return false }
+            return primitive.alpha == 1 && primitive.transform == transform &&
+                primitive.coverage.kind == 2 && primitive.coverage.mode == 1 &&
+                primitive.coverage.flags == 0 && primitive.coverage.aspect == 1 &&
+                primitive.coverage.cornerRadii == .zero &&
+                primitive.coverage.strokeWidth == 0 && primitive.coverage.blurDistance == 0
+        }
+    }
+
+    // Admit the complete connected chain before its receiving copy consumes
+    // any Style. The retained Layer owns final Image flags across its filters.
+    var canPrepareLayerFilterChain: Bool {
+        if let blur = self as? RBDisplayList.FilterStyle<RBFilter.GaussianBlur> {
+            return blur.canPrepareLayerFilter
+        }
+        guard let matrix = self as? RBDisplayList.ColorMatrixStyle,
+              matrix.clip == nil, !matrix.usesDefaultColorSpace,
+              Self.isFiniteInvertible(matrix.transform),
+              let function = matrix.colorMatrixFunction,
+              RBFilter.ColorMatrix(options: matrix.filterOptions, function: function,
+                  isPremultiplied: matrix.isPremultiplied).canRenderPrepared else { return false }
+        return next?.canPrepareLayerFilterChain ?? true
     }
 }
 
@@ -37,15 +154,20 @@ enum RBFilter {
         }
         var supportsColorOperations: Bool { false }
         func bounds(_ bounds: RBRect, basis: RBAffineTransform) -> RBRect { bounds }
+        func mapROI(_ bounds: inout RBRect, basis: inout RBAffineTransform,
+                    transform: RBAffineTransform) {}
     }
 
     struct GaussianBlur: RecordedFilter {
         var radii: SIMD2<Float>
         let options: GraphicsContext.BlurOptions
+        var flags: UInt16 = 0
 
         init(radius: Float, options: GraphicsContext.BlurOptions) {
             radii = SIMD2(repeating: radius)
             self.options = options
+            flags = (options.contains(.opaque) ? 1 : 0) |
+                (options.contains(.dithersResult) ? 8 : 0)
         }
 
         // The recorded command adapter accepts only the original uniform
@@ -71,6 +193,12 @@ enum RBFilter {
             return bounds
         }
 
+        func mapROI(_ bounds: inout RBRect, basis: inout RBAffineTransform,
+                    transform: RBAffineTransform) {
+            bounds.move(&basis, to: transform)
+            roi(&bounds)
+        }
+
         func layerScale(_ inputScale: Float) -> Float {
             fminf(1, 5.25 / (fmaxf(radii.x, radii.y) * inputScale))
         }
@@ -86,7 +214,7 @@ enum RBFilter {
         }
 
         mutating func append(_ other: Self) -> Bool {
-            guard options == other.options else { return false }
+            guard options == other.options, flags == other.flags else { return false }
             radii = SIMD2((other.radii.x * other.radii.x)
                               .addingProduct(radii.x, radii.x).squareRoot(),
                           (other.radii.y * other.radii.y)
@@ -223,9 +351,31 @@ extension RBDisplayList {
         func applyTransform(_ transform: CachedTransform, applyingOuterState: Bool) {}
         func destroy() {}
 
+        var supportsFiniteSourceSelection: Bool { false }
+
+        func roi(_ bounds: inout RBRect, basis: inout RBAffineTransform) {
+            var chain = RBVector<64, Style>()
+            var current: Style? = self
+            while let style = current {
+                chain.append(style)
+                current = style.next
+            }
+            for index in stride(from: chain.count - 1, through: 0, by: -1) {
+                let style = chain[index]
+                if let clip = style.clip {
+                    bounds.moveIdentity(&basis)
+                    bounds.intersect(clip.bounds)
+                }
+                style.mapROI(&bounds, basis: &basis)
+            }
+        }
+
+        func mapROI(_ bounds: inout RBRect, basis: inout RBAffineTransform) {}
+
         func draw(_ item: Item, in layer: Layer, using builder: Builder) {
             // Styles without prepared owners still execute through the
             // retained command's raster adapter.
+            item.style = self
             layer.appendItem(item)
         }
 
@@ -336,28 +486,187 @@ extension RBDisplayList {
                 color.components.indices.allSatisfy { color.components[$0].isFinite && (0...1).contains(color.components[$0]) }
         }
 
+        func canPreparePrimitive(_ source: GenericItem<RBCoverage.Primitive, RBFill.Color>) -> Bool {
+            if let next {
+                guard options.isEmpty, clip == nil,
+                      let blur = next as? FilterStyle<RBFilter.GaussianBlur>,
+                      blur.transform == transform, blur.canPreparePrimitiveLayerFilter,
+                      blur.filter.radii.x > 0,
+                      blur.filter.radii.x == blur.filter.radii.y else { return false }
+            }
+            if let clip {
+                guard clip.next == nil, clip.clip.mode == 0 else { return false }
+                if !clip.isRectangular {
+                    guard let primitive = clip.clip as? GenericClip<RBCoverage.Primitive>,
+                          primitive.alpha == 1, primitive.transform == transform,
+                          primitive.coverage.kind == 2, primitive.coverage.mode == 1,
+                          primitive.coverage.flags == 0, primitive.coverage.aspect == 1,
+                          primitive.coverage.strokeWidth == 0,
+                          primitive.coverage.blurDistance == 0 else { return false }
+                }
+            }
+            guard Self.isFiniteInvertible(transform), filterOptions.isEmpty,
+                  options.isEmpty || options == .shadowOnly,
+                  blendMode == .normal, radius.isFinite, radius > 0,
+                  offset.x.isFinite, offset.y.isFinite,
+                  source.clip == nil, Self.isFiniteInvertible(source.transform),
+                  transform.a == source.transform.a, transform.b == source.transform.b,
+                  transform.c == source.transform.c, transform.d == source.transform.d,
+                  source.alpha == 1, source.blendMode == .normal,
+                  source.coverage.kind == 2, source.coverage.mode == 1,
+                  source.coverage.flags == 0, source.coverage.aspect == 1,
+                  source.coverage.strokeWidth == 0, source.coverage.blurDistance == 0,
+                  source.fill.value.colorSpace == .sRGB, source.fill.value.components.w == 1,
+                  color.colorSpace == .sRGB else { return false }
+            return [color.components, source.fill.value.components].allSatisfy { components in
+                components.indices.allSatisfy { components[$0].isFinite && (0...1).contains(components[$0]) }
+            }
+        }
+
+        func makePrimitive(using builder: Builder, coverage: RBCoverage.Primitive, alpha: Float,
+                           transform: CGAffineTransform, itemAlpha: Float,
+                           blendMode: GraphicsContext.BlendMode) -> GenericItem<RBCoverage.Primitive, RBFill.Color> {
+            var paint = color
+            paint.components = SIMD4<Float>(SIMD4<Float16>(paint.components))
+            paint.components.w = Float(Float16(paint.components.w) * Float16(alpha))
+            let item = GenericItem(coverage: coverage, fill: RBFill.Color(value: paint), transform: transform, clip: nil)
+            item.alpha = Float16(itemAlpha)
+            item.blendMode = blendMode
+            return item
+        }
+
+        func canPrepareNormalLayer(_ blur: RBFilter.GaussianBlur?,
+                                   source: GenericItem<RBCoverage.Primitive, RBFill.Color>? = nil) -> Bool {
+            if let clip {
+                guard clip.next == nil, clip.clip.mode == 0,
+                      let primitive = clip.clip as? GenericClip<RBCoverage.Primitive> else { return false }
+                if !clip.isRectangular {
+                    guard let source, primitive.alpha == 1, primitive.transform == transform,
+                          primitive.coverage.cornerRadii == .zero,
+                          canPreparePrimitive(source) else { return false }
+                }
+            }
+            let gaussianSuccessor = blur == nil && clip == nil &&
+                (next as? FilterStyle<RBFilter.GaussianBlur>).map {
+                    $0.transform == transform && $0.canPreparePrimitiveLayerFilter &&
+                        $0.filter.radii.x > 0 && $0.filter.radii.x == $0.filter.radii.y
+                } == true
+            guard options.isEmpty, next == nil || gaussianSuccessor, Self.isFiniteInvertible(transform),
+                  blendMode == .normal, filterOptions.isEmpty,
+                  radius.isFinite, radius > 0, offset.x.isFinite, offset.y.isFinite,
+                  offset.x != 0 || offset.y != 0, color.colorSpace == .sRGB,
+                  color.components.indices.allSatisfy({
+                      color.components[$0].isFinite && (0...1).contains(color.components[$0])
+                  }) else { return false }
+            var added = RBFilter.GaussianBlur(radius: radius, options: [])
+            added.radii *= RBAffineTransform(transform).scale2()
+            if var combined = blur {
+                guard combined.options.isEmpty, combined.canRenderPrepared,
+                      combined.append(added) else { return false }
+                return combined.canRenderPrepared && combined.layerScale(1) == 1
+            }
+            return added.canRenderPrepared && added.layerScale(1) == 1
+        }
+
+        func normalLayerPrimitiveSource(_ wrapper: LayerItem)
+            -> GenericItem<RBCoverage.Primitive, RBFill.Color>? {
+            guard let child = wrapper.layer, child.scale == 0, wrapper.effect.isEmpty,
+                  child.flags == 0 || child.flags == 0x400, !child.isEmpty,
+                  child.items.allSatisfy({ item in
+                      guard let paint = item as? GenericItem<RBCoverage.Primitive, RBFill.Color>
+                      else { return false }
+                      return paint.style == nil && canPreparePrimitive(paint)
+                  }) else { return nil }
+            return child.firstItem as? GenericItem<RBCoverage.Primitive, RBFill.Color>
+        }
+
+        override var supportsFiniteSourceSelection: Bool {
+            Self.isFiniteInvertible(transform) && radius.isFinite && radius >= 0 &&
+                offset.x.isFinite && offset.y.isFinite && !options.contains(.invertsAlpha)
+        }
+
+        override func mapROI(_ bounds: inout RBRect, basis: inout RBAffineTransform) {
+            guard abs(bounds.size.x) < .greatestFiniteMagnitude,
+                  abs(bounds.size.y) < .greatestFiniteMagnitude else { return }
+            bounds.move(&basis, to: RBAffineTransform(transform))
+            var shadow = bounds
+            shadow.outset(by: SIMD2(repeating: fmaxf(0, radius * 2.8)))
+            shadow.origin -= SIMD2(Float(offset.x), Float(offset.y))
+            if options.contains(.shadowOnly) { bounds = shadow }
+            else { bounds.formUnion(shadow) }
+        }
+
         override func draw(_ source: Item, in layer: Layer, using builder: Builder) {
-            guard source is LayerItem, canPrepareLayer else {
+            if let shadow = source.copyShadow(using: builder, style: self) {
+                // The captured Clip is installed after translating the shadow;
+                // each null-Style draw simplifies its own coverage independently.
+                let basis = RBAffineTransform(transform)
+                let offset = SIMD2(Double(Float(offset.x)), Double(Float(offset.y)))
+                let translation = SIMD2((basis.x.x * offset.x).addingProduct(basis.y.x, offset.y),
+                                        (basis.x.y * offset.x).addingProduct(basis.y.y, offset.y))
+                shadow.applyTransform(CachedTransform(builder: builder,
+                    transform: CGAffineTransform(translationX: translation.x, y: translation.y)),
+                    applyingOuterState: false)
+                shadow.headerFlags &= ~0x80
+                shadow.style = next
+                shadow.clip = builder.joinClipLists(shadow.clip, clip)
+                builder.draw(shadow, in: layer)
+                if !options.contains(.shadowOnly) {
+                    source.style = next
+                    source.clip = builder.joinClipLists(source.clip, clip)
+                    builder.draw(source, in: layer)
+                } else {
+                    source.destroy()
+                }
+                return
+            }
+            let normal: Bool
+            if source.alpha == 1, source.blendMode == .normal, source.clip == nil,
+               let wrapper = source as? LayerItem, let child = wrapper.layer, child.scale == 0 {
+                if let blur = child.firstFilter as? GenericFilter<RBFilter.GaussianBlur> {
+                    normal = blur.next == nil && canPrepareNormalLayer(blur.filter,
+                        source: (child.singleItem as? GenericItem<RBCoverage.Primitive, RBFill.Color>) ??
+                            normalLayerPrimitiveSource(wrapper))
+                } else {
+                    normal = child.firstFilter == nil && child.flags == 0 &&
+                        normalLayerPrimitiveSource(wrapper).map {
+                            canPrepareNormalLayer(nil, source: $0)
+                        } == true
+                }
+            } else {
+                normal = false
+            }
+            guard source is LayerItem, canPrepareLayer || normal else {
                 super.draw(source, in: layer, using: builder)
                 return
             }
+            // The foreground retains the original Layer and its filter chain.
+            // Only the independent shadow copy receives the added filter chain.
+            let shadow = normal ? source.copy(using: builder) : source
             let basis = RBAffineTransform(transform)
             let blur = GenericFilter(RBFilter.GaussianBlur(radius: radius, options: []))
-            guard let blurred = builder.applyLayerFilter(blur, to: source, basis: basis, clip: nil) else { return }
-            blurred.blendMode = blendMode
-            let matrix = RBColorStyle.AlphaMultiply(color: color).colorMatrix(options: [])
-            let function = RBColorStyle.MatrixFn(RBColorStyle.Matrix(matrix: matrix))
-            guard let output = builder.applyColorMatrixFunction(function, options: [], to: blurred,
-                transform: transform, clip: nil) else { return }
-            let offset = SIMD2(Double(Float(offset.x)), Double(Float(offset.y)))
-            let translation = SIMD2((basis.x.x * offset.x).addingProduct(basis.y.x, offset.y),
-                                    (basis.x.y * offset.x).addingProduct(basis.y.y, offset.y))
-            output.applyTransform(CachedTransform(builder: builder,
-                transform: CGAffineTransform(translationX: translation.x, y: translation.y)),
-                applyingOuterState: false)
-            output.style = next
-            output.clip = builder.joinClipLists(output.clip, clip)
-            builder.draw(output, in: layer)
+            if let blurred = builder.applyLayerFilter(blur, to: shadow, basis: basis, clip: nil) {
+                blurred.blendMode = blendMode
+                let matrix = RBColorStyle.AlphaMultiply(color: color).colorMatrix(options: [])
+                let function = RBColorStyle.MatrixFn(RBColorStyle.Matrix(matrix: matrix))
+                if let output = builder.applyColorMatrixFunction(function, options: [], to: blurred,
+                    transform: transform, clip: nil) {
+                    let offset = SIMD2(Double(Float(offset.x)), Double(Float(offset.y)))
+                    let translation = SIMD2((basis.x.x * offset.x).addingProduct(basis.y.x, offset.y),
+                                            (basis.x.y * offset.x).addingProduct(basis.y.y, offset.y))
+                    output.applyTransform(CachedTransform(builder: builder,
+                        transform: CGAffineTransform(translationX: translation.x, y: translation.y)),
+                        applyingOuterState: false)
+                    output.style = next
+                    output.clip = builder.joinClipLists(output.clip, clip)
+                    builder.draw(output, in: layer)
+                }
+            }
+            if normal {
+                source.style = next
+                source.clip = builder.joinClipLists(source.clip, clip)
+                builder.draw(source, in: layer)
+            }
         }
 
         override func copy(using builder: Builder) -> Style {
@@ -391,19 +700,162 @@ extension RBDisplayList {
                        hasClip: hasClip, filterOptions: filterOptions)
         }
         override var executionFilter: GraphicsContext.Filter { filter.executionFilter }
+        override var supportsFiniteSourceSelection: Bool {
+            guard let blur = filter as? RBFilter.GaussianBlur,
+                  Self.isFiniteInvertible(transform) else { return false }
+            return blur.radii.x.isFinite && blur.radii.y.isFinite &&
+                blur.radii.x >= 0 && blur.radii.y >= 0
+        }
+        override func mapROI(_ bounds: inout RBRect, basis: inout RBAffineTransform) {
+            filter.mapROI(&bounds, basis: &basis, transform: RBAffineTransform(transform))
+        }
         override var supportsColorOperations: Bool { super.supportsColorOperations && filter.supportsColorOperations }
         override func draw(_ item: Item, in layer: Layer, using builder: Builder) {
-            let image = (item as? GenericItem1<RBCoverage.Path, RBFill.Image>)?.fill.image ??
-                (item as? GenericItem1<RBCoverage.Primitive, RBFill.Image>)?.fill.image
-            guard item.recording == nil,
-                  let style = self as? FilterStyle<RBFilter.GaussianBlur>, style.canPrepareImage,
-                  let image, [.none, .low].contains(image.interpolation) else {
+            let paint = (item as? GenericItem1<RBCoverage.Path, RBFill.Image>)?.fill ??
+                (item as? GenericItem1<RBCoverage.Primitive, RBFill.Image>)?.fill
+            let gaussianStyle = self as? FilterStyle<RBFilter.GaussianBlur>
+            let normalShadow = item.alpha == 1 && item.blendMode == .normal && item.clip == nil &&
+                Self.isFiniteInvertible(transform) && clip == nil && filterOptions.isEmpty &&
+                (next as? ShadowStyle).map { shadow in
+                    gaussianStyle.map { gaussian in
+                        var mapped = gaussian.filter
+                        mapped.radii *= RBAffineTransform(transform).scale2()
+                        let primitive = (item as? GenericItem<RBCoverage.Primitive, RBFill.Color>) ??
+                            (item as? LayerItem).flatMap { shadow.normalLayerPrimitiveSource($0) }
+                        return shadow.transform == transform && shadow.canPrepareNormalLayer(mapped,
+                            source: primitive)
+                    } == true
+                } == true
+            let layerShadow: Bool
+            if normalShadow, let child = (item as? LayerItem)?.layer,
+               child.scale == 0, child.firstFilter == nil, child.firstItem != nil,
+               child.items.allSatisfy({ item in
+                   guard let paint = item as? GenericItem1<RBCoverage.Primitive, RBFill.Color> else { return false }
+                   return paint.style == nil && paint.clip == nil && paint.alpha == 1 && paint.blendMode == .normal
+               }) {
+                layerShadow = true
+            } else {
+                layerShadow = false
+            }
+            let groupedColor: Bool
+            if let style = gaussianStyle, style.canPreparePrimitiveLayerFilter,
+               let wrapper = item as? LayerItem, let child = wrapper.layer,
+               wrapper.effect.isEmpty, wrapper.alpha == 1, wrapper.blendMode == .normal,
+               wrapper.clip == nil, !child.isEmpty {
+                let sourceFilters: Bool
+                if child.flags == 0, child.scale == 0, child.firstFilter == nil {
+                    sourceFilters = true
+                } else if child.flags == 0x400, child.scale == 1,
+                          let blur = child.firstFilter as? GenericFilter<RBFilter.GaussianBlur>,
+                          blur.canRenderPrepared,
+                          let matrix = blur.next as? GenericFilter<RBFilter.ColorMatrix>,
+                          matrix.next == nil, matrix.canRenderPrepared,
+                          !matrix.filter.function.hasAlphaOffset {
+                    sourceFilters = true
+                } else { sourceFilters = false }
+                groupedColor = sourceFilters && child.items.allSatisfy { source in
+                    guard let paint = source as? GenericItem<RBCoverage.Primitive, RBFill.Color>
+                    else { return false }
+                    let coverage = paint.coverage
+                    return paint.style == nil && paint.clip == nil && paint.alpha == 1 &&
+                        paint.blendMode == .normal && Self.isFiniteInvertible(paint.transform) &&
+                        paint.transform.a == transform.a && paint.transform.b == transform.b &&
+                        paint.transform.c == transform.c && paint.transform.d == transform.d &&
+                        coverage.kind == 2 && coverage.mode == 1 && coverage.flags == 0 &&
+                        coverage.aspect == 1 && coverage.cornerRadii == .zero &&
+                        coverage.strokeWidth == 0 && coverage.blurDistance == 0 &&
+                        paint.fill.value.colorSpace == .sRGB &&
+                        paint.fill.value.components.indices.allSatisfy {
+                            paint.fill.value.components[$0].isFinite &&
+                            (0...1).contains(paint.fill.value.components[$0])
+                        }
+                }
+            } else { groupedColor = false }
+            let capturedPrimitiveColor: Bool
+            if let style = gaussianStyle,
+               let paint = item as? GenericItem<RBCoverage.Primitive, RBFill.Color> {
+                capturedPrimitiveColor = style.canPreparePrimitiveColor(paint)
+            } else {
+                capturedPrimitiveColor = false
+            }
+            let primitiveColor = builder.profile.rawValue == 1 && !builder.preservesExecutionCommands &&
+                item is GenericItem1<RBCoverage.Primitive, RBFill.Color> &&
+                item.blendMode == .normal && item.clip == nil &&
+                (next == nil || normalShadow) &&
+                (clip == nil || clip!.isRectangular || capturedPrimitiveColor) && filterOptions.isEmpty &&
+                Self.isFiniteInvertible(transform) && (self as? FilterStyle<RBFilter.GaussianBlur>).map {
+                    let axes = RBAffineTransform(transform).scale2()
+                    return $0.filter.radii.x == $0.filter.radii.y &&
+                        $0.filter.radii.x.isFinite && $0.filter.radii.x >= 0 &&
+                        axes.x.isFinite && axes.y.isFinite && axes.x > 0 && axes.y > 0 &&
+                        $0.filter.layerScale(RBAffineTransform(transform).scale()) > 0
+                } == true
+            let customSource: Item
+            if let group = item as? LayerItem, group.style == nil,
+               group.clip == nil || group.clip?.next == nil &&
+                group.clip?.clip is GenericClip<RBCoverage.Primitive> &&
+                group.clip?.containsOnlyColorGaussianClips(transform: transform) == true,
+               group.alpha == 1, group.blendMode == .normal, group.effect.isEmpty,
+               let child = group.layer, child.scale == 0, child.flags == 0x80,
+               let matrix = child.firstFilter as? GenericFilter<RBFilter.ColorMatrix>,
+               matrix.next == nil, matrix.canRenderPrepared,
+               matrix.filter.options.isEmpty || matrix.filter.options == .linearColor,
+               !matrix.filter.isPremultiplied ||
+                matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Matrix>,
+               matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Brightness> ||
+                matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Saturation> ||
+                matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Contrast> ||
+                matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.HueRotation> ||
+                matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.AlphaMultiply> ||
+                matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.ColorMultiply> ||
+                matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Matrix>,
+               matrix.filter.function.next == nil, let source = child.singleItem {
+                customSource = source
+            } else {
+                customSource = item
+            }
+            let customPaint: Bool
+            if let style = gaussianStyle,
+               let paint = customSource as? GenericItem1<RBCoverage.Primitive, RBFill.Custom>,
+               style.canPreparePrimitiveLayerFilter || style.canPrepareCustomGaussianChain ||
+                style.canPrepareLayerFilter && paint.clip == nil {
+                let coverage = paint.coverage
+                customPaint = paint.alpha == 1 && paint.blendMode == .normal &&
+                    (paint.clip?.containsOnlyCoverageClips(allowingInverse: false, allowingPaths: false) ?? true) &&
+                    Self.isFiniteInvertible(paint.transform) &&
+                    paint.transform.a == transform.a && paint.transform.b == transform.b &&
+                    paint.transform.c == transform.c && paint.transform.d == transform.d &&
+                    coverage.kind == 2 && coverage.mode == 1 && coverage.flags == 0 &&
+                    coverage.aspect == 1 && coverage.cornerRadii == .zero &&
+                    coverage.strokeWidth == 0 && coverage.blurDistance == 0
+            } else if let style = gaussianStyle,
+                      style.canPreparePrimitiveLayerFilter || style.canPrepareCustomGaussianChain,
+                      let paint = customSource as? GenericItem1<RBCoverage.Path, RBFill.Custom> {
+                customPaint = paint.alpha == 1 && paint.blendMode == .normal &&
+                    (paint.clip?.containsOnlyCoverageClips(allowingInverse: false, allowingPaths: false) ?? true) &&
+                    Self.isFiniteInvertible(paint.transform) &&
+                    paint.transform.a == transform.a && paint.transform.b == transform.b &&
+                    paint.transform.c == transform.c && paint.transform.d == transform.d &&
+                    paint.coverage.rule <= 1 && paint.coverage.mode <= 1
+            } else {
+                customPaint = false
+            }
+            guard let style = gaussianStyle,
+                  primitiveColor || customPaint || capturedPrimitiveColor || layerShadow || groupedColor || style.canPrepareLayerFilter || paint != nil && style.canPrepareImageLayerFilter ||
+                    item is LayerItem && style.canPrepareLayerThreshold,
+                  primitiveColor || customPaint ||
+                    capturedPrimitiveColor && builder.profile.rawValue != 0 && !builder.preservesExecutionCommands ||
+                    item is LayerItem && (item.recording == nil || !builder.preservesExecutionCommands) || paint.map({
+                      $0.destinationRect == nil && [.none, .low].contains($0.image.interpolation)
+                  }) == true else {
                 super.draw(item, in: layer, using: builder)
                 return
             }
             let output: Item
             if style.filter.radii.x > 0 || style.filter.radii.y > 0 {
-                guard let filtered = builder.applyLayerFilter(GenericFilter(style.filter), to: item,
+                var filter = style.filter
+                if style.filterOptions.contains(.linearColor) { filter.flags |= 2 }
+                guard let filtered = builder.applyLayerFilter(GenericFilter(filter), to: item,
                     basis: RBAffineTransform(transform), clip: clip) else { return }
                 output = filtered
             } else {
@@ -424,6 +876,17 @@ extension RBDisplayList {
     final class AlphaThresholdStyle: Style {
         var effect: RBAlphaThresholdEffect { value(as: RBAlphaThresholdEffect.self).pointee }
 
+        override var canPrepareLayerClip: Bool {
+            if super.canPrepareLayerClip { return true }
+            // The recorded Style can still carry its enclosing rectangle.
+            // Keep that owner until Layer.append removes the covering clip.
+            guard let clip, clip.clip.mode == 0,
+                  clip.clip is GenericClip<RBCoverage.Primitive>,
+                  let outer = clip.next, outer.next == nil, outer.isRectangular
+            else { return false }
+            return outer.clip.contains(clip.clip.bounds)
+        }
+
         init(builder: Builder, effect: RBAlphaThresholdEffect, transform: CGAffineTransform, hasClip: Bool,
              filterOptions: GraphicsContext.FilterOptions) {
             super.init(builder: builder, value: effect, transform: transform,
@@ -435,9 +898,12 @@ extension RBDisplayList {
         }
         override var supportsColorOperations: Bool { false }
         override func draw(_ item: Item, in layer: Layer, using builder: Builder) {
-            // Standalone paints and compound Style clips retain their command
-            // receiver until the complete prepared composition is available.
-            guard item is LayerItem, effect.canRenderPrepared, filterOptions.isEmpty,
+            // A typed Primitive can become the retained filter's child without
+            // transferring its original command recording to the new wrapper.
+            let typedPrimitive = (item.recording == nil || !builder.preservesExecutionCommands) &&
+                item is GenericItem<RBCoverage.Primitive, RBFill.Color>
+            guard item is LayerItem || typedPrimitive,
+                  effect.canRenderPrepared, filterOptions.isEmpty,
                   canPrepareLayerClip,
                   Self.isFiniteInvertible(transform) else {
                 super.draw(item, in: layer, using: builder)
@@ -525,6 +991,19 @@ extension RBDisplayList {
         var canPrepareEffect: Bool {
             filterOptions.isEmpty && next == nil && canPrepareLayerClip && preparedEffect.canRenderPrepared
         }
+        override func mapROI(_ bounds: inout RBRect, basis: inout RBAffineTransform) {
+            guard abs(bounds.size.x) < .greatestFiniteMagnitude,
+                  abs(bounds.size.y) < .greatestFiniteMagnitude else { return }
+            if layer != nil && !options.contains(.ignoresSecondaryDOD) {
+                bounds = .infinite
+                return
+            }
+            let border = SIMD2(Float(border.width), Float(border.height))
+            if border != .zero {
+                bounds.move(&basis, to: RBAffineTransform(transform))
+                bounds.outset(by: SIMD2(fmaxf(abs(border.x), 0), fmaxf(abs(border.y), 0)))
+            }
+        }
         override func draw(_ item: Item, in layer: Layer, using builder: Builder) {
             guard canPrepareEffect,
                   item is GenericItem1<RBCoverage.Primitive, RBFill.Color> else {
@@ -579,6 +1058,7 @@ extension RBDisplayList {
     }
 
     final class ColorMatrixStyle: Style {
+        override var supportsFiniteSourceSelection: Bool { Self.isFiniteInvertible(transform) }
         struct Payload {
             let matrix: ColorMatrix
             let isPremultiplied: Bool
@@ -621,6 +1101,7 @@ extension RBDisplayList {
     }
 
     final class ColorFilterStyle<Filter: RBColorStyleValue>: Style {
+        override var supportsFiniteSourceSelection: Bool { Self.isFiniteInvertible(transform) }
         var filter: Filter { value(as: Filter.self).pointee }
         init(builder: Builder, filter: Filter, transform: CGAffineTransform, hasClip: Bool,
              filterOptions: GraphicsContext.FilterOptions) {
@@ -818,7 +1299,7 @@ extension RBDisplayList {
                     // receiver clips or effects add another style boundary;
                     // cropping here otherwise changes intermediate extents.
                     if outerClip != nil || outerStyle != nil {
-                        copy.clipBoundingRect = copy.clipBoundingRect.intersection(outerClipBounds)
+                        copy.clipBoundingRect = copy.clipBoundingRect.intersectionBounds(outerClipBounds)
                     }
                 }
                 copy.applyTransform(self, applyingOuterState: clip)

@@ -57,6 +57,8 @@ struct ImageDrawing {
     var scaleFactor: CGFloat { image.scale == 0 ? 0 : 1 / image.scale }
 
     var texture: Texture? { image.texture }
+    var hasRasterSource: Bool { image.hasRasterSource }
+    var pixelFormat: PixelFormat? { image.pixelFormat }
     var symbol: ResolvedVectorSymbol? { image.symbol }
     var svg: SVG? { image.svg }
     var vectorID: ObjectIdentifier? { image.vectorID }

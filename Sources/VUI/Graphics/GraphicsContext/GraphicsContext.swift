@@ -91,6 +91,7 @@ public struct GraphicsContext {
         self.init(displayList: RBDisplayList(viewport: viewport, colorSpace: colorSpace), inputs: inputs,
                   backend: backend, environment: environment, sharingResourcesFrom: source)
         storage.destinationList.builder.setProfile(.init(rawValue: 2))
+        storage.destinationList.builder.preservesExecutionCommands = true
         self.contentOffset = contentOffset
     }
 
@@ -111,7 +112,12 @@ public struct GraphicsContext {
     }
 
     public internal(set) var clipBoundingRect: CGRect {
-        get { deviceClipBoundingRect.applying(transform.inverted()) }
+        get {
+            if recording != nil {
+                return storage.destinationList.builder.clipBounds(storage.state)
+            }
+            return deviceClipBoundingRect.applying(transform.inverted())
+        }
         set { deviceClipBoundingRect = newValue.applying(transform) }
     }
 
@@ -130,35 +136,26 @@ public struct GraphicsContext {
         if recording == nil, !drawingBackend.copiesLayerContents,
            let style = storage.state.pointee.style,
            RBDisplayList.Style.isFiniteInvertible(viewTransform),
-           style.executionStyles.allSatisfy({
-               guard RBDisplayList.Style.isFiniteInvertible($0.transform) else { return false }
-               switch $0.executionFilter.style {
-               case .colorMatrix, .colorMultiply, .alphaMultiply,
-                    .brightness, .contrast, .saturate, .hueRotate:
-                   return true
-               case let .blur(radius, _):
-                   return Float(radius).isFinite && radius >= 0
-               case let .shadow(_, radius, offset, _, options):
-                   return Float(radius).isFinite && radius >= 0 &&
-                       offset.x.isFinite && offset.y.isFinite && !options.contains(.invertsAlpha)
-               case let .projectionTransform(matrix):
-                   return matrix.isInvertible
-               case .alphaThreshold, .shader, .resolvedShader:
-                   return false
-               }
-           }),
+           style.executionStyles.allSatisfy({ $0.supportsFiniteSourceSelection }),
            !bounds.isInfinite,
            RBDisplayList.Style.isFiniteInvertible(transform) {
             // Item selection precedes input allocation and lowering. Spatial
             // styles can bring source bounds into their captured output clip;
             // color alpha offsets do not expand the selection domain.
             // Layer copies already own their children and skip selection.
-            if bounds.isNull || bounds.isEmpty { return true }
+            if bounds.isNull || bounds.isEmpty {
+                // A retained empty group can still feed an alpha-producing
+                // color filter. Shape entry has its own clear-input pruning.
+                return !style.executionStyles.contains {
+                    guard let function = $0.colorMatrixFunction else { return false }
+                    return function.colorMatrix(options: $0.filterOptions).a5 > 0
+                }
+            }
             let source = bounds.applying(transform)
             guard [source.minX, source.minY, source.maxX, source.maxY].allSatisfy(\.isFinite) else {
                 return false
             }
-            let selected = style.bounds(source.intersection(deviceClipBoundingRect))
+            let selected = style.bounds(source.intersectionBounds(deviceClipBoundingRect))
             if selected.isNull || selected.isEmpty { return true }
             guard !selected.isInfinite else { return false }
             return !selected.applying(viewTransform).intersects(
@@ -216,12 +213,12 @@ public struct GraphicsContext {
         // Use only coverage established while constructing the actual mask.
         if viewport.origin == .zero, viewport.size == resolution,
            let clip = storage.state.pointee.maskCoverageRect {
-            destination = destination.intersection(clip)
+            destination = destination.intersectionBounds(clip)
         }
         if let clip = storage.state.pointee.clipScissorRect {
             let normalize = CGAffineTransform(a: 2 / resolution.width, b: 0, c: 0,
                 d: -2 / resolution.height, tx: -1, ty: 1)
-            destination = destination.intersection(clip.applying(normalize))
+            destination = destination.intersectionBounds(clip.applying(normalize))
         }
         return destination
     }
@@ -237,7 +234,7 @@ public struct GraphicsContext {
         let styles = (storage.state.pointee.style?.executionStyles ?? [])
             .filter { !$0.isIdentityColorFilter }
         let transformedBounds = Self.filteredContentBounds(
-            bounds.applying(self.transform).intersection(transformedClip),
+            bounds.applying(self.transform).intersectionBounds(transformedClip),
             styles: styles, limit: transformedClip)
         let visibleBounds = transformedBounds
         let contributes = !transparent && (blendMode != .clear || styles.contains {
@@ -291,6 +288,7 @@ extension GraphicsContext: Sendable {}
 
 extension GraphicsContext {
     func drawSource(primitive: FilledPrimitive? = nil, coverage: SourceCoverage = .viewport,
+                    pathSource: RenderBackend.PathSource? = nil,
                     colorOperations: Bool = false, extendedColor: Bool = false,
                     colorInput: SIMD4<Float>? = nil, sourceBounds: CGRect? = nil,
                     normalizesSource: Bool = false, sourceIsFiltered: Bool = false) {
@@ -324,6 +322,7 @@ extension GraphicsContext {
         guard applyMaskToSource() else { return }
         drawFilteredSource(styles[...], blendMode: blendMode, coverage: sourceCoverage,
                            primitive: recordedClips.isEmpty ? primitive : nil,
+                           pathSource: pathSource,
                            colorOperations: colorOperations, extendedColor: extendedColor,
                            colorInput: colorInput,
                            sourceBounds: sourceBounds ?? primitive?.rect.applying(transform) ?? coverage.bounds(in: self))

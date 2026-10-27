@@ -45,7 +45,7 @@ final class GraphicsContextSharedImagePaintTests: XCTestCase {
                     } else { draw(&context, image: scene < 32 ? image : patternImage, scene: scene) }
                     let done = expectation(description: "shared image paint readback")
                     commands.addCompletedHandler { _ in done.fulfill() }
-                    XCTAssertTrue(commands.commit())
+                    XCTAssertNoThrow(try commands.commit())
                     wait(for: [done], timeout: 10)
                     let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
                     if let output {

@@ -171,7 +171,7 @@ final class GraphicsContextBitmapShadingTests: XCTestCase {
         context.bindingSet2.setTexture(context.sourceTexture, binding: 1)
         let done = expectation(description: "GPU completed")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         func read(_ texture: Texture) throws -> [UInt8] {
             let buffer = try XCTUnwrap(device.makeCPUAccessible(texture: texture))

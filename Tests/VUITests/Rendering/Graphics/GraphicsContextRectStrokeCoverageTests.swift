@@ -39,7 +39,7 @@ final class GraphicsContextRectStrokeCoverageTests: XCTestCase {
         }
         let done = expectation(description: "rectangular stroke receiving readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
         if let directory = ProcessInfo.processInfo.environment["VUI_RECT_STROKE_COVERAGE_CAPTURE_DIRECTORY"] {
@@ -73,7 +73,8 @@ final class GraphicsContextRectStrokeCoverageTests: XCTestCase {
     func testCompleteRectStrokeCoverageAfterAAAndHardFill() async throws {
         try await withGraphicsTestDeviceContext { base in
             let device = ProcessInfo.processInfo.environment["VUI_RECT_STROKE_FORCE_FLOAT_OUTPUT"] == "1"
-                ? GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(base.device, features: [])) : base
+                ? GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(base.device,
+                    features: base.device.features.subtracting([.float16Arithmetic, .float16InputOutput]))) : base
             defer { retainedDeviceResources = nil }
             let queue = try XCTUnwrap(device.renderQueue())
             let image = try XCTUnwrap(VVD.Image(width: 1, height: 1, pixelFormat: .rgba8,

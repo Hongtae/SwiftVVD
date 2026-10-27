@@ -7,6 +7,12 @@ final class RBStrokeClipOwnershipTests: XCTestCase {
     private typealias StrokeClip = RBDisplayList.GenericClip<RBCoverage.Stroke<RBCoverage.StrokeablePath>>
     private let viewport = CGRect(x: -64, y: -64, width: 128, height: 128)
 
+    private final class RetirementSignal {
+        let semaphore: DispatchSemaphore
+        init(_ semaphore: DispatchSemaphore) { self.semaphore = semaphore }
+        deinit { semaphore.signal() }
+    }
+
     private final class ObservedStroke: RBDisplayList.GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color> {
         var onDestroy: () -> Void = {}
         override func destroy() {
@@ -44,6 +50,10 @@ final class RBStrokeClipOwnershipTests: XCTestCase {
                 let expectedAlpha = (Float(0.61) * Float(Float16(source.fill.value.components.w))) * Float(source.alpha)
                 let receiver = RBDisplayList.Builder()
                 receiver.setProfile(.init(rawValue: 2))
+                let retired = DispatchSemaphore(value: 0)
+                // Heap entries retire in reverse registration order. This
+                // signal follows the Clip destructor, unlike a weak nil read.
+                receiver.heap.ownResource(RetirementSignal(retired))
                 let clip = try XCTUnwrap(source.registeredClip(using: receiver, alpha: 0.61, mode: mode) as? StrokeClip)
                 XCTAssertNil(source.recording)
                 XCTAssertNil(source.coverage.path.path.context)
@@ -64,6 +74,7 @@ final class RBStrokeClipOwnershipTests: XCTestCase {
                 var received = receiver.moveContents()
                 withExtendedLifetime(received) {}
                 received = nil
+                XCTAssertEqual(retired.wait(timeout: .now() + 5), .success)
                 let deadline = Date().addingTimeInterval(5)
                 while heap != nil && Date() < deadline { Thread.sleep(forTimeInterval: 0.001) }
                 XCTAssertNil(heap)

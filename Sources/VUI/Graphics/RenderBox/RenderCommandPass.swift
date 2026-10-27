@@ -13,21 +13,31 @@ struct RenderCommandPass {
     // changes its load action after the initial render encoder is created.
     final class Descriptor {
         var value: RenderPassDescriptor
-        let colorFormat: PixelFormat
-        let layerFormat: PixelFormat
-        let depthFormat: PixelFormat
+        var colorFormat: PixelFormat {
+            value.colorAttachments.first?.renderTarget?.pixelFormat ?? .invalid
+        }
+        var coverageFormat: PixelFormat {
+            value.colorAttachments.count > 1
+                ? value.colorAttachments[1].renderTarget?.pixelFormat ?? .invalid : .invalid
+        }
+        // A layer target can be installed after pass construction.
+        var layerFormat: PixelFormat {
+            value.colorAttachments.count > 2
+                ? value.colorAttachments[2].renderTarget?.pixelFormat ?? .invalid : .invalid
+        }
+        var depthFormat: PixelFormat {
+            value.depthStencilAttachment.renderTarget?.pixelFormat ?? .invalid
+        }
 
         init(_ value: RenderPassDescriptor) {
             self.value = value
-            colorFormat = value.colorAttachments.first?.renderTarget?.pixelFormat ?? .invalid
-            layerFormat = value.colorAttachments.count > 2
-                ? value.colorAttachments[2].renderTarget?.pixelFormat ?? .invalid : .invalid
-            depthFormat = value.depthStencilAttachment.renderTarget?.pixelFormat ?? .invalid
         }
     }
 
     let encoder: RenderCommandEncoder
+    let viewport: CGRect
     let colorFormat: PixelFormat
+    let coverageFormat: PixelFormat
     let layerFormat: PixelFormat
     let depthFormat: PixelFormat
     let sampleCount: Int
@@ -51,18 +61,22 @@ struct RenderCommandPass {
                                            y: Int(viewport.origin.y),
                                            width: Int(viewport.width),
                                            height: Int(viewport.height)))
-        self.init(encoder: encoder, descriptor: descriptor,
+        self.init(encoder: encoder, descriptor: descriptor, viewport: viewport,
                   sampleCount: sampleCount)
     }
 
     init(encoder: RenderCommandEncoder,
          descriptor: RenderPassDescriptor,
+         viewport: CGRect,
          sampleCount: Int) {
         self.encoder = encoder
+        self.viewport = viewport
         // Formats stay fixed for this pass. The backend encoder retains
         // the attachments, so draw commands only need their formats.
         self.colorFormat = descriptor.colorAttachments.first?
             .renderTarget?.pixelFormat ?? .invalid
+        self.coverageFormat = descriptor.colorAttachments.count > 1
+            ? descriptor.colorAttachments[1].renderTarget?.pixelFormat ?? .invalid : .invalid
         self.layerFormat = descriptor.colorAttachments.count > 2
             ? descriptor.colorAttachments[2].renderTarget?.pixelFormat ?? .invalid : .invalid
         self.depthFormat = descriptor.depthStencilAttachment

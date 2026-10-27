@@ -60,7 +60,7 @@ final class GraphicsContextHueOutputTests: XCTestCase {
         pass.end()
         let done = expectation(description: "hue output readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         var pixels = try readGraphicsRGBA8(presentation, device: device)
         // Normalize the final premultiplied bitmap while retaining extended

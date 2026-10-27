@@ -63,7 +63,7 @@ final class RBImagePathTaskTests: XCTestCase {
     private func complete(_ commands: CommandBuffer) {
         let done = expectation(description: "Image Path GPU completion")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 15)
     }
 
@@ -141,7 +141,7 @@ final class RBImagePathTaskTests: XCTestCase {
         let frame = context.drawingBackend.renderFrame
         let pass = try XCTUnwrap(RBRenderPass(frame: frame, commandBuffer: commands,
             backdrop: context.backdrop, viewport: viewport, deviceResources: context.deviceResources,
-            uploadBufferArena: context.uploadBufferArena, initialState: .clear, usesDepth: true, extraAttachments: .coverage))
+            uploadBufferArena: context.uploadBufferArena, initialState: .clear, extraAttachments: [.coverage, .stencil]))
         let params = RBRenderParams(frame: frame, commandBuffer: commands,
             deviceResources: context.deviceResources, uploadBufferArena: context.uploadBufferArena,
             format: context.backdrop.pixelFormat, size: SIMD2(24, 24))
@@ -177,7 +177,7 @@ final class RBImagePathTaskTests: XCTestCase {
                 let immediate = try XCTUnwrap(RBPathImmediateRenderer(coverage: item.coverage,
                     transform: item.transform, pass: pass, arena: context.uploadBufferArena))
                 XCTAssertTrue(immediate.render(item.fill, transform: RBAffineTransform(item.transform),
-                    alpha: Float(item.alpha), texture: state.preparedImage(for: item), params: params))
+                    alpha: Float(item.alpha), texture: try XCTUnwrap(state.preparedImage(for: item)), params: params))
                 XCTAssertEqual(item.fill.transform, projection)
                 XCTAssertEqual(item.fill.window, window)
                 XCTAssertEqual(item.fill.tint, tint)

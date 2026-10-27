@@ -4,62 +4,64 @@ import XCTest
 @testable import VUI
 
 final class GraphicsContextImageBoundaryTests: XCTestCase {
-    func testSmallSignedExtentsAndAdditionalSourceScales() throws {
-        let device = try XCTUnwrap(makeGraphicsTestDeviceContext())
-        let queue = try XCTUnwrap(device.renderQueue())
-        let texture = try XCTUnwrap(VVD.Image(width: 4, height: 2, pixelFormat: .rgba8,
-            data: Data(samplingBytes())).makeTexture(commandQueue: queue))
-        let orientations: [VUI.Image.Orientation] = [
-            .up, .upMirrored, .down, .downMirrored,
-            .left, .leftMirrored, .right, .rightMirrored]
-        let scales: [CGFloat] = [1, -0.5, -3, 0.25, 0.75, 1.5, 3]
-        let images = orientations.map { orientation in
-            scales.map { scale in
-                VUI.Image(decorative: texture, scale: scale, orientation: orientation)
+    @MainActor
+    func testSmallSignedExtentsAndAdditionalSourceScales() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            let texture = try XCTUnwrap(VVD.Image(width: 4, height: 2, pixelFormat: .rgba8,
+                data: Data(samplingBytes())).makeTexture(commandQueue: queue))
+            let orientations: [VUI.Image.Orientation] = [
+                .up, .upMirrored, .down, .downMirrored,
+                .left, .leftMirrored, .right, .rightMirrored]
+            let scales: [CGFloat] = [1, -0.5, -3, 0.25, 0.75, 1.5, 3]
+            let images = orientations.map { orientation in
+                scales.map { scale in
+                    VUI.Image(decorative: texture, scale: scale, orientation: orientation)
+                }
             }
-        }
-        var retainedDeviceResources: AnyObject?
-        let output = ProcessInfo.processInfo.environment["VUI_IMAGE_BOUNDARY_CAPTURE_DIRECTORY"]
-        let selected = ProcessInfo.processInfo.environment["VUI_IMAGE_BOUNDARY_SCENE"].flatMap(Int.init)
-        let referencePixels = try decode(references)
-        for scene in selected.map({ [$0] }) ?? Array(0..<4224) {
-            let input = boundaryInput(scene)
-            let image = images[input.orientation][try XCTUnwrap(scales.firstIndex(of: input.scale))]
-            let native = Array(referencePixels[(scene * 4096)..<((scene + 1) * 4096)])
-            let size = CGSize(width: 32, height: 32)
-            var first: [UInt8]?
-            for msaa in [false, true] {
-                for recorded in [false, true] {
-                    let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
-                    var environment = EnvironmentValues()
-                    environment.disableMSAA = !msaa
-                    var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
-                        environment: environment, viewport: CGRect(origin: .zero, size: size),
-                        contentOffset: .zero, contentScaleFactor: 1, resolution: size,
-                        commandBuffer: commands))
-                    retainedDeviceResources = context.deviceResources
-                    context.clear(with: .clear)
-                    if recorded {
-                        var recorder = context.recordingContext(size: size)
-                        draw(&recorder, image: image, scene: scene)
-                        recorder.recording!.moveContents().draw(in: context)
-                    } else { draw(&context, image: image, scene: scene) }
-                    let done = expectation(description: "image boundary readback")
-                    commands.addCompletedHandler { _ in done.fulfill() }
-                    XCTAssertTrue(commands.commit())
-                    wait(for: [done], timeout: 10)
-                    let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
-                    if let output {
-                        try Data(pixels).write(to: URL(fileURLWithPath: output)
-                            .appendingPathComponent("vui-\(scene)-\(msaa)-\(recorded).rgba"))
+            var retainedDeviceResources: AnyObject?
+            let output = ProcessInfo.processInfo.environment["VUI_IMAGE_BOUNDARY_CAPTURE_DIRECTORY"]
+            let selected = ProcessInfo.processInfo.environment["VUI_IMAGE_BOUNDARY_SCENE"].flatMap(Int.init)
+            let referencePixels = try decode(references)
+            for scene in selected.map({ [$0] }) ?? Array(0..<4224) {
+                let input = boundaryInput(scene)
+                let image = images[input.orientation][try XCTUnwrap(scales.firstIndex(of: input.scale))]
+                let native = Array(referencePixels[(scene * 4096)..<((scene + 1) * 4096)])
+                let size = CGSize(width: 32, height: 32)
+                var first: [UInt8]?
+                for msaa in [false, true] {
+                    for recorded in [false, true] {
+                        let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+                        var environment = EnvironmentValues()
+                        environment.disableMSAA = !msaa
+                        var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
+                            environment: environment, viewport: CGRect(origin: .zero, size: size),
+                            contentOffset: .zero, contentScaleFactor: 1, resolution: size,
+                            commandBuffer: commands))
+                        retainedDeviceResources = context.deviceResources
+                        context.clear(with: .clear)
+                        if recorded {
+                            var recorder = context.recordingContext(size: size)
+                            draw(&recorder, image: image, scene: scene)
+                            recorder.recording!.moveContents().draw(in: context)
+                        } else { draw(&context, image: image, scene: scene) }
+                        let done = expectation(description: "image boundary readback")
+                        commands.addCompletedHandler { _ in done.fulfill() }
+                        XCTAssertNoThrow(try commands.commit())
+                        wait(for: [done], timeout: 10)
+                        let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
+                        if let output {
+                            try Data(pixels).write(to: URL(fileURLWithPath: output)
+                                .appendingPathComponent("vui-\(scene)-\(msaa)-\(recorded).rgba"))
+                        }
+                        XCTAssertEqual(pixels.count, native.count)
+                        let maximum = zip(pixels, native).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                        XCTAssertLessThanOrEqual(maximum, 2,
+                            "scene \(scene), MSAA \(msaa), recorded \(recorded), max \(maximum)")
+                        if let first { XCTAssertTrue(first == pixels, "scene \(scene), replay/MSAA row") }
+                        else { first = pixels }
+                        withExtendedLifetime(retainedDeviceResources) {}
                     }
-                    XCTAssertEqual(pixels.count, native.count)
-                    let maximum = zip(pixels, native).map { abs(Int($0) - Int($1)) }.max() ?? 0
-                    XCTAssertLessThanOrEqual(maximum, 2,
-                        "scene \(scene), MSAA \(msaa), recorded \(recorded), max \(maximum)")
-                    if let first { XCTAssertTrue(first == pixels, "scene \(scene), replay/MSAA row") }
-                    else { first = pixels }
-                    withExtendedLifetime(retainedDeviceResources) {}
                 }
             }
         }

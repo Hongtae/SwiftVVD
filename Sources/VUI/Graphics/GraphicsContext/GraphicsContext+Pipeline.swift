@@ -84,10 +84,11 @@ extension GraphicsContext {
     func encodeDrawCommand(renderPass: RenderCommandPass, shader: _Shader,
                            stencil: _Stencil, vertices: [_Vertex], texture: Texture?,
                            blendState: BlendState,
-                           fragmentConstants: UnsafeRawBufferPointer? = nil) -> Bool {
+                           fragmentConstants: UnsafeRawBufferPointer? = nil,
+                           bindsTexture: Bool = false) -> Bool {
         drawingBackend.encodeDrawCommand(renderPass: renderPass, shader: shader,
             stencil: stencil, vertices: vertices, texture: texture,
-            blendState: blendState, fragmentConstants: fragmentConstants)
+            blendState: blendState, fragmentConstants: fragmentConstants, bindsTexture: bindsTexture)
     }
 
     func makeBuffer<T>(_ data: [T]) -> RBBufferRegion? {

@@ -3,6 +3,33 @@ import XCTest
 @testable import VUI
 
 final class RBPathViewTests: XCTestCase {
+    func testSingleElementEllipseOwnsPrimitiveArgumentsAndSharesCallbacks() throws {
+        let empty = RBPath.ellipse(.null)
+        XCTAssertNil(empty.context)
+        XCTAssertNil(empty.singleCommand)
+        let rect = CGRect(x: 4, y: 5, width: 16, height: 14)
+        var source = RBPath.ellipse(rect)
+        weak var owner = source.context
+        XCTAssertTrue(owner is RBPath.SingleElementPath<RBPath.EllipseArgs>.Info)
+        var copy = source
+        let other = RBPath.ellipse(CGRect(x: 8, y: 10, width: 32, height: 28))
+        XCTAssertTrue(source.callbacks === other.callbacks)
+        XCTAssertFalse(source.context === other.context)
+        var commands: [Path.PathData.Command] = []
+        source.applyCommands { commands.append($0); return true }
+        XCTAssertEqual(commands, [.primitive(kind: 7, arguments: [4,5,16,14], matrix: nil)])
+        source.release()
+        XCTAssertNotNil(owner)
+        XCTAssertEqual(copy.boundingRect, rect)
+        var elements: [Path.Element] = []
+        copy.forEach { elements.append($0) }
+        var expected: [Path.Element] = []
+        Path(ellipseIn: rect).forEach { expected.append($0) }
+        XCTAssertEqual(elements, expected)
+        copy.release()
+        XCTAssertNil(owner)
+    }
+
     private func curve() -> Path {
         var path = Path()
         path.move(to: CGPoint(x: 2, y: 3))
@@ -38,12 +65,12 @@ final class RBPathViewTests: XCTestCase {
                 XCTAssertNil(original)
                 var coverage = RBCoverage.Path(path: path, style: .init())
                 weak var owner = coverage.path.context
-                let commands = try XCTUnwrap(owner).data.commands
+                let commands = try XCTUnwrap(owner as? Path.PathBox).data.commands
                 let depth = basis.isIdentity ? 1 : 2
                 var nested = coverage.path.nested()
                 if depth == 2 { nested = nested.nested() }
                 XCTAssertTrue(nested.context === owner)
-                XCTAssertEqual(nested.context?.data.commands, commands)
+                XCTAssertEqual((nested.context as? Path.PathBox)?.data.commands, commands)
                 let table = try XCTUnwrap(nested.callbacks as? RBPath.NestedCallbacks)
                 XCTAssertEqual(table.depth, depth)
                 XCTAssertTrue(table.base === coverage.path.callbacks)
@@ -54,7 +81,7 @@ final class RBPathViewTests: XCTestCase {
                 XCTAssertEqual(received, interior)
                 path.addLine(to: CGPoint(x: 80, y: 90))
                 if case .path(let copy) = path.storage { XCTAssertFalse(copy === owner) }
-                XCTAssertEqual(nested.context?.data.commands, commands)
+                XCTAssertEqual((nested.context as? Path.PathBox)?.data.commands, commands)
                 path = Path()
                 coverage.destroy()
                 XCTAssertNotNil(owner)
@@ -69,7 +96,7 @@ final class RBPathViewTests: XCTestCase {
         let path = curve().strokedPath(.init(lineWidth: 3))
             .applying(.init(a: 2, b: 0, c: 0, d: 2, tx: 1, ty: -3))
         let retained = RBCoverage.Path(path: path, style: .init()).path.nested().nested()
-        let box = try XCTUnwrap(retained.context)
+        let box = try XCTUnwrap(retained.context as? Path.PathBox)
         RBPath.withStorage(box.data) { borrowed in
             XCTAssertNil(borrowed.context)
             let nested = borrowed.nested().nested()

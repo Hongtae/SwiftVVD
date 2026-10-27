@@ -16,7 +16,7 @@ struct RBPath {
         fileprivate var depth: Int { 0 }
 
         fileprivate func apply(_ path: RBPath, _ body: (Path.PathData.Command) -> Bool) -> Bool {
-            if let context = path.context {
+            if let context = path.context as? Path.PathBox {
                 return context.data.applyCommands(atDepth: depth, body)
             }
             if let storage = path.storage {
@@ -54,11 +54,86 @@ struct RBPath {
         }
     }
 
+    protocol SingleElementArguments {
+        var command: Path.PathData.Command { get }
+    }
+
+    struct EllipseArgs: SingleElementArguments {
+        let rect: CGRect
+        var command: Path.PathData.Command {
+            .primitive(kind: 7,
+                       arguments: [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height],
+                       matrix: nil)
+        }
+    }
+
+    struct RoundedRectArgs: SingleElementArguments {
+        let rect: CGRect
+        let cornerSize: CGSize
+        let continuous: Bool
+
+        var command: Path.PathData.Command {
+            .primitive(kind: continuous ? 9 : 8,
+                       arguments: [rect.origin.x, rect.origin.y, rect.size.width,
+                                   rect.size.height, cornerSize.width, cornerSize.height],
+                       matrix: nil)
+        }
+    }
+
+    enum SingleElementPath<Arguments: SingleElementArguments> {
+        final class Info {
+            let arguments: Arguments
+            init(_ arguments: Arguments) { self.arguments = arguments }
+        }
+
+        final class ElementCallbacks: Callbacks, @unchecked Sendable {
+            override func apply(_ path: RBPath, _ body: (Path.PathData.Command) -> Bool) -> Bool {
+                guard let context = path.context as? Info else { return true }
+                return body(context.arguments.command)
+            }
+        }
+
+        static var callbacks: Callbacks {
+            singleElementCallbacks.withLock {
+                let key = ObjectIdentifier(Arguments.self)
+                if let value = $0[key] { return value }
+                let value = ElementCallbacks()
+                $0[key] = value
+                return value
+            }
+        }
+    }
+
+    private static let singleElementCallbacks = Mutex<[ObjectIdentifier: Callbacks]>([:])
+
+    static func ellipse(_ rect: CGRect) -> Self {
+        if rect.isNull { return Self(context: nil, callbacks: emptyCallbacks) }
+        let context = SingleElementPath<EllipseArgs>.Info(EllipseArgs(rect: rect))
+        return Self(context: context, callbacks: SingleElementPath<EllipseArgs>.callbacks)
+    }
+
+    // The retained rounded family receives nonzero corner arguments. Zero
+    // radii have already selected rectangle storage before this constructor.
+    static func roundedRectElement(_ rect: CGRect, cornerSize: CGSize, continuous: Bool) -> Self {
+        precondition(cornerSize != .zero)
+        if rect.isNull { return Self(context: nil, callbacks: emptyCallbacks) }
+        let arguments = RoundedRectArgs(rect: rect, cornerSize: cornerSize, continuous: continuous)
+        let context = SingleElementPath<RoundedRectArgs>.Info(arguments)
+        return Self(context: context, callbacks: SingleElementPath<RoundedRectArgs>.callbacks)
+    }
+
+    private static let emptyCallbacks = Callbacks()
     private static let bufferCallbacks = Callbacks()
     private static let storageCallbacks = Callbacks()
-    private(set) var context: Path.PathBox?
+    private(set) var context: AnyObject?
     private let storage: UnsafePointer<Path.PathData>?
     private(set) var callbacks: Callbacks
+
+    private init(context: AnyObject?, callbacks: Callbacks) {
+        self.context = context
+        storage = nil
+        self.callbacks = callbacks
+    }
 
     init(_ context: Path.PathBox) {
         self.context = context
@@ -146,7 +221,7 @@ struct RBPath {
     }
 
     var boundingRect: CGRect {
-        if callbacks.depth == 0, let context { return context.boundingRect }
+        if callbacks.depth == 0, let context = context as? Path.PathBox { return context.boundingRect }
         var consumer = RBPathBoundingRect()
         forEach { consumer.append($0) }
         return consumer.rect

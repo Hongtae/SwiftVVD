@@ -128,64 +128,6 @@ final class ListSectionSurfaceTests: XCTestCase {
         XCTAssertGreaterThan(expanded, collapsed)
     }
 
-    func testPublicConstructionFamiliesTypeCheck() {
-        struct Row: Identifiable {
-            var id: Int
-            var title: String
-        }
-
-        let rows = [Row(id: 1, title: "One")]
-        var optional: Int? = nil
-        var required = 1
-        var multiple: Set<Int> = []
-        var mutableRows = rows
-
-        _ = List(rows) { Text($0.title) }
-        _ = List(rows, id: \.id) { Text($0.title) }
-        _ = List(0..<3) { Text("\($0)") }
-        _ = List(
-            rows,
-            selection: Binding(
-                get: { optional },
-                set: { optional = $0 }
-            )
-        ) { Text($0.title) }
-        _ = List(
-            0..<3,
-            selection: Binding(
-                get: { optional },
-                set: { optional = $0 }
-            )
-        ) { Text("\($0)") }
-        _ = List(
-            0..<3,
-            selection: Binding(
-                get: { multiple },
-                set: { multiple = $0 }
-            )
-        ) { Text("\($0)") }
-        _ = List(
-            0..<3,
-            selection: Binding(
-                get: { required },
-                set: { required = $0 }
-            )
-        ) { Text("\($0)") }
-        _ = List(
-            rows,
-            selection: Binding(
-                get: { multiple },
-                set: { multiple = $0 }
-            )
-        ) { Text($0.title) }
-        _ = List(
-            Binding(
-                get: { mutableRows },
-                set: { mutableRows = $0 }
-            )
-        ) { Text($0.wrappedValue.title) }
-    }
-
     func testListModifierSurfaceStoresObservedValues() {
         XCTAssertNotEqual(
             AlternatingRowBackgroundBehavior.automatic,

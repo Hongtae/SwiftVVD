@@ -23,34 +23,56 @@ final class RBLayerExecutionOwnershipTests: XCTestCase {
 
     func testChildRecordingAndCopiedGroupsDoNotCreateMovedContentsOwners() throws {
         for profile: UInt8 in [0, 2] {
-            let list = RBDisplayList(viewport: viewport)
-            list.builder.setProfile(.init(rawValue: profile))
-            let context = context(list)
-            let child = context.recordingLayerContext()
-            child.drawLayer { inner in
-                inner.opacity = 0.61
-                fills(&inner)
-            }
-            let execution = child.finishRecordingLayer()
-            XCTAssertFalse((execution as AnyObject) is RBMovedDisplayListContents)
-            let original = try XCTUnwrap(execution.singleItem as? RBDisplayList.LayerItem)
-            let builder = RBDisplayList.Builder()
-            builder.setProfile(.init(rawValue: profile))
-            let first = try XCTUnwrap(original.copy(using: builder) as? RBDisplayList.LayerItem)
-            let second = try XCTUnwrap(first.copy(using: builder) as? RBDisplayList.LayerItem)
-            for item in [original, first, second] {
-                guard case let .layer(contents, frame: nil) = item.contents else {
-                    return XCTFail("Expected a retained child Layer")
+            for groupOpacity in [false, true] {
+                let list = RBDisplayList(viewport: viewport)
+                list.builder.setProfile(.init(rawValue: profile))
+                let context = context(list)
+                var child = context.recordingLayerContext()
+                if groupOpacity { child.opacity = 0.61 }
+                child.drawLayer { inner in
+                    if !groupOpacity { inner.opacity = 0.61 }
+                    fills(&inner)
                 }
-                XCTAssertFalse((contents as AnyObject) is RBMovedDisplayListContents)
-                XCTAssertEqual(contents.profile.rawValue, profile)
-                XCTAssertTrue(contents.rootLayer === item.layer)
-                XCTAssertEqual(contents.items.count, 2)
-                XCTAssertEqual(item.layer?.items.map(\.alpha), [Float16(0.61), Float16(0.61)])
+                let execution = child.finishRecordingLayer()
+                XCTAssertFalse((execution as AnyObject) is RBMovedDisplayListContents)
+                let original = try XCTUnwrap(execution.rootLayer)
+                let builder = RBDisplayList.Builder()
+                builder.setProfile(.init(rawValue: profile))
+                let first = original.copy(using: builder)
+                let second = first.copy(using: builder)
+                var children: [RBDisplayList.Layer] = []
+                for root in [original, first, second] {
+                    let layer: RBDisplayList.Layer
+                    if profile == 0 || groupOpacity {
+                        let item = try XCTUnwrap(root.singleItem as? RBDisplayList.LayerItem)
+                        XCTAssertEqual(item.alpha, groupOpacity ? Float16(0.61) : 1)
+                        guard case let .layer(contents, frame: nil) = item.contents else {
+                            return XCTFail("Expected a retained child Layer")
+                        }
+                        XCTAssertFalse((contents as AnyObject) is RBMovedDisplayListContents)
+                        XCTAssertEqual(contents.profile.rawValue, profile)
+                        XCTAssertTrue(contents.rootLayer === item.layer)
+                        layer = try XCTUnwrap(item.layer)
+                    } else {
+                        // Preparation transfers the unit-alpha group's children
+                        // into its parent. Per-item opacity stays on each leaf.
+                        layer = root
+                    }
+                    XCTAssertEqual(layer.items.count, 2)
+                    XCTAssertTrue(layer.items.allSatisfy {
+                        $0 is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color>
+                    })
+                    XCTAssertEqual(layer.items.map(\.alpha),
+                        Array(repeating: groupOpacity ? Float16(1) : Float16(0.61), count: 2))
+                    children.append(layer)
+                }
+                for (before, after) in zip(children, children.dropFirst()) {
+                    XCTAssertFalse(before === after)
+                    XCTAssertTrue(Set(before.items.map(ObjectIdentifier.init))
+                        .isDisjoint(with: after.items.map(ObjectIdentifier.init)))
+                }
+                withExtendedLifetime((context, child, list, builder, execution)) {}
             }
-            XCTAssertFalse(first.layer === original.layer)
-            XCTAssertFalse(second.layer === first.layer)
-            withExtendedLifetime((context, child, list, builder)) {}
         }
     }
 

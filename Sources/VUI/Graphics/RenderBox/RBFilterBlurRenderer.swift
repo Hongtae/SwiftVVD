@@ -19,6 +19,7 @@ extension RBFilter {
         }
 
         private(set) var variance: SIMD2<Float>
+        let opaque: Bool
         let varianceLimit: Float = 27.5625
         private(set) var remaining: Int
         let size: SIMD2<Int>
@@ -32,8 +33,9 @@ extension RBFilter {
         private var started = false
         private var completed = false
 
-        init(radii: SIMD2<Float>, size: SIMD2<Int>) {
+        init(radii: SIMD2<Float>, size: SIMD2<Int>, opaque: Bool = false) {
             variance = radii * radii
+            self.opaque = opaque
             remaining = Self.passCount(variance)
             self.size = size
             currentSize = size
@@ -58,25 +60,31 @@ extension RBFilter {
         // preparing later operations or copying an operation list.
         func nextPass() -> Pass? {
             guard !completed else { return nil }
-            if !started {
-                started = true
-                if remaining >= 3 {
-                    let divisor = remaining >= 7 ? 4 : 2
-                    let factor: Float = divisor == 4 ? 0.0625 : 0.25
-                    let correction: Float = divisor == 4 ? -0.9453125 : -0.765625
-                    variance = SIMD2(
-                        correction.addingProduct(factor, variance.x),
-                        correction.addingProduct(factor, variance.y))
-                    currentSize = SIMD2(
-                        (size.x + divisor - 1) / divisor,
-                        (size.y + divisor - 1) / divisor)
-                    scale /= Float(divisor)
-                    sourceMaximum /= Float(divisor)
-                    remaining = Self.passCount(variance)
-                    return Pass(size: currentSize, sampleScale: Float(divisor),
-                                resampling: divisor == 4 ? 2 : 1, axis: 0,
-                                kernel: kernel)
-                }
+            // Prepared inputs have finite variance. Preserve the legacy
+            // adapter's bounded schedule for nonfinite input as well.
+            let canReduce = !started || variance.x.isFinite && variance.y.isFinite
+            started = true
+            if remaining >= 3 && canReduce {
+                let divisor = remaining >= 7 ? 4 : 2
+                let factor: Float = divisor == 4 ? 0.0625 : 0.25
+                let correction: Float = divisor == 4 ? -0.47265625 : -0.765625
+                variance = SIMD2(
+                    correction.addingProduct(factor, variance.x),
+                    correction.addingProduct(factor, variance.y))
+                currentSize = SIMD2(
+                    (currentSize.x + divisor - 1) / divisor,
+                    (currentSize.y + divisor - 1) / divisor)
+                scale /= Float(divisor)
+                sourceMinimum = SIMD2(
+                    (sourceMinimum.x / Float(divisor)).rounded(.down),
+                    (sourceMinimum.y / Float(divisor)).rounded(.down))
+                sourceMaximum = SIMD2(
+                    (sourceMaximum.x / Float(divisor)).rounded(.up),
+                    (sourceMaximum.y / Float(divisor)).rounded(.up))
+                remaining = Self.passCount(variance)
+                return Pass(size: currentSize, sampleScale: Float(divisor),
+                            resampling: divisor == 4 ? 2 : 1, axis: 0,
+                            kernel: kernel)
             }
             if remaining > 0 {
                 let axis = horizontal ? 0 : 1

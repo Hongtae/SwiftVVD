@@ -44,7 +44,7 @@ extension RBRenderPass {
             shader: .layerSpill,
             vertices: planeVertices(outputBounds, transform: pixelToClip,
                                     color: SIMD4(repeating: Float(opacity))),
-            blend: .opaque,
+            blend: .premultipliedAlphaBlend,
             state: SIMD2(35, blendStateBits(opaque: false)),
             bounds: outputBounds, scissor: scissor, read: 6, write: 2)
     }

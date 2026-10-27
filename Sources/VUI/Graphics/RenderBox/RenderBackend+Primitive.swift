@@ -38,7 +38,7 @@ extension RenderBackend {
             // Mask geometry receives the same integer domain as its scissor.
             pixelClip = pixelClip.integral
         }
-        pixelClip = pixelClip.intersection(viewport)
+        pixelClip = pixelClip.intersectionBounds(viewport)
         guard var lowering = primitive.lowering(pixelTransform: pixelTransform,
             clipBounds: pixelClip, mayDiscardAlpha: mayDiscardAlpha,
             requiresClipCoverage: requiresClipCoverage) else { return false }

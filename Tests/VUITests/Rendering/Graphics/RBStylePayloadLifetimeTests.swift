@@ -14,6 +14,8 @@ final class RBStylePayloadLifetimeTests: XCTestCase {
         var executionFilter: GraphicsContext.Filter { .blur(radius: 2) }
         var supportsColorOperations: Bool { false }
         func bounds(_ bounds: RBRect, basis: RBAffineTransform) -> RBRect { bounds }
+        func mapROI(_ bounds: inout RBRect, basis: inout RBAffineTransform,
+                    transform: RBAffineTransform) {}
     }
 
     @inline(never)

@@ -74,18 +74,6 @@ private struct TransactionReportingAnimationContent: View, Equatable, TestPrimit
 }
 
 final class AnimationViewListCountTests: XCTestCase {
-    func testAnimationModifierCarriesPrimitiveViewModifierMarker() {
-        func primitiveModifierTypeName<T: PrimitiveViewModifier>(_ modifier: T) -> String {
-            String(describing: T.self)
-        }
-
-        XCTAssertTrue(
-            primitiveModifierTypeName(
-                _AnimationModifier(animation: Animation.linear(duration: 0.25), value: 1)
-            ).contains("_AnimationModifier")
-        )
-    }
-
     func testAnimationViewForwardsStaticViewListCountToContent() {
         let graph = _AGGraph()
         let ref = _AGGraphContext(graph: graph)

@@ -33,13 +33,11 @@ extension RBFill {
         }
 
         func function(in pass: RBRenderPass) throws -> RBFunction {
-            try pass.device.withQueueContext {
-                try closure.function.function(on: pass.device, closure: closure, usage: .shapeStyle)
-            }
+            try closure.function.function(in: pass.frame, closure: closure, usage: .shapeStyle)
         }
 
         func setCustom(function: RBFunction, arguments region: RBBufferRegion, in pass: RBRenderPass,
-                       images: [Result<RBTexture, any Error>], arena: RenderUploadBufferArena) throws -> RBCustomShader.Closure.ArgumentStorage {
+                       images: () throws -> [RBTexture], arena: RenderUploadBufferArena) throws -> RBCustomShader.Closure.ArgumentStorage {
             let storage = try closure.marshalArguments(info: function.info, boundingRect: bounds.cgRect)
             precondition(region.size == storage.values.count)
             let destination = region.resource.contents.advanced(by: region.offset)
@@ -61,7 +59,7 @@ extension RBFill {
             }
             region.buffer.flush()
             pass.bufferBindings[3] = .init(identifier: pass.frame.bufferID(pointer.resource), offset: pointer.offset, length: pointer.size)
-            let textures = try images.map { try $0.get() }
+            let textures = try images()
             for index in 0..<3 {
                 pass.textureBindings[index] = .init(identifier: index < textures.count ? pass.frame.textureID(textures[index]) : 0, state: 0)
             }

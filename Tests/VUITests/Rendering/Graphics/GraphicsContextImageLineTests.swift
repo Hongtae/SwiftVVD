@@ -89,7 +89,7 @@ final class GraphicsContextImageLineTests: XCTestCase {
         context.finish()
         let done = expectation(description: "image line readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         let bytes = try readGraphicsRGBA8(context.backdrop, device: device)
         XCTAssertEqual(bytes.count, Int(24 * density) * Int(24 * density) * 4)

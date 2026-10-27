@@ -57,7 +57,7 @@ final class SymbolImageCacheTests: XCTestCase {
         let complete = DispatchSemaphore(value: 0)
         let commands = try XCTUnwrap(queue.makeCommandBuffer())
         commands.addCompletedHandler { _ in complete.signal() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         XCTAssertEqual(complete.wait(timeout: .now() + 5), .success)
     }
 }

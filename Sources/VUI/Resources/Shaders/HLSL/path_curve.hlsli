@@ -15,9 +15,33 @@ struct PathGlobals {
     float right_edge;
     float border;
     uint contains_lines;
+    float2 viewport_size;
+    float2 viewport_origin;
+    float2 raster_size;
+    float2 raster_origin;
 };
 [[vk::push_constant]] ConstantBuffer<PathGlobals> globals;
 [[vk::binding(0, 0)]] ByteAddressBuffer segments;
+
+float path_raster_snap(float value) {
+    if (abs(value) >= 32768) return value;
+    precise float scaled = abs(value) * 256;
+    float integral = floor(scaled);
+    float fraction = scaled - integral;
+    float rounded = (integral + (fraction >= 0.5 ? 1 : 0)) * (1.0 / 256);
+    return asfloat(asuint(rounded) | (asuint(value) & 0x80000000));
+}
+
+float4 path_raster_position(float4 position) {
+    if (globals.raster_size.x == 0) return position;
+    float2 scale = globals.viewport_size * float2(0.5, -0.5);
+    float2 origin = globals.viewport_origin + float2(scale.x, -scale.y);
+    precise float2 pixel = mad(position.xy, scale, origin);
+    pixel = float2(path_raster_snap(pixel.x), path_raster_snap(pixel.y));
+    float2 raster_scale = globals.raster_size * float2(0.5, -0.5);
+    position.xy = (pixel - (globals.raster_origin + float2(raster_scale.x, -raster_scale.y))) / raster_scale;
+    return position;
+}
 
 // Edge marking and interior triangles share Bernstein evaluation. The
 // exterior integration uses a different polynomial evaluation order.
@@ -67,7 +91,7 @@ float4 path_curve_position(uint edge_id, uint endpoint) {
     }
     if (!valid) return float4(-2, -2, 0, 1);
     position = mad(position.x, globals.matrix0, mad(position.y, globals.matrix1, globals.matrix2));
-    return float4(mad(position.x, globals.pixel_scale.x, -1),
+    return path_raster_position(float4(mad(position.x, globals.pixel_scale.x, -1),
                   mad(position.y, -globals.pixel_scale.y, 1),
-                  globals.depth * 2.3283064365386963e-10, 1);
+                  globals.depth * 2.3283064365386963e-10, 1));
 }

@@ -96,7 +96,7 @@ final class GraphicsContextStyleDrawingTests: XCTestCase {
         }
         let done = expectation(description: "style drawing readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         let result = try readGraphicsRGBA8(context.backdrop, device: device)
         if let directory = ProcessInfo.processInfo.environment["VUI_STYLE_CAPTURE_DIRECTORY"] {

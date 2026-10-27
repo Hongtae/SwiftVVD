@@ -214,12 +214,16 @@ extension GraphicsContext {
             style = RBDisplayList.ColorFilterStyle(builder: storage.destinationList.builder, filter: RBColorStyle.HueRotation(radians: Float(angle.radians)),
                 transform: transform, hasClip: hasClip, filterOptions: options)
         case let .colorMultiply(color):
+            var retained = RBFill.Color(value: RecordedColor(color.resolve(in: environment)))
+            retained.convert(to: options.contains(.linearColor) ? .linearSRGB : .sRGB)
             style = RBDisplayList.ColorFilterStyle(builder: storage.destinationList.builder,
-                filter: RBColorStyle.ColorMultiply(color: RecordedColor(color.resolve(in: environment))),
+                filter: RBColorStyle.ColorMultiply(color: retained.value),
                 transform: transform, hasClip: hasClip, filterOptions: options)
         case let .alphaMultiply(color):
+            var retained = RBFill.Color(value: RecordedColor(color.resolve(in: environment)))
+            retained.convert(to: options.contains(.linearColor) ? .linearSRGB : .sRGB)
             style = RBDisplayList.ColorFilterStyle(builder: storage.destinationList.builder,
-                filter: RBColorStyle.AlphaMultiply(color: RecordedColor(color.resolve(in: environment))),
+                filter: RBColorStyle.AlphaMultiply(color: retained.value),
                 transform: transform, hasClip: hasClip, filterOptions: options)
         case let .shadow(color, radius, offset, blendMode, shadowOptions):
             style = RBDisplayList.ShadowStyle(builder: storage.destinationList.builder, color: RecordedColor(color.resolve(in: environment)),
@@ -232,7 +236,10 @@ extension GraphicsContext {
             style = RBDisplayList.AlphaThresholdStyle(builder: storage.destinationList.builder, effect: RBAlphaThresholdEffect(
                 minimum: minimum, maximum: maximum >= 1 ? .infinity : maximum,
                 color: RecordedColor(color.resolve(in: environment))),
-                transform: transform, hasClip: hasClip, filterOptions: options)
+                // Threshold consumes alpha directly; the color-operation
+                // option must not change its Layer preparation or tint.
+                transform: transform, hasClip: hasClip,
+                filterOptions: options.subtracting(.linearColor))
         case let .shader(shader, border):
             let resolved = shader.makeRBShader(in: environment, context: self)
             if shader.options.contains(.colorFilter) {
@@ -253,22 +260,39 @@ extension GraphicsContext {
                     transform: transform, hasClip: hasClip, filterOptions: options)
             }
         }
-        style.clipBoundingRect = deviceClipBoundingRect
+        let builder = storage.destinationList.builder
+        let commandInput = builder.profile.rawValue == 0 || builder.preservesExecutionCommands
+        let localInput = deviceClipBoundingRect.applying(transform.inverted())
+        style.clipBoundingRect = commandInput ? deviceClipBoundingRect : builder.inputBounds(storage.state).cgRect
         storage.state.pointee.addStyle(style)
         storage.state.pointee.maskTexture = nil
         storage.state.pointee.maskCoverageRect = nil
         storage.state.pointee.clipScissorRect = nil
-        let localBounds = clipBoundingRect
-        let inputFilter: Filter
-        if case .projectionTransform = filter.style {
-            // The recorded matrix also defines the input region. Reading the
-            // caller's wider value here would split selection from execution.
-            inputFilter = style.executionFilter
+        if commandInput {
+            // The command receiver retains its scalar raster input until the
+            // complete task boundary is prepared. Ordinary source recording
+            // uses the Builder's basis-preserving input domain instead.
+            let inputFilter: Filter
+            if case .projectionTransform = filter.style { inputFilter = style.executionFilter }
+            else { inputFilter = filter }
+            let input = Self.filterInputBounds(localInput, filter: inputFilter)
+            if input != localInput { deviceClipBoundingRect = input.applying(transform) }
         } else {
-            inputFilter = filter
+            storage.state.pointee.clipBoundingRect = builder.inputBounds(storage.state).cgRect
         }
-        let inputBounds = Self.filterInputBounds(localBounds, filter: inputFilter)
-        if inputBounds != localBounds { clipBoundingRect = inputBounds }
+    }
+
+    static func filterInputBounds(_ bounds: CGRect, style: RBDisplayList.Style) -> CGRect {
+        if let blur = style as? RBDisplayList.FilterStyle<RBFilter.GaussianBlur> {
+            guard !bounds.isNull, !bounds.isEmpty, !bounds.isInfinite else { return bounds }
+            let margin = SIMD2(max(0, (blur.filter.radii.x * 2.8).rounded(.up)),
+                               max(0, (blur.filter.radii.y * 2.8).rounded(.up)))
+            return CGRect(x: CGFloat(Float(bounds.minX) - margin.x),
+                          y: CGFloat(Float(bounds.minY) - margin.y),
+                          width: CGFloat(Float(bounds.width) + 2 * margin.x),
+                          height: CGFloat(Float(bounds.height) + 2 * margin.y))
+        }
+        return filterInputBounds(bounds, filter: style.executionFilter)
     }
 
     static func filterInputBounds(_ bounds: CGRect, filter: Filter) -> CGRect {
@@ -303,6 +327,7 @@ extension GraphicsContext {
         blendMode: BlendMode,
         coverage: Texture?,
         primitive: FilledPrimitive? = nil,
+        pathSource: RenderBackend.PathSource? = nil,
         colorOperations: Bool = false,
         extendedColor: Bool = false,
         colorInput: SIMD4<Float>? = nil,
@@ -337,7 +362,7 @@ extension GraphicsContext {
                 if direct && matrix.a5 != 0 { break }
                 guard chain.append(filter) else { break }
                 clips += next.clipValues
-                bounds = bounds.intersection(next.clipBoundingRect)
+                bounds = bounds.intersectionBounds(next.clipBoundingRect)
                 remaining = remaining.dropFirst()
             }
             var output = self
@@ -381,7 +406,34 @@ extension GraphicsContext {
         var output = self
         output.deviceClipBoundingRect = style.clipBoundingRect
         guard let output = output.resolvingClips(style.clipValues,
-            primitiveBounds: style.clipBoundingRect, solidFillCoverage: true) else { return }
+            primitiveBounds: style.clipBoundingRect, solidFillCoverage: true,
+            rasterReceiver: style is RBDisplayList.ShadowStyle
+                ? drawingBackend.styleRasterReceiver : nil) else { return }
+        // A prepared Layer filter can already have different radii per axis.
+        // Preserve those operands while the command executor receives it.
+        if let blur = style as? RBDisplayList.FilterStyle<RBFilter.GaussianBlur>,
+           blur.filter.radii.x != blur.filter.radii.y {
+            let radii = blur.filter.radii * RBDisplayList.Style.axisScales(style.transform) *
+                Float(contentScaleFactor)
+            let noOp = blur.filter.radii.x <= 0 && blur.filter.radii.y <= 0
+            if !noOp, let colorInput { drawingBackend.colorInfo.include(colorInput, linear: colorInputLinear) }
+            if max(radii.x, radii.y) >= 0.25 {
+                let bounds = sourceBounds.map {
+                    Self.filterInputBounds($0.applying(style.transform.inverted()), style: style)
+                        .applying(style.transform)
+                }
+                applyBlur(radii: radii, options: blur.filter.options, outputBounds: bounds,
+                          linearColor: style.filterOptions.contains(.linearColor))
+            }
+            guard output.applyMaskToSource() else { return }
+            output.drawFilteredSource(remaining, blendMode: blendMode, coverage: coverage,
+                colorOperations: noOp && colorOperations, extendedColor: extendedColor,
+                colorInput: noOp ? colorInput : nil, colorInputLinear: colorInputLinear,
+                sourceBounds: sourceBounds.map {
+                    Self.filteredContentBounds($0, styles: [style], limit: style.clipBoundingRect)
+                }, preservesZeroAlphaColor: preservesZeroAlphaColor || style.filterOptions.contains(.linearColor))
+            return
+        }
         let filter = style.executionFilter
         let noOp: Bool
         switch filter.style {
@@ -392,7 +444,7 @@ extension GraphicsContext {
         if !noOp, let colorInput { drawingBackend.colorInfo.include(colorInput, linear: colorInputLinear) }
         if let threshold = style as? RBDisplayList.AlphaThresholdStyle {
             var thresholdOutput = self
-            thresholdOutput.deviceClipBoundingRect = deviceClipBoundingRect.intersection(style.clipBoundingRect)
+            thresholdOutput.deviceClipBoundingRect = deviceClipBoundingRect.intersectionBounds(style.clipBoundingRect)
             let inputBounds = sourceBounds.map { Self.filteredContentBounds($0,
                 styles: Array(remaining), limit: thresholdOutput.deviceClipBoundingRect) }
             guard let thresholdOutput = thresholdOutput.resolvingClips(style.clipValues + recordedClipValues),
@@ -417,7 +469,7 @@ extension GraphicsContext {
         }
         if let custom = style as? RBDisplayList.FilterStyle<RBFilter.Custom> {
             let bounds = sourceBounds.map {
-                invocationBounds($0.intersection(deviceClipBoundingRect))
+                invocationBounds($0.intersectionBounds(deviceClipBoundingRect))
             }
             guard applyCustomShaderFilter(custom.filter.closure, options: custom.filter.options, styleTransform: style.transform,
                                           inputBounds: bounds, outputBounds: bounds),
@@ -428,7 +480,7 @@ extension GraphicsContext {
         }
         if let effect = style as? RBDisplayList.CustomEffectStyle {
             let input = sourceBounds.map {
-                invocationBounds($0.intersection(deviceClipBoundingRect), renderBounds: true)
+                invocationBounds($0.intersectionBounds(deviceClipBoundingRect), renderBounds: true)
             }
             let bounds = input.map {
                 Self.filteredContentBounds($0,
@@ -476,7 +528,7 @@ extension GraphicsContext {
             applyFilter(
                 filter: filter, options: style.filterOptions,
                 sourceDiscarded: false, styleTransform: style.transform,
-                primitive: primitive,
+                primitive: primitive, pathSource: pathSource,
                 primitiveClipBounds: style.clipBoundingRect,
                 sourceBounds: sourceBounds)
             guard output.applyMaskToSource() else { return }
@@ -512,6 +564,11 @@ extension GraphicsContext {
                   RBDisplayList.Style.isFiniteInvertible(style.transform) else { continue }
             let local = bounds.applying(style.transform.inverted())
             let outputLimit = style.clipBoundingRect.isInfinite ? limit : style.clipBoundingRect
+            if style is RBDisplayList.FilterStyle<RBFilter.GaussianBlur> {
+                bounds = filterInputBounds(local, style: style).applying(style.transform)
+                    .intersectionBounds(style.clipBoundingRect)
+                continue
+            }
             switch style.executionFilter.style {
             case let .shadow(_, radius, offset, _, options):
                 if options.contains(.invertsAlpha) {
@@ -545,7 +602,7 @@ extension GraphicsContext {
                         .applying(style.transform)
                 }
             }
-            bounds = bounds.intersection(style.clipBoundingRect)
+            bounds = bounds.intersectionBounds(style.clipBoundingRect)
         }
         return bounds
     }
@@ -556,6 +613,7 @@ extension GraphicsContext {
         sourceDiscarded: Bool,
         styleTransform: CGAffineTransform = .identity,
         primitive: FilledPrimitive? = nil,
+        pathSource: RenderBackend.PathSource? = nil,
         shadowSourceOnly: Bool = false,
         primitiveClipBounds: CGRect? = nil,
         sourceBounds: CGRect? = nil
@@ -653,18 +711,24 @@ extension GraphicsContext {
                 source = .image(
                     frame: inverted ? frame : frame.offsetBy(dx: offset.x, dy: offset.y),
                     textureFrame: inverted ? viewport.offsetBy(dx: -pixelOffset.x, dy: -pixelOffset.y) : viewport,
-                    colorMatrix: colorMatrix, inverted: inverted)
+                    inverted: inverted)
             }
             guard drawingBackend.makeShadowSource(source, coordinates: drawingCoordinates) else {
                 Log.error("GraphicsContext shadow encoding failed.")
                 break
             }
-            // apply blur (the source texture is solid color image)
+            // Keep source alpha through both Gaussian axes before tinting.
+            // Quantizing a tinted input changes the later grouped color.
             if shadow == nil {
                 applyFilter(filter: .blur(radius: radius),
                             options: filterOptions,
                             sourceDiscarded: sourceDiscarded,
                             styleTransform: styleTransform)
+                // The tint operands already use the receiving color space.
+                guard applyColorMatrixFilter(colorMatrix, options: []) else {
+                    Log.error("GraphicsContext shadow color encoding failed.")
+                    break
+                }
             }
 
             if shadowSourceOnly { return }
@@ -676,7 +740,9 @@ extension GraphicsContext {
                 drawingBackend.finishShadowComposition()
             } else {
                 drawingBackend.composeShadowGroup(blendMode: blendMode,
-                    shadowAbove: options.contains(.shadowAbove), coordinates: drawingCoordinates)
+                    shadowAbove: options.contains(.shadowAbove), coordinates: drawingCoordinates,
+                    pathSource: options.isEmpty ? pathSource : nil,
+                    rasterReceiver: drawingBackend.styleRasterReceiver)
             }
         }
     }
@@ -687,7 +753,7 @@ extension GraphicsContext {
             c: 0, d: -viewport.height * 0.5, tx: viewport.midX,
             ty: viewport.midY)
         let pixels = bounds.applying(viewTransform.concatenating(clipToPixels))
-            .integral.intersection(viewport)
+            .integral.intersectionBounds(viewport)
         if pixels.isNull || pixels.isEmpty {
             return ScissorRect(x: 0, y: 0, width: 0, height: 0)
         } else {

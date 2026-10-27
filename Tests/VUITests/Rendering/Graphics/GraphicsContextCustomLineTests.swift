@@ -27,6 +27,47 @@ final class GraphicsContextCustomLineTests: XCTestCase {
                     let covered = try ShaderFragmentOutput.primitiveCoverage(paint, entryPoint: entry, kind: kind)
                     let wrapped = try XCTUnwrap(VVD.SPIRVModule(words: covered))
                     XCTAssertTrue(wrapped.validate())
+                    let preserved = try ShaderFragmentOutput.primitiveCoverage(
+                        paint, entryPoint: entry, kind: kind, preservesHalf: true)
+                    XCTAssertTrue(try XCTUnwrap(VVD.SPIRVModule(words: preserved)).validate())
+                    if kind == 2 || kind == 3 {
+                        // The destination input belongs to the output wrapper;
+                        // user bindings and arguments keep their original layout.
+                        for masked in kind == 3 ? [false, true] : [false] {
+                            for blend: UInt32 in 0...(kind == 2 ? 1 : 0) {
+                                let composed = try ShaderFragmentOutput.primitiveCoverage(
+                                    paint, entryPoint: entry, kind: kind, masked: masked,
+                                    preservesHalf: true, blend: blend)
+                                let module = try XCTUnwrap(VVD.SPIRVModule(words: composed))
+                                XCTAssertTrue(module.validate())
+                                XCTAssertEqual(module.attachmentInputs.count, masked ? 2 : 1)
+                                let destination = try XCTUnwrap(module.attachmentInputs.first {
+                                    $0.attachmentIndex == 0
+                                })
+                                XCTAssertEqual(destination.set, 3)
+                                XCTAssertEqual(destination.binding, 4)
+                                if masked {
+                                    let coverage = try XCTUnwrap(module.attachmentInputs.first {
+                                        $0.attachmentIndex == 1
+                                    })
+                                    XCTAssertEqual(coverage.set, 3)
+                                    XCTAssertEqual(coverage.binding, 2)
+                                }
+                                let user = module.descriptors.filter { $0.set == 0 || $0.set == 2 }
+                                XCTAssertEqual(user.map(\.binding), original.descriptors.map(\.binding))
+                                XCTAssertEqual(user.map(\.type), original.descriptors.map(\.type))
+                                XCTAssertEqual(user.map(\.count), original.descriptors.map(\.count))
+                                XCTAssertEqual(module.pushConstantLayouts.map(\.size),
+                                               original.pushConstantLayouts.map(\.size))
+                                if let folder = ProcessInfo.processInfo.environment["VUI_CUSTOM_LINE_CAPTURE_DIRECTORY"] {
+                                    let filename = kind == 2 ? "\(name)-\(dither)-blend\(blend).frag.spv"
+                                        : "\(name)-\(dither)-kind\(kind)\(masked ? "-masked" : "")-blend\(blend).frag.spv"
+                                    let url = URL(fileURLWithPath: folder).appendingPathComponent(filename)
+                                    try composed.map(\.littleEndian).withUnsafeBytes { Data($0) }.write(to: url)
+                                }
+                            }
+                        }
+                    }
                     XCTAssertEqual(wrapped.functions.map(\.name), original.functions.map(\.name))
                     XCTAssertEqual(wrapped.pushConstantLayouts.map(\.size), original.pushConstantLayouts.map(\.size))
                     XCTAssertEqual(wrapped.pushConstantLayouts.map(\.offset), original.pushConstantLayouts.map(\.offset))
@@ -50,6 +91,14 @@ final class GraphicsContextCustomLineTests: XCTestCase {
                 }
             }
         }
+        let capsule = try XCTUnwrap(bundle.url(forResource: "custom_line_position.frag", withExtension: "spv",
+                                             subdirectory: "SPIRV"))
+        let module = try XCTUnwrap(VVD.SPIRVModule(data: Data(contentsOf: capsule)))
+        let entry = try XCTUnwrap(module.functions.first?.name)
+        XCTAssertThrowsError(try ShaderFragmentOutput.primitiveCoverage(
+            module.spirvData, entryPoint: entry, kind: 3, preservesHalf: true, blend: 1))
+        XCTAssertThrowsError(try ShaderFragmentOutput.primitiveCoverage(
+            module.spirvData, entryPoint: entry, kind: 2, masked: true, preservesHalf: true, blend: 0))
         XCTAssertThrowsError(try ShaderFragmentOutput.primitiveCoverage([], entryPoint: "missing", kind: 2))
     }
 
@@ -151,7 +200,7 @@ final class GraphicsContextCustomLineTests: XCTestCase {
         context.finish()
         let done = expectation(description: "custom line readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         let bytes = try readGraphicsRGBA8(context.backdrop, device: device)
         XCTAssertEqual(bytes.count, Int(24 * density) * Int(24 * density) * 4)

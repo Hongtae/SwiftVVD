@@ -17,16 +17,44 @@ final class RBRenderPass {
         let rawValue: UInt8
         static let coverage = Self(rawValue: 1)
         static let layer = Self(rawValue: 2)
+        static let stencil = Self(rawValue: 4)
+        static let depth = Self(rawValue: 8)
+        static let depthStencil: Self = [.depth, .stencil]
+    }
+    enum Attachment: Int {
+        case backdrop, coverage, layer, depthStencil
+    }
+    struct AttachmentData {
+        var owner: RBTexture.Owner?
+        var pixelFormat: PixelFormat
+        var mipLevel: UInt32 = 0
+        var makeAliasable: Bool
+
+        init(_ owner: RBTexture.Owner? = nil, makeAliasable: Bool = false) {
+            self.owner = owner
+            self.pixelFormat = owner?.resource.texture.pixelFormat ?? .invalid
+            self.makeAliasable = makeAliasable
+        }
     }
     let frame: RBRenderFrame
     // A detached pending pass can outlive all of its drawing contexts.
     // Its frame and encoder state borrow this owner while encoding.
     let device: RBDevice.Device
     let descriptor: RenderCommandPass.Descriptor
-    var colorFormat: PixelFormat { descriptor.colorFormat }
-    var depthFormat: PixelFormat { descriptor.depthFormat }
+    let preparation: RBTexture.Preparation?
+    private(set) var attachments: InlineArray<4, AttachmentData>
+    var backdropResource: RBTexture { attachments[0].owner!.resource }
+    var colorFormat: PixelFormat { attachments[0].pixelFormat }
+    var coverageFormat: PixelFormat { attachments[1].pixelFormat }
+    var layerFormat: PixelFormat { attachments[2].pixelFormat }
+    var depthFormat: PixelFormat { attachments[3].pixelFormat }
+    var initialState: InitialState
+    var hasPendingEncoding = false
+    // A published descriptor can still have readers after a final flush has
+    // cleared the producer pending bit. Fresh descriptors have none.
+    var descriptorWasPublished = false
     private(set) var isFinished = false
-    private let deviceResources: RenderDeviceResources
+    let deviceResources: RenderDeviceResources
     private let uploadBufferArena: RenderUploadBufferArena
     let viewport: CGRect
     var bounds: RBBounds
@@ -36,6 +64,8 @@ final class RBRenderPass {
     let colorSpace: RBColorSpace
     private(set) var outputAttachment = 0
     var queue: RBRenderQueue?
+    var readMask: UInt8 = 0
+    var writeMask: UInt8 = 0
     var bufferBindings: InlineArray<5, RBRenderQueue.Operation.BufferOperand> = .init { _ in .init() }
     var textureBindings: InlineArray<3, RBRenderQueue.Operation.TextureOperand> = .init { _ in .init(identifier: 0, state: 0) }
 
@@ -56,29 +86,64 @@ final class RBRenderPass {
           deviceResources: RenderDeviceResources,
           uploadBufferArena: RenderUploadBufferArena,
           initialState: InitialState = .preserve,
-          usesDepth: Bool = false, extraAttachments: ExtraAttachments = [],
-          colorSpace: RBColorSpace? = nil) {
-        let device = commandBuffer.device
-        // Shared pipeline layouts keep their attachment slots. Task requests
-        // determine which transient inputs need defined initial contents.
-        let layerFormat = usesDepth ? (backdrop.pixelFormat == .r16Float ? .rgba16Float : backdrop.pixelFormat) : .rgba8Unorm
-        let depthTarget = usesDepth ? device.makeTransientRenderTarget(
-            type: .type2D, pixelFormat: .depth32Float_stencil8, width: backdrop.width,
-            height: backdrop.height, depth: 1, sampleCount: 1) : nil
-        if usesDepth && depthTarget == nil { return nil }
-        guard
-            let coverage = device.makeTransientRenderTarget(
-                type: .type2D, pixelFormat: .rg16Float,
-                width: backdrop.width,
-                height: backdrop.height,
-                depth: 1, sampleCount: 1),
-            let layer = device.makeTransientRenderTarget(
-                type: .type2D, pixelFormat: layerFormat,
-                width: backdrop.width,
-                height: backdrop.height,
-                depth: 1, sampleCount: 1)
-        else { return nil }
+          extraAttachments: ExtraAttachments = [],
+          allocatesOptionalAttachments: Bool = true,
+          colorSpace: RBColorSpace? = nil, backdropResource: RBTexture? = nil,
+          preparation: RBTexture.Preparation? = nil) {
         precondition((frame.commandBuffer as AnyObject?) === (commandBuffer as AnyObject))
+        precondition(frame.device.graphicsDevice as AnyObject? === commandBuffer.device as AnyObject)
+        guard let width = Int32(exactly: backdrop.width), let height = Int32(exactly: backdrop.height) else { return nil }
+        let size = SIMD2(width, height)
+        let resolvedColorSpace = colorSpace ?? RBRenderParams.defaultColorSpace(for: backdrop.pixelFormat)
+        let attachment = backdropResource ?? RBTexture(texture: backdrop, colorSpace: resolvedColorSpace)
+        if attachment.ownerContext == nil { attachment.ownerContext = frame.device }
+        let backdropOwner = RBTexture.Owner(attachment)
+        precondition(attachment.texture === backdrop)
+        frame.device.withQueueContext { attachment.setFrameID(frame.frameID, age: frame.age) }
+        func allocateAttachment(format: PixelFormat, colorSpace: RBColorSpace, usage: UInt8) -> RBTexture.Owner? {
+            frame.device.withQueueContext {
+                guard let allocation = frame.allocatePassAttachment(format: format, size: size,
+                    colorSpace: colorSpace, usage: usage) else { return nil }
+                let owner = RBTexture.Owner(allocation.resource)
+                withExtendedLifetime(allocation) {
+                    owner.resource.setFrameID(frame.frameID, age: frame.age)
+                }
+                return owner
+            }
+        }
+        // Allocation policy may attempt optional storage as well. Required
+        // request bits govern admission independently of those attempts.
+        let layerFormat: PixelFormat = switch backdrop.pixelFormat {
+        case .r8Unorm, .rg8Unorm: .bgra8Unorm
+        case .r16Unorm, .rg16Unorm: .rgba16Unorm
+        case .r16Float, .rg16Float, .rgb10a2Unorm, .bgr10a2Unorm,
+             .rg11b10Float, .rgb9e5Float: .rgba16Float
+        case .r32Float, .rg32Float: .rgba32Float
+        default: backdrop.pixelFormat
+        }
+        let optionalAttachments = allocatesOptionalAttachments && frame.device.transientAttachmentMemory
+        let coverage = optionalAttachments || extraAttachments.contains(.coverage)
+            ? allocateAttachment(format: .rg16Float, colorSpace: .linearSRGB, usage: 4) : nil
+        if coverage == nil && extraAttachments.contains(.coverage) { return nil }
+        let layer = optionalAttachments || extraAttachments.contains(.layer)
+            ? allocateAttachment(format: layerFormat, colorSpace: resolvedColorSpace, usage: 5) : nil
+        // Optional storage failure stays on Frame while surviving tasks encode.
+        if layer == nil && extraAttachments.contains(.layer) { return nil }
+        let requiresDepthStencil = !extraAttachments.intersection(.depthStencil).isEmpty
+        // Preserve depth ordering with ordinary attachment storage as well.
+        let depthTarget = optionalAttachments || requiresDepthStencil || frame.device.defaultDepth
+            ? allocateAttachment(format: depthStencilPixelFormat(frame.device.depthStencilFormat(
+                depth: extraAttachments.contains(.depth), stencil: extraAttachments.contains(.stencil))),
+                colorSpace: .sRGB, usage: 3) : nil
+        if requiresDepthStencil && depthTarget == nil { return nil }
+        self.attachments = .init { index in
+            switch index {
+            case 0: AttachmentData(backdropOwner)
+            case 1: AttachmentData(coverage, makeAliasable: coverage != nil)
+            case 2: AttachmentData(layer)
+            default: AttachmentData(depthTarget, makeAliasable: depthTarget != nil)
+            }
+        }
         self.descriptor = RenderCommandPass.Descriptor(
             .init(colorAttachments: [
                 .init(
@@ -86,23 +151,66 @@ final class RBRenderPass {
                     loadAction: initialState == .clear ? .clear : .load,
                     storeAction: .store),
                 .init(
-                    renderTarget: coverage,
-                    loadAction: extraAttachments.contains(.coverage) ? .clear : .dontCare,
+                    renderTarget: coverage?.resource.texture,
+                    loadAction: coverage == nil ? .dontCare : .clear,
                     storeAction: .dontCare),
                 .init(
-                    renderTarget: layer,
-                    loadAction: !usesDepth || extraAttachments.contains(.layer) ? .clear : .dontCare,
+                    renderTarget: layer?.resource.texture,
+                    loadAction: layer == nil ? .dontCare : .clear,
                     storeAction: .dontCare)
-            ], depthStencilAttachment: .init(renderTarget: depthTarget,
-                loadAction: usesDepth ? .clear : .dontCare, storeAction: .dontCare,
+            ], depthStencilAttachment: .init(renderTarget: depthTarget?.resource.texture,
+                loadAction: depthTarget == nil ? .dontCare : .clear, storeAction: .dontCare,
                 clearDepth: 0, clearStencil: 0)))
-        self.colorSpace = colorSpace ?? RBRenderParams.defaultColorSpace(for: backdrop.pixelFormat)
+        self.colorSpace = resolvedColorSpace
+        self.preparation = preparation
         self.frame = frame
         self.device = frame.device
         self.deviceResources = deviceResources
         self.uploadBufferArena = uploadBufferArena
         self.viewport = viewport
         self.bounds = RBBounds(RBRect(viewport))
+        self.initialState = initialState
+    }
+
+    deinit {
+        finish()
+        // Flush before aliasing; Frame separately drains CPU encoding before
+        // its resource tables retire. Aliasing belongs to the installed
+        // attachment, independently of its load/store actions. Slot owners
+        // retire in reverse order.
+        for index in 0..<4 where attachments[index].makeAliasable {
+            attachments[index].owner?.resource.makeAliasable()
+        }
+        for index in (0..<4).reversed() { attachments[index].owner = nil }
+    }
+
+    func setAttachment(_ attachment: Attachment, texture: RBTexture,
+                       makeAliasable: Bool = false) {
+        precondition(!isFinished)
+        let index = attachment.rawValue
+        device.withQueueContext {
+            if descriptorWasPublished { frame.endEncoding() }
+            // The backend descriptor retains its target before the logical
+            // Resource owner changes. Equal Resource assignments keep the
+            // existing owner instead of retiring and reacquiring it.
+            if attachment == .depthStencil {
+                descriptor.value.depthStencilAttachment.renderTarget = texture.texture
+            } else {
+                descriptor.value.colorAttachments[index].renderTarget = texture.texture
+                if attachment == .coverage || attachment == .layer {
+                    descriptor.value.colorAttachments[index].loadAction = .clear
+                    descriptor.value.colorAttachments[index].clearColor = .clear
+                }
+            }
+            if attachments[index].owner?.resource !== texture {
+                attachments[index].owner = nil
+                attachments[index].owner = RBTexture.Owner(texture)
+            }
+            attachments[index].pixelFormat = texture.texture.pixelFormat
+            attachments[index].mipLevel = 0
+            attachments[index].makeAliasable = makeAliasable
+            texture.setFrameID(frame.frameID, age: frame.age)
+        }
     }
 
     // Bounds stay in pass coordinates. Only the backend scissor conversion
@@ -110,7 +218,7 @@ final class RBRenderPass {
     var scissor: SIMD4<UInt32>? {
         let region = CGRect(x: Int(bounds.origin.x), y: Int(bounds.origin.y),
                             width: Int(bounds.size.x), height: Int(bounds.size.y))
-            .intersection(viewport)
+            .intersectionBounds(viewport)
         guard !region.isEmpty, !region.isNull else { return nil }
         return SIMD4(UInt32(region.minX), UInt32(region.minY), UInt32(region.width), UInt32(region.height))
     }
@@ -120,9 +228,44 @@ final class RBRenderPass {
     // may have been restricted by another command.
     func commandScissor(_ scissor: SIMD4<UInt32>?) -> SIMD4<UInt32>? {
         guard let scissor else { return nil }
-        let target = descriptor.value.colorAttachments[0].renderTarget!
+        let target = backdropResource.texture
         let full = SIMD4<UInt32>(0, 0, UInt32(target.width), UInt32(target.height))
         return scissor == full ? nil : scissor
+    }
+
+    func draw(_ operation: RBRenderQueue.Operation) {
+        appendOperation(operation, bounds: operation.bounds)
+    }
+
+    // Indexed draws constrain dependency bounds before queue registration.
+    // Raw operations keep their explicitly supplied bounds.
+    func drawIndexed(_ operation: RBRenderQueue.Operation) {
+        var clipped = RBBounds(RBRect(operation.bounds))
+        clipped.intersect(bounds)
+        guard !clipped.isEmpty else { return }
+        appendOperation(operation, bounds: CGRect(x: Int(clipped.origin.x), y: Int(clipped.origin.y),
+                                                 width: Int(clipped.size.x), height: Int(clipped.size.y)))
+    }
+
+    private func appendOperation(_ operation: RBRenderQueue.Operation, bounds: CGRect) {
+        if queue == nil { queue = frame.acquireQueue() }
+        if queue!.operations.count >= 1024 {
+            frame.flushPass(self, final: false)
+            queue = frame.acquireQueue()
+        }
+        // Encoding closures retain physical Frame operands. Scheduling keys
+        // describe logical commands independently of backend upload buffers.
+        let buffers = operation.buffers.map {
+            RBRenderQueue.Operation.BufferOperand(identifier: frame.commandBufferID($0.identifier),
+                                                   offset: $0.offset, length: $0.length)
+        }
+        queue!.operations.append(.init(bounds: bounds, state: operation.state,
+            scissor: operation.scissor, indexBufferID: frame.commandBufferID(operation.indexBufferID),
+            buffers: buffers, read: operation.read, write: operation.write, flags: operation.flags,
+            stencil: operation.stencil, stencilReference: operation.stencilReference,
+            textures: operation.textures, encode: operation.encode))
+        readMask |= operation.read
+        writeMask |= operation.write
     }
 
     func append(
@@ -131,64 +274,110 @@ final class RBRenderPass {
         bounds: CGRect, scissor: SIMD4<UInt32>?, read: UInt8, write: UInt8,
         indexDraws: [(region: RBBufferRegion, count: Int)]? = nil,
         bindings: ShaderBindingSet? = nil, depthState: RBDepthState = .read,
-        textures: [RBRenderQueue.Operation.TextureOperand] = []
+        textures: [RBRenderQueue.Operation.TextureOperand] = [],
+        rasterViewport: CGRect? = nil
     ) -> Bool {
         precondition(!isFinished)
         let depthRole: RBDepthState = depthFormat.isDepthFormat ? depthState : .none
+        var commandState = state
+        if write & 1 != 0 {
+            commandState.y = (commandState.y & ~0x8000) | (outputAttachment == 2 ? 0x8000 : 0)
+        }
         guard
-            let pipelineState = self.deviceResources.renderState(
+            let pipelineState = self.deviceResources.renderState(frame: frame,
                 shader: shader,
                 colorFormat: colorFormat, depthFormat: depthFormat,
-                blendState: blend, sampleCount: 1, hasPassAttachments: true, layerFormat: descriptor.layerFormat,
+                blendState: blend, sampleCount: 1, hasPassAttachments: true,
+                coverageFormat: coverageFormat,
+                layerFormat: layerFormat,
                 colorOutput: shader.supportsLayerOutput ? outputAttachment : 0),
             let depthState = self.deviceResources.depthStencilState(depth: depthRole),
             let buffer = depthFormat.isDepthFormat
-                ? uploadBufferArena.copy(vertices.map { vertex in
+                ? uploadBufferArena.copyTransport(vertices.map { vertex in
                     _ProjectiveVertex(position: (vertex.position.0, vertex.position.1, depth * 0x1p-32, 1),
                         texcoord: vertex.texcoord, color: vertex.color)
-                }) : uploadBufferArena.copy(vertices)
+                }) : uploadBufferArena.copyTransport(vertices)
         else { return false }
         if indexDraws == nil {
             // Plane vertices use the canonical TL, TR, BR, BL order.
             precondition(vertices.count == 4)
         }
-        let indexDraws = indexDraws ?? device.primitiveIndexDraws(hasInnerMesh: false)
+        var indexDraws = indexDraws ?? device.primitiveIndexDraws(hasInnerMesh: false)
+        if shader == .taskImage {
+            // Raster snapping gives the two triangles of an affine quad
+            // different interpolation planes. Keep each original triangle's
+            // own operands when transporting them through a shared shader.
+            var triangles: [(region: RBBufferRegion, count: Int)] = []
+            for draw in indexDraws {
+                let indices = UnsafeBufferPointer(start: draw.region.resource.contents
+                    .advanced(by: draw.region.offset).assumingMemoryBound(to: UInt16.self), count: draw.count)
+                let firstTriangle = triangles.count
+                for index in 0..<max(0, indices.count - 2) {
+                    let triangle = [indices[index], indices[index + 1], indices[index + 2]]
+                    if triangle.contains(.max) { continue }
+                    guard let region = uploadBufferArena.copyTransport(triangle) else { return false }
+                    triangles.append((region, 3))
+                }
+                if triangles.count == firstTriangle { triangles.append(draw) }
+            }
+            indexDraws = triangles
+        }
         let fullScissor = ScissorRect(
             x: Int(viewport.minX), y: Int(viewport.minY),
             width: Int(viewport.width),
             height: Int(viewport.height))
-        let vertexID = frame.bufferID(buffer.resource)
+        let semanticViewport = viewport
+        let vertexID = frame.transportBufferID(buffer.resource)
         let vertexOffset = buffer.offset
         let partitionsDepth = depthRole == .write && read == 0 && write == 2
         for draw in indexDraws where draw.count > 0 {
             precondition(draw.count <= draw.region.size / MemoryLayout<UInt16>.stride)
-            if queue == nil { queue = frame.acquireQueue() }
-            if queue!.operations.count >= 1024 {
-                frame.flushPass(self, final: false)
-                queue = frame.acquireQueue()
+            var imageCoordinates: ShaderBindingSet?
+            var bufferIDs = [vertexID]
+            if shader == .taskImage || shader == .taskImageCoverage || shader == .taskImageCoverageDepth {
+                let indices = UnsafeBufferPointer(
+                    start: draw.region.resource.contents.advanced(by: draw.region.offset)
+                        .assumingMemoryBound(to: UInt16.self), count: draw.count)
+                let map = RBImageCoordinateMap(vertices: vertices, indices: indices, viewport: viewport,
+                    snapsToRasterGrid: shader == .taskImage)
+                // 256-byte slices satisfy storage-buffer offset alignment on
+                // both backends. The frame keeps their arena resource alive.
+                guard let coordinates = map.words.withUnsafeBytes({
+                    uploadBufferArena.copyTransport($0, alignment: 256)
+                }), let bindings = deviceResources.device.makeShaderBindingSet(layout: .init(bindings: [
+                    .init(binding: 0, type: .storageBuffer, arrayLength: 1)
+                ])) else { return false }
+                bindings.setBuffer(coordinates.buffer, offset: coordinates.offset,
+                                   length: coordinates.size, binding: 0)
+                imageCoordinates = bindings
+                bufferIDs.append(frame.transportBufferID(coordinates.resource))
             }
-            let indexID = frame.bufferID(draw.region.resource)
+            let indexID = frame.transportBufferID(draw.region.resource)
             let indexOffset = draw.region.offset
             let indexCount = draw.count
-            queue!.operations.append(
+            let commandRead = (read & ~1) | (read & 1 == 0 ? 0 : 0x10)
+                | (depthRole == .none || partitionsDepth ? 0 : 0x20)
+            let commandWrite = (write & ~1) | (write & 1 == 0 ? 0 : 0x10)
+                | (depthRole == .write && !partitionsDepth ? 0x20 : 0)
+            self.drawIndexed(
                 .init(
-                    bounds: bounds, state: state, scissor: commandScissor(scissor),
-                    indexBufferID: indexID, bufferIDs: [vertexID],
+                    bounds: bounds, state: commandState, scissor: commandScissor(scissor),
+                    indexBufferID: indexID, bufferIDs: bufferIDs,
                     // Opaque color writes enter the scheduler with their
                     // logical masks. Its depth partition adds the depth bits
                     // and moves them into the prefix before regular commands.
-                    read: (read & ~1) | (read & 1 == 0 ? 0 : 0x10)
-                        | (depthRole == .none || partitionsDepth ? 0 : 0x20),
-                    write: (write & ~1) | (write & 1 == 0 ? 0 : 0x10)
-                        | (depthRole == .write && !partitionsDepth ? 0x20 : 0),
+                    read: commandRead, write: commandWrite,
                     flags: depthRole.rawValue,
                     textures: textures,
                     encode: { state in
                         guard let encoder = state.renderPass?.encoder else {
                             preconditionFailure("A draw command requires its frame's active render encoder.")
                         }
+                        if let rasterViewport { RBPrimitiveRaster.setViewport(rasterViewport, on: encoder) }
+                        defer { if rasterViewport != nil { RBPrimitiveRaster.setViewport(semanticViewport, on: encoder) } }
                         encoder.setRenderPipelineState(pipelineState)
                         if let bindings { encoder.setResource(bindings, index: 0) }
+                        if let imageCoordinates { encoder.setResource(imageCoordinates, index: 3) }
                         encoder.setDepthStencilState(depthState)
                         encoder.setCullMode(.none)
                         encoder.setScissorRect(
@@ -212,14 +401,26 @@ final class RBRenderPass {
         return true
     }
 
-    func imageBindings(_ texture: Texture, interpolation: Image.Interpolation? = nil,
-                       pixelCoordinates: Bool = false, nearest: Bool = false) -> ShaderBindingSet? {
+    func imageBindings(_ texture: Texture?, interpolation: Image.Interpolation? = nil,
+                       pixelCoordinates: Bool = false, nearest: Bool = false,
+                       transport: GPUBuffer? = nil) -> ShaderBindingSet? {
         precondition(!pixelCoordinates || interpolation == nil && !nearest)
         precondition(!nearest || interpolation == nil)
+        guard texture != nil || deviceResources.device.features.contains(.nullResourceBindings) else { return nil }
         if let interpolation {
             return deviceResources.makeImageBindingSet(texture, interpolation: interpolation)
         }
-        guard let bindings = deviceResources.makeBindingSet1() else { return nil }
+        let bindings: ShaderBindingSet?
+        if let transport {
+            bindings = deviceResources.device.makeShaderBindingSet(layout: .init(bindings: [
+                .init(binding: 0, type: .textureSampler, arrayLength: 1),
+                .init(binding: 1, type: .storageBuffer, arrayLength: 1)]))
+            bindings?.setSamplerState(deviceResources.defaultSampler, binding: 0)
+            bindings?.setBuffer(transport, offset: 0, length: transport.length, binding: 1)
+        } else {
+            bindings = deviceResources.makeBindingSet1()
+        }
+        guard let bindings else { return nil }
         bindings.setTexture(texture, binding: 0)
         if pixelCoordinates { bindings.setSamplerState(deviceResources.pixelSampler, binding: 0) }
         if nearest { bindings.setSamplerState(deviceResources.nearestSampler, binding: 0) }
@@ -257,6 +458,7 @@ final class RBRenderPass {
             shader: outputAttachment == 2 ? .layerPlane : .passPlane,
             vertices: [vertex(0, 0), vertex(1, 0), vertex(1, 1), vertex(0, 1)],
             blend: .opaque,
+            constants: outputAttachment == 0 ? withUnsafeBytes(of: color) { Data($0) } : nil,
             state: SIMD2(2, blendStateBits(opaque: true)),
             bounds: viewport, scissor: nil, read: 0,
             write: outputAttachment == 2 ? 4 : 2, depthState: .write) else { return false }

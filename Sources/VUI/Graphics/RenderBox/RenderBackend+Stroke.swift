@@ -135,13 +135,13 @@ extension RenderBackend {
         let contentScaleFactor = coordinates.contentScaleFactor
         guard renderPass.sampleCount == 1, points.count >= 4,
               let depth = deviceResources.depthStencilState(smooth ? .ignore : .makeStroke),
-              let linesState = deviceResources.renderState(
+              let linesState = deviceResources.renderState(frame: renderFrame,
                 shader: smooth ? .strokeLinesSmooth : .strokeLines, colorFormat: renderPass.colorFormat,
                 depthFormat: renderPass.depthFormat,
                 blendState: smooth ? .lighten : BlendState(writeMask: []),
                 sampleCount: 1) else { return false }
         let hasJoins = points.contains { $0.join == 0 || $0.join == 2 || $0.join == -2 }
-        let joinsState = hasJoins ? deviceResources.renderState(
+        let joinsState = hasJoins ? deviceResources.renderState(frame: renderFrame,
                 shader: smooth ? .strokeJoinsSmooth : .strokeJoins, colorFormat: renderPass.colorFormat,
                 depthFormat: renderPass.depthFormat,
                 blendState: smooth ? .lighten : BlendState(writeMask: []),
@@ -746,7 +746,7 @@ extension RenderBackend {
         }
 
         // pipeline states for generate polygon winding numbers
-        guard let pipelineState = deviceResources.renderState(
+        guard let pipelineState = deviceResources.renderState(frame: renderFrame,
             shader: .stencil,
             colorFormat: renderPass.colorFormat,
             depthFormat: renderPass.depthFormat,

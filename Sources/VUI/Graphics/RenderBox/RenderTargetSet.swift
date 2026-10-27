@@ -29,14 +29,16 @@ class RenderTargetSet {
     // precision promotion, independently of its current pixel format.
     let colorSpace: RBColorSpace
 
-    convenience init?(device: GraphicsDevice, resolution: CGSize, colorFormat: PixelFormat) {
+    convenience init?(device: GraphicsDevice, resolution: CGSize, colorFormat: PixelFormat,
+                      colorSpace: RBColorSpace? = nil) {
         let width = Int(resolution.width.rounded())
         let height = Int(resolution.height.rounded())
         guard width > 0, height > 0 else {
             Log.error("Invalid resolution")
             return nil
         }
-        self.init(device: device, width: width, height: height, colorFormat: colorFormat)
+        self.init(device: device, width: width, height: height,
+                  colorFormat: colorFormat, colorSpace: colorSpace)
     }
 
     init?(device: GraphicsDevice, width: Int, height: Int, colorFormat: PixelFormat = .rgba8Unorm,

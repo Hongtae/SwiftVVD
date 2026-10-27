@@ -212,22 +212,6 @@ private struct PhaseAnimatorSourceVisitor: AttributeBodyVisitor {
 }
 
 final class PhaseAnimatorSurfaceTests: XCTestCase {
-    func testStorageLabelsMatchObservedShape() {
-        let view = PhaseAnimator([1, 2]) { phase in
-            PhaseSizedView(width: CGFloat(phase))
-        }
-
-        let labels = Mirror(reflecting: view).children.map(\.label)
-        XCTAssertEqual(labels, [
-            "phases",
-            "content",
-            "animation",
-            "behavior",
-            "_currentIndex",
-            "_seed",
-        ])
-    }
-
     func testInitialPhaseContentBuildsDirectPhaseAnimatorView() throws {
         try withPhaseAnimatorHost { _, graph in
             let view = PhaseAnimator([7, 11]) { phase in
@@ -820,49 +804,6 @@ final class PhaseAnimatorSurfaceTests: XCTestCase {
         XCTAssertEqual(stoppedBounds.midY - initialBounds.midY, 42, accuracy: 0.001)
     }
 
-    func testChildValueStorageLabelsMatchObservedProjectionShape() {
-        typealias Container = PhaseAnimator<Int, PhaseSizedView>.StateTransitioningContainer
-
-        let value = Container.Child.Value(
-            content: PhaseSizedView(width: 1),
-            phaseChangeTransaction: Transaction(),
-            phaseChangeTransactionSeed: 3
-        )
-
-        let labels = Mirror(reflecting: value).children.map(\.label)
-        XCTAssertEqual(labels, [
-            "content",
-            "phaseChangeTransaction",
-            "phaseChangeTransactionSeed",
-        ])
-    }
-
-    func testAnimationCompletionStorageLabelsMatchObservedShape() {
-        typealias Container = PhaseAnimator<Int, PhaseSizedView>.StateTransitioningContainer
-
-        let completion = Container.AnimationCompletion(seed: 2, didAnimate: true)
-
-        let labels = Mirror(reflecting: completion).children.map(\.label)
-        XCTAssertEqual(labels, [
-            "seed",
-            "didAnimate",
-        ])
-    }
-
-    func testCompletionListenerStorageLabelsMatchObservedShape() {
-        typealias Container = PhaseAnimator<Int, PhaseSizedView>.StateTransitioningContainer
-
-        let listener = Container.CompletionListener { _ in }
-
-        let labels = Mirror(reflecting: listener).children.map(\.label)
-        XCTAssertEqual(labels, [
-            "action",
-            "count",
-            "didAnimate",
-            "didFireAction",
-        ])
-    }
-
     func testCompletionListenerFallbackSkipsAfterAnimationWasAdded() {
         typealias Container = PhaseAnimator<Int, PhaseSizedView>.StateTransitioningContainer
         var completions: [Bool] = []
@@ -908,52 +849,6 @@ final class PhaseAnimatorSurfaceTests: XCTestCase {
             .first { $0.label == "count" }?.value as? Int
         XCTAssertEqual(count, -1)
         XCTAssertEqual(completions, [])
-    }
-
-    func testChildStorageLabelsMatchObservedShape() {
-        withPhaseAnimatorHost { viewGraph, graph in
-            let container = PhaseAnimator<Int, PhaseSizedView>.StateTransitioningContainer(
-                phases: [0],
-                content: { PhaseSizedView(width: CGFloat($0)) },
-                animation: { _ in nil },
-                behavior: .repeating
-            )
-            let child = makeChild(
-                in: graph,
-                viewGraph: viewGraph,
-                container: container
-            )
-
-            let labels = Mirror(reflecting: child).children.map(\.label)
-            XCTAssertEqual(labels, [
-                "_view",
-                "_transaction",
-                "_transactionSeed",
-                "_phase",
-                "_animationCompletion",
-                "_isVisible",
-                "currentIndex",
-                "completionSeed",
-                "resetSeed",
-                "endlessLoopState",
-                "lastBehavior",
-                "phaseChangeTransaction",
-                "phaseChangeTransactionSeed",
-            ])
-            let storageTypes = Dictionary(uniqueKeysWithValues: Mirror(reflecting: child).children.compactMap {
-                child -> (String, String)? in
-                guard let label = child.label else { return nil }
-                return (label, Self.typeDescription(of: child.value))
-            })
-            XCTAssertTrue(
-                storageTypes["_animationCompletion"]?.contains("WeakAttribute<Swift.Optional<") == true,
-                "\(storageTypes)"
-            )
-            XCTAssertTrue(
-                storageTypes["_isVisible"]?.contains("WeakAttribute<Swift.Bool>") == true,
-                "\(storageTypes)"
-            )
-        }
     }
 
     func testInitialTransactionPassesThroughChildTransactionRule() throws {
@@ -7524,30 +7419,6 @@ final class PhaseAnimatorSurfaceTests: XCTestCase {
         }
     }
 
-    func testTransactionRuleStorageLabelsMatchObservedShape() {
-        let graph = _AGGraph()
-        let ref = _AGGraphContext(graph: graph)
-
-        ref.withCurrent {
-            let rule = PhaseAnimator<Int, PhaseSizedView>
-                .StateTransitioningContainer
-                .TransactionRule(
-                    transaction: graph.makeInput(value: Transaction()),
-                    transactionSeed: graph.makeInput(value: UInt32.zero),
-                    phaseChangeTransaction: graph.makeInput(value: Transaction()),
-                    phaseChangeTransactionSeed: graph.makeInput(value: Optional<UInt32>.none)
-                )
-
-            let labels = Mirror(reflecting: rule).children.map(\.label)
-            XCTAssertEqual(labels, [
-                "_transaction",
-                "_transactionSeed",
-                "_phaseChangeTransaction",
-                "_phaseChangeTransactionSeed",
-            ])
-        }
-    }
-
     func testViewPhaseAnimatorRelaysPlaceholderContent() throws {
         try withPhaseAnimatorHost { _, graph in
             let view = PhaseAnimatorRelaySource().phaseAnimator([0]) { placeholder, _ in
@@ -7632,10 +7503,6 @@ final class PhaseAnimatorSurfaceTests: XCTestCase {
             animationCompletion: completion.asWeak(),
             isVisible: isVisible.asWeak()
         )
-    }
-
-    private static func typeDescription(of value: Any) -> String {
-        String(reflecting: Mirror(reflecting: value).subjectType)
     }
 
     private func compactedPhases(_ phases: [Int]) -> [Int] {

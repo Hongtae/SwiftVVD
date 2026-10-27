@@ -11,6 +11,258 @@ private extension RBDevice.Device {
 }
 
 extension RBPreparedShaderTests {
+    private final class LastPipelineDevice: @unchecked Sendable {
+        // Only the release worker mutates this after publication.
+        var owner: RBDevice?
+        init(_ owner: RBDevice) { self.owner = owner }
+    }
+
+    @inline(never)
+    private func preparePipelineForDeviceRetirement(graphics: GraphicsDeviceContext)
+        throws -> (LastPipelineDevice, DispatchQueue, WeakModule) {
+        let owner = RBDevice(device: graphics.device)
+        owner.rbDevice.queue.sync {}
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(
+            commandQueue: XCTUnwrap(graphics.renderQueue()), renderDevice: owner.rbDevice))
+        let pipeline = try XCTUnwrap(resources.renderState(shader: .vertexColor,
+            colorFormat: .rgba8Unorm, depthFormat: .invalid, blendState: .opaque, sampleCount: 1))
+        return (LastPipelineDevice(owner), owner.rbDevice.encoderQueue, WeakModule(pipeline as AnyObject))
+    }
+
+    @MainActor
+    func testDeviceRetirementKeepsActualPipelineUntilPriorEncoderWorkReturns() async throws {
+        try await withGraphicsTestDeviceContext { graphics in
+            let (lease, encoderQueue, pipeline) = try preparePipelineForDeviceRetirement(graphics: graphics)
+            let entered = DispatchSemaphore(value: 0)
+            let releaseEncoder = DispatchSemaphore(value: 0)
+            let releaseStarted = DispatchSemaphore(value: 0)
+            let releaseReturned = DispatchSemaphore(value: 0)
+            encoderQueue.async {
+                entered.signal()
+                releaseEncoder.wait()
+            }
+            XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+            defer { releaseEncoder.signal() }
+            DispatchQueue.global().async {
+                releaseStarted.signal()
+                lease.owner = nil
+                releaseReturned.signal()
+            }
+            XCTAssertEqual(releaseStarted.wait(timeout: .now() + 5), .success)
+            let early = releaseReturned.wait(timeout: .now() + 0.1)
+            XCTAssertEqual(early, .timedOut)
+            XCTAssertNotNil(pipeline.value, "Earlier encoding must finish before the Device's pipeline storage retires")
+            releaseEncoder.signal()
+            if early == .timedOut {
+                XCTAssertEqual(releaseReturned.wait(timeout: .now() + 5), .success)
+            }
+            XCTAssertNil(pipeline.value)
+        }
+    }
+
+    private final class PipelineCountingDevice: GraphicsDeviceFeatureMask, @unchecked Sendable {
+        struct Created {
+            weak var state: AnyObject?
+            let fragment: String
+        }
+        private let pipelineLock = NSLock()
+        private var created: [Created] = []
+        var pipelines: [Created] { pipelineLock.withLock { created } }
+
+        override func makeRenderPipelineState(descriptor: RenderPipelineDescriptor,
+                                             reflection: UnsafeMutablePointer<PipelineReflection>?) -> RenderPipelineState? {
+            let state = super.makeRenderPipelineState(descriptor: descriptor, reflection: reflection)
+            if let state {
+                pipelineLock.withLock {
+                    created.append(Created(state: state as AnyObject, fragment: descriptor.fragmentFunction!.functionName))
+                }
+            }
+            return state
+        }
+    }
+
+    @MainActor
+    @inline(never)
+    private func drawCollectionPipelines(_ shader: VUI.Shader, graphics: GraphicsDeviceContext,
+                                         name: String, owner: RBDevice.Device? = nil) throws -> (RenderDeviceResources, [UInt8]) {
+        let commands = try XCTUnwrap(graphics.renderQueue()?.makeCommandBuffer())
+        let frame = owner.map { RBRenderFrame(device: $0, commandBuffer: commands) }
+        var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+            viewport: CGRect(x: 0, y: 0, width: 24, height: 24), contentOffset: .zero,
+            contentScaleFactor: 1, resolution: CGSize(width: 24, height: 24), commandBuffer: commands,
+            renderFrame: frame))
+        let request = shader.makeRBShader(in: nil)
+        _ = try RBFunctionLibrary.compileShader(device: context.drawingBackend.device,
+            closure: request.closure, usage: .shapeStyle)
+        context.clear(with: .clear)
+        context.fill(Path(CGRect(x: 2, y: 2, width: 4, height: 4)), with: .color(.red),
+                     style: .init(antialiased: false))
+        context.fill(Path(CGRect(x: 8, y: 8, width: 8, height: 8)), with: .shader(shader),
+                     style: .init(antialiased: false))
+        context.finish()
+        context.drawingBackend.device.encoderQueue.sync {
+            XCTAssertTrue(context.drawingBackend.device.renderPipelines.values.allSatisfy {
+                $0.frameID == context.drawingBackend.renderFrame.frameID &&
+                    $0.age == context.drawingBackend.renderFrame.age
+            }, "Each receiver must report the actual drawing Frame")
+        }
+        let done = expectation(description: "pipeline collection drawing")
+        commands.addCompletedHandler { _, error in
+            if let error { XCTFail("Drawing failed: \(error)") }
+            done.fulfill()
+        }
+        try commands.commit()
+        wait(for: [done], timeout: 10)
+        let pixels = try readGraphicsRGBA8(context.backdrop, device: graphics, clampsRGBToAlpha: false)
+        XCTAssertEqual(pixels.count, 24 * 24 * 4)
+        for y in 0..<24 {
+            for x in 0..<24 where !(2..<6).contains(x) || !(2..<6).contains(y) {
+                if (8..<16).contains(x) && (8..<16).contains(y) { continue }
+                XCTAssertEqual(Array(pixels[(y * 24 + x) * 4..<(y * 24 + x + 1) * 4]), [0, 0, 0, 0])
+            }
+        }
+        if let folder = ProcessInfo.processInfo.environment["VUI_PIPELINE_COLLECTION_CAPTURE_DIRECTORY"] {
+            let directory = URL(fileURLWithPath: folder)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data(pixels).write(to: directory.appendingPathComponent(name + ".rgba"))
+        }
+        return (context.deviceResources, pixels)
+    }
+
+    @MainActor
+    func testAutomaticPipelineCollectionRetiresStatesIndependentlyOfProtectedFunctions() async throws {
+        try await withGraphicsTestDeviceContext { base in
+            let counted = PipelineCountingDevice(base.device, features: base.device.features)
+            let graphics = GraphicsDeviceContext(device: counted)
+            let source = ShaderLibrary(data: try Data(contentsOf: fixtureURL()))
+            var shader = shader(source, .float(0.25))
+            shader.dithersColor = false
+            let (resources, pixels) = try drawCollectionPipelines(shader, graphics: graphics, name: "cold")
+            let initial = counted.pipelines
+            XCTAssertTrue(initial.contains { $0.fragment == fixtureName })
+            XCTAssertTrue(initial.contains { $0.fragment != fixtureName })
+            XCTAssertTrue(initial.allSatisfy { $0.state != nil })
+            let prepared = try XCTUnwrap(resources.renderDevice.withQueueContext {
+                resources.renderDevice.functionLibraries[source.rbLibrary.library.identifier]?.library
+            })
+            let backend = try XCTUnwrap(resources.renderDevice.withQueueContext {
+                prepared.functions.values.first?.backend
+            })
+            let (_, warm) = try drawCollectionPipelines(shader, graphics: graphics, name: "warm")
+            XCTAssertEqual(warm, pixels)
+            XCTAssertEqual(counted.pipelines.count, initial.count)
+            // Use the real collector's clock and scheduling. Keeping the source,
+            // prepared Function and resources alive must not pin idle pipelines.
+            Thread.sleep(forTimeInterval: 21)
+            resources.renderDevice.requestBufferCollection()
+            resources.renderDevice.queue.sync {}
+            XCTAssertTrue(initial.allSatisfy { $0.state == nil },
+                          "Completed idle pipelines must retire independently of their source parents")
+            let (_, recreated) = try drawCollectionPipelines(shader, graphics: graphics, name: "recreated")
+            XCTAssertEqual(recreated, pixels)
+            XCTAssertEqual(counted.pipelines.count, initial.count * 2)
+            withExtendedLifetime((source, shader, resources, prepared, backend)) {}
+        }
+    }
+
+    @MainActor
+    @inline(never)
+    private func drawTemporaryPipelineSource(graphics: GraphicsDeviceContext, owner: RBDevice.Device,
+                                              name: String) throws -> (RenderDeviceResources, RetiredOwners) {
+        let source = ShaderLibrary(data: try Data(contentsOf: fixtureURL()))
+        var shader = shader(source, .float(0.25))
+        shader.dithersColor = false
+        let (resources, _) = try drawCollectionPipelines(shader, graphics: graphics, name: name, owner: owner)
+        let watched = RetiredOwners()
+        owner.withQueueContext {
+            let library = owner.functionLibraries[source.rbLibrary.library.identifier]!.library!
+            watched.source = source.rbLibrary.library
+            watched.library = library
+            watched.function = library.functions.values.first
+            watched.backend = watched.function?.backend
+        }
+        return (resources, watched)
+    }
+
+    @MainActor
+    func testPipelineCollectionJoinsEncoderAndProtectsUncompletedFramesOnSeparateLogicalDevices() async throws {
+        try await withGraphicsTestDeviceContext { base in
+            let counted = PipelineCountingDevice(base.device, features: base.device.features)
+            let graphics = GraphicsDeviceContext(device: counted)
+            let first = RBDevice(device: counted)
+            let second = RBDevice(device: counted)
+            let (resources, watched) = try drawTemporaryPipelineSource(graphics: graphics,
+                owner: first.rbDevice, name: "first-device")
+            for _ in 0..<500 where watched.source != nil { Thread.sleep(forTimeInterval: 0.01) }
+            XCTAssertNil(watched.source)
+            XCTAssertNil(watched.library)
+            XCTAssertNil(watched.function)
+            XCTAssertNil(watched.backend)
+            let initial = counted.pipelines
+            XCTAssertTrue(initial.allSatisfy { $0.state != nil }, "Pipeline membership outlives source parents")
+            let (other, _) = try drawTemporaryPipelineSource(graphics: graphics,
+                owner: second.rbDevice, name: "second-device")
+            XCTAssertEqual(counted.pipelines.count, initial.count * 2)
+            let key = try first.rbDevice.withEncoderContext {
+                try XCTUnwrap(first.rbDevice.renderPipelines.keys.first {
+                    if case .builtin = $0 { return true }
+                    return false
+                })
+            }
+            second.rbDevice.withEncoderContext {
+                XCTAssertNotNil(second.rbDevice.renderPipelines[key])
+            }
+            let commands = try XCTUnwrap(graphics.renderQueue()?.makeCommandBuffer())
+            let pending = RBRenderFrame(device: first.rbDevice, commandBuffer: commands)
+            first.rbDevice.withEncoderContext {
+                for entry in first.rbDevice.renderPipelines.values {
+                    entry.markUse(frameID: pending.frameID, age: RBDevice.Device.currentAge &- 1201)
+                }
+                if case .builtin(let descriptor) = key {
+                    let count = first.rbDevice.renderPipelines[key]!.useCount
+                    let state = resources.renderState(descriptor, frame: pending)
+                    XCTAssertNotNil(state)
+                    XCTAssertEqual(first.rbDevice.renderPipelines[key]!.useCount, count,
+                                   "A repeated same-Frame lookup must reuse its entry")
+                }
+            }
+            let entered = DispatchSemaphore(value: 0)
+            let release = DispatchSemaphore(value: 0)
+            let collected = DispatchSemaphore(value: 0)
+            first.rbDevice.encoderQueue.async {
+                entered.signal()
+                release.wait()
+            }
+            XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+            defer { release.signal() }
+            first.rbDevice.requestBufferCollection()
+            first.rbDevice.queue.async { collected.signal() }
+            XCTAssertEqual(collected.wait(timeout: .now() + 0.1), .timedOut)
+            release.signal()
+            XCTAssertEqual(collected.wait(timeout: .now() + 5), .success)
+            first.rbDevice.withEncoderContext {
+                XCTAssertEqual(first.rbDevice.renderPipelines.count, initial.count)
+            }
+            XCTAssertTrue(initial.allSatisfy { $0.state != nil })
+            let encoder = try XCTUnwrap(commands.makeCopyCommandEncoder())
+            encoder.endEncoding()
+            let completed = expectation(description: "pending pipeline Frame")
+            commands.addCompletedHandler { _, error in
+                XCTAssertNil(error)
+                completed.fulfill()
+            }
+            try commands.commit()
+            wait(for: [completed], timeout: 10)
+            first.rbDevice.queue.sync {}
+            XCTAssertTrue(initial.allSatisfy { $0.state == nil })
+            XCTAssertTrue(counted.pipelines.suffix(initial.count).allSatisfy { $0.state != nil },
+                          "The same physical GPU does not merge logical Device memberships")
+            withExtendedLifetime((first, second, pending, resources, other)) {}
+        }
+    }
+}
+
+extension RBPreparedShaderTests {
     private final class WeakModule {
         weak var value: AnyObject?
         init(_ value: AnyObject?) { self.value = value }
@@ -26,6 +278,11 @@ extension RBPreparedShaderTests {
             lock.lock()
             defer { lock.unlock() }
             return made
+        }
+        func resetMeasurements() {
+            lock.lock()
+            defer { lock.unlock() }
+            made.removeAll()
         }
         init(_ base: GraphicsDevice) { self.base = base }
         func makeShaderModule(from shader: VVD.SPIRVModule) -> ShaderModule? {
@@ -90,6 +347,11 @@ extension RBPreparedShaderTests {
         let counted = ModuleCountingDevice(graphics.device)
         var first: RBDevice? = RBDevice(device: counted)
         let second = RBDevice(device: counted)
+        // Measure the explicit source preparation after both independent
+        // default-library initialization workers have finished.
+        first!.rbDevice.queue.sync {}
+        second.rbDevice.queue.sync {}
+        counted.resetMeasurements()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".bundle")
         defer { try? FileManager.default.removeItem(at: root) }
         let other = "custom_shading_scalar_color"
@@ -138,6 +400,8 @@ extension RBPreparedShaderTests {
         let graphics = try graphicsContext()
         let counted = ModuleCountingDevice(graphics.device)
         let device = RBDevice(device: counted)
+        device.rbDevice.queue.sync {}
+        counted.resetMeasurements()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".bundle")
         defer { try? FileManager.default.removeItem(at: root) }
         let bundle = try resourceBundle(root, files: ["SPIRV/\(fixtureName).frag.spv": Data(contentsOf: fixtureURL())])
@@ -377,34 +641,36 @@ final class RBPreparedShaderTests: XCTestCase {
         }
     }
 
-    func testOrdinaryFunctionPreservesNormalOnFailureAndInfoOnPromotion() throws {
-        let graphics = try graphicsContext()
-        let device = RBDevice(device: graphics.device)
-        let frame = RBRenderFrame(device: device.rbDevice)
-        let source = ShaderLibrary(url: try fixtureURL())
-        let valid = shader(source, .float(0.25)).makeRBShader(in: EnvironmentValues())
-        let wrong = shader(source, .float2(0.25, 0.5)).makeRBShader(in: EnvironmentValues())
-        let function = try valid.closure.function.function(in: frame, closure: valid.closure, usage: .shapeStyle)
-        let parent = try XCTUnwrap(function.library)
-        let normal = try function.loadFunction(on: device.rbDevice)
-        for _ in 0..<2 {
-            XCTAssertThrowsError(try RBFunctionLibrary.compileShader(device: device.rbDevice,
+    @MainActor
+    func testOrdinaryFunctionPreservesNormalOnFailureAndInfoOnPromotion() async throws {
+        try await withGraphicsTestDeviceContext { graphics in
+            let device = RBDevice(device: graphics.device)
+            let frame = RBRenderFrame(device: device.rbDevice)
+            let source = ShaderLibrary(url: try fixtureURL())
+            let valid = shader(source, .float(0.25)).makeRBShader(in: EnvironmentValues())
+            let wrong = shader(source, .float2(0.25, 0.5)).makeRBShader(in: EnvironmentValues())
+            let function = try valid.closure.function.function(in: frame, closure: valid.closure, usage: .shapeStyle)
+            let parent = try XCTUnwrap(function.library)
+            let normal = try function.loadFunction(on: device.rbDevice)
+            for _ in 0..<2 {
+                XCTAssertThrowsError(try RBFunctionLibrary.compileShader(device: device.rbDevice,
+                    closure: wrong.closure, usage: .shapeStyle))
+                XCTAssertTrue(function.backend === normal)
+                XCTAssertTrue(function.isProtected)
+                XCTAssertFalse(function.explicitlyCompiled)
+            }
+            let promoted = try RBFunctionLibrary.compileShader(device: device.rbDevice,
+                closure: valid.closure, usage: .shapeStyle)
+            XCTAssertTrue(promoted === function)
+            XCTAssertTrue(promoted.library === parent)
+            XCTAssertFalse(promoted.backend === normal)
+            XCTAssertTrue(try function.loadFunction(on: device.rbDevice) === promoted.backend)
+            XCTAssertEqual(promoted.backend?.function.functionName, normal.function.functionName)
+            XCTAssertEqual(promoted.info.params.map(\.type), [.float])
+            XCTAssertTrue(promoted.explicitlyCompiled)
+            XCTAssertNoThrow(try RBFunctionLibrary.compileShader(device: device.rbDevice,
                 closure: wrong.closure, usage: .shapeStyle))
-            XCTAssertTrue(function.backend === normal)
-            XCTAssertTrue(function.isProtected)
-            XCTAssertFalse(function.explicitlyCompiled)
         }
-        let promoted = try RBFunctionLibrary.compileShader(device: device.rbDevice,
-            closure: valid.closure, usage: .shapeStyle)
-        XCTAssertTrue(promoted === function)
-        XCTAssertTrue(promoted.library === parent)
-        XCTAssertFalse(promoted.backend === normal)
-        XCTAssertTrue(try function.loadFunction(on: device.rbDevice) === promoted.backend)
-        XCTAssertEqual(promoted.backend?.function.functionName, normal.function.functionName)
-        XCTAssertEqual(promoted.info.params.map(\.type), [.float])
-        XCTAssertTrue(promoted.explicitlyCompiled)
-        XCTAssertNoThrow(try RBFunctionLibrary.compileShader(device: device.rbDevice,
-            closure: wrong.closure, usage: .shapeStyle))
     }
 
     func testSingleEntryRequestedNamesInReflectionCompile() async throws {
@@ -701,8 +967,11 @@ final class RBPreparedShaderTests: XCTestCase {
         try checkEncoderRetirement(graphics: nil, explicitlyCompiled: true)
     }
 
-    func testProtectedSourceRetirementWaitsForEncoderWithGraphicsDevice() throws {
-        try checkEncoderRetirement(graphics: graphicsContext(), explicitlyCompiled: true)
+    @MainActor
+    func testProtectedSourceRetirementWaitsForEncoderWithGraphicsDevice() async throws {
+        try await withGraphicsTestDeviceContext { graphics in
+            try checkEncoderRetirement(graphics: graphics, explicitlyCompiled: true)
+        }
     }
 
     func testUnprotectedSourceRetirementDoesNotWaitForUnrelatedEncoderWork() throws {
@@ -816,6 +1085,82 @@ final class RBPreparedShaderTests: XCTestCase {
         XCTAssertNil(weakSource)
         XCTAssertNil(weakError)
         XCTAssertNil(weakUnderlying)
+
+        // A missing entry during ordinary deferred loading uses the same
+        // diagnostic owner, while preparation and explicit compile do not.
+        owner = RBDevice(device: nil)
+        source = RBShaderLibrary(source: .data(try Data(contentsOf: fixtureURL())))
+        weakSource = source?.library
+        weakDevice = owner?.rbDevice
+        do {
+            let closure = RBCustomShader.Closure(library: source!.library,
+                name: "missing_queue_function", arguments: [.init(type: .float, floats: [1])])
+            let device = owner!.rbDevice
+            let function = try device.withQueueContext {
+                try XCTUnwrap(device.functionLibrary(source!.library,
+                    name: closure.function.name, usage: .colorEffect))
+                    .function(closure, usage: .colorEffect)
+            }
+            XCTAssertThrowsError(try function.argumentInterface(on: device))
+            XCTAssertThrowsError(try device.compileShader(closure, usage: .colorEffect))
+            device.withQueueContext {}
+            XCTAssertEqual(source!.library.referenceCount, 2,
+                "Preparation and explicit compile must not enqueue a source diagnostic")
+            XCTAssertThrowsError(try device.withEncoderContext { try function.loadFunction(on: device) })
+            device.withQueueContext {}
+            XCTAssertEqual(source!.library.referenceCount, 3,
+                "Deferred failure must retain its source until main-queue diagnostic delivery")
+        }
+        source = nil
+        owner = nil
+        XCTAssertNil(weakDevice)
+        XCTAssertNotNil(weakSource)
+        for _ in 0..<500 where weakSource != nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(weakSource)
+
+        // Matching the cached plan is distinct from loading a compatible GPU
+        // entry. First-use type/count failures also own deferred diagnostics.
+        let argumentPlans: [[RBCustomShader.Value]] = [
+            [.init(type: .float2, floats: [1, 0.25], count: 2), .init(type: .float, floats: [0.25])],
+            [.init(type: .float, floats: [1])],
+            [.init(type: .float, floats: [1]), .init(type: .float, floats: [0.25]),
+             .init(type: .float, floats: [0.75])],
+        ]
+        let signatureData = try Data(contentsOf: XCTUnwrap(Bundle.module.url(
+            forResource: "promoted_values", withExtension: "spv")))
+        for arguments in argumentPlans {
+            owner = RBDevice(device: nil)
+            source = RBShaderLibrary(source: .data(signatureData))
+            weakSource = source?.library
+            weakDevice = owner?.rbDevice
+            do {
+                let closure = RBCustomShader.Closure(library: source!.library,
+                    name: "promoted_values", arguments: arguments)
+                let device = owner!.rbDevice
+                let function = try device.withQueueContext {
+                    try XCTUnwrap(device.functionLibrary(source!.library,
+                        name: closure.function.name, usage: .shapeStyle))
+                        .function(closure, usage: .shapeStyle)
+                }
+                XCTAssertNoThrow(try function.info.prepareArguments(arguments))
+                XCTAssertThrowsError(try function.argumentInterface(on: device))
+                device.withQueueContext {}
+                XCTAssertEqual(source!.library.referenceCount, 2)
+                XCTAssertThrowsError(try device.withEncoderContext { try function.loadFunction(on: device) })
+                device.withQueueContext {}
+                XCTAssertEqual(source!.library.referenceCount, 3)
+            }
+            source = nil
+            owner = nil
+            XCTAssertNil(weakDevice)
+            XCTAssertNotNil(weakSource)
+            for _ in 0..<500 where weakSource != nil {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertNil(weakSource)
+        }
     }
 
     func testColdTextureLimitPrecedesSourceAndFunctionFailures() throws {
@@ -1156,4 +1501,174 @@ final class RBPreparedShaderTests: XCTestCase {
         XCTAssertEqual(calls.count, 0)
     }
 
+}
+
+
+extension RBPreparedShaderTests {
+    @MainActor
+    func testAutomaticCollectionRetiresOrdinaryFunctionsButKeepsProtectedAndRecentOwners() async throws {
+        try await withGraphicsTestDeviceContext { graphics in
+            let owner = RBDevice(device: graphics.device)
+            let device = owner.rbDevice
+            device.queue.sync {}
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".bundle")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let other = "custom_shading_scalar_color"
+            let bundle = try resourceBundle(root, files: [
+                "SPIRV/\(fixtureName).frag.spv": Data(contentsOf: fixtureURL()),
+                "SPIRV/\(other).frag.spv": Data(contentsOf: fixtureURL(other)),
+            ])
+            let library = ShaderLibrary.bundle(bundle)
+            let ordinarySource = ShaderLibrary(url: try fixtureURL())
+            let negativeSource = ShaderLibrary(data: Data([0]))
+            let frame = RBRenderFrame(device: device)
+            let requests = [shader(library, .float(0.25)), shader(library, .float(0.25)),
+                shader(library, .color(.red), name: other), shader(library, .float(0.25), name: "missing"),
+                shader(library, .color(.red), name: other)]
+                .map { $0.makeRBShader(in: nil) }
+            let usages: [VUI.Shader.UsageType] = [.shapeStyle, .colorEffect, .shapeStyle, .shapeStyle, .colorEffect]
+            let ordinaryRequest = shader(ordinarySource, .float(0.25)).makeRBShader(in: nil)
+            let negativeRequest = shader(negativeSource, .float(0.25)).makeRBShader(in: nil)
+            let watched = requests.map { _ in RetiredOwners() }
+            let old = RBDevice.Device.currentAge &- 1201
+            var identifiers: [UInt32] = []
+            for (index, request) in requests.enumerated() {
+                let function = try request.closure.function.function(in: frame, closure: request.closure,
+                    usage: usages[index])
+                device.withQueueContext { _ = frame.functionID(function) }
+                let prepared = try XCTUnwrap(device.functionLibraries[library.rbLibrary.library.identifier]?.library)
+                XCTAssertEqual(prepared.frameID, frame.frameID)
+                XCTAssertEqual(prepared.age, frame.age, "Frame lookup must stamp the Library before receiving")
+                if index != 3 {
+                    _ = try device.encoderQueue.sync { try function.loadFunction(on: device) }
+                }
+                if index == 0 {
+                    _ = try device.compileShader(request.closure, usage: usages[index])
+                } else if index == 1 {
+                    let wrong = shader(library, .float2(1, 2)).makeRBShader(in: nil)
+                    let previous = function.backend
+                    XCTAssertThrowsError(try device.compileShader(wrong.closure, usage: usages[index]))
+                    XCTAssertTrue(function.isProtected)
+                    XCTAssertFalse(function.explicitlyCompiled)
+                    XCTAssertTrue(function.backend === previous)
+                }
+                device.withQueueContext {
+                    function.setFrameID(frame.frameID &+ 1, age: index == 4 ? frame.age : old)
+                }
+                identifiers.append(function.identifier)
+                watched[index].function = function
+                watched[index].backend = function.backend
+                watched[index].library = prepared
+            }
+            let ordinaryOwners = RetiredOwners()
+            try device.withQueueContext {
+                let function = try ordinaryRequest.closure.function.function(in: frame,
+                    closure: ordinaryRequest.closure, usage: .shapeStyle)
+                _ = frame.functionID(function)
+                function.setFrameID(frame.frameID &+ 1, age: old)
+                let prepared = try XCTUnwrap(device.functionLibraries[ordinarySource.rbLibrary.library.identifier]?.library)
+                prepared.setFrameID(frame.frameID, age: old)
+                ordinaryOwners.function = function
+                ordinaryOwners.library = prepared
+                ordinaryOwners.backend = try device.encoderQueue.sync { try function.loadFunction(on: device) }
+                XCTAssertThrowsError(try negativeRequest.closure.function.function(in: frame,
+                    closure: negativeRequest.closure, usage: .shapeStyle))
+                watched[0].library!.setFrameID(frame.frameID, age: old)
+            }
+            device.queue.sync {} // Finish queuing the negative source's deferred error.
+            let encoderEntered = DispatchSemaphore(value: 0)
+            let releaseEncoder = DispatchSemaphore(value: 0)
+            let collected = DispatchSemaphore(value: 0)
+            device.encoderQueue.async {
+                encoderEntered.signal()
+                releaseEncoder.wait()
+            }
+            XCTAssertEqual(encoderEntered.wait(timeout: .now() + 5), .success)
+            defer { releaseEncoder.signal() }
+            device.requestBufferCollection()
+            device.queue.async { collected.signal() }
+            XCTAssertEqual(collected.wait(timeout: .now() + 0.1), .timedOut,
+                "Collection must drain earlier CPU encoding before retiring borrowed Functions")
+            XCTAssertNotNil(watched[2].function)
+            XCTAssertNotNil(ordinaryOwners.library)
+            releaseEncoder.signal()
+            XCTAssertEqual(collected.wait(timeout: .now() + 5), .success)
+            for index in [0, 1, 4] { XCTAssertNotNil(watched[index].function) }
+            for index in [2, 3] {
+                XCTAssertNil(watched[index].function)
+                XCTAssertNil(watched[index].backend)
+            }
+            XCTAssertNil(ordinaryOwners.library)
+            XCTAssertNil(ordinaryOwners.function)
+            XCTAssertNil(ordinaryOwners.backend)
+            XCTAssertEqual(ordinarySource.rbLibrary.library.observerCount, 0)
+            XCTAssertEqual(library.rbLibrary.library.observerCount, 1)
+            XCTAssertEqual(negativeSource.rbLibrary.library.observerCount, 1)
+            device.withQueueContext {
+                XCTAssertNotNil(device.functionLibraries[negativeSource.rbLibrary.library.identifier])
+                XCTAssertNil(device.functionLibraries[negativeSource.rbLibrary.library.identifier]?.library)
+            }
+            let next = RBRenderFrame(device: device)
+            for index in requests.indices {
+                let request = requests[index]
+                let function = try request.closure.function.function(in: next, closure: request.closure,
+                    usage: usages[index])
+                if [0, 1, 4].contains(index) { XCTAssertEqual(function.identifier, identifiers[index]) }
+                else { XCTAssertNotEqual(function.identifier, identifiers[index]) }
+            }
+            _ = try ordinaryRequest.closure.function.function(in: next, closure: ordinaryRequest.closure,
+                usage: .shapeStyle)
+            XCTAssertEqual(ordinarySource.rbLibrary.library.observerCount, 1)
+            withExtendedLifetime((library, ordinarySource, negativeSource, requests, ordinaryRequest,
+                                  negativeRequest, frame, next, owner)) {}
+        }
+    }
+
+    func testCollectionCanRetireAFunctionLibraryDuringSourceFinalization() async throws {
+        let owner = RBDevice(device: nil)
+        let device = owner.rbDevice
+        var wrapper: RBShaderLibrary? = RBShaderLibrary(source: .data(try Data(contentsOf: fixtureURL())))
+        let source = wrapper!.library
+        var request: RBCustomShader.Closure? = .init(library: source, name: fixtureName,
+            arguments: [.init(type: .float, floats: [0.25])])
+        let frame = RBRenderFrame(device: device)
+        weak var prepared: RBFunctionLibrary?
+        try device.withQueueContext {
+            _ = try request!.function.function(in: frame, closure: request!, usage: .shapeStyle)
+            prepared = device.functionLibraries[source.identifier]?.library
+            prepared!.setFrameID(frame.frameID, age: RBDevice.Device.currentAge &- 1201)
+        }
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        device.queue.async {
+            entered.signal()
+            release.wait()
+        }
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+        defer { release.signal() }
+        device.requestBufferCollection()
+        request = nil
+        wrapper = nil
+        let lock = observerLock(source)
+        var held = false
+        for _ in 0..<500 {
+            if isLocked(lock) {
+                held = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(held)
+        XCTAssertEqual(source.referenceCount, 0)
+        release.signal()
+        let drained = DispatchSemaphore(value: 0)
+        device.queue.async { drained.signal() }
+        let completed = { drained.wait(timeout: .now() + 5) }()
+        XCTAssertEqual(completed, .success, "Collection and source callback must finish without a lock cycle")
+        guard completed == .success else { return }
+        XCTAssertNil(prepared)
+        XCTAssertEqual(source.observerCount, 0)
+        XCTAssertTrue(device.withQueueContext { device.functionLibraries.isEmpty })
+        withExtendedLifetime((source, owner)) {}
+    }
 }

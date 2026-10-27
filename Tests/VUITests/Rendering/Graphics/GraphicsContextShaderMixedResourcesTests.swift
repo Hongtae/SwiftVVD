@@ -22,26 +22,29 @@ final class GraphicsContextShaderMixedResourcesTests: XCTestCase {
         }
     }
 
-    func testCompletePublicMixedShaderResources() throws {
-        let device = try makeGraphicsTestDeviceContext()
-        XCTAssertEqual(mixedResourcesReferences.count, 480)
-        let selected = ProcessInfo.processInfo.environment["VUI_SHADER_MIXED_RESOURCES_SCENE"].flatMap(Int.init)
-        for scene in selected.map({ [$0] }) ?? Array(0..<480) {
-            let data = try XCTUnwrap(Data(base64Encoded: mixedResourcesReferences[scene]))
-            let output = OutputStream.toMemory()
-            guard case .success = decompress(input: InputStream(data: data), output: output, algorithm: .zstd) else {
-                return XCTFail("Invalid complete reference")
-            }
-            let native = Array(try XCTUnwrap(output.property(forKey: .dataWrittenToMemoryStreamKey) as? Data))
-            let count = scene % 2 == 0 ? 2304 : 9216
-            XCTAssertEqual(native.count, count * 2)
-            let immediate = try render(scene, recorded: false, device: device)
-            let recorded = try render(scene, recorded: true, device: device)
-            XCTAssertEqual(recorded, immediate, "Replay scene \(scene)")
-            for build in 0..<2 {
-                let expected = native[(build * count)..<((build + 1) * count)]
-                let maximum = zip(immediate, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
-                XCTAssertLessThanOrEqual(maximum, 2, "Scene \(scene), native build \(build), max \(maximum)")
+    @MainActor
+    func testCompletePublicMixedShaderResources() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            defer { retainedDeviceResources = nil }
+            XCTAssertEqual(mixedResourcesReferences.count, 480)
+            let selected = ProcessInfo.processInfo.environment["VUI_SHADER_MIXED_RESOURCES_SCENE"].flatMap(Int.init)
+            for scene in selected.map({ [$0] }) ?? Array(0..<480) {
+                let data = try XCTUnwrap(Data(base64Encoded: mixedResourcesReferences[scene]))
+                let output = OutputStream.toMemory()
+                guard case .success = decompress(input: InputStream(data: data), output: output, algorithm: .zstd) else {
+                    return XCTFail("Invalid complete reference")
+                }
+                let native = Array(try XCTUnwrap(output.property(forKey: .dataWrittenToMemoryStreamKey) as? Data))
+                let count = scene % 2 == 0 ? 2304 : 9216
+                XCTAssertEqual(native.count, count * 2)
+                let immediate = try render(scene, recorded: false, device: device)
+                let recorded = try render(scene, recorded: true, device: device)
+                XCTAssertEqual(recorded, immediate, "Replay scene \(scene)")
+                for build in 0..<2 {
+                    let expected = native[(build * count)..<((build + 1) * count)]
+                    let maximum = zip(immediate, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                    XCTAssertLessThanOrEqual(maximum, 2, "Scene \(scene), native build \(build), max \(maximum)")
+                }
             }
         }
     }
@@ -73,7 +76,7 @@ final class GraphicsContextShaderMixedResourcesTests: XCTestCase {
         context.finish()
         let completed = expectation(description: "mixed shader resources readback")
         commands.addCompletedHandler { _ in completed.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [completed], timeout: 10)
         let result = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
         XCTAssertEqual(result.count, Int(pixels.width * pixels.height * 4))

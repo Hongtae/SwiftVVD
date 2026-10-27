@@ -151,7 +151,7 @@ final class SuppliedFontDescriptorTests: XCTestCase {
             }
             let completed = expectation(description: "Supplied variant readback")
             commands.addCompletedHandler { _ in completed.fulfill() }
-            XCTAssertTrue(commands.commit())
+            XCTAssertNoThrow(try commands.commit())
             wait(for: [completed], timeout: 15)
             let buffer = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
             let pixels = Array(UnsafeRawBufferPointer(start: try XCTUnwrap(buffer.contents()), count: 256 * 64 * 4))

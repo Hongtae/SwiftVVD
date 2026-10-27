@@ -124,14 +124,18 @@ final class RBLayerBuilderTests: XCTestCase {
             default: break
             }
             builder.draw(wrapper, in: destination)
-            if variant == 1 {
-                // Multi-item groups use the complete chain receiver rather
-                // than the singleton extraction receiver.
-                XCTAssertEqual(destination.items.count, 2)
+            if variant == 1 || variant == 4 {
+                // The whole-chain receiver accepts eligible single and
+                // multiple item groups before singleton extraction.
+                XCTAssertEqual(destination.items.count, variant == 1 ? 2 : 1)
                 XCTAssertTrue(destination.firstItem === child)
                 XCTAssertNil(wrapper.layer)
                 XCTAssertNil(layer.firstItem)
                 XCTAssertNil(layer.lastItem)
+                if variant == 4 {
+                    XCTAssertEqual(layer.flags, 0)
+                    XCTAssertEqual(destination.flags, 0x1100)
+                }
                 continue
             }
             XCTAssertTrue(destination.singleItem === wrapper, "variant \(variant)")
@@ -233,7 +237,7 @@ final class RBLayerBuilderTests: XCTestCase {
         builder.draw(source, in: destination)
         XCTAssertTrue(destination.singleItem === source)
         XCTAssertTrue(next.received === source)
-        XCTAssertTrue(source.style === next)
+        XCTAssertNil(source.style)
         XCTAssertTrue(source.clip === clip)
         XCTAssertTrue(source.layer === sourceLayer)
         XCTAssertEqual(source.alpha, Float16(0.7))
@@ -247,9 +251,10 @@ final class RBLayerBuilderTests: XCTestCase {
     }
 
     func testThresholdSeparatesEffectAndCommandBoundaries() throws {
-        for variant in 0..<9 {
+        for variant in 0..<11 {
             let builder = RBDisplayList.Builder()
             builder.setProfile(.init(rawValue: 2))
+            builder.preservesExecutionCommands = variant == 10
             let child = try primitive()
             let nested: RBDisplayList.Item = variant == 4
                 ? RBDisplayList.LayerItem(layer: .init(taking: [try primitive()], scale: 1), profile: builder.profile)
@@ -263,17 +268,36 @@ final class RBLayerBuilderTests: XCTestCase {
                               color: RecordedColor(.init(red: 1, green: 0, blue: 0))),
                 transform: variant == 6 ? .init(scaleX: 0, y: 1) : .identity,
                 hasClip: false, filterOptions: variant == 7 ? .linearColor : [])
-            if variant == 8 {
+            if variant == 8 || variant == 9 {
                 style.clip = RBDisplayList.ClipNode(clip: RBDisplayList.Clip.make(.init(
                     transform: .identity, contents: .path(Path(ellipseIn: CGRect(x: 0, y: 0, width: 20, height: 20)),
                                                         .init(), []))), next: nil)
+                if variant == 9 {
+                    style.clip = RBDisplayList.ClipNode(clip: style.clip!.clip, next: style.clip)
+                }
             }
             builder.heap.ownObject(style)
-            let item: RBDisplayList.Item = variant == 0 ? child : source
+            let item: RBDisplayList.Item = variant == 0 || variant == 10 ? child : source
+            if variant == 10 {
+                let viewport = CGRect(x: 0, y: 0, width: 20, height: 20)
+                let context = GraphicsContext(recording: RBDisplayList(viewport: viewport), environment: .init(),
+                    inputs: .init(sceneResources: SceneResources(), viewport: viewport,
+                                  contentScaleFactor: 1, resourceCommandQueue: nil))
+                item.recording = .init(state: .init(context),
+                    contents: .fill(Path(viewport), .color(.red), .init()), geometryBounds: viewport)
+            }
             item.style = style
             let destination = RBDisplayList.Layer(flags: 0x100)
             builder.draw(item, in: destination)
-            if (1...4).contains(variant) {
+            if variant == 0 {
+                let output = try XCTUnwrap(destination.singleItem as? RBDisplayList.LayerItem)
+                XCTAssertFalse(output === item)
+                XCTAssertNil(output.style)
+                XCTAssertNil(item.style)
+                XCTAssertTrue(output.layer?.singleItem === child)
+                XCTAssertTrue(output.layer?.firstFilter is RBDisplayList.GenericFilter<RBAlphaThresholdEffect>)
+                XCTAssertNil(output.layer?.firstFilter?.next)
+            } else if (1...4).contains(variant) {
                 let output = try XCTUnwrap(destination.singleItem as? RBDisplayList.LayerItem)
                 XCTAssertNotNil(output.effect.layerEffect as? RBDisplayList.GenericEffect<RBAlphaThresholdEffect>)
                 XCTAssertNil(output.style)
@@ -286,11 +310,18 @@ final class RBLayerBuilderTests: XCTestCase {
                     XCTAssertEqual(output.layer?.flags, 0x82)
                 }
                 if variant == 3 { XCTAssertNotNil(source.effect.projection) }
+            } else if variant == 8 {
+                // A single Primitive clip has a prepared receiver; compound
+                // clips retain the command boundary in the following variant.
+                XCTAssertTrue(destination.singleItem === item)
+                XCTAssertNil(item.style)
+                XCTAssertTrue(item.clip === style.clip)
+                XCTAssertNotNil(layer.firstFilter as? RBDisplayList.GenericFilter<RBAlphaThresholdEffect>)
             } else {
                 XCTAssertTrue(destination.singleItem === item, "variant \(variant)")
                 XCTAssertTrue(item.style === style, "variant \(variant)")
             }
-            XCTAssertNil(layer.firstFilter)
+            if variant != 8 { XCTAssertNil(layer.firstFilter) }
         }
     }
 

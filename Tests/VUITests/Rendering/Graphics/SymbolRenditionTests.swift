@@ -90,7 +90,7 @@ final class SymbolRenditionTests: XCTestCase {
                     } else { try paint(&context) }
                     let done = expectation(description: "rendition readback")
                     commands.addCompletedHandler { _ in done.fulfill() }
-                    XCTAssertTrue(commands.commit())
+                    XCTAssertNoThrow(try commands.commit())
                     wait(for: [done], timeout: 10)
                     let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
                     var maximumDifference = 0
@@ -161,7 +161,7 @@ final class SymbolRenditionTests: XCTestCase {
             let commands = try XCTUnwrap(queue.makeCommandBuffer())
             let done = expectation(description: "catalog raster readback")
             commands.addCompletedHandler { _ in done.fulfill() }
-            XCTAssertTrue(commands.commit())
+            XCTAssertNoThrow(try commands.commit())
             wait(for: [done], timeout: 10)
             XCTAssertEqual(try readGraphicsRGBA8(XCTUnwrap(actual.texture), device: device),
                            try readGraphicsRGBA8(XCTUnwrap(expected.texture), device: device))

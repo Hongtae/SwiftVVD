@@ -147,6 +147,7 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
     }
 
     private final class TestTexture: Texture {
+        let allocatedSize = 0
         let device: GraphicsDevice
         init(device: GraphicsDevice) { self.device = device }
         var pixelFormat: PixelFormat { .r8Unorm }
@@ -176,12 +177,12 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
         var samplerWrites: [Int] { bindings.withLock { $0.samplerWrites } }
 
         init(device: GraphicsDevice) { self.device = device }
-        func setBuffer(_ buffer: GPUBuffer, offset: Int, length: Int, binding: Int) {}
-        func setBufferArray(_ buffers: [BufferBindingInfo], binding: Int) {}
-        func setTexture(_ texture: Texture, binding: Int) {
+        func setBuffer(_ buffer: GPUBuffer?, offset: Int, length: Int, binding: Int) {}
+        func setBufferArray(_ buffers: [BufferBindingInfo?], binding: Int) {}
+        func setTexture(_ texture: Texture?, binding: Int) {
             bindings.withLock { $0.textures[binding] = texture }
         }
-        func setTextureArray(_ textures: [Texture], binding: Int) {
+        func setTextureArray(_ textures: [Texture?], binding: Int) {
             for (offset, texture) in textures.enumerated() {
                 setTexture(texture, binding: binding + offset)
             }
@@ -201,7 +202,7 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
 
     private func makeDeviceResources(_ device: TestDevice) -> RenderDeviceResources {
         RenderDeviceResources(
-            device: device, shaderFunctions: [:],
+            device: device, renderDevice: RBDevice(device: nil).rbDevice, shaderFunctions: [:],
             bindingLayout1: .init(bindings: [
                 .init(binding: 0, type: .textureSampler, arrayLength: 1)
             ]),
@@ -446,7 +447,7 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
             vertexFunction: TestFunction(device: device, stage: .vertex),
             fragmentFunction: TestFunction(device: device, stage: .fragment))
         return RenderDeviceResources(
-            device: device,
+            device: device, renderDevice: RBDevice(device: nil).rbDevice,
             shaderFunctions: [.vertexColor: functions, .stencil: functions, .projectiveImage: functions],
             bindingLayout1: .init(bindings: []), bindingLayout2: .init(bindings: []),
             defaultSampler: TestSampler(device: device), pixelSampler: TestSampler(device: device),

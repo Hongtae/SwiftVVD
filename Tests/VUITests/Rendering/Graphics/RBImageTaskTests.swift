@@ -181,6 +181,17 @@ final class RBImageTaskTests: XCTestCase {
     }
 
     @MainActor
+    func testOriginalImageTaskBuffersAndPassesWithoutHalfFeatures() async throws {
+        let originals = try decode([String].self, pixelReferences)
+        XCTAssertEqual(originals.count, 288)
+        let selected = ProcessInfo.processInfo.environment["VUI_IMAGE_TASK_SCENE"].flatMap(Int.init)
+        let scenes = selected.map { [$0] } ?? Array(0..<288)
+        try await verifyImages(scenes.map { ($0, $0, 0) },
+                               originals: scenes.map { originals[$0] },
+                               disableHalfFeatures: true)
+    }
+
+    @MainActor
     func testMultipleMaskArenaGrowthPreservesOriginalPixelsAndPasses() async throws {
         let originals = try decode([String].self, heapMaskReferences)
         try await verifyImages([(1007, 7, 4), (2007, 7, 12), (3007, 7, 15)], originals: originals)
@@ -188,39 +199,52 @@ final class RBImageTaskTests: XCTestCase {
 
     @MainActor
     private func verifyImages(_ inputs: [(identifier: Int, scene: Int, masks: Int)],
-                              originals: [String]) async throws {
+                              originals: [String], disableHalfFeatures: Bool = false) async throws {
         XCTAssertEqual(inputs.count, originals.count)
         try await withGraphicsTestDeviceContext { device in
+            let baseQueue = try XCTUnwrap(device.renderQueue())
+            let queue: CommandQueue
             let featureMask: GraphicsDeviceFeatureMask?
             let floatResources: RenderDeviceResources?
-            if ProcessInfo.processInfo.environment["VUI_IMAGE_TASK_DISABLE_FLOAT16"] == "1" {
+            let halfDisabled = disableHalfFeatures ||
+                ProcessInfo.processInfo.environment["VUI_IMAGE_TASK_DISABLE_FLOAT16"] == "1"
+            if halfDisabled {
                 let masked = GraphicsDeviceFeatureMask(device.device,
-                    features: device.device.features.subtracting([.float16Arithmetic, .float16InputOutput]))
+                    features: device.device.features.subtracting([.float16Arithmetic, .float16InputOutput]),
+                    enforceHalfStageIO: true)
                 featureMask = masked
-                let maskedQueue = try XCTUnwrap(masked.makeCommandQueue(flags: .render))
-                floatResources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: maskedQueue))
+                queue = masked.wrapping(baseQueue)
+                floatResources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
             } else {
+                queue = baseQueue
                 featureMask = nil
                 floatResources = nil
             }
-            // Feature selection belongs to shader resources. Keep the actual
-            // queue and textures on the same physical device for preparation.
-            let queue = try XCTUnwrap(device.renderQueue())
+            // Reuse the physical queue and unwrap masked resources only at
+            // its encoder boundary. A second physical queue may be unavailable.
+            let drawingDevice = queue.device
             var retainedResources: RenderDeviceResources?
             for (index, input) in inputs.enumerated() {
                 let scene = input.scene
-                let owner = try source(scene, texture: bitmap(scene, device: device), extraMasks: input.masks)
+                let bitmap = try bitmap(scene, device: device)
+                let sampled = featureMask?.wrapping(bitmap) ?? bitmap
+                let owner = try source(scene, texture: sampled, extraMasks: input.masks)
                 defer { withExtendedLifetime(owner) {} }
                 let source = try XCTUnwrap(owner.rootLayer)
                 let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
-                let targets = try XCTUnwrap(RenderTargetSet(device: device.device, width: 32, height: 32, colorFormat: format(scene)))
-                let texture = try XCTUnwrap(device.device.makeTexture(descriptor: .init(textureType: .type2D,
+                let packetScene = Int(ProcessInfo.processInfo.environment["VUI_IMAGE_TASK_PACKET_SCENE"] ?? "3") ?? 3
+                let packets = input.identifier == packetScene
+                    ? ProcessInfo.processInfo.environment["VUI_IMAGE_TASK_PACKET_DIRECTORY"] : nil
+                commands.captureVertices = packets != nil
+                commands.captureIndexedVertices = packets != nil
+                let targets = try XCTUnwrap(RenderTargetSet(device: drawingDevice, width: 32, height: 32, colorFormat: format(scene)))
+                let texture = try XCTUnwrap(drawingDevice.makeTexture(descriptor: .init(textureType: .type2D,
                     pixelFormat: format(scene), width: 32, height: 32, usage: [.renderTarget, .sampled, .copySource, .copyDestination])))
                 targets.backdrop = texture
                 let pattern: [UInt8] = format(scene) == .rgba16Float
                     ? [Float16(0.125), 0.25, 0.375, 1].withUnsafeBytes { Array($0) } : [32, 64, 96, 255]
                 let initial = (0..<1024).flatMap { _ in pattern }
-                let buffer = try XCTUnwrap(device.device.makeBuffer(length: initial.count, storageMode: .shared, cpuCacheMode: .writeCombined))
+                let buffer = try XCTUnwrap(drawingDevice.makeBuffer(length: initial.count, storageMode: .shared, cpuCacheMode: .writeCombined))
                 initial.withUnsafeBytes { try! XCTUnwrap(buffer.contents()).copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
                 buffer.flush()
                 let copy = try XCTUnwrap(commands.makeCopyCommandEncoder())
@@ -247,9 +271,10 @@ final class RBImageTaskTests: XCTestCase {
                                "scene \(scene) must retain the original pass count")
                 let done = expectation(description: "image task completion")
                 commands.addCompletedHandler { _ in done.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 wait(for: [done], timeout: 10)
-                let staging = try XCTUnwrap(device.makeCPUAccessible(texture: texture))
+                let staging = try XCTUnwrap(device.makeCPUAccessible(
+                    texture: GraphicsDeviceFeatureMask.unwrappedTexture(texture)))
                 let pointer = try XCTUnwrap(staging.contents())
                 var raw = Array(UnsafeRawBufferPointer(start: pointer, count: 1024 * (format(scene) == .rgba16Float ? 8 : 4)))
                 if [.bgra8Unorm, .bgra8Unorm_srgb].contains(format(scene)) {
@@ -266,18 +291,38 @@ final class RBImageTaskTests: XCTestCase {
                 let actual = rgba(raw), reference = rgba(expected)
                 let maximum = zip(actual, reference).map { abs(Int($0) - Int($1)) }.max() ?? 0
                 XCTAssertLessThanOrEqual(maximum, ProcessInfo.processInfo.environment["VUI_GRAPHICS_TEST_API"] == "vulkan" ? 2 : 1, "scene \(scene) max \(maximum)")
-                if let path = ProcessInfo.processInfo.environment["VUI_IMAGE_TASK_CAPTURE"] {
+                if let path = ProcessInfo.processInfo.environment["VUI_IMAGE_TASK_CAPTURE_DIRECTORY"] ??
+                    ProcessInfo.processInfo.environment["VUI_IMAGE_TASK_CAPTURE"] {
                     let url = URL(fileURLWithPath: path)
+                        .appendingPathComponent("half-disabled-\(halfDisabled)")
                     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
                     try Data(raw).write(to: url.appendingPathComponent("actual-\(input.identifier).raw"))
+                }
+                if let packets {
+                    let encoders: [[String: Any]] = commands.encoders.map { encoder in
+                        return ["vertices": encoder.indexedVertexDraws,
+                                "vertexStride": encoder.indexedVertexStride,
+                                "indices": encoder.indexDraws,
+                                "baseVertices": encoder.indexBaseVertices,
+                                "baseInstances": encoder.indexBaseInstances,
+                                "constants": encoder.drawFragmentConstantUpdates.map { $0?.base64EncodedString() ?? "" },
+                                "viewports": encoder.viewports.map { viewport in
+                                    [viewport.x, viewport.y, viewport.width, viewport.height, viewport.nearZ, viewport.farZ]
+                                        .map { String($0.bitPattern, radix: 16) }
+                                }]
+                    }
+                    let url = URL(fileURLWithPath: packets).appendingPathComponent("half-disabled-\(halfDisabled)")
+                    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+                    let data = try JSONSerialization.data(withJSONObject: ["encoders": encoders], options: [.sortedKeys])
+                    try data.write(to: url.appendingPathComponent("actual-\(input.identifier).json"))
                 }
                 withExtendedLifetime(retainedResources) {}
             }
             if let featureMask {
                 let outputs = featureMask.loadedShaderOutputs
-                XCTAssertEqual(outputs["task_image.frag"], [.float4])
-                XCTAssertEqual(outputs["task_image_coverage.frag"], [.float2])
-                XCTAssertEqual(outputs["task_image_coverage_depth.frag"], [.float2])
+                XCTAssertEqual(outputs["task_image.rte16.frag"], [.float4])
+                XCTAssertEqual(outputs["task_image_coverage.rte16.frag"], [.float2])
+                XCTAssertEqual(outputs["task_image_coverage_depth.rte16.frag"], [.float2])
             }
         }
     }
@@ -327,7 +372,7 @@ final class RBImageTaskTests: XCTestCase {
             XCTAssertNil(retainedImage)
             let done = expectation(description: "released source image completion")
             commands.addCompletedHandler { _ in done.fulfill() }
-            XCTAssertTrue(commands.commit())
+            XCTAssertNoThrow(try commands.commit())
             wait(for: [done], timeout: 10)
             let staging = try XCTUnwrap(device.makeCPUAccessible(texture: output))
             var actual = Array(UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()), count: 4096))
@@ -335,7 +380,48 @@ final class RBImageTaskTests: XCTestCase {
             let expected = Array(try XCTUnwrap(Data(base64Encoded: originals[0])))
             XCTAssertLessThanOrEqual(zip(actual, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0,
                 ProcessInfo.processInfo.environment["VUI_GRAPHICS_TEST_API"] == "vulkan" ? 2 : 1)
+            try verifyDegenerateImageDraws(device: device, queue: queue)
         }
+    }
+
+    @MainActor
+    private func verifyDegenerateImageDraws(device: GraphicsDeviceContext, queue: CommandQueue) throws {
+        // Keep backend draw recording even when there can be no fragments.
+        // This guards command/pass lifetime, independently of map coefficients.
+        let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
+        commands.captureVertices = true
+        let viewport = CGRect(x: 0, y: 0, width: 32, height: 32)
+        let context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+            viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
+            resolution: viewport.size, commandBuffer: commands))
+        context.finish()
+        let before = commands.descriptors.count
+        let pass = try XCTUnwrap(RBRenderPass(frame: context.drawingBackend.renderFrame,
+            commandBuffer: commands, backdrop: context.backdrop, viewport: viewport,
+            deviceResources: context.deviceResources, uploadBufferArena: context.uploadBufferArena,
+            initialState: .clear, extraAttachments: .coverage))
+        let bindings = try XCTUnwrap(pass.imageBindings(try bitmap(0, device: device),
+                                                       interpolation: Image.Interpolation.none))
+        let indices = try XCTUnwrap(pass.device.primitiveIndexDraws(hasInnerMesh: false).first)
+        let vertices = Array(repeating: _Vertex(position: (0, 0), texcoord: (0, 0),
+                                               color: (0.5, 0.5, 0, 1)), count: 4)
+        for count in [1, 2, 4] {
+            XCTAssertTrue(pass.append(shader: .taskImage, vertices: vertices, blend: .opaque,
+                constants: Data(count: 84), state: SIMD2(2, 0), bounds: viewport, scissor: nil,
+                read: 0, write: 2, indexDraws: [(indices.region, count)], bindings: bindings))
+        }
+        XCTAssertEqual(pass.queue?.operations.count, 3)
+        pass.finish()
+        XCTAssertEqual(commands.descriptors.count - before, 1)
+        XCTAssertEqual(commands.encoders.dropFirst(before).flatMap(\.indexDraws).map(\.count).sorted(), [1, 2, 4])
+        let done = expectation(description: "degenerate image completion")
+        commands.addCompletedHandler { _ in done.fulfill() }
+        XCTAssertNoThrow(try commands.commit())
+        wait(for: [done], timeout: 10)
+        let staging = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
+        let count = context.backdrop.width * context.backdrop.height * context.backdrop.pixelFormat.bytesPerPixel
+        let pixels = Array(UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()), count: count))
+        XCTAssertEqual(pixels, Array(repeating: 0, count: count))
     }
 
     private let tintReferences = """

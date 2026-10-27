@@ -1,0 +1,128 @@
+[
+  {
+    "scene": 0,
+    "mode": 0,
+    "opacity": 1.0,
+    "clip": 0,
+    "failure": -1
+  },
+  {
+    "scene": 1,
+    "mode": 0,
+    "opacity": 1.0,
+    "clip": 1,
+    "failure": -1
+  },
+  {
+    "scene": 2,
+    "mode": 0,
+    "opacity": 1.0,
+    "clip": 2,
+    "failure": -1
+  },
+  {
+    "scene": 3,
+    "mode": 0,
+    "opacity": 0.6,
+    "clip": 0,
+    "failure": -1
+  },
+  {
+    "scene": 4,
+    "mode": 0,
+    "opacity": 0.6,
+    "clip": 1,
+    "failure": -1
+  },
+  {
+    "scene": 5,
+    "mode": 0,
+    "opacity": 0.6,
+    "clip": 2,
+    "failure": -1
+  },
+  {
+    "scene": 6,
+    "mode": 1,
+    "opacity": 1.0,
+    "clip": 0,
+    "failure": -1
+  },
+  {
+    "scene": 7,
+    "mode": 1,
+    "opacity": 1.0,
+    "clip": 1,
+    "failure": -1
+  },
+  {
+    "scene": 8,
+    "mode": 1,
+    "opacity": 1.0,
+    "clip": 2,
+    "failure": -1
+  },
+  {
+    "scene": 9,
+    "mode": 1,
+    "opacity": 0.6,
+    "clip": 0,
+    "failure": -1
+  },
+  {
+    "scene": 10,
+    "mode": 1,
+    "opacity": 0.6,
+    "clip": 1,
+    "failure": -1
+  },
+  {
+    "scene": 11,
+    "mode": 1,
+    "opacity": 0.6,
+    "clip": 2,
+    "failure": -1
+  },
+  {
+    "scene": 12,
+    "mode": 0,
+    "opacity": 1.0,
+    "clip": 2,
+    "failure": 0
+  },
+  {
+    "scene": 13,
+    "mode": 0,
+    "opacity": 1.0,
+    "clip": 2,
+    "failure": 1
+  },
+  {
+    "scene": 14,
+    "mode": 0,
+    "opacity": 1.0,
+    "clip": 2,
+    "failure": 2
+  },
+  {
+    "scene": 15,
+    "mode": 1,
+    "opacity": 1.0,
+    "clip": 2,
+    "failure": 0
+  },
+  {
+    "scene": 16,
+    "mode": 1,
+    "opacity": 1.0,
+    "clip": 2,
+    "failure": 1
+  },
+  {
+    "scene": 17,
+    "mode": 1,
+    "opacity": 1.0,
+    "clip": 2,
+    "failure": 2
+  }
+]

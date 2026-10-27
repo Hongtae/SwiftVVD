@@ -15,11 +15,10 @@ extension RBDisplayList.LayerTask {
         guard let source = texture?.resource else { return true }
         guard effect.projection == nil,
               alpha.isFinite, (0...1).contains(alpha),
-              blend == .normal || blend.clipMode != nil && effect.layerEffect is RBDisplayList.GenericEffect<RBCustomEffect>,
-              layer.flags >> 8 & 2 == 0 else { return false }
+              blend == .normal || blend.clipMode != nil && effect.layerEffect is RBDisplayList.GenericEffect<RBCustomEffect>
+        else { return false }
         let inverse = layer.scale == 0 ? 1 : 1 / layer.scale
-        guard inverse.isFinite, inverse > 0, inverse == 1 || alpha == 1,
-              !masked || inverse == 1 else { return false }
+        guard inverse.isFinite, inverse > 0, inverse == 1 || alpha == 1 || effect.isEmpty else { return false }
         let sourceOrigin = origin &+ bounds.origin &- inputOrigin
         let size = SIMD2(Float(bounds.size.x), Float(bounds.size.y))
         let sourceRect = RBRect(origin: SIMD2(Float(sourceOrigin.x), Float(sourceOrigin.y)), size: size)
@@ -42,7 +41,6 @@ extension RBDisplayList.Layer {
               destination: RBRect, filtered: Bool, outset: Bool,
               masked: Bool = false, alpha: Float = 1,
               offset: SIMD2<Int32> = .zero, blend: RBBlendFunction = .normal) -> Bool {
-        guard !masked || !filtered else { return false }
         guard rectangle.size.x > 0, rectangle.size.y > 0,
               destination.size.x > 0, destination.size.y > 0 else { return true }
         let size = SIMD2(Float(source.texture.width), Float(source.texture.height))
@@ -55,6 +53,7 @@ extension RBDisplayList.Layer {
             transform: CGAffineTransform(a: CGFloat(scale.x), b: 0, c: 0, d: CGFloat(scale.y),
                 tx: CGFloat(translation.x), ty: CGFloat(translation.y)),
             tint: SIMD4(repeating: 1), usesImageAlpha: false)
+        paint.flags = UInt8(flags >> 8 & 2)
         let reciprocal = SIMD2(RBFloatMath.reciprocal(size.x), RBFloatMath.reciprocal(size.y))
         let pad = SIMD2<Float>(repeating: outset ? 1 : 0)
         paint.window = RBRect(origin: (rectangle.origin - pad) * reciprocal,

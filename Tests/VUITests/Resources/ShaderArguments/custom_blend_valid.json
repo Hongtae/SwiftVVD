@@ -1,0 +1,50 @@
+[
+  {
+    "scene": 0,
+    "mode": 0,
+    "opacity": 1,
+    "first": true
+  },
+  {
+    "scene": 1,
+    "mode": 0,
+    "opacity": 1,
+    "first": false
+  },
+  {
+    "scene": 2,
+    "mode": 0,
+    "opacity": 0.6,
+    "first": true
+  },
+  {
+    "scene": 3,
+    "mode": 0,
+    "opacity": 0.6,
+    "first": false
+  },
+  {
+    "scene": 4,
+    "mode": 1,
+    "opacity": 1,
+    "first": true
+  },
+  {
+    "scene": 5,
+    "mode": 1,
+    "opacity": 1,
+    "first": false
+  },
+  {
+    "scene": 6,
+    "mode": 1,
+    "opacity": 0.6,
+    "first": true
+  },
+  {
+    "scene": 7,
+    "mode": 1,
+    "opacity": 0.6,
+    "first": false
+  }
+]

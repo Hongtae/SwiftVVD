@@ -15,8 +15,13 @@ extension ImageTexture {
         // The upload is already submitted on this queue. Publish its completion
         // with the resource so another queue cannot sample unfinished pixels.
         completion.encodeSignalSemaphore(ready, value: 1)
-        self.init(texture, ready: ready, producer: queue)
+        self.init(texture, sourceKind: .bitmap, ready: ready, producer: queue)
         completion.addCompletedHandler { [weak self] _ in self?.completeProduction() }
-        guard completion.commit() else { return nil }
+        do {
+            try completion.commit()
+        } catch {
+            Log.error("Command submission failed: \(error)")
+            return nil
+        }
     }
 }

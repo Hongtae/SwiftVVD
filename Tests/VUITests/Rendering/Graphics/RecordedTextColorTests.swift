@@ -45,7 +45,7 @@ final class RecordedTextColorTests: XCTestCase {
         draw(&context)
         let finished = expectation(description: "recorded color rendering")
         context.commandBuffer.addCompletedHandler { _ in finished.fulfill() }
-        XCTAssertTrue(context.commandBuffer.commit())
+        XCTAssertNoThrow(try context.commandBuffer.commit())
         wait(for: [finished], timeout: 10)
         return try readGraphicsRGBA8(context.backdrop, device: device)
     }
@@ -132,8 +132,12 @@ final class RecordedTextColorTests: XCTestCase {
         let copy = try XCTUnwrap(transform.copy() as? RBDisplayListTransform)
         transform.addColorReplacement(from: SIMD4(1, 0, 0, wildcard),
             to: SIMD4(0, 1, 0, 1), colorSpace: .linearSRGB)
-        XCTAssertEqual(recordedItems(in: transform.copyApplyingToDisplayList(source))[0].color?.components, SIMD4(0, 1, 0, 0.25))
-        XCTAssertEqual(recordedItems(in: copy.copyApplyingToDisplayList(source))[0].color?.components, SIMD4(1, 0, 0, 0.25))
+        let transformed = try XCTUnwrap(recordedItems(in: transform.copyApplyingToDisplayList(source)).first
+            as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color>)
+        let copied = try XCTUnwrap(recordedItems(in: copy.copyApplyingToDisplayList(source)).first
+            as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color>)
+        XCTAssertEqual(transformed.fill.value.components, SIMD4(0, 1, 0, 0.25))
+        XCTAssertEqual(copied.fill.value.components, SIMD4(1, 0, 0, 0.25))
         XCTAssertEqual(try render(device) { source.draw(in: $0) }, original)
     }
 
@@ -369,21 +373,21 @@ final class RecordedTextColorTests: XCTestCase {
             let selected = predicate.copyFilteredDisplayList(source)
             let items = recordedItems(in: selected)
             XCTAssertEqual(items.count, 3)
-            let copy = try XCTUnwrap(items[0].state.style as? RBDisplayList.ShadowStyle)
+            let copy = try XCTUnwrap(items[0].style as? RBDisplayList.ShadowStyle)
             XCTAssertEqual(copy.options.contains(.shadowOnly), reversed)
-            XCTAssertTrue(items.allSatisfy { $0.state.style === copy })
-            XCTAssertFalse(copy === source.items[0].state.style)
-            XCTAssertEqual((source.items[0].state.style as? RBDisplayList.ShadowStyle)?.options, [])
+            XCTAssertTrue(items.allSatisfy { $0.style === copy })
+            XCTAssertFalse(copy === source.items[0].style)
+            XCTAssertEqual((source.items[0].style as? RBDisplayList.ShadowStyle)?.options, [])
             let another = recordedItems(in: predicate.copyFilteredDisplayList(source))
-            XCTAssertFalse(another[0].state.style === copy)
-            XCTAssertTrue(another.allSatisfy { $0.state.style === another[0].state.style })
+            XCTAssertFalse(another[0].style === copy)
+            XCTAssertTrue(another.allSatisfy { $0.style === another[0].style })
             let expected = effectRecording(context, filters: [shadow(key, options: reversed ? .shadowOnly : [])], reversed: reversed)
             XCTAssertEqual(try render(device) { selected.draw(in: $0) },
                            try render(device) { expected.draw(in: $0) })
             XCTAssertEqual(try render(device) { source.draw(in: $0) }, before)
             weak var retiredStyle: RBDisplayList.Style?
             var retired: (any RBDisplayListContents)? = predicate.copyFilteredDisplayList(source)
-            retiredStyle = recordedItems(in: retired!)[0].state.style
+            retiredStyle = recordedItems(in: retired!)[0].style
             withExtendedLifetime(retired) {
                 XCTAssertNotNil(retiredStyle)
             }

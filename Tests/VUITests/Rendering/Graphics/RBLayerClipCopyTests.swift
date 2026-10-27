@@ -3,6 +3,75 @@ import XCTest
 @testable import VUI
 
 final class RBLayerClipCopyTests: XCTestCase {
+    func testThresholdCopiesOwnScaledLayersAndPreserveReusableSources() throws {
+        let viewport = CGRect(x: 0, y: 0, width: 24, height: 20)
+        for profile: UInt8 in [0, 1] {
+            let list = RBDisplayList(viewport: viewport)
+            list.builder.setProfile(.init(rawValue: profile))
+            var context = GraphicsContext(recording: list, environment: .init(),
+                inputs: .init(sceneResources: SceneResources(), viewport: viewport,
+                              contentScaleFactor: 1, resourceCommandQueue: nil))
+            context.clipToLayer { mask in
+                mask.addFilter(.alphaThreshold(min: 0.25, max: 0.75, color: .red))
+                mask.fill(Path(CGRect(x: 3, y: 3, width: 11, height: 10)),
+                          with: .color(.white.opacity(0.5)), style: .init(antialiased: false))
+            }
+            let source = try XCTUnwrap(context.storage.state.pointee.clip?.clip as? RBDisplayList.LayerClip)
+            let layer = try XCTUnwrap(source.contents.rootLayer)
+            let input = try XCTUnwrap(layer.singleItem as?
+                RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color>)
+            let style = input.style
+            let filter = layer.firstFilter
+            let flags = layer.flags
+            let geometry = input.coverage
+            let transform = input.transform
+            let bounds = source.bounds.cgRect
+            for scale: CGFloat in [1, 2] {
+                let receiver = RBDisplayList.Builder()
+                receiver.setProfile(.init(rawValue: 1))
+                let basis = RBDisplayList.CachedTransform(builder: receiver,
+                    transform: .init(scaleX: scale, y: scale))
+                let first = try XCTUnwrap(source.registeredCopy(using: basis, tail: nil, inverse: false))
+                let second = try XCTUnwrap(source.registeredCopy(using: basis, tail: nil, inverse: false))
+                let copies = try [first, second].map {
+                    try XCTUnwrap($0.value as? RBDisplayList.LayerClip)
+                }
+                XCTAssertFalse(copies[0] === copies[1])
+                XCTAssertFalse(copies[0].contents.rootLayer === copies[1].contents.rootLayer)
+                for copy in copies {
+                    let copiedLayer = try XCTUnwrap(copy.contents.rootLayer)
+                    let copiedInput = try XCTUnwrap(copiedLayer.singleItem as?
+                        RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color>)
+                    let threshold = try XCTUnwrap(copiedLayer.firstFilter as?
+                        RBDisplayList.GenericFilter<RBAlphaThresholdEffect>)
+                    XCTAssertFalse(copiedLayer === layer)
+                    XCTAssertFalse(copiedInput === input)
+                    XCTAssertFalse(threshold === filter)
+                    XCTAssertNil(threshold.next)
+                    XCTAssertEqual(threshold.filter.minimum, 0.25)
+                    XCTAssertEqual(threshold.filter.maximum, 0.75)
+                    XCTAssertEqual(copiedLayer.scale, 0)
+                    XCTAssertEqual(copiedLayer.flags & 2, 2)
+                    XCTAssertEqual(copy.command.transform, .identity)
+                    XCTAssertEqual(copy.bounds.cgRect, bounds.applying(CGAffineTransform(scaleX: scale, y: scale)))
+                    XCTAssertEqual(copiedInput.transform, .init(scaleX: scale, y: scale))
+                    XCTAssertEqual(copiedInput.coverage, geometry)
+                    XCTAssertNil(copiedInput.style)
+                }
+                XCTAssertTrue(source.contents.rootLayer === layer)
+                XCTAssertTrue(layer.singleItem === input)
+                XCTAssertTrue(input.style === style)
+                XCTAssertTrue(layer.firstFilter === filter)
+                XCTAssertEqual(layer.flags, flags)
+                XCTAssertEqual(input.transform, transform)
+                XCTAssertEqual(input.coverage, geometry)
+                XCTAssertEqual(source.bounds.cgRect, bounds)
+                withExtendedLifetime(receiver) {}
+            }
+            withExtendedLifetime(list) {}
+        }
+    }
+
     func testNestedSingletonConvertsAfterPreparationWithoutConsumingItsSource() throws {
         let viewport = CGRect(x: 0, y: 0, width: 24, height: 24)
         let list = RBDisplayList(viewport: viewport)

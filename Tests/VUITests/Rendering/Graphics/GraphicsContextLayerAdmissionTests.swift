@@ -1,9 +1,23 @@
 import Foundation
+import Synchronization
 import VVD
 import XCTest
 @testable import VUI
 
 final class GraphicsContextLayerAdmissionTests: XCTestCase {
+    private final class ReadableMaskDevice: GraphicsDeviceFeatureMask, @unchecked Sendable {
+        override func makeTexture(descriptor: TextureDescriptor) -> Texture? {
+            var descriptor = descriptor
+            // This fixture reads the intermediate scalar mask on CPU. Its
+            // producer only samples/renders it, so add readback usage here.
+            if descriptor.pixelFormat == .r16Float,
+               descriptor.usage.contains([.renderTarget, .sampled]) {
+                descriptor.usage.insert(.copySource)
+            }
+            return super.makeTexture(descriptor: descriptor)
+        }
+    }
+
     private let size = CGSize(width: 31, height: 29)
 
     private func reference(_ variant: Int, _ scale: Int, _ msaa: Bool) throws -> [UInt8] {
@@ -18,8 +32,36 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
         try checkOriginalLayerInputs(Array(0..<29))
     }
 
+    func testClippedPathMatrixWithoutTransientAttachments() throws {
+        try checkOriginalLayerInputs([16], disableTransientAttachments: true)
+    }
+
+    func testColorMultiplyPathUsesPreparedPaintAndPreservesItsSource() throws {
+        try checkOriginalLayerInputs([9], verifiesColorMultiply: true)
+    }
+
+    func testColorMultiplyPathUsesPreparedPaintWithoutHalfFeatures() throws {
+        try checkOriginalLayerInputs([9], verifiesColorMultiply: true, disableHalf: true)
+    }
+
+    func testClippedPathMatrixUsesPreparedLayerTask() throws {
+        try checkOriginalLayerInputs([12], verifiesPreparedTasks: true)
+    }
+
+    func testClippedPathMatrixUsesPreparedLayerTaskWithoutHalfFeatures() throws {
+        try checkOriginalLayerInputs([12], verifiesPreparedTasks: true, disableHalf: true)
+    }
+
     func testNestedPathMatrixUsesPreparedLayerTasks() throws {
         try checkOriginalLayerInputs([28], verifiesPreparedTasks: true)
+    }
+
+    func testNestedColorFunctionUsesPreparedPathAndRetainedMatrix() throws {
+        try checkOriginalLayerInputs([14], verifiesPreparedTasks: true)
+    }
+
+    func testNestedColorFunctionUsesPreparedPathWithoutHalfFeatures() throws {
+        try checkOriginalLayerInputs([14], verifiesPreparedTasks: true, disableHalf: true)
     }
 
     func testUnstyledPathMatrixUsesPreparedLayerTask() throws {
@@ -30,17 +72,99 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
         try checkOriginalLayerInputs([19], verifiesPreparedTasks: true)
     }
 
+    func testLinearColorThresholdUsesTheOriginalPreparedLayer() throws {
+        try checkOriginalLayerInputs([19, 20], verifiesPreparedTasks: true)
+    }
+
+    func testLinearColorThresholdUsesTheOriginalPreparedLayerWithoutHalfFeatures() throws {
+        try checkOriginalLayerInputs([19, 20], verifiesPreparedTasks: true, disableHalf: true)
+    }
+
+    func testColorMultiplyThresholdUsesPreparedPaintAndExtractedOpacity() throws {
+        try checkOriginalLayerInputs([21], verifiesPreparedTasks: true)
+    }
+
+    func testColorMultiplyThresholdUsesPreparedPaintWithoutHalfFeatures() throws {
+        try checkOriginalLayerInputs([21], verifiesPreparedTasks: true, disableHalf: true)
+    }
+
+    @MainActor
+    func testBlurThresholdUsesPreparedLayerAndSeparateOutput() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([22], verifiesBlurThreshold: true, device: device)
+        }
+    }
+
+    @MainActor
+    func testBlurThresholdUsesPreparedLayerWithoutHalfFeatures() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([22], verifiesBlurThreshold: true,
+                                         disableHalf: true, device: device)
+        }
+    }
+
     func testNestedThresholdUsesPreparedLayerTasks() throws {
         try checkOriginalLayerInputs([27], verifiesPreparedTasks: true)
     }
 
-    func testSeparateThresholdEffectUsesPreparedLayerTasks() throws {
-        try checkOriginalLayerInputs([24])
+    @MainActor
+    func testSeparateThresholdEffectUsesPreparedLayerTasks() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([24], device: device)
+        }
     }
 
-    private func checkOriginalLayerInputs(_ variants: [Int], verifiesPreparedTasks: Bool = false) throws {
-        let device = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testSeparateThresholdEffectUsesPreparedLayerWithoutHalfFeatures() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([24], disableHalf: true, device: device)
+        }
+    }
+
+    func testClippedThresholdUsesPreparedLayerAndCoverage() throws {
+        try checkOriginalLayerInputs([25], verifiesPreparedTasks: true)
+    }
+
+    func testClippedThresholdUsesPreparedLayerWithoutHalfFeatures() throws {
+        try checkOriginalLayerInputs([25], verifiesPreparedTasks: true, disableHalf: true)
+    }
+
+    func testCopyBlendThresholdPreservesTheOriginalLayerOutput() throws {
+        try checkOriginalLayerInputs([26], verifiesPreparedTasks: true)
+    }
+
+    func testCopyBlendThresholdPreservesTheOriginalLayerOutputWithoutHalfFeatures() throws {
+        try checkOriginalLayerInputs([26], verifiesPreparedTasks: true, disableHalf: true)
+    }
+
+    func testClippedShadowPreservesReceivingCoverage() throws {
+        try checkOriginalLayerInputs([3], verifiesReceivingClip: true)
+    }
+
+    private func checkOriginalLayerInputs(_ variants: [Int], verifiesPreparedTasks: Bool = false,
+                                         verifiesReceivingClip: Bool = false,
+                                         verifiesColorMultiply: Bool = false,
+                                         verifiesBlurThreshold: Bool = false,
+                                         disableHalf: Bool = false,
+                                         disableTransientAttachments: Bool = false,
+                                         device suppliedDevice: GraphicsDeviceContext? = nil) throws {
+        let originalDevice = try suppliedDevice ?? makeGraphicsTestDeviceContext()
+        let device: GraphicsDeviceContext
+        if verifiesReceivingClip {
+            let mask = ReadableMaskDevice(originalDevice.device, features: originalDevice.device.features)
+            device = GraphicsDeviceContext(device: mask)
+            device.cachedQueues = originalDevice.cachedQueues.map(mask.wrapping)
+        } else if disableHalf || disableTransientAttachments {
+            var features = originalDevice.device.features
+            if disableHalf { features.subtract([.float16Arithmetic, .float16InputOutput]) }
+            if disableTransientAttachments { features.remove(.transientAttachmentMemory) }
+            device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
+                features: features))
+        } else {
+            device = originalDevice
+        }
         let queue = try XCTUnwrap(device.renderQueue())
+        let optionalAttachments = device.device.features.contains(.transientAttachmentMemory)
         for variant in variants {
             for scale in [1, 2] {
                 for msaa in [false, true] {
@@ -48,14 +172,34 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
                     var first: [UInt8]?
                     for replay in [false, true] {
                         let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
-                        commands.captureVertices = verifiesPreparedTasks || variant == 24
+                        commands.captureVertices = verifiesPreparedTasks || verifiesColorMultiply ||
+                            verifiesBlurThreshold || [24, 25, 26].contains(variant)
+                        var stages: [(index: Int, texture: Texture, buffer: GPUBuffer, pitch: Int)] = []
+                        if verifiesBlurThreshold,
+                           ProcessInfo.processInfo.environment["VUI_LAYER_ADMISSION_STAGE_CAPTURE"] == "1" {
+                            commands.onDidEndRenderEncoding = { [unowned commands] index, descriptor in
+                                guard let texture = descriptor.colorAttachments.first?.renderTarget else { return }
+                                do {
+                                    let (buffer, pitch) = try self.enqueuePaddedOutput(texture, commands: commands.base)
+                                    stages.append((index, texture, buffer, pitch))
+                                } catch {
+                                    XCTFail("Unable to capture complete render attachment: \(error)")
+                                }
+                            }
+                        }
                         var environment = EnvironmentValues()
                         environment.disableMSAA = !msaa
                         let extent = size * CGFloat(scale)
                         var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
                             environment: environment, viewport: CGRect(origin: .zero, size: extent),
                             contentOffset: .zero, contentScaleFactor: 1, resolution: extent, commandBuffer: commands))
-                        context.clear(with: .init(r: 0.15, g: 0.4, b: 0.7, a: 0.65))
+                        // Seed the attachment without narrowing the fixture color
+                        // through the queued Half-precision regional fill.
+                        let background = try XCTUnwrap(context.beginRenderPass(
+                            viewport: context.viewport, renderTarget: context.backdrop,
+                            loadAction: .clear, clearColor: .init(r: 0.15, g: 0.4, b: 0.7, a: 0.65),
+                            useStencil: false, useMSAA: false))
+                        background.end()
                         if replay {
                             var source = context.recordingContext(size: extent)
                             source.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
@@ -83,10 +227,42 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
                         context.finish()
                         let done = expectation(description: "layer input completes")
                         commands.addCompletedHandler { _ in done.fulfill() }
-                        XCTAssertTrue(commands.commit())
+                        XCTAssertNoThrow(try commands.commit())
                         wait(for: [done], timeout: 10)
-                        let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
-                        let key = "input-\(variant)-scale-\(scale)-msaa-\(msaa)-replay-\(replay)"
+                        // Reference attachments retain each color channel independently,
+                        // including RGB values above alpha in the seeded background.
+                        let padded = verifiesBlurThreshold
+                            ? try readPaddedOutput(context.backdrop, queue: queue) : nil
+                        let pixels = try padded?.pixels ?? readGraphicsRGBA8(
+                            context.backdrop, device: device, clampsRGBToAlpha: false)
+                        let key = "input-\(variant)-scale-\(scale)-msaa-\(msaa)-replay-\(replay)" +
+                            (disableHalf ? "-float" : "")
+                        if verifiesColorMultiply {
+                            // The copied Path owns the multiplied paint. Its
+                            // group requires no intermediate color target.
+                            XCTAssertEqual(commands.descriptors.count, replay ? 2 : 3, key)
+                            XCTAssertEqual(context.backdrop.pixelFormat, .rgba8Unorm, key)
+                            let expected: [Float16] = [0.18505859375, 0.0089263916015625,
+                                                      0.01025390625, 0.18505859375]
+                            let color = expected.withUnsafeBytes { Data($0) }
+                            let constants = commands.encoders.flatMap(\.drawFragmentConstantUpdates)
+                                .compactMap { $0 }
+                            XCTAssertEqual(constants.filter { $0.count == 44 && $0.suffix(8) == color }.count,
+                                           1, key)
+                        }
+                        if verifiesReceivingClip {
+                            let masks = commands.descriptors.compactMap { $0.colorAttachments.first?.renderTarget }
+                                .filter { $0.pixelFormat == .r16Float &&
+                                    $0.width == Int(extent.width) && $0.height == Int(extent.height) }
+                            XCTAssertEqual(masks.count, 1, key)
+                            if scale == 1, let mask = masks.first {
+                                let buffer = try XCTUnwrap(device.makeCPUAccessible(texture: mask))
+                                let bytes = try XCTUnwrap(buffer.contents())
+                                let word = bytes.loadUnaligned(fromByteOffset: (4 * 31 + 6) * 2, as: UInt16.self)
+                                XCTAssertEqual(Float(Float16(bitPattern: word)), 0.9326171875,
+                                               accuracy: 1 / 1024, key)
+                            }
+                        }
                         if variant == 7 || variant == 8 {
                             // One clear plus one prepared output pass. Immediate
                             // variant 8 submits its preceding draw separately.
@@ -102,10 +278,16 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
                             XCTAssertEqual(commands.descriptors.count, replay ? 6 : 7, key)
                             let passes = Array(commands.descriptors.suffix(5))
                             XCTAssertEqual(passes[3].colorAttachments.compactMap { $0.renderTarget?.pixelFormat },
-                                           [.r16Float, .rg16Float, .rgba16Float], key)
+                                           optionalAttachments ? [.r16Float, .rg16Float, .rgba16Float]
+                                               : [.r16Float, .rg16Float], key)
                             for index in [0, 1, 2, 4] {
+                                // The unary filter's temporary pass requests no
+                                // auxiliary storage. Other tasks require coverage.
+                                let expected: [PixelFormat] = optionalAttachments
+                                    ? [.rgba8Unorm, .rg16Float, .rgba8Unorm]
+                                    : index == 1 ? [.rgba8Unorm] : [.rgba8Unorm, .rg16Float]
                                 XCTAssertEqual(passes[index].colorAttachments.compactMap { $0.renderTarget?.pixelFormat },
-                                               [.rgba8Unorm, .rg16Float, .rgba8Unorm], key)
+                                               expected, key)
                             }
                             let effects = commands.encoders.flatMap(\.drawFragmentConstantUpdates).compactMap { $0 }
                                 .filter { $0.count == 48 }
@@ -114,18 +296,71 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
                                 $0.loadUnaligned(fromByteOffset: 44, as: UInt32.self)
                             }, 0, key)
                         }
+                        if verifiesBlurThreshold {
+                            // A child target receives two blur axes and Threshold;
+                            // the final root draw samples that filtered texture.
+                            XCTAssertEqual(commands.descriptors.count, replay ? 5 : 6, key)
+                            let passes = Array(commands.descriptors.suffix(4))
+                            let childSize = scale == 1 ? SIMD2(19, 18) : SIMD2(32, 31)
+                            for (index, pass) in passes.enumerated() {
+                                let expectedFormats: [PixelFormat] = optionalAttachments
+                                    ? [.rgba8Unorm, .rg16Float, .rgba8Unorm]
+                                    : index == 1 ? [.rgba8Unorm] : [.rgba8Unorm, .rg16Float]
+                                XCTAssertEqual(pass.colorAttachments.compactMap { $0.renderTarget?.pixelFormat },
+                                               expectedFormats, key)
+                                let target = try XCTUnwrap(pass.colorAttachments.first?.renderTarget)
+                                let expected = index < 3 ? childSize : SIMD2(31 * scale, 29 * scale)
+                                XCTAssertEqual(SIMD2(target.width, target.height), expected, key)
+                            }
+                            let constants = commands.encoders.flatMap(\.drawFragmentConstantUpdates).compactMap { $0 }
+                            // The first 100 bytes retain the blur operands; the
+                            // final word carries the portable source encoding.
+                            let blur = constants.filter { $0.count == 104 }
+                            XCTAssertEqual(blur.count, 2, key)
+                            for (axis, data) in blur.enumerated() {
+                                let direction = data.withUnsafeBytes {
+                                    $0.loadUnaligned(fromByteOffset: 88, as: SIMD2<Float>.self)
+                                }
+                                XCTAssertEqual(direction, axis == 0 ? SIMD2(1, 0) : SIMD2(0, 1), key)
+                                XCTAssertEqual(data.withUnsafeBytes {
+                                    $0.loadUnaligned(fromByteOffset: 100, as: UInt32.self)
+                                }, 1, key)
+                            }
+                            let thresholds = constants.filter { data in
+                                data.count == 32 && data.withUnsafeBytes {
+                                    $0.loadUnaligned(fromByteOffset: 16, as: Float.self) == 2 &&
+                                    $0.loadUnaligned(fromByteOffset: 20, as: Float.self) == -0.5
+                                }
+                            }
+                            XCTAssertEqual(thresholds.count, 1, key)
+                        }
                         if verifiesPreparedTasks {
                             // Clear and an immediate background submission are
                             // separate from the prepared layer passes.
-                            let singleTask = variant == 10 || variant == 19
-                            XCTAssertEqual(commands.descriptors.count, (singleTask ? 2 : 3) + (replay ? 0 : 1), key)
+                            let singleTask = [10, 12, 14, 19, 20, 21, 25, 26].contains(variant)
+                            // Immediate clip() still materializes its command
+                            // mask before the prepared Layer receives the clip.
+                            let clipPass = variant == 25 && !replay ? 1 : 0
+                            XCTAssertEqual(commands.descriptors.count,
+                                           (singleTask ? 2 : 3) + (replay ? 0 : 1) + clipPass, key)
                             let constants = commands.encoders.flatMap(\.drawFragmentConstantUpdates).compactMap { $0 }
                             let matrices = constants.filter { data in
                                 data.count == 44 && data.withUnsafeBytes {
                                     $0.loadUnaligned(fromByteOffset: 40, as: UInt32.self) == 0x88001c
                                 }
                             }
-                            XCTAssertEqual(matrices.count, variant == 19 ? 0 : 1, key)
+                            XCTAssertEqual(matrices.count, [19, 20, 21, 25, 26].contains(variant) ? 0 : 1, key)
+                            if variant == 14 {
+                                // The inner RGB offset belongs to the copied
+                                // paint; only the outer alpha offset remains
+                                // in the full attachment filter.
+                                let color: [Float16] = [0.3701171875, 0.10443115234375,
+                                                        0.08709716796875, 0.3701171875]
+                                let packet = color.withUnsafeBytes { Data($0) }
+                                XCTAssertEqual(constants.filter {
+                                    $0.count == 44 && $0.suffix(8) == packet
+                                }.count, 1, key)
+                            }
                             if let matrix = matrices.first {
                                 let words = matrix.withUnsafeBytes { bytes in
                                     (0..<20).map { bytes.loadUnaligned(fromByteOffset: $0 * 2, as: UInt16.self) }
@@ -142,15 +377,25 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
                                     $0.loadUnaligned(fromByteOffset: 20, as: Float.self) == -0.5
                                 }
                             }
-                            XCTAssertEqual(thresholds.count, (variant == 19 || variant == 27) ? 1 : 0, key)
+                            XCTAssertEqual(thresholds.count, [19, 20, 21, 25, 26, 27].contains(variant) ? 1 : 0, key)
+                            if [19, 20, 21, 25, 26].contains(variant) {
+                                let tint: [Float] = [1, 0.2196044921875, 0.2353515625, 1]
+                                let expected = tint.withUnsafeBytes { Data($0) }
+                                XCTAssertEqual(thresholds.first?.prefix(16), expected, key)
+                            }
                             let opacity = Array(repeating: Float16(0.7).bitPattern, count: 4)
                                 .withUnsafeBytes { Data($0) }
                             XCTAssertEqual(constants.filter { $0.count == 28 && $0.dropLast(4).suffix(8) == opacity }.count,
                                            (variant == 27 || variant == 28) ? 1 : 0, key)
                             let passes = commands.descriptors.suffix(singleTask ? 1 : 2)
-                            for pass in passes {
+                            for (index, pass) in passes.enumerated() {
+                                // The separate outer task in these two inputs
+                                // samples a child texture without an inline spill.
+                                let requiresLayer = ![27, 28].contains(variant) || index == 0
+                                let expectedFormats: [PixelFormat] = optionalAttachments || requiresLayer
+                                    ? [.rgba8Unorm, .rg16Float, .rgba8Unorm] : [.rgba8Unorm, .rg16Float]
                                 XCTAssertEqual(pass.colorAttachments.compactMap { $0.renderTarget?.pixelFormat },
-                                               [.rgba8Unorm, .rg16Float, .rgba8Unorm], key)
+                                               expectedFormats, key)
                             }
                         }
                         XCTAssertEqual(pixels.count, expected.count, key)
@@ -163,6 +408,16 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
                             let url = URL(fileURLWithPath: folder)
                             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
                             try Data(pixels).write(to: url.appendingPathComponent(key + ".rgba"))
+                            if let padded {
+                                try padded.raw.write(to: url.appendingPathComponent(key + ".raw"))
+                                try JSONSerialization.data(withJSONObject: [
+                                    "width": context.backdrop.width, "height": context.backdrop.height,
+                                    "pitch": padded.pitch, "tail": 4096,
+                                    "format": String(describing: context.backdrop.pixelFormat),
+                                    "maximum": maximum, "variant": variant, "scale": scale,
+                                    "msaa": msaa, "replay": replay, "disableHalf": disableHalf
+                                ], options: [.sortedKeys]).write(to: url.appendingPathComponent(key + ".raw.json"))
+                            }
                             let passes = commands.descriptors.map { descriptor in
                                 descriptor.colorAttachments.map { attachment in
                                     [attachment.renderTarget?.width ?? 0, attachment.renderTarget?.height ?? 0,
@@ -170,12 +425,98 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
                                 }
                             }
                             try JSONSerialization.data(withJSONObject: passes).write(to: url.appendingPathComponent(key + ".passes.json"))
+                            if verifiesBlurThreshold {
+                                let constants = commands.encoders.map { encoder in
+                                    encoder.drawFragmentConstantUpdates.map { $0?.base64EncodedString() ?? "" }
+                                }
+                                try JSONSerialization.data(withJSONObject: constants)
+                                    .write(to: url.appendingPathComponent(key + ".constants.json"))
+                                for stage in stages {
+                                    let raw = try self.paddedOutput(stage.texture, buffer: stage.buffer,
+                                                                    pitch: stage.pitch)
+                                    let stem = key + ".stage-\(stage.index)"
+                                    try raw.raw.write(to: url.appendingPathComponent(stem + ".raw"))
+                                    try Data(raw.pixels).write(to: url.appendingPathComponent(stem + ".rgba"))
+                                    try JSONSerialization.data(withJSONObject: [
+                                        "width": stage.texture.width, "height": stage.texture.height,
+                                        "pitch": stage.pitch, "tail": 4096,
+                                        "format": String(describing: stage.texture.pixelFormat)
+                                    ], options: [.sortedKeys])
+                                        .write(to: url.appendingPathComponent(stem + ".raw.json"))
+                                }
+                            }
                         }
                     }
                 }
             }
         }
     }
+    private func readPaddedOutput(_ texture: Texture, queue: CommandQueue) throws
+        -> (pixels: [UInt8], raw: Data, pitch: Int) {
+        let commands = try XCTUnwrap(queue.makeCommandBuffer())
+        let (output, pitch) = try enqueuePaddedOutput(texture, commands: commands)
+        let done = DispatchSemaphore(value: 0)
+        let failure = Mutex<CommandBufferError?>(nil)
+        commands.addCompletedHandler { _, error in
+            failure.withLock { $0 = error }
+            done.signal()
+        }
+        try commands.commit()
+        XCTAssertEqual(done.wait(timeout: .now() + 15), .success)
+        XCTAssertNil(failure.withLock { $0 })
+        return try paddedOutput(texture, buffer: output, pitch: pitch)
+    }
+
+    private func enqueuePaddedOutput(_ texture: Texture, commands: CommandBuffer) throws
+        -> (GPUBuffer, Int) {
+        let half = texture.pixelFormat == .rgba16Float
+        guard half || texture.pixelFormat == .rgba8Unorm else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let stride = texture.pixelFormat.bytesPerPixel
+        let pitch = (texture.width * stride + 255) / 256 * 256
+        let length = pitch * texture.height + 4096
+        let output = try XCTUnwrap(commands.device.makeBuffer(length: length,
+            storageMode: .shared, cpuCacheMode: .defaultCache))
+        let pointer = try XCTUnwrap(output.contents())
+        pointer.initializeMemory(as: UInt8.self, repeating: 0, count: length)
+        output.flush()
+        let copy = try XCTUnwrap(commands.makeCopyCommandEncoder())
+        copy.copy(from: texture, sourceOffset: .init(layer: 0, level: 0, x: 0, y: 0, z: 0),
+            to: output, destinationOffset: .init(offset: 0, imageWidth: pitch / stride,
+                                               imageHeight: texture.height),
+            size: .init(width: texture.width, height: texture.height, depth: 1))
+        copy.endEncoding()
+        return (output, pitch)
+    }
+
+    private func paddedOutput(_ texture: Texture, buffer: GPUBuffer, pitch: Int) throws
+        -> (pixels: [UInt8], raw: Data, pitch: Int) {
+        let half = texture.pixelFormat == .rgba16Float
+        let stride = texture.pixelFormat.bytesPerPixel
+        let length = pitch * texture.height + 4096
+        let raw = Data(bytes: try XCTUnwrap(buffer.contents()), count: length)
+        var pixels: [UInt8] = []
+        pixels.reserveCapacity(texture.width * texture.height * 4)
+        for y in 0..<texture.height {
+            for x in 0..<texture.width {
+                for channel in 0..<4 {
+                    let offset = y * pitch + x * stride + channel * (half ? 2 : 1)
+                    if half {
+                        let value = Float(Float16(bitPattern: UInt16(raw[offset]) | UInt16(raw[offset + 1]) << 8))
+                        pixels.append(UInt8((min(max(value, 0), 1) * 255).rounded()))
+                    } else {
+                        pixels.append(raw[offset])
+                    }
+                }
+            }
+            let padding = (y * pitch + texture.width * stride)..<((y + 1) * pitch)
+            XCTAssertEqual(raw.subdata(in: padding), Data(count: padding.count))
+        }
+        XCTAssertEqual(raw.subdata(in: (pitch * texture.height)..<length), Data(count: 4096))
+        return (pixels, raw, pitch)
+    }
+
     private struct Snapshot: Equatable {
         let item: ObjectIdentifier
         let style: ObjectIdentifier?

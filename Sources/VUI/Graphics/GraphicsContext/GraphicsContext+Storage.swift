@@ -17,6 +17,9 @@ extension GraphicsContext {
         let viewport: CGRect
         let contentScaleFactor: CGFloat
         let resourceCommandQueue: CommandQueue?
+        // A recording carries its caller's logical Device into generated
+        // image production; physical GPU identity does not select that owner.
+        var renderDevice: RBDevice? = nil
     }
 
     final class Storage {
@@ -142,6 +145,8 @@ extension GraphicsContext {
     init(displayList: RBDisplayList, inputs: DrawingInputs,
          backend: RenderBackend?, environment: EnvironmentValues,
          sharingResourcesFrom source: Storage? = nil) {
+        var inputs = inputs
+        if let owner = backend?.device.wrapper { inputs.renderDevice = owner }
         let shared: Storage.Shared
         if let source, source.shared.colorSpace == displayList.defaultColorSpace {
             shared = source.shared
@@ -196,14 +201,16 @@ extension GraphicsContext {
         storage.state.pointee.receiveClip(clip)
     }
 
-    mutating func pushClip(_ clip: DrawingClip) {
+    mutating func pushClip(_ clip: DrawingClip, source: RBShapeData? = nil) {
         copyOnWrite()
-        storage.state.pointee.push(clip)
+        storage.state.pointee.push(clip, source: source)
     }
 
     var filters: [(Filter, FilterOptions)] {
         storage.state.pointee.style?.executionFilters ?? []
     }
+
+    var hasFilters: Bool { storage.state.pointee.style != nil }
 
     var maskTexture: Texture {
         get { storage.state.pointee.maskTexture ?? drawingBackend.deviceResources.defaultMaskTexture }

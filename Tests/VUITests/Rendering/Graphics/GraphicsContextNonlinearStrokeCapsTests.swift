@@ -60,13 +60,19 @@ final class GraphicsContextNonlinearStrokeCapsTests: XCTestCase {
         if recorded {
             var recorder = context.recordingContext(size: CGSize(width: 64, height: 64))
             draw(&recorder, scene: scene, factor: factor)
-            recorder.recording!.moveContents().draw(in: context)
+            let contents = recorder.recording!.moveContents()
+            if (scene - 2) / 2 % 4 >= 2 {
+                let item = try XCTUnwrap(contents.rootLayer?.items.first as?
+                    RBDisplayList.GenericItem<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Gradient>)
+                XCTAssertEqual(item.fill.stopStorage.count, 2)
+            }
+            contents.draw(in: context)
         } else {
             draw(&context, scene: scene, factor: factor)
         }
         let done = expectation(description: "nonlinear solid curve caps readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
         if let directory = ProcessInfo.processInfo.environment["VUI_NONLINEAR_STROKE_CAPS_CAPTURE_DIRECTORY"] {

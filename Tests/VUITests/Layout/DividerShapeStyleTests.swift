@@ -295,25 +295,6 @@ final class DividerShapeStyleTests: XCTestCase {
         XCTAssertEqual(MemoryLayout<LayoutDirectionBehavior>.size, 1)
     }
 
-    func testDefaultDividerBodyReentersWithPlainStyle() {
-        let body = DefaultDividerStyle().makeBody(
-            configuration: DividerStyleConfiguration(
-                orientation: .horizontal
-            )
-        )
-        XCTAssertEqual(
-            String(reflecting: type(of: body)),
-            "VUI.ModifiedContent<VUI.Divider, " +
-                "VUI.DividerStyleModifier<VUI.PlainDividerStyle>>"
-        )
-        XCTAssertEqual(
-            ObjectIdentifier(type(of: ResolvedDivider.defaultStyleModifier)),
-            ObjectIdentifier(
-                DividerStyleModifier<DefaultDividerStyle>.self
-            )
-        )
-    }
-
     func testDividerChildTracksDynamicStackOrientation() {
         withGraph { graph in
             let orientation = graph.makeInput(

@@ -1,3 +1,4 @@
+import Synchronization
 import Foundation
 import XCTest
 import VVD
@@ -88,6 +89,7 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
 
 
     private final class DimensionTexture: Texture, @unchecked Sendable {
+        let allocatedSize = 0
         let base: Texture
         let size: (Int, Int, Int)
         private(set) var reads = [0, 0, 0]
@@ -114,7 +116,7 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
         let pass = RenderCommandPass(
             encoder: encoder, descriptor: RenderPassDescriptor(colorAttachments: [
                 .init(renderTarget: context.sourceTexture)
-            ]), sampleCount: 1)
+            ]), viewport: context.viewport, sampleCount: 1)
         let result = reference
             ? context.referenceBlendTexturesCommand(
                 renderPass: pass, source: source, backdrop: backdrop,
@@ -263,7 +265,7 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
                 let pass = RenderCommandPass(
                     encoder: encoder, descriptor: RenderPassDescriptor(colorAttachments: [
                         .init(renderTarget: context.sourceTexture)
-                    ]), sampleCount: 1)
+                    ]), viewport: context.viewport, sampleCount: 1)
                 let result = reference
                     ? context.referenceBlendTexturesCommand(
                         renderPass: pass, source: source, backdrop: backdrop,
@@ -323,7 +325,7 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
             let encoder = CaptureEncoder()
             let pass = RenderCommandPass(encoder: encoder,
                 descriptor: RenderPassDescriptor(colorAttachments: [.init(renderTarget: target)]),
-                sampleCount: 1)
+                viewport: context.viewport, sampleCount: 1)
             XCTAssertTrue(context.drawingBackend.encodeBlendTexturesCommand(renderPass: pass,
                 source: source, backdrop: backdrop, textureFrame: context.viewport,
                 blendMode: .normal, color: tint))
@@ -359,7 +361,7 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
                 let encoder = CaptureEncoder()
                 let pass = RenderCommandPass(encoder: encoder,
                     descriptor: RenderPassDescriptor(colorAttachments: [.init(renderTarget: context.sourceTexture)]),
-                    sampleCount: samples)
+                    viewport: context.viewport, sampleCount: samples)
                 XCTAssertTrue(context.drawingBackend.encodeBlendTexturesCommand(renderPass: pass,
                     source: textures[0], backdrop: textures[1], textureFrame: context.viewport,
                     blendMode: .normal, color: tint))
@@ -382,18 +384,18 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
 
     private func waitForCompletion(_ commands: CommandBuffer) throws {
         let condition = NSCondition()
-        var completed = false
+        let completed = Mutex(false)
         commands.addCompletedHandler { _ in
             condition.lock()
-            completed = true
+            completed.withLock { $0 = true }
             condition.broadcast()
             condition.unlock()
         }
         condition.lock()
         defer { condition.unlock() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         let timeout = Date(timeIntervalSinceNow: 5)
-        while !completed {
+        while !completed.withLock({ $0 }) {
             if !condition.wait(until: timeout) {
                 XCTFail("GPU command buffer timed out")
                 break

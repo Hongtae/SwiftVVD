@@ -10,7 +10,7 @@ import VVD
 
 class RBRenderTaskTexture {
     struct Storage {
-        var resource: RBTexture?
+        var owner: RBTexture.Owner?
         weak var tasks: RBRenderTask?
     }
 
@@ -18,7 +18,7 @@ class RBRenderTaskTexture {
     private let storage: UnsafeMutablePointer<Storage>
     private let ownsStorage: Bool
 
-    var resource: RBTexture? { storage.pointee.resource }
+    var resource: RBTexture? { storage.pointee.owner?.resource }
     var texture: Texture? { resource?.texture }
     // Scoped task storage owns the tasks. Their texture links retain this
     // owner; the intrusive list must not introduce a reference cycle.
@@ -40,32 +40,37 @@ class RBRenderTaskTexture {
     }
 
     deinit {
-        if ownsStorage { storage.deinitialize(count: 1) }
+        if ownsStorage {
+            retireResource()
+            storage.deinitialize(count: 1)
+        }
     }
 
-    func install(_ texture: Texture) {
+    func retireResource() {
+        storage.pointee.owner?.resource.makeAliasable()
+        storage.pointee.owner = nil
+    }
+
+    func install(_ owner: RBTexture.Owner) {
         precondition(resource == nil)
-        // Assignment creates one resource identity for the complete packed
-        // texture. Every task and subsequent receiving draw uses that wrapper.
-        storage.pointee.resource = RBTexture(texture: texture)
+        // Preserve the allocator's identity and metadata for every packed task
+        // and subsequent receiving draw.
+        storage.pointee.owner = owner
     }
 
     func render(in state: RBDisplayList.RenderState, minimumLevel: UInt32 = 0) -> Bool {
         preconditionFailure("A task texture requires its concrete executor.")
     }
 
-    func extraAttachments(minimumLevel: UInt32) -> RBRenderPass.ExtraAttachments {
-        var attachments: RBRenderPass.ExtraAttachments = []
-        var current = tasks
+    func extraAttachments() -> RBRenderPass.ExtraAttachments {
+        guard let head = tasks else { return [] }
+        let minimumLevel = head.level
+        var attachments = RBRenderPass.ExtraAttachments(rawValue: 5)
+        var current: RBRenderTask? = head
         while let task = current, task.level >= minimumLevel {
             if let layer = task as? RBDisplayList.LayerTask {
-                if layer.flags & 8 != 0 { attachments.insert(.layer) }
-                if !layer.clipInfos.isEmpty || layer.layer.items.contains(where: {
-                    $0 is RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Custom> ||
-                    $0 is RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Color> ||
-                    $0 is RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Gradient> ||
-                    $0 is RBDisplayList.GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color>
-                }) { attachments.insert(.coverage) }
+                attachments.formUnion(.init(rawValue:
+                    ((layer.flags >> 1) & 8) | ((layer.flags >> 2) & 2)))
             }
             current = task.nextTextureTask
         }
@@ -158,7 +163,10 @@ extension RBDisplayList.RenderState {
                 .advanced(by: offset).assumingMemoryBound(to: RBRenderTaskTexture.Storage.self))
         }
 
-        deinit { payload.deinitialize(count: 1) }
+        deinit {
+            retireResource()
+            payload.deinitialize(count: 1)
+        }
 
         override func render(in state: RBDisplayList.RenderState, minimumLevel: UInt32 = 0) -> Bool {
             while let first = tasks, first.level >= minimumLevel {
@@ -170,7 +178,7 @@ extension RBDisplayList.RenderState {
                 let initializesTexture = texture == nil
                 if initializesTexture {
                     guard let target = state.frame.allocateTaskTexture(
-                        format: format, size: size, mipLevels: mipLevels,
+                        format: format, size: size, mipLevels: mipLevels, colorSpace: colorSpace,
                         commandBuffer: params.commandBuffer) else { return false }
                     install(target)
                 }
@@ -181,8 +189,9 @@ extension RBDisplayList.RenderState {
                 let viewport = CGRect(x: 0, y: 0, width: Int(size.x), height: Int(size.y))
                 guard let pass = RBRenderPass(frame: state.frame, commandBuffer: params.commandBuffer,
                     backdrop: texture!, viewport: viewport, deviceResources: params.deviceResources,
-                    uploadBufferArena: params.uploadBufferArena, initialState: initialState, usesDepth: true,
-                    extraAttachments: extraAttachments(minimumLevel: level), colorSpace: colorSpace) else { return false }
+                    uploadBufferArena: params.uploadBufferArena, initialState: initialState,
+                    extraAttachments: extraAttachments(), colorSpace: colorSpace,
+                    backdropResource: resource) else { return false }
                 let rendered = renderTasks(in: pass, state: state, minimumLevel: level)
                 pass.finish()
                 if !rendered { return false }
@@ -216,14 +225,19 @@ extension RBDisplayList.RenderState {
                 .advanced(by: offset).assumingMemoryBound(to: RBRenderTaskTexture.Storage.self))
         }
 
-        deinit { payload.deinitialize(count: 1) }
+        deinit {
+            retireResource()
+            payload.deinitialize(count: 1)
+        }
 
         override func render(in state: RBDisplayList.RenderState, minimumLevel: UInt32 = 0) -> Bool {
             if texture == nil {
                 guard let target = factory() else { return false }
                 precondition(target.pixelFormat == params.format)
                 precondition(target.width == Int(params.size.x) && target.height == Int(params.size.y))
-                install(target)
+                let resource = RBTexture(texture: target)
+                resource.ownerContext = params.frame.device
+                install(RBTexture.Owner(resource))
             }
             let previous = state.params
             state.params = params
@@ -234,9 +248,9 @@ extension RBDisplayList.RenderState {
                 let viewport = CGRect(x: 0, y: 0, width: Int(params.size.x), height: Int(params.size.y))
                 guard let pass = RBRenderPass(frame: params.frame, commandBuffer: params.commandBuffer,
                     backdrop: texture!, viewport: viewport, deviceResources: params.deviceResources,
-                    uploadBufferArena: params.uploadBufferArena, initialState: initialState, usesDepth: true,
-                    extraAttachments: extraAttachments(minimumLevel: level),
-                    colorSpace: params.workingColorSpace) else { return false }
+                    uploadBufferArena: params.uploadBufferArena, initialState: initialState,
+                    extraAttachments: extraAttachments(),
+                    colorSpace: params.workingColorSpace, backdropResource: resource) else { return false }
                 if initialState == .clear {
                     (first as? RBDisplayList.LayerTask)?.clearsRegion = false
                 }

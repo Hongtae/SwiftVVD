@@ -90,7 +90,7 @@ final class GraphicsContextAlphaThresholdExtentTests: XCTestCase {
         context.finish()
         let done = expectation(description: "threshold extent readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         return try readGraphicsRGBA8(context.backdrop, device: device)
     }

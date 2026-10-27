@@ -58,7 +58,7 @@ final class RBRectClipRootTests: XCTestCase {
     private func complete(_ commands: CommandBuffer) {
         let done = expectation(description: "clipped root completion after CPU scope")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
     }
 

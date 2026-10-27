@@ -33,7 +33,7 @@ final class GraphicsContextEffectSelectionTests: XCTestCase {
                 context.finish()
                 let done = expectation(description: "bounds input resources")
                 commands.addCompletedHandler { _ in done.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 wait(for: [done], timeout: 10)
             }
             withExtendedLifetime(retainedDeviceResources) {}
@@ -101,7 +101,7 @@ final class GraphicsContextEffectSelectionTests: XCTestCase {
                     context.finish()
                     let done = expectation(description: "effect selection readback")
                     commands.addCompletedHandler { _ in done.fulfill() }
-                    XCTAssertTrue(commands.commit())
+                    XCTAssertNoThrow(try commands.commit())
                     wait(for: [done], timeout: 10)
                     let actual = try readGraphicsRGBA8(context.backdrop, device: device)
                     if let directory = ProcessInfo.processInfo.environment["VUI_EFFECT_SELECTION_CAPTURE_DIRECTORY"] {

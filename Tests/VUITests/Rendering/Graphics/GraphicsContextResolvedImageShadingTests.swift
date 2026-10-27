@@ -41,7 +41,7 @@ final class GraphicsContextResolvedImageShadingTests: XCTestCase {
         }
         let done = expectation(description: "bitmap shading readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         return try readGraphicsRGBA8(context.backdrop, device: device)
     }
@@ -97,7 +97,7 @@ final class GraphicsContextResolvedImageShadingTests: XCTestCase {
         XCTAssertEqual(counter.calls, 1)
         let done = expectation(description: "recorded bitmap shading")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
         for index in stride(from: 0, to: pixels.count, by: 4) {

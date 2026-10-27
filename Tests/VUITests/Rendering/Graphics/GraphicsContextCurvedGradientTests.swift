@@ -25,7 +25,7 @@ final class GraphicsContextCurvedGradientTests: XCTestCase {
         } else { drawCurvedGradient(&context, scene: index) }
         let done = expectation(description: "curved gradient readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         return try readGraphicsRGBA8(context.backdrop, device: device)
     }

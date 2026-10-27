@@ -25,6 +25,32 @@ struct RBColor {
 }
 
 extension GraphicsContext {
+    // The immediate receiver keeps these owners local to one draw. Resolve
+    // nested paints before opening its pass so image conversion can record
+    // its own work without borrowing the consuming encoder.
+    func prepareShadingForDrawing(_ shading: Shading, bounds: CGRect)
+        -> (shading: Shading, images: [Result<RBTexture.Owner, any Error>]) {
+        let resolved = resolvedDrawingShading(shading, bounds: bounds)
+        switch resolved.properties.first {
+        case let .resolved(.shader(shader, _)):
+            let images = shader.rbShader.map { drawingBackend.prepareCustomImages($0.closure) } ?? []
+            return (resolved, images)
+        case let .resolvedPaint(paint, paintBounds, opacity):
+            guard let value = paint.renderingShading(in: paintBounds ?? bounds, opacity: opacity) else {
+                return (resolved, [])
+            }
+            return prepareShadingForDrawing(value, bounds: bounds)
+        case let .resolved(.style(style)):
+            if case let .paint(paint) = style.fill,
+               let value = paint.renderingShading(in: bounds, opacity: style.opacity) {
+                return prepareShadingForDrawing(value, bounds: bounds)
+            }
+            return (resolved, [])
+        default:
+            return (resolved, [])
+        }
+    }
+
     func drawWithSolidColorFunctions(
         path: Path, shading: Shading, content: (GraphicsContext, Shading) -> Void
     ) -> Bool {
@@ -50,7 +76,7 @@ extension GraphicsContext {
             transparentInput = transparentInput &&
                 [matrix.a1, matrix.a2, matrix.a3].allSatisfy { Float16($0) == 0 }
             clips += style.clipValues
-            bounds = bounds.intersection(style.clipBoundingRect)
+            bounds = bounds.intersectionBounds(style.clipBoundingRect)
             remaining = style.next
         }
         guard remaining !== first else { return false }
@@ -106,7 +132,7 @@ extension GraphicsContext {
             paint.appendColorFunction(function, options: style.filterOptions,
                                       isPremultiplied: style.isPremultipliedColorFilter)
             clips += style.clipValues
-            bounds = bounds.intersection(style.clipBoundingRect)
+            bounds = bounds.intersectionBounds(style.clipBoundingRect)
             remaining = style.next
         }
         guard remaining !== first else { return false }
@@ -170,6 +196,7 @@ extension GraphicsContext {
         default:
             clippedGradient = false
         }
+        let prepared = drawing.prepareShadingForDrawing(resolved, bounds: bounds)
         let paint: Texture?
         let pass: RenderCommandPass?
         if clippedGradient {
@@ -197,7 +224,7 @@ extension GraphicsContext {
                     d: -drawing.viewport.height * 0.5,
                     tx: drawing.viewport.midX, ty: drawing.viewport.midY))
             let receiving = drawing.storage.state.pointee.clipScissorRect
-                .map { $0.intersection(drawing.viewport) } ?? drawing.viewport
+                .map { $0.intersectionBounds(drawing.viewport) } ?? drawing.viewport
             let local = RBRect(receiving).applying(pixels.inverted())
             drawing.encodeGradient(renderPass: pass,
                 gradient: gradient.gradient, geometry: gradient.geometry,
@@ -207,7 +234,8 @@ extension GraphicsContext {
                 constantColor: gradient.constantColor, paintOpacity: Float(drawing.opacity))
         } else {
             drawing.encodeShadingBoxCommand(renderPass: pass,
-                                        resolvedShading: resolved,
+                                        resolvedShading: prepared.shading,
+                                        preparedImages: prepared.images,
                                         stencil: .ignore,
                                         blendState: .opaque,
                                         bounds: bounds,
@@ -521,6 +549,7 @@ extension GraphicsContext {
     func encodeResolvedShadingBoxCommand(
         renderPass: RenderCommandPass,
         shading: ResolvedShading,
+        preparedImages: [Result<RBTexture.Owner, any Error>] = [],
         stencil: _Stencil,
         blendState: BlendState,
         bounds: CGRect,
@@ -548,6 +577,7 @@ extension GraphicsContext {
         case let .shader(shader, shaderBounds):
             guard let shader = shader.rbShader else { return }
             _ = encodeCustomShaderShadingCommand(renderPass: renderPass, shader: shader,
+                preparedImages: preparedImages,
                 boundingRect: shaderBounds.isNull ? bounds : shaderBounds, stencil: stencil,
                 blendState: blendState, geometryBounds: shaderGeometryBounds)
         case let .fillGradient(gradient, geometry, options):
@@ -560,6 +590,7 @@ extension GraphicsContext {
                 encodeResolvedShadingBoxCommand(
                     renderPass: renderPass,
                     shading: .color(color),
+                    preparedImages: preparedImages,
                     stencil: stencil,
                     blendState: blendState,
                     bounds: bounds,
@@ -587,6 +618,7 @@ extension GraphicsContext {
             guard let value else { return }
             encodeShadingBoxCommand(renderPass: renderPass,
                                    shading: value,
+                                   preparedImages: preparedImages,
                                    stencil: stencil,
                                    blendState: blendState,
                                    bounds: bounds,
@@ -600,6 +632,7 @@ extension GraphicsContext {
             encodeResolvedShadingBoxCommand(
                 renderPass: renderPass,
                 shading: levels[0],
+                preparedImages: preparedImages,
                 stencil: stencil,
                 blendState: blendState,
                 bounds: bounds,
@@ -610,6 +643,7 @@ extension GraphicsContext {
             encodeShadingBoxCommand(
                 renderPass: renderPass,
                 resolvedShading: .init(storage: .resolved(shading)),
+                preparedImages: preparedImages,
                 stencil: stencil,
                 blendState: blendState,
                 bounds: bounds,

@@ -1,3 +1,4 @@
+import Synchronization
 import Foundation
 import VVD
 import XCTest
@@ -34,7 +35,7 @@ final class ShaderTests: XCTestCase {
         let output = context!.backdrop
         let completed = DispatchSemaphore(value: 0)
         commands.addCompletedHandler { _ in completed.signal() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         XCTAssertEqual(completed.wait(timeout: .now() + 10), .success)
         let first = try readGraphicsRGBA8(output, device: graphics)
         XCTAssertEqual(first, (0..<64).flatMap { _ in [0, 0, 255, 255] })
@@ -45,7 +46,7 @@ final class ShaderTests: XCTestCase {
         }, object: nil)
         wait(for: [retired], timeout: 5)
         XCTAssertNil(prepared)
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         XCTAssertEqual(completed.wait(timeout: .now() + 10), .success)
         XCTAssertEqual(try readGraphicsRGBA8(output, device: graphics), first)
         withExtendedLifetime(owner) {}
@@ -251,7 +252,7 @@ final class ShaderTests: XCTestCase {
             let unblock = try XCTUnwrap(release.makeCommandBuffer())
             unblock.encodeSignalSemaphore(gate, value: 1)
             var released = false
-            defer { if !released { unblock.commit() } }
+            defer { if !released { XCTAssertNoThrow(try unblock.commit()) } }
 
             let frame = CGRect(x: 0, y: 0, width: 1, height: 1)
             let resources = SceneResources()
@@ -266,7 +267,7 @@ final class ShaderTests: XCTestCase {
                 resolution: frame.size, commandBuffer: commands))
             _ = destination.deviceResources
             blocked.encodeWaitSemaphore(gate, value: 1)
-            XCTAssertTrue(blocked.commit())
+            XCTAssertNoThrow(try blocked.commit())
             let shader = try customShader(named: "custom_image", arguments: [.image(Image(systemName: "heart.fill"))])
             let first = source.resolve(.shader(shader))
             guard case let .resolved(.shader(initial, _)) = first.storage else {
@@ -286,9 +287,9 @@ final class ShaderTests: XCTestCase {
             drawing.recording?.moveContents().draw(in: destination)
             let complete = DispatchSemaphore(value: 0)
             commands.addCompletedHandler { _ in complete.signal() }
-            XCTAssertTrue(commands.commit())
+            XCTAssertNoThrow(try commands.commit())
             XCTAssertEqual(complete.wait(timeout: .now() + 0.05), .timedOut)
-            XCTAssertTrue(unblock.commit())
+            XCTAssertNoThrow(try unblock.commit())
             released = true
             XCTAssertEqual(complete.wait(timeout: .now() + 5), .success)
             let staging = try XCTUnwrap(graphics.makeCPUAccessible(texture: destination.backdrop))
@@ -309,7 +310,7 @@ final class ShaderTests: XCTestCase {
         let unblock = try XCTUnwrap(release.makeCommandBuffer())
         unblock.encodeSignalSemaphore(gate, value: 1)
         var released = false
-        defer { if !released { unblock.commit() } }
+        defer { if !released { XCTAssertNoThrow(try unblock.commit()) } }
 
         let frame = CGRect(x: 0, y: 0, width: 16, height: 8)
         let resources = SceneResources()
@@ -323,7 +324,7 @@ final class ShaderTests: XCTestCase {
         // Initialize pipelines before blocking the raster queue.
         _ = destination.deviceResources
         blocked.encodeWaitSemaphore(gate, value: 1)
-        XCTAssertTrue(blocked.commit())
+        XCTAssertNoThrow(try blocked.commit())
         let svg = try SVG(source: """
             <svg width="16" height="8" viewBox="0 0 16 8"><path fill="#ff0000" d="M0 0H8V8H0Z"/><path fill="#0000ff" d="M8 0H16V8H8Z"/></svg>
             """)
@@ -334,10 +335,10 @@ final class ShaderTests: XCTestCase {
         source.recording!.moveContents().draw(in: destination)
         let complete = DispatchSemaphore(value: 0)
         commands.addCompletedHandler { _ in complete.signal() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         XCTAssertEqual(complete.wait(timeout: .now() + 0.05), .timedOut,
             "A consumer must not complete while its image producer is blocked")
-        XCTAssertTrue(unblock.commit())
+        XCTAssertNoThrow(try unblock.commit())
         released = true
         XCTAssertEqual(complete.wait(timeout: .now() + 5), .success)
         let staging = try XCTUnwrap(graphics.makeCPUAccessible(texture: destination.backdrop))
@@ -1184,18 +1185,18 @@ final class ShaderTests: XCTestCase {
 
     private func waitForCompletion(_ commandBuffer: CommandBuffer) throws {
         let condition = NSCondition()
-        var completed = false
+        let completed = Mutex(false)
         commandBuffer.addCompletedHandler { _ in
             condition.lock()
-            completed = true
+            completed.withLock { $0 = true }
             condition.broadcast()
             condition.unlock()
         }
         condition.lock()
         defer { condition.unlock() }
-        XCTAssertTrue(commandBuffer.commit())
+        XCTAssertNoThrow(try commandBuffer.commit())
         let timeout = Date(timeIntervalSinceNow: 5)
-        while !completed {
+        while !completed.withLock({ $0 }) {
             if !condition.wait(until: timeout) {
                 XCTFail("GPU command buffer timed out")
                 break

@@ -8,6 +8,8 @@
 #ifndef IMAGE_SHADER_COMMON_HLSLI
 #define IMAGE_SHADER_COMMON_HLSLI
 
+#include "image_filtering.hlsli"
+
 struct FragmentInput
 {
     [[vk::location(0)]] float2 textureCoordinate : TEXCOORD0;

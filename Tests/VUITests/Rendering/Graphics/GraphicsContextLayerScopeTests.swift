@@ -96,7 +96,7 @@ final class GraphicsContextLayerScopeTests: XCTestCase {
                     let target = root.backdrop
                     let done = expectation(description: "layer scope completes")
                     commands.addCompletedHandler { _ in done.fulfill() }
-                    XCTAssertTrue(commands.commit())
+                    XCTAssertNoThrow(try commands.commit())
                     wait(for: [done], timeout: 10)
                     let pixels = try readGraphicsRGBA8(target, device: device)
                     XCTAssertEqual(pixels.count, reference.count)
@@ -114,10 +114,158 @@ final class GraphicsContextLayerScopeTests: XCTestCase {
         }
     }
 
+    func testCanvasAndSurfacePreserveCompleteLayerScopeCallbacks() throws {
+        try checkCompleteCallbacks(disableHalf: false)
+    }
+
+    func testCanvasAndSurfacePreserveCompleteLayerScopeCallbacksWithoutHalfFeatures() throws {
+        try checkCompleteCallbacks(disableHalf: true)
+    }
+
+    private func checkCompleteCallbacks(disableHalf: Bool) throws {
+        var device = try makeGraphicsTestDeviceContext()
+        if disableHalf {
+            device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(device.device,
+                features: device.device.features.subtracting([.float16Arithmetic, .float16InputOutput])))
+        }
+        let output = ProcessInfo.processInfo.environment["VUI_LAYER_SCOPE_CAPTURE_DIRECTORY"]
+            .map { URL(fileURLWithPath: $0) }
+        var retainedDeviceResources: RenderDeviceResources?
+        for input in 0..<47 {
+            let compressed = try XCTUnwrap(Data(base64Encoded: scopeReferences[input]))
+            let stream = OutputStream.toMemory()
+            guard case .success = decompress(input: InputStream(data: compressed), output: stream, algorithm: .zstd)
+            else { return XCTFail("Invalid scope reference") }
+            let native = Array(try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data))
+            for msaa in [false, true] {
+                var first: [UInt8]?
+                for throughSurface in [false, true] {
+                    let key = "callback-input-\(input)-surface-\(throughSurface)-float-\(disableHalf)-msaa-\(msaa)"
+                    let commands = RenderPassCountingCommandBuffer(
+                        try XCTUnwrap(device.renderQueue()?.makeCommandBuffer()))
+                    var environment = EnvironmentValues()
+                    environment[EnvironmentValues.PlatformColorSchemeKey.self] = .light
+                    environment.disableMSAA = !msaa
+                    let receiver = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: environment,
+                        viewport: CGRect(origin: .zero, size: size), contentOffset: .zero,
+                        contentScaleFactor: 1, resolution: size, commandBuffer: commands))
+                    retainedDeviceResources = receiver.deviceResources
+                    receiver.clear(with: .clear)
+                    let initialEncoders = commands.encoders.count
+                    var callbacks = 0
+                    var source: RBDisplayList.Layer?
+                    let canvas = Canvas { context, proposedSize in
+                        callbacks += 1
+                        XCTAssertEqual(proposedSize, self.size, key)
+                        XCTAssertNil(context.storage.backend, key)
+                        XCTAssertEqual(context.recording?.builder.profile.rawValue, 1, key)
+                        context.environment.disableMSAA = !msaa
+                        self.drawInput(&context, input)
+                        source = context.recording?.builder.contents?.rootLayer
+                        if [0, 4, 12, 16].contains(input) {
+                            self.checkPublishedScope(source, input: input, key: key)
+                        }
+                        XCTAssertEqual(commands.encoders.count, initialEncoders, key)
+                    }
+                    let rendererHost = TestViewRendererHost()
+                    let host = ViewGraph(rootViewType: type(of: canvas), content: canvas,
+                        rendererHost: rendererHost, features: [LayerScopeCanvasProfile()])
+                    host.setSize(size)
+                    host.instantiateIfNeeded()
+                    var surface: RenderBackend.Surface?
+                    try host.data.withCurrent {
+                        host.data.rootSubgraph.update()
+                        let list = try XCTUnwrap(host.rootDisplayList).value
+                        XCTAssertEqual(callbacks, 1, key)
+                        XCTAssertEqual(commands.encoders.count, initialEncoders, key)
+                        let identities = source?.items.map(ObjectIdentifier.init) ?? []
+                        let alphas = source?.items.map(\.alpha) ?? []
+                        let styles = source?.items.map { $0.style.map(ObjectIdentifier.init) } ?? []
+                        if throughSurface {
+                            surface = RenderBackend.Surface(inputs: receiver.storage.inputs,
+                                environment: receiver.environment) { context in
+                                XCTAssertNil(context.storage.backend, key)
+                                XCTAssertEqual(context.recording?.builder.profile.rawValue, 2, key)
+                                DisplayList.GraphicsRenderer().render(list: list, at: .zero, in: context)
+                                XCTAssertEqual(commands.encoders.count, initialEncoders, key)
+                            }
+                            surface!.draw(in: receiver)
+                        } else {
+                            DisplayList.GraphicsRenderer().render(list: list, at: .zero, in: receiver)
+                        }
+                        XCTAssertEqual(source?.items.map(ObjectIdentifier.init) ?? [], identities, key)
+                        XCTAssertEqual(source?.items.map(\.alpha) ?? [], alphas, key)
+                        XCTAssertEqual(source?.items.map { $0.style.map(ObjectIdentifier.init) } ?? [], styles, key)
+                        host.data.rootSubgraph.update()
+                        _ = host.rootDisplayList?.value
+                        XCTAssertEqual(callbacks, 1, key)
+                    }
+                    let target = receiver.backdrop
+                    let done = expectation(description: key)
+                    commands.addCompletedHandler { _ in done.fulfill() }
+                    XCTAssertNoThrow(try commands.commit(), key)
+                    wait(for: [done], timeout: 10)
+                    let pixels = try readGraphicsRGBA8(target, device: device)
+                    XCTAssertEqual(pixels.count, native.count, key)
+                    let maximum = zip(pixels, native).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                    XCTAssertLessThanOrEqual(maximum, 2, key)
+                    if let first {
+                        XCTAssertEqual(zip(pixels, first).map { abs(Int($0) - Int($1)) }.max() ?? 0, 0, key)
+                    } else { first = pixels }
+                    if let output {
+                        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+                        try Data(pixels).write(to: output.appendingPathComponent(key + ".rgba"))
+                    }
+                    withExtendedLifetime((host, surface)) {}
+                }
+            }
+        }
+        withExtendedLifetime(retainedDeviceResources) {}
+    }
+
+    private func checkPublishedScope(_ source: RBDisplayList.Layer?, input: Int, key: String) {
+        guard let source else { return XCTFail("Missing published scope: " + key) }
+        XCTAssertEqual(source.flags, 0x100, key)
+        XCTAssertEqual(source.scale, 0, key)
+        XCTAssertNil(source.firstFilter, key)
+        let items = Array(source.items)
+        XCTAssertEqual(items.count, 2, key)
+        guard items.count == 2 else { return }
+        XCTAssertTrue(items.allSatisfy { $0.alpha == 0.75 && $0.style == nil }, key)
+        XCTAssertTrue(items[1] is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color>, key)
+        XCTAssertEqual(items[1].clip != nil, [4, 16].contains(input), key)
+        if [4, 16].contains(input) {
+            guard let wrapper = items[0] as? RBDisplayList.LayerItem,
+                  let layer = wrapper.layer,
+                  let threshold = layer.firstFilter as? RBDisplayList.GenericFilter<RBAlphaThresholdEffect>
+            else { return XCTFail("Missing prepared Threshold scope: " + key) }
+            XCTAssertNil(wrapper.clip, key)
+            XCTAssertTrue(wrapper.effect.isEmpty, key)
+            XCTAssertEqual(layer.flags, 0x80, key)
+            XCTAssertEqual(layer.scale, 0, key)
+            XCTAssertNil(threshold.next, key)
+            XCTAssertEqual(threshold.filter.minimum, 0.25, key)
+            XCTAssertEqual(threshold.filter.maximum, 0.75, key)
+            XCTAssertTrue(layer.singleItem is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color>, key)
+            XCTAssertEqual(layer.singleItem?.alpha, 1, key)
+            XCTAssertNil(layer.singleItem?.style, key)
+            XCTAssertNil(layer.singleItem?.clip, key)
+        } else {
+            XCTAssertTrue(items[0] is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color>, key)
+            XCTAssertNil(items[0].clip, key)
+        }
+    }
+
     private func drawInput(_ context: inout GraphicsContext, _ input: Int) {
         if input >= 43 { replacementPaint(&context, input) }
         else if input < 25 || input == 41 { paint(&context, input) }
         else { clipPaint(&context, input) }
+    }
+}
+
+private final class LayerScopeCanvasProfile: ViewGraphFeature {
+    func modifyViewInputs(inputs: inout _ViewInputs, graph: ViewGraph) {
+        inputs[UsingGraphicsRenderer.self] = true
     }
 }
 

@@ -5,7 +5,23 @@ import XCTest
 
 final class RBCustomTaskTests: XCTestCase {
     private var retainedResources: RenderDeviceResources?
-    override func tearDownWithError() throws { retainedResources = nil }
+    private var deviceServices: [GraphicsTestDeviceServiceScope] = []
+
+    override func tearDown() async throws {
+        retainedResources = nil
+        for services in deviceServices {
+            try await services.finish()
+        }
+        deviceServices.removeAll()
+    }
+
+    private func makeDeviceContext() async throws -> GraphicsDeviceContext {
+        let services = await GraphicsTestDeviceServiceScope()
+        let device = try makeGraphicsTestDeviceContext()
+        try await services.register(device)
+        deviceServices.append(services)
+        return device
+    }
 
     private final class ObservedCustom<Coverage: RBCoverageValue>: RBDisplayList.GenericItem1<Coverage, RBFill.Custom> {
         var prepared: ((RBDisplayList.RenderState) -> Void)?
@@ -26,8 +42,8 @@ final class RBCustomTaskTests: XCTestCase {
         }
     }
 
-    func testAllImagesPrepareBeforeLookupAndDrawsWaitForTheReceivingPass() throws {
-        let device = try makeGraphicsTestDeviceContext()
+    func testAllImagesPrepareBeforeLookupAndDrawsWaitForTheReceivingPass() async throws {
+        let device = try await makeDeviceContext()
         let url = try XCTUnwrap(Bundle.module.url(forResource: "custom_task", withExtension: "spv"))
         let library = ShaderLibrary(url: url)
         let images = try (0..<3).map { _ in
@@ -81,7 +97,7 @@ final class RBCustomTaskTests: XCTestCase {
                 if !after {
                     events.append("draw\(index)")
                     for imageIndex in [0, 2] {
-                        XCTAssertTrue((try? state.preparedCustomImages(for: items[imageIndex]).first?.get().texture)
+                        XCTAssertTrue((try? state.preparedCustomImages(for: items[imageIndex]).first?.get().resource.texture)
                             === images[imageIndex])
                     }
                     if index == 0 {
@@ -130,8 +146,8 @@ final class RBCustomTaskTests: XCTestCase {
         withExtendedLifetime(contents) {}
     }
 
-    func testPathCommandsBorrowFrameRegionsAfterImmediateRendererReturns() throws {
-        let device = try makeGraphicsTestDeviceContext()
+    func testPathCommandsBorrowFrameRegionsAfterImmediateRendererReturns() async throws {
+        let device = try await makeDeviceContext()
         let library = ShaderLibrary(url: try XCTUnwrap(Bundle.module.url(forResource: "custom_task", withExtension: "spv")))
         let image = try XCTUnwrap(device.device.makeTexture(descriptor: .init(textureType: .type2D,
             pixelFormat: .rgba8Unorm, width: 1, height: 1, usage: [.sampled, .copyDestination])))
@@ -199,20 +215,20 @@ final class RBCustomTaskTests: XCTestCase {
         withExtendedLifetime((contents, builder, source, copy, shader, library)) {}
     }
 
-    func testCustomTaskPreparationOffsetsOpacityClipsAndRejectedArguments() throws {
-        try renderScenes((0..<16).filter { $0 != 4 })
+    func testCustomTaskPreparationOffsetsOpacityClipsAndRejectedArguments() async throws {
+        try await renderScenes((0..<16).filter { $0 != 4 })
     }
 
-    func testCustomPathRetainsOriginalNativeReference() throws {
-        try renderScenes([4])
+    func testCustomPathRetainsOriginalNativeReference() async throws {
+        try await renderScenes([4])
     }
 
-    func testCustomPathStageSelectionAcrossAreaBoundary() throws {
-        for scale in [5, 6] { try renderScenes([4], pathScale: scale) }
+    func testCustomPathStageSelectionAcrossAreaBoundary() async throws {
+        for scale in [5, 6] { try await renderScenes([4], pathScale: scale) }
     }
 
-    private func renderScenes(_ scenes: [Int], pathScale: Int? = nil) throws {
-        let device = try makeGraphicsTestDeviceContext()
+    private func renderScenes(_ scenes: [Int], pathScale: Int? = nil) async throws {
+        let device = try await makeDeviceContext()
         let url = try XCTUnwrap(Bundle.module.url(forResource: "custom_task", withExtension: "spv"))
         let library = ShaderLibrary(url: url)
         let image = try XCTUnwrap(device.device.makeTexture(descriptor: .init(textureType: .type2D,
@@ -226,15 +242,24 @@ final class RBCustomTaskTests: XCTestCase {
             arguments: [.float2(0.25, 0.75), .image(Image(decorative: image, scale: 1))])
         for scene in scenes {
             for recorded in [false, true] {
-                let scale: CGFloat = pathScale.map(CGFloat.init) ?? (scene < 2 || scene >= 8 ? 4 : 32)
+                let scale: CGFloat = pathScale.map { CGFloat($0) } ?? (scene < 2 || scene >= 8 ? 4 : 32)
                 let size = CGSize(width: 24 * scale, height: 24 * scale)
                 let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(device.renderQueue()?.makeCommandBuffer()))
                 commands.captureVertices = true
+                let partial = scene == 12 || scene == 13
+                let targets = try XCTUnwrap(RenderTargetSet(device: device.device,
+                    resolution: size, colorFormat: .rgba8Unorm))
+                if partial {
+                    // These scenes upload their preserved backdrop before rendering.
+                    targets.backdrop = try XCTUnwrap(device.device.makeTexture(descriptor: .init(
+                        textureType: .type2D, pixelFormat: .rgba8Unorm,
+                        width: targets.width, height: targets.height,
+                        usage: [.renderTarget, .sampled, .copySource, .copyDestination])))
+                }
                 var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
                     viewport: CGRect(origin: .zero, size: size), contentOffset: .zero,
-                    contentScaleFactor: scale, resolution: size, commandBuffer: commands))
+                    contentScaleFactor: scale, renderTargets: targets, commandBuffer: commands))
                 retainedResources = context.deviceResources
-                let partial = scene == 12 || scene == 13
                 if partial {
                     try write((0..<96 * 96).flatMap { _ in [UInt8(29), 19, 9, 255] },
                               to: context.backdrop, commands: commands, device: device)
@@ -313,7 +338,7 @@ final class RBCustomTaskTests: XCTestCase {
     private func complete(_ commands: CommandBuffer) {
         let done = expectation(description: "Custom task GPU completion")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 15)
     }
 

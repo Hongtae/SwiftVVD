@@ -92,6 +92,11 @@ struct FilledPrimitive {
         var length: Float { (direction.x * direction.x + direction.y * direction.y).squareRoot() }
     }
 
+    init(coverage: RBCoverage.Primitive, color: SIMD4<Float>) {
+        self.coverage = coverage
+        self.color = color
+    }
+
     init?(path: Path, color: Color.Resolved, opacity: Float = 1) {
         guard let coverage = RBCoverage.Primitive(path: path) else { return nil }
         self.coverage = coverage
@@ -281,7 +286,7 @@ extension GraphicsContext {
             let aligned = (pixels.b == 0 && pixels.c == 0) || (pixels.a == 0 && pixels.d == 0)
             let scissor = CGRect(x: Int(context.viewport.minX), y: Int(context.viewport.minY),
                                  width: Int(context.viewport.width), height: Int(context.viewport.height))
-                .intersection(CGRect(origin: .zero, size: context.resolution))
+                .intersectionBounds(CGRect(origin: .zero, size: context.resolution))
             guard !style.isAntialiased || aligned &&
                 (FilledPrimitive.hasIntegralBounds(bounds) || bounds.contains(scissor)) else { return nil }
             self.primitive = primitive
@@ -356,7 +361,7 @@ extension GraphicsContext {
                                     width: Int(context.viewport.width), height: Int(context.viewport.height))
                 let bounds = CGRect(x: CGFloat(floor(x)), y: CGFloat(floor(y)),
                     width: CGFloat(ceil(x + width) - floor(x)), height: CGFloat(ceil(y + height) - floor(y)))
-                    .intersection(parent).intersection(CGRect(origin: .zero, size: context.resolution))
+                    .intersectionBounds(parent).intersectionBounds(CGRect(origin: .zero, size: context.resolution))
                 scissor = bounds.isNull || bounds.isEmpty ? ScissorRect(x: 0, y: 0, width: 0, height: 0)
                     : ScissorRect(x: Int(bounds.minX), y: Int(bounds.minY),
                                   width: Int(bounds.width), height: Int(bounds.height))

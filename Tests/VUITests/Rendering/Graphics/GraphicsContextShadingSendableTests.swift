@@ -143,7 +143,7 @@ final class GraphicsContextShadingSendableTests: XCTestCase {
                 drawing.finish()
                 let completed = expectation(description: "shading handoff readback")
                 commands.addCompletedHandler { _ in completed.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 await fulfillment(of: [completed], timeout: 10)
                 let pixels = try readGraphicsRGBA8(drawing.backdrop, device: device)
                 XCTAssertEqual(pixels.count, 256)

@@ -47,7 +47,7 @@ final class VectorImageLayerTests: XCTestCase {
         let complete = DispatchSemaphore(value: 0)
         let commands = try XCTUnwrap(queue.makeCommandBuffer())
         commands.addCompletedHandler { _ in complete.signal() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         XCTAssertEqual(complete.wait(timeout: .now() + 5), .success)
         let staging = try XCTUnwrap(device.makeCPUAccessible(texture: try XCTUnwrap(mask.texture)))
         let pointer = try XCTUnwrap(staging.contents())

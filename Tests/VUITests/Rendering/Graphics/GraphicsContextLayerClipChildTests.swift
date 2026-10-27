@@ -58,7 +58,7 @@ final class GraphicsContextLayerClipChildTests: XCTestCase {
         context.finish()
         let completed = expectation(description: "layer child readback")
         commands.addCompletedHandler { _ in completed.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [completed], timeout: 10)
         let result = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
         if let folder = ProcessInfo.processInfo.environment["VUI_LAYER_CLIP_CHILD_CAPTURE_DIRECTORY"] {

@@ -639,7 +639,7 @@ final class ResourceResolutionLifetimeTests: XCTestCase {
             // read the changed foreground style and can reuse its own raster.
             XCTAssertEqual(renders, 1)
             XCTAssertTrue(resources.value.items.isEmpty)
-            XCTAssertTrue(commands.commit())
+            XCTAssertNoThrow(try commands.commit())
         }
         #else
         throw XCTSkip("Metal is required for generated text attachments")

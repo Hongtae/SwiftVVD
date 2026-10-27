@@ -69,7 +69,7 @@ final class GraphicsContextRetainedLayerColorTests: XCTestCase {
         context.finish()
         let done = expectation(description: "Retained layer color readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
         if let folder = ProcessInfo.processInfo.environment["VUI_RETAINED_LAYER_COLOR_CAPTURE_DIRECTORY"] {

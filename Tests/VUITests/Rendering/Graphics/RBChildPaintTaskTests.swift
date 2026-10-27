@@ -122,7 +122,7 @@ final class RBChildPaintTaskTests: XCTestCase {
     private func complete(_ commands: CommandBuffer) {
         let done = expectation(description: "Child paint GPU completion")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 15)
     }
 
@@ -239,7 +239,7 @@ final class RBChildPaintTaskTests: XCTestCase {
                     }
                     events.append("prepare\(index)")
                     XCTAssertTrue(commands.encoders.isEmpty)
-                    if family < 2 { XCTAssertEqual(state.preparedImage(for: item).texture.width, 4) }
+                    if family < 2 { XCTAssertEqual(state.preparedImage(for: item)?.texture.width, 4) }
                     if family >= 4 { XCTAssertTrue(state.preparedCustomImages(for: item).isEmpty) }
                 }
                 item.rendered = { state, pass, after in

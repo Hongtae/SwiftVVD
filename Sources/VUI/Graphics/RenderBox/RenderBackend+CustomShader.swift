@@ -9,6 +9,16 @@ import Foundation
 import VVD
 
 extension RenderBackend {
+    func prepareCustomImages(_ closure: RBCustomShader.Closure) -> [Result<RBTexture.Owner, any Error>] {
+        finish()
+        let params = RBRenderParams(frame: renderFrame, commandBuffer: commandBuffer,
+            deviceResources: deviceResources, uploadBufferArena: uploadBufferArena,
+            format: renderTargets.colorFormat,
+            size: SIMD2(Int32(renderTargets.width), Int32(renderTargets.height)),
+            colorSpace: renderTargets.colorSpace, workingColorSpace: renderTargets.colorSpace)
+        return renderFrame.withQueueContext { closure.prepare(params) }
+    }
+
     enum CustomShaderResult {
         case queued, encoded, rejectedArguments, unavailable, failed
 
@@ -20,6 +30,7 @@ extension RenderBackend {
     func encodeCustomShaderCommand(
         renderPass: RenderCommandPass,
         closure: RBCustomShader.Closure,
+        preparedImages: [Result<RBTexture.Owner, any Error>],
         options: Shader.Options,
         usage: Shader.UsageType,
         boundingRect: CGRect,
@@ -35,6 +46,7 @@ extension RenderBackend {
     ) -> CustomShaderResult {
         renderFrame.recordCustomShader(renderPass: renderPass,
             deviceResources: deviceResources, uploadBufferArena: uploadBufferArena,
+            preparedImages: preparedImages,
             closure: closure, dithersColor: customFill?.dithersColor ?? options.contains(.dithersColor),
             usage: usage, boundingRect: boundingRect,
             sourceTexture: sourceTexture, stencil: stencil, vertices: vertices, blendState: blendState,

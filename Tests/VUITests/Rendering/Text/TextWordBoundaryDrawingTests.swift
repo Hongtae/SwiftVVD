@@ -106,7 +106,7 @@ final class TextWordBoundaryDrawingTests: XCTestCase {
         } else { list.draw(in: context) }
         let done = expectation(description: "Word boundary drawing readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 15)
         let staging = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
         return Array(UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()), count: Int(extent.width * extent.height) * 4))

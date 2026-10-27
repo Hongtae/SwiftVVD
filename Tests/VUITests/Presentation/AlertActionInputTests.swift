@@ -220,7 +220,7 @@ final class AlertActionInputTests: XCTestCase {
 
         let completed = expectation(description: "\(label) readback")
         commands.addCompletedHandler { _ in completed.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [completed], timeout: 10)
 
         let staging = try XCTUnwrap(

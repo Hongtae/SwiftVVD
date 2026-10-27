@@ -4,59 +4,61 @@ import XCTest
 @testable import VUI
 
 final class GraphicsContextImageSourceScaleTests: XCTestCase {
-    func testNonpositiveImageSourceScaleAndInheritedPaint() throws {
-        let device = try XCTUnwrap(makeGraphicsTestDeviceContext())
-        let queue = try XCTUnwrap(device.renderQueue())
-        let texture = try XCTUnwrap(VVD.Image(width: 4, height: 2, pixelFormat: .rgba8,
-            data: Data(samplingBytes())).makeTexture(commandQueue: queue))
-        let orientations: [VUI.Image.Orientation] = [
-            .up, .upMirrored, .down, .downMirrored,
-            .left, .leftMirrored, .right, .rightMirrored]
-        let scales: [CGFloat] = [-2, 0, 1]
-        let images = (0..<24).map {
-            VUI.Image(decorative: texture, scale: scales[$0 % 3],
-                      orientation: orientations[$0 / 3])
-        }
-        var retainedDeviceResources: AnyObject?
-        let output = ProcessInfo.processInfo.environment["VUI_IMAGE_SOURCE_SCALE_CAPTURE_DIRECTORY"]
-        let selected = ProcessInfo.processInfo.environment["VUI_IMAGE_SOURCE_SCALE_SCENE"].flatMap(Int.init)
-        for scene in selected.map({ [$0] }) ?? Array(0..<576) {
-            let input = scene / 24
-            let native = try decode(try XCTUnwrap(references[scene]))
-            let size = CGSize(width: 32, height: 32)
-            var first: [UInt8]?
-            for msaa in [false, true] {
-                for recorded in [false, true] {
-                    let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
-                    var environment = EnvironmentValues()
-                    environment.disableMSAA = !msaa
-                    var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
-                        environment: environment, viewport: CGRect(origin: .zero, size: size),
-                        contentOffset: .zero, contentScaleFactor: 1, resolution: size,
-                        commandBuffer: commands))
-                    retainedDeviceResources = context.deviceResources
-                    context.clear(with: .clear)
-                    if recorded {
-                        var recorder = context.recordingContext(size: size)
-                        draw(&recorder, image: images[input], scene: scene)
-                        recorder.recording!.moveContents().draw(in: context)
-                    } else { draw(&context, image: images[input], scene: scene) }
-                    let done = expectation(description: "image source scale readback")
-                    commands.addCompletedHandler { _ in done.fulfill() }
-                    XCTAssertTrue(commands.commit())
-                    wait(for: [done], timeout: 10)
-                    let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
-                    if let output {
-                        try Data(pixels).write(to: URL(fileURLWithPath: output)
-                            .appendingPathComponent("vui-\(scene)-\(msaa)-\(recorded).rgba"))
+    @MainActor
+    func testNonpositiveImageSourceScaleAndInheritedPaint() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            let texture = try XCTUnwrap(VVD.Image(width: 4, height: 2, pixelFormat: .rgba8,
+                data: Data(samplingBytes())).makeTexture(commandQueue: queue))
+            let orientations: [VUI.Image.Orientation] = [
+                .up, .upMirrored, .down, .downMirrored,
+                .left, .leftMirrored, .right, .rightMirrored]
+            let scales: [CGFloat] = [-2, 0, 1]
+            let images = (0..<24).map {
+                VUI.Image(decorative: texture, scale: scales[$0 % 3],
+                          orientation: orientations[$0 / 3])
+            }
+            var retainedDeviceResources: AnyObject?
+            let output = ProcessInfo.processInfo.environment["VUI_IMAGE_SOURCE_SCALE_CAPTURE_DIRECTORY"]
+            let selected = ProcessInfo.processInfo.environment["VUI_IMAGE_SOURCE_SCALE_SCENE"].flatMap(Int.init)
+            for scene in selected.map({ [$0] }) ?? Array(0..<576) {
+                let input = scene / 24
+                let native = try decode(try XCTUnwrap(references[scene]))
+                let size = CGSize(width: 32, height: 32)
+                var first: [UInt8]?
+                for msaa in [false, true] {
+                    for recorded in [false, true] {
+                        let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+                        var environment = EnvironmentValues()
+                        environment.disableMSAA = !msaa
+                        var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
+                            environment: environment, viewport: CGRect(origin: .zero, size: size),
+                            contentOffset: .zero, contentScaleFactor: 1, resolution: size,
+                            commandBuffer: commands))
+                        retainedDeviceResources = context.deviceResources
+                        context.clear(with: .clear)
+                        if recorded {
+                            var recorder = context.recordingContext(size: size)
+                            draw(&recorder, image: images[input], scene: scene)
+                            recorder.recording!.moveContents().draw(in: context)
+                        } else { draw(&context, image: images[input], scene: scene) }
+                        let done = expectation(description: "image source scale readback")
+                        commands.addCompletedHandler { _ in done.fulfill() }
+                        XCTAssertNoThrow(try commands.commit())
+                        wait(for: [done], timeout: 10)
+                        let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
+                        if let output {
+                            try Data(pixels).write(to: URL(fileURLWithPath: output)
+                                .appendingPathComponent("vui-\(scene)-\(msaa)-\(recorded).rgba"))
+                        }
+                        XCTAssertEqual(pixels.count, native.count)
+                        let maximum = zip(pixels, native).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                        XCTAssertLessThanOrEqual(maximum, 2,
+                            "scene \(scene), MSAA \(msaa), recorded \(recorded), max \(maximum)")
+                        if let first { XCTAssertTrue(first == pixels, "scene \(scene), replay/MSAA row") }
+                        else { first = pixels }
+                        withExtendedLifetime(retainedDeviceResources) {}
                     }
-                    XCTAssertEqual(pixels.count, native.count)
-                    let maximum = zip(pixels, native).map { abs(Int($0) - Int($1)) }.max() ?? 0
-                    XCTAssertLessThanOrEqual(maximum, 2,
-                        "scene \(scene), MSAA \(msaa), recorded \(recorded), max \(maximum)")
-                    if let first { XCTAssertTrue(first == pixels, "scene \(scene), replay/MSAA row") }
-                    else { first = pixels }
-                    withExtendedLifetime(retainedDeviceResources) {}
                 }
             }
         }

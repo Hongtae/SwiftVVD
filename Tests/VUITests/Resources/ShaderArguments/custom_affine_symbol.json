@@ -1,0 +1,170 @@
+[
+  {
+    "scene": 0,
+    "coverage": 0,
+    "basis": 0,
+    "clip": 0,
+    "mode": 0
+  },
+  {
+    "scene": 1,
+    "coverage": 0,
+    "basis": 0,
+    "clip": 0,
+    "mode": 1
+  },
+  {
+    "scene": 2,
+    "coverage": 0,
+    "basis": 0,
+    "clip": 1,
+    "mode": 0
+  },
+  {
+    "scene": 3,
+    "coverage": 0,
+    "basis": 0,
+    "clip": 1,
+    "mode": 1
+  },
+  {
+    "scene": 4,
+    "coverage": 0,
+    "basis": 1,
+    "clip": 0,
+    "mode": 0
+  },
+  {
+    "scene": 5,
+    "coverage": 0,
+    "basis": 1,
+    "clip": 0,
+    "mode": 1
+  },
+  {
+    "scene": 6,
+    "coverage": 0,
+    "basis": 1,
+    "clip": 1,
+    "mode": 0
+  },
+  {
+    "scene": 7,
+    "coverage": 0,
+    "basis": 1,
+    "clip": 1,
+    "mode": 1
+  },
+  {
+    "scene": 8,
+    "coverage": 1,
+    "basis": 0,
+    "clip": 0,
+    "mode": 0
+  },
+  {
+    "scene": 9,
+    "coverage": 1,
+    "basis": 0,
+    "clip": 0,
+    "mode": 1
+  },
+  {
+    "scene": 10,
+    "coverage": 1,
+    "basis": 0,
+    "clip": 1,
+    "mode": 0
+  },
+  {
+    "scene": 11,
+    "coverage": 1,
+    "basis": 0,
+    "clip": 1,
+    "mode": 1
+  },
+  {
+    "scene": 12,
+    "coverage": 1,
+    "basis": 1,
+    "clip": 0,
+    "mode": 0
+  },
+  {
+    "scene": 13,
+    "coverage": 1,
+    "basis": 1,
+    "clip": 0,
+    "mode": 1
+  },
+  {
+    "scene": 14,
+    "coverage": 1,
+    "basis": 1,
+    "clip": 1,
+    "mode": 0
+  },
+  {
+    "scene": 15,
+    "coverage": 1,
+    "basis": 1,
+    "clip": 1,
+    "mode": 1
+  },
+  {
+    "scene": 16,
+    "coverage": 2,
+    "basis": 0,
+    "clip": 0,
+    "mode": 0
+  },
+  {
+    "scene": 17,
+    "coverage": 2,
+    "basis": 0,
+    "clip": 0,
+    "mode": 1
+  },
+  {
+    "scene": 18,
+    "coverage": 2,
+    "basis": 0,
+    "clip": 1,
+    "mode": 0
+  },
+  {
+    "scene": 19,
+    "coverage": 2,
+    "basis": 0,
+    "clip": 1,
+    "mode": 1
+  },
+  {
+    "scene": 20,
+    "coverage": 2,
+    "basis": 1,
+    "clip": 0,
+    "mode": 0
+  },
+  {
+    "scene": 21,
+    "coverage": 2,
+    "basis": 1,
+    "clip": 0,
+    "mode": 1
+  },
+  {
+    "scene": 22,
+    "coverage": 2,
+    "basis": 1,
+    "clip": 1,
+    "mode": 0
+  },
+  {
+    "scene": 23,
+    "coverage": 2,
+    "basis": 1,
+    "clip": 1,
+    "mode": 1
+  }
+]

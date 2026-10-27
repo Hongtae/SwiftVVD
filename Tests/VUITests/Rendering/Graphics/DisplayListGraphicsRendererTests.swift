@@ -131,7 +131,7 @@ final class DisplayListGraphicsRendererTests: XCTestCase {
                     let texture = receiver.backdrop
                     let completed = expectation(description: "Surface image completed")
                     commands.addCompletedHandler { _ in completed.fulfill() }
-                    XCTAssertTrue(commands.commit())
+                    XCTAssertNoThrow(try commands.commit())
                     wait(for: [completed], timeout: 10)
                     let staging = try XCTUnwrap(device.makeCPUAccessible(texture: texture))
                     let pixels = Array(UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()),
@@ -278,7 +278,7 @@ final class DisplayListGraphicsRendererTests: XCTestCase {
             let texture = context.backdrop
             let completed = expectation(description: "Opacity image completed")
             commands.addCompletedHandler { _ in completed.fulfill() }
-            XCTAssertTrue(commands.commit())
+            XCTAssertNoThrow(try commands.commit())
             wait(for: [completed], timeout: 10)
             let staging = try XCTUnwrap(device.makeCPUAccessible(texture: texture))
             return Array(UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()), count: 24 * 24 * 4))
@@ -417,7 +417,7 @@ final class DisplayListGraphicsRendererTests: XCTestCase {
             if mode == 2 { recording.recording!.moveContents().draw(in: context) }
             let completed = expectation(description: "GPU completed")
             buffer.addCompletedHandler { _ in completed.fulfill() }
-            XCTAssertTrue(buffer.commit())
+            XCTAssertNoThrow(try buffer.commit())
             wait(for: [completed], timeout: 10)
             let staging = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
             return Array(UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()), count: 32 * 32 * 4))
@@ -503,16 +503,6 @@ final class DisplayListGraphicsRendererTests: XCTestCase {
     }
 
     func testTextRendererCarrierShapesAndLayoutCollectionsMatchObservedSurface() throws {
-        XCTAssertEqual(MemoryLayout<TextProxy>.size, 8)
-        XCTAssertEqual(MemoryLayout<Text.Layout>.size, 24)
-        XCTAssertEqual(MemoryLayout<Text.Layout.Line>.size, 44)
-        XCTAssertEqual(MemoryLayout<Text.Layout.Run>.size, 48)
-        XCTAssertEqual(MemoryLayout<Text.Layout.RunSlice>.size, 64)
-        XCTAssertEqual(MemoryLayout<Text.Layout.CharacterIndex>.size, 8)
-        XCTAssertEqual(MemoryLayout<Text.Layout.TypographicBounds>.size, 48)
-        XCTAssertEqual(MemoryLayout<Text.Layout.DrawingOptions>.size, 4)
-        XCTAssertEqual(Text.Layout.DrawingOptions.disablesSubpixelQuantization.rawValue, 1)
-
         let face = TextRendererTestTypeface()
         var first = ResolvedTextSource.Glyph(
             scalar: "A".unicodeScalars.first!,

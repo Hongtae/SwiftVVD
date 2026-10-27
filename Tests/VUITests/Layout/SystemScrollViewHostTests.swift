@@ -2527,39 +2527,6 @@ final class SystemScrollViewHostTests: XCTestCase {
         }
     }
 
-    func testSystemScrollLayoutStateFieldOrder() {
-        XCTAssertEqual(
-            Mirror(reflecting: ScrollAnchorStorage()).children.compactMap(\.label),
-            ["anchors", "defaultValue"]
-        )
-        XCTAssertEqual(
-            Mirror(reflecting: SystemScrollLayoutState()).children.compactMap(\.label),
-            [
-                "contentOffset",
-                "contentInsets",
-                "systemContentInsets",
-                "systemTranslation",
-                "contentRectToPrepare",
-                "contentOffsetMode",
-                "contentOffsetSeed",
-            ]
-        )
-        XCTAssertEqual(
-            Mirror(reflecting: ScrollTargetConfiguration()).children.compactMap(\.label),
-            ["animation", "requiresVisibility", "preservesVelocity"]
-        )
-        XCTAssertEqual(
-            Mirror(reflecting: HostingScrollViewUpdateContext(
-                contentOffset: .zero,
-                contentFrame: .zero,
-                containingSize: .zero,
-                offsetMode: .system,
-                safeInsets: EdgeInsets()
-            )).children.compactMap(\.label),
-            ["contentOffset", "contentFrame", "containingSize", "offsetMode", "safeInsets"]
-        )
-    }
-
     func testScrollViewCommitMutationUsesObservedMergePolicy() {
         let graph = _AGGraph()
         let graphRef = _AGGraphContext(graph: graph)

@@ -64,7 +64,7 @@ final class GraphicsContextShaderOutputRangeTests: XCTestCase {
         context.finish()
         let completed = expectation(description: "output-range readback")
         commands.addCompletedHandler { _ in completed.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [completed], timeout: 10)
         let pixels = try readGraphicsRGBA8(context.backdrop,
                                           device: device,

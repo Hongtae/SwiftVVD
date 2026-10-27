@@ -48,7 +48,7 @@ final class GraphicsContextStrokeScaleTests: XCTestCase {
         } else { paint(&context) }
         let done = expectation(description: "stroke scale readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         let staging = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
         return Array(UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()),

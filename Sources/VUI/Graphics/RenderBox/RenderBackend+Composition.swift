@@ -167,7 +167,7 @@ extension RenderBackend {
             bottomRight, topLeft, topRight
         ]
 
-        guard let renderState = deviceResources.renderState(
+        guard let renderState = deviceResources.renderState(frame: renderFrame,
             shader: shader,
             colorFormat: renderPass.colorFormat,
             depthFormat: renderPass.depthFormat,
@@ -190,6 +190,12 @@ extension RenderBackend {
         encoder.setDepthStencilState(depthState)
         self.bindingSet2.setTexture(source, binding: 0)
         self.bindingSet2.setTexture(backdrop, binding: 1)
+        // An identity pixel map consumes the original texel without mixing
+        // its neighbors through interpolated coordinate rounding.
+        let sampler = textureFrame.standardized == renderPass.viewport
+            ? deviceResources.nearestSampler : deviceResources.defaultSampler
+        self.bindingSet2.setSamplerState(sampler, binding: 0)
+        self.bindingSet2.setSamplerState(sampler, binding: 1)
         encoder.setResource(self.bindingSet2, index: 0)
         if let coverage {
             if shader == .blendGradientCoverage {

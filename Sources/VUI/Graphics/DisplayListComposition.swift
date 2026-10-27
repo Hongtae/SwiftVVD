@@ -114,12 +114,12 @@ extension DisplayList.Item {
             case let .filter(filter):
                 bounds = filter.domainOfDefinition(for: bounds)
             case let .clip(path, _, options):
-                if !options.contains(.inverse) { bounds = bounds.intersection(path.boundingRect) }
+                if !options.contains(.inverse) { bounds = bounds.intersectionBounds(path.boundingRect) }
             case let .mask(mask, options):
                 if !options.contains(.inverse) {
                     var maskBounds = CGRect.null
                     for child in mask.items { child.addExtent(to: &maskBounds) }
-                    bounds = bounds.intersection(maskBounds)
+                    bounds = bounds.intersectionBounds(maskBounds)
                 }
             case let .transform(transform):
                 precondition(transform.isAffine, "Drawing-group extents require an affine transform.")

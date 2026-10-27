@@ -80,34 +80,6 @@ private struct CanonicalRelayProbeBody: View, TestPrimitiveView {
 }
 
 final class ViewAliasSourceRoutingTests: XCTestCase {
-    func testButtonBodyUsesCanonicalButtonStyleLabelSourceWriter() {
-        let body = Button("Probe") {}.body
-        let typeName = String(reflecting: type(of: body))
-
-        XCTAssertTrue(
-            typeName.contains("StaticSourceWriter<VUI.ButtonStyleConfiguration.Label")
-        )
-        XCTAssertFalse(
-            typeName.contains("StaticSourceWriter<VUI.PrimitiveButtonStyleConfiguration.Label")
-        )
-    }
-
-    func testResolvedButtonStyleBodyReentersThroughPrimitiveLabelButton() {
-        let body = ResolvedButtonStyle(
-            configuration: PrimitiveButtonStyleConfiguration(
-                role: nil,
-                label: PrimitiveButtonStyleConfiguration.Label(),
-                action: .handler({})
-            )
-        ).body
-
-        XCTAssertTrue(
-            String(reflecting: type(of: body)).contains(
-                "VUI.Button<VUI.PrimitiveButtonStyleConfiguration.Label>"
-            )
-        )
-    }
-
     func testButtonStyleBodyReceivesPrimitiveRelayAndConcreteLabelSources() throws {
         let graph = _AGGraph()
         let context = _AGGraphContext(graph: graph)

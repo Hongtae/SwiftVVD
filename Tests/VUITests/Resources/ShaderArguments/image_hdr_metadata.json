@@ -1,0 +1,26 @@
+[
+  {
+    "kind": 1,
+    "offset": 0,
+    "length": 3840,
+    "bits": 16
+  },
+  {
+    "kind": 2,
+    "offset": 3840,
+    "length": 3840,
+    "bits": 16
+  },
+  {
+    "kind": 3,
+    "offset": 7680,
+    "length": 1920,
+    "bits": 8
+  },
+  {
+    "kind": 4,
+    "offset": 9600,
+    "length": 1920,
+    "bits": 8
+  }
+]

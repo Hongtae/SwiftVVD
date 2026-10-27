@@ -125,6 +125,30 @@ extension CGRect: Animatable {
     }
 }
 
+extension CGRect {
+    @inline(__always)
+    func intersectionBounds(_ other: CGRect) -> CGRect {
+        if isNull || other.isNull { return .null }
+
+        // Prefer numeric bounds when one operand is NaN. Closed ranges cannot
+        // represent those inputs, and generic min/max has different NaN rules.
+        let leftX = origin.x + Foundation.fmin(size.width, 0)
+        let leftY = origin.y + Foundation.fmin(size.height, 0)
+        let rightX = other.origin.x + Foundation.fmin(other.size.width, 0)
+        let rightY = other.origin.y + Foundation.fmin(other.size.height, 0)
+        let x = Foundation.fmax(leftX, rightX)
+        let y = Foundation.fmax(leftY, rightY)
+        let upperX = Foundation.fmin(leftX + abs(size.width),
+                                     rightX + abs(other.size.width))
+        let upperY = Foundation.fmin(leftY + abs(size.height),
+                                     rightY + abs(other.size.height))
+        let width = upperX - x
+        let height = upperY - y
+        guard width >= 0 && height >= 0 else { return .null }
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+}
+
 extension Vector2 {
     @inlinable
     public func applying(_ t: CGAffineTransform) -> Vector2 {

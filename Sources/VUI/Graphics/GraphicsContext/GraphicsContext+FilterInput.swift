@@ -15,7 +15,8 @@ extension GraphicsContext {
                                content: (GraphicsContext) -> Void) -> Bool {
         guard recording == nil,
               storage.destinationList.builder.canPrepare(storage.state.pointee.style,
-                  blendMode: blendMode, includingColorMatrix: includingColorMatrix)
+                  blendMode: blendMode, includingColorMatrix: includingColorMatrix,
+                  includingGaussianBlur: true)
         else { return false }
         var recorder = recordingContext(size: resolution / contentScaleFactor,
                                         sharingResourcesFrom: storage)
@@ -45,7 +46,8 @@ extension GraphicsContext {
         receiver.storage.state.pointee.maskTexture = nil
         receiver.storage.state.pointee.maskCoverageRect = nil
         receiver.storage.state.pointee.clipScissorRect = nil
-        if storage.state.pointee.style is RBDisplayList.ColorMatrixStyle {
+        if storage.state.pointee.style is RBDisplayList.ColorMatrixStyle ||
+            storage.state.pointee.style is RBDisplayList.FilterStyle<RBFilter.GaussianBlur> {
             guard let source = contents.contents else { return true }
             return storage.destinationList.builder.drawPreparedCommands(source, in: receiver)
         }
@@ -59,6 +61,7 @@ extension GraphicsContext {
     func drawWithExtendedFilterInput(
         bounds: CGRect, minimumScale: Float? = nil,
         requiresInputLayer: Bool = false,
+        preparesStyle: Bool = true,
         content: (GraphicsContext) -> Void
     ) -> Bool {
         guard recording == nil, !drawingBackend.hasExtendedFilterInput,
@@ -66,7 +69,7 @@ extension GraphicsContext {
               !bounds.isNull, !bounds.isEmpty, !bounds.isInfinite,
               RBDisplayList.Style.isFiniteInvertible(transform),
               RBDisplayList.Style.isFiniteInvertible(viewTransform) else { return false }
-        if drawWithPreparedStyle(content: content) { return true }
+        if preparesStyle, drawWithPreparedStyle(content: content) { return true }
         let styles = style.executionStyles.filter { !$0.isIdentityColorFilter }
         if let minimumScale, let first = styles.first,
             let blur = first as? RBDisplayList.FilterStyle<RBFilter.GaussianBlur>,
@@ -85,8 +88,10 @@ extension GraphicsContext {
                       styles[index - 1].clip == nil,
                       next.transform == blur.transform,
                       next.filterOptions == blur.filterOptions,
-                      next.filter.radius.isFinite, next.filter.radius >= 0.25,
-                      combined.append(next.filter), combined.radius.isFinite
+                      next.filter.radii.x.isFinite, next.filter.radii.y.isFinite,
+                      min(next.filter.radii.x, next.filter.radii.y) >= 0.25,
+                      combined.append(next.filter),
+                      combined.radii.x.isFinite, combined.radii.y.isFinite
                 else {
                     compatible = false
                     break
@@ -94,7 +99,8 @@ extension GraphicsContext {
                 scale = min(scale, next.filter.layerScale(density, minimum: minimumScale))
             }
             if compatible, let outer = styles.last,
-               blur.filter.radius.isFinite, blur.filter.radius >= 0.25 {
+               blur.filter.radii.x.isFinite, blur.filter.radii.y.isFinite,
+               min(blur.filter.radii.x, blur.filter.radii.y) >= 0.25 {
                 let merged = RBDisplayList.FilterStyle(builder: storage.destinationList.builder, filter: combined,
                     transform: outer.transform, hasClip: outer.hasClip,
                     filterOptions: outer.filterOptions)
@@ -119,7 +125,8 @@ extension GraphicsContext {
         if let minimumScale, styles.count == 1,
             let blur = styles[0]
                 as? RBDisplayList.FilterStyle<RBFilter.GaussianBlur>,
-            blur.filter.radius.isFinite, blur.filter.radius >= 0.25,
+            blur.filter.radii.x.isFinite, blur.filter.radii.y.isFinite,
+            min(blur.filter.radii.x, blur.filter.radii.y) >= 0.25,
             drawWithBlurInput(
                 bounds: bounds, style: blur, minimumScale: minimumScale,
                 requiresInputLayer: requiresInputLayer,
@@ -128,11 +135,12 @@ extension GraphicsContext {
             return true
         }
         guard styles.contains(where: {
+            if $0 is RBDisplayList.FilterStyle<RBFilter.GaussianBlur> { return true }
             switch $0.executionFilter.style {
-            case .shadow, .blur, .projectionTransform: true
-            case let .shader(shader, _): !shader.options.contains(.colorFilter)
-            case let .resolvedShader(_, options, _): !options.contains(.colorFilter)
-            default: false
+            case .shadow, .blur, .projectionTransform: return true
+            case let .shader(shader, _): return !shader.options.contains(.colorFilter)
+            case let .resolvedShader(_, options, _): return !options.contains(.colorFilter)
+            default: return false
             }
         }) else { return false }
         let clipToPixels = CGAffineTransform(
@@ -148,7 +156,7 @@ extension GraphicsContext {
         if styles.count == 1, styles[0] is RBDisplayList.CustomEffectStyle {
             // A finite sampled input needs padding around its own crop, not
             // around every transparent pixel of the receiving viewport.
-            let input = worldBounds.intersection(deviceClipBoundingRect)
+            let input = worldBounds.intersectionBounds(deviceClipBoundingRect)
             let padded = input.applying(worldToPixels).integral.insetBy(dx: -1, dy: -1)
             let output = Self.filteredContentBounds(input, styles: styles, limit: limit)
                 .applying(worldToPixels)
@@ -161,13 +169,13 @@ extension GraphicsContext {
         for index in styles.indices.reversed() {
             let style = styles[index]
             guard RBDisplayList.Style.isFiniteInvertible(style.transform) else { return false }
-            let output = receiving.intersection(style.clipBoundingRect)
+            let output = receiving.intersectionBounds(style.clipBoundingRect)
             let local = output.applying(style.transform.inverted())
-            receiving = Self.filterInputBounds(local, filter: style.executionFilter)
+            receiving = Self.filterInputBounds(local, style: style)
                 .applying(style.transform)
             inputs[index] = receiving
         }
-        var filtered = worldBounds.intersection(receiving)
+        var filtered = worldBounds.intersectionBounds(receiving)
         var required = filtered
         if !filtered.isNull, !filtered.isEmpty {
             // Transparent inputs are required too: dropping this padding
@@ -178,7 +186,7 @@ extension GraphicsContext {
             filtered = Self.filteredContentBounds(filtered,
                 styles: [styles[index]], limit: limit)
             let receiving = index + 1 < inputs.count ? inputs[index + 1] : limit
-            filtered = filtered.intersection(receiving)
+            filtered = filtered.intersectionBounds(receiving)
             required = required.union(filtered)
         }
         let requested = required.applying(worldToPixels).union(viewport)
@@ -218,6 +226,12 @@ extension GraphicsContext {
         // The input now fits. Avoid reevaluating its bounds after floating-point
         // normalization, which can place an edge just beyond the expanded target.
         expanded.drawingBackend.hasExtendedFilterInput = true
+        if styles.count == 1, styles[0] is RBDisplayList.ShadowStyle,
+           viewport.origin == .zero, viewport.size == resolution {
+            expanded.drawingBackend.styleRasterReceiver = RenderBackend.StyleRasterReceiver(
+                coordinates: drawingCoordinates,
+                size: SIMD2(renderTargets.width, renderTargets.height))
+        }
         if styles.count == 1, styles[0] is RBDisplayList.CustomEffectStyle,
            viewport.origin == .zero, viewport.size == resolution {
             expanded.drawingBackend.customFilterReceiver = RenderBackend.FilterReceiver(

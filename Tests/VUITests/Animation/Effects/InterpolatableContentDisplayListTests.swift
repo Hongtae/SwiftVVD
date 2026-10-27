@@ -10,6 +10,7 @@ private func effectForInspection(
 }
 
 private final class ProbeTexture: Texture {
+    let allocatedSize = 0
     var width: Int { 1 }
     var height: Int { 1 }
     var depth: Int { 1 }

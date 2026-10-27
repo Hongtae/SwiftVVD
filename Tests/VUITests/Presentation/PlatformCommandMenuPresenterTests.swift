@@ -319,7 +319,7 @@ final class PlatformCommandMenuPresenterTests: XCTestCase {
             let target = receiver.backdrop
             let done = expectation(description: "Menu reference completed")
             commands.addCompletedHandler { _ in done.fulfill() }
-            XCTAssertTrue(commands.commit())
+            XCTAssertNoThrow(try commands.commit())
             wait(for: [done], timeout: 10)
             let expected = try readGraphicsRGBA8(target, device: device)
             let image = try XCTUnwrap(actual, "Input \(index)")

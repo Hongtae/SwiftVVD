@@ -1,9 +1,19 @@
 import Foundation
-import VVD
+@testable import VVD
 import XCTest
 @testable import VUI
 
 final class RenderedImageCacheTests: XCTestCase {
+    override func tearDown() async throws {
+        RBDevice.purgeSharedDevices()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while await MainActor.run(body: { !detachedServiceTasks.isEmpty }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let finished = await MainActor.run { detachedServiceTasks.isEmpty }
+        XCTAssertTrue(finished)
+    }
+
     private let frame = CGRect(x: 0, y: 0, width: 16, height: 8)
     private let states: [(ColorScheme, CGFloat, LayoutDirection)] = [
         (.light, 1, .leftToRight), (.light, 1, .leftToRight), (.light, 1, .rightToLeft),
@@ -13,6 +23,16 @@ final class RenderedImageCacheTests: XCTestCase {
 
     func testCachedGeneratedImagesWaitForTheirProducerAcrossDrawingRoutes() throws {
         let device = try device()
+#if os(Linux) || os(Windows) || os(Android)
+        if let gpu = device.device as? VulkanGraphicsDevice {
+            // Vulkan graphics queue capability is bit zero.
+            let counts = gpu.physicalDevice.queueFamilies
+                .filter { $0.queueFlags & 1 != 0 }.map { Int($0.queueCount) }
+            if counts.reduce(0, +) < 3 {
+                throw XCTSkip("Three independent render queues required; available graphics family counts: \(counts)")
+            }
+        }
+#endif
         let previous = appContext
         appContext = StyleTestAppContext(graphicsDeviceContext: device)
         defer { appContext = previous }
@@ -27,13 +47,13 @@ final class RenderedImageCacheTests: XCTestCase {
                 let unblock = try XCTUnwrap(release.makeCommandBuffer())
                 unblock.encodeSignalSemaphore(gate, value: 1)
                 var released = false
-                defer { if !released { unblock.commit() } }
+                defer { if !released { XCTAssertNoThrow(try unblock.commit()) } }
                 let commands = try XCTUnwrap(consumer.makeCommandBuffer())
                 let destination = try destination(commands, resources: resources, state: states[0])
                 let drawing = recorded ? recording(consumer, resources: resources, state: states[0]) : destination
                 _ = destination.deviceResources
                 blocked.encodeWaitSemaphore(gate, value: 1)
-                XCTAssertTrue(blocked.commit())
+                XCTAssertNoThrow(try blocked.commit())
                 var calls = 0
                 let image = VUI.Image(size: CGSize(width: 4, height: 2)) { context in
                     calls += 1
@@ -59,11 +79,11 @@ final class RenderedImageCacheTests: XCTestCase {
                 drawing.recording?.moveContents().draw(in: destination)
                 let complete = DispatchSemaphore(value: 0)
                 commands.addCompletedHandler { _ in complete.signal() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 let beforeRelease = complete.wait(timeout: .now() + 0.05)
                 XCTAssertEqual(beforeRelease, .timedOut,
                     "route=\(route), recorded=\(recorded)")
-                XCTAssertTrue(unblock.commit())
+                XCTAssertNoThrow(try unblock.commit())
                 released = true
                 if beforeRelease == .timedOut {
                     XCTAssertEqual(complete.wait(timeout: .now() + 5), .success)
@@ -213,10 +233,7 @@ final class RenderedImageCacheTests: XCTestCase {
     }
 
     private func device() throws -> GraphicsDeviceContext {
-        guard let device = makeGraphicsDeviceContext(api: .metal) else {
-            throw XCTSkip("Metal graphics device unavailable")
-        }
-        return device
+        try makeGraphicsTestDeviceContext()
     }
 
     private func environment(_ state: (ColorScheme, CGFloat, LayoutDirection)) -> EnvironmentValues {
@@ -253,7 +270,7 @@ final class RenderedImageCacheTests: XCTestCase {
     private func wait(_ commands: CommandBuffer) throws {
         let complete = DispatchSemaphore(value: 0)
         commands.addCompletedHandler { _ in complete.signal() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         XCTAssertEqual(complete.wait(timeout: .now() + 5), .success)
     }
 

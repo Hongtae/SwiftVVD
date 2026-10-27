@@ -103,15 +103,18 @@ struct RBGlyphRenderer {
 
     private func accumulate(_ instances: [Instance], buffer: RBBuffer,
                             bounds: CGRect, scissor: SIMD4<UInt32>, marksStencil: Bool) -> Bool {
+        let depthRole: RBDepthState = pass.depthFormat.isDepthFormat ? .read : .none
         let globals: [Float] = [2 / Float(pass.viewport.width), 0, 0, -2 / Float(pass.viewport.height),
             -1 - 2 * Float(pass.viewport.minX / pass.viewport.width),
             1 + 2 * Float(pass.viewport.minY / pass.viewport.height), pass.depth]
         guard let cells = params.uploadBufferArena.copy(instances),
               let constants = globals.withUnsafeBytes({ params.uploadBufferArena.copy($0, alignment: 4) }),
-              let pipeline = params.deviceResources.renderState(shader: .glyphMaskTask,
+              let pipeline = params.deviceResources.renderState(frame: pass.frame, shader: .glyphMaskTask,
                 colorFormat: pass.colorFormat, depthFormat: pass.depthFormat, blendState: .opaque,
-                sampleCount: 1, hasPassAttachments: true, layerFormat: pass.descriptor.layerFormat),
-              let depth = params.deviceResources.depthStencilState(depth: pass.depthFormat.isDepthFormat ? .read : .none,
+                sampleCount: 1, hasPassAttachments: true,
+                coverageFormat: pass.coverageFormat,
+                layerFormat: pass.layerFormat),
+              let depth = params.deviceResources.depthStencilState(depth: depthRole,
                 stencil: marksStencil ? .pathMark : .none)
         else { return false }
         let cellID = pass.frame.bufferID(cells.resource), maskID = pass.frame.bufferID(buffer)
@@ -127,10 +130,10 @@ struct RBGlyphRenderer {
             pass.bufferBindings[1] = .init()
             pass.bufferBindings[2] = .init()
         }
-        if pass.queue == nil { pass.queue = pass.frame.acquireQueue() }
-        pass.queue!.operations.append(.init(bounds: bounds, state: SIMD2(9, 15 << 16),
+
+        pass.draw(.init(bounds: bounds, state: SIMD2(9, 15 << 16),
             scissor: pass.commandScissor(scissor), indexBufferID: indexID, buffers: pass.commandBuffers,
-            read: 0x28, write: marksStencil ? 9 : 8, flags: 0x41,
+            read: depthRole == .read ? 0x28 : 8, write: marksStencil ? 9 : 8, flags: 0x40 | depthRole.rawValue,
             stencil: marksStencil ? .pathMark : .none, stencilReference: marksStencil ? 1 : 0, encode: { state in
                 guard let encoder = state.renderPass?.encoder,
                       let bindings = resources.device.makeShaderBindingSet(layout: .init(bindings: [

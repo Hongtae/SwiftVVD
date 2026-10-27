@@ -35,6 +35,13 @@ final class RenderBackend {
     }
     // Input padding changes texture extent, not the receiving output pass.
     var customFilterReceiver: FilterReceiver?
+    struct StyleRasterReceiver {
+        let coordinates: DrawingCoordinates
+        let size: SIMD2<Int>
+    }
+    // A final Style belongs to the receiving pass, independently of
+    // the temporary allocation used to generate its filtered source.
+    var styleRasterReceiver: StyleRasterReceiver?
     // A padded filter target retains the receiving pass's pixel basis for
     // fragment-output operations, independently of shader user positions.
     var fragmentOutputOffset = CGPoint.zero
@@ -59,13 +66,14 @@ final class RenderBackend {
           uploadBufferArena: RenderUploadBufferArena?,
           pathGeometryScratch: StencilPathGeometryScratch?, colorInfo: RenderColorInfo? = nil) {
         guard let deviceResources = RenderDeviceResources.sharedInstance(
-            commandQueue: commandBuffer.commandQueue
+            commandQueue: commandBuffer.commandQueue,
+            renderDevice: renderFrame?.device ?? device
         ), let bindingSet1 = deviceResources.makeBindingSet1(),
            let bindingSet2 = deviceResources.makeBindingSet2() else {
             Log.error("Failed to create drawing backend bindings.")
             return nil
         }
-        let device = renderFrame?.device ?? device ?? deviceResources.renderDevice.rbDevice
+        let device = renderFrame?.device ?? device ?? deviceResources.renderDevice
         guard let graphicsDevice = device.graphicsDevice,
               (graphicsDevice as AnyObject) === (commandBuffer.device as AnyObject),
               renderFrame == nil ||
@@ -86,22 +94,26 @@ final class RenderBackend {
         self.bindingSet2 = bindingSet2
     }
 
-    func queuedRenderPass(viewport: CGRect) -> RBRenderPass? {
+    func queuedRenderPass(viewport: CGRect,
+                          extraAttachments: RBRenderPass.ExtraAttachments = []) -> RBRenderPass? {
         if let renderPass { return renderPass }
         let pass = RBRenderPass(frame: renderFrame,
                                 commandBuffer: commandBuffer,
                                 backdrop: renderTargets.backdrop,
                                 viewport: viewport,
                                 deviceResources: deviceResources,
-                                uploadBufferArena: uploadBufferArena)
+                                uploadBufferArena: uploadBufferArena,
+                                extraAttachments: extraAttachments)
         renderPass = pass
         return pass
     }
 
     func finish() {
-        guard let pass = renderPass else { return }
-        renderPass = nil
-        pass.finish()
+        if let pass = renderPass {
+            renderPass = nil
+            pass.finish()
+        }
+        renderFrame.endEncoding()
     }
 
     func clear(color: BackendColor) {
@@ -190,12 +202,16 @@ final class RenderBackend {
                            vertices: [_Vertex],
                            texture: Texture?,
                            blendState: BlendState,
-                           fragmentConstants: UnsafeRawBufferPointer? = nil) -> Bool {
+                           fragmentConstants: UnsafeRawBufferPointer? = nil,
+                           bindsTexture: Bool = false,
+                           bindings: ShaderBindingSet? = nil) -> Bool {
         assert(shader != .stencil) // .stencil uses a different vertex format.
 
         if vertices.isEmpty { return false }
+        guard !bindsTexture || texture != nil ||
+              deviceResources.device.features.contains(.nullResourceBindings) else { return false }
 
-        guard let renderState = deviceResources.renderState(
+        guard let renderState = deviceResources.renderState(frame: renderFrame,
             shader: shader,
             colorFormat: renderPass.colorFormat,
             depthFormat: renderPass.depthFormat,
@@ -220,7 +236,9 @@ final class RenderBackend {
             encoder.pushConstant(stages: .fragment, offset: 0,
                                  data: fragmentConstants)
         }
-        if let texture {
+        if let bindings {
+            encoder.setResource(bindings, index: 0)
+        } else if texture != nil || bindsTexture {
             self.bindingSet1.setTexture(texture, binding: 0)
             encoder.setResource(self.bindingSet1, index: 0)
         }

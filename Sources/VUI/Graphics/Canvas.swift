@@ -251,6 +251,7 @@ private struct CanvasDisplayList<Symbols: View>: StatefulRule, AsyncAttribute {
             viewport: viewport,
             colorSpace: colorSpace
         )
+        recording.builder.setProfile(.init(rawValue: 1))
         var recordingContext = GraphicsContext(
             recording: recording,
             environment: environment,
@@ -305,7 +306,7 @@ private struct CanvasDisplayList<Symbols: View>: StatefulRule, AsyncAttribute {
                 value = list
                 return
             }
-            let localBounds = snappedBounds(contents.boundingRect).intersection(
+            let localBounds = snappedBounds(contents.boundingRect).intersectionBounds(
                 CGRect(origin: .zero, size: recordingBounds.size)
             )
             guard !localBounds.isNull, !localBounds.isEmpty else {
@@ -363,7 +364,7 @@ private struct CanvasDisplayList<Symbols: View>: StatefulRule, AsyncAttribute {
             width: visibleRect.width + tileLength,
             height: visibleRect.height + tileLength
         )
-        return tiledBounds.intersection(canvasBounds)
+        return tiledBounds.intersectionBounds(canvasBounds)
     }
 
     private func snappedBounds(_ bounds: CGRect) -> CGRect {

@@ -7,6 +7,11 @@ import XCTest
 @testable import VUI
 
 final class GraphicsContextScalarFilterOutputTests: XCTestCase {
+    private enum Output {
+        case pixels([UInt8])
+        case deferred
+    }
+
     private var retainedDeviceResources: AnyObject?
     private let amounts: [Double] = [
         -.infinity, -.greatestFiniteMagnitude, -Double(Float.greatestFiniteMagnitude),
@@ -51,7 +56,7 @@ final class GraphicsContextScalarFilterOutputTests: XCTestCase {
     }
 
     private func render(_ scene: Int, scale: CGFloat, recorded: Bool,
-                        device: GraphicsDeviceContext) throws -> [UInt8] {
+                        device: GraphicsDeviceContext) throws -> Output {
         let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
         let size = CGSize(width: 32, height: 24)
         let resolution = CGSize(width: size.width * scale, height: size.height * scale)
@@ -70,12 +75,8 @@ final class GraphicsContextScalarFilterOutputTests: XCTestCase {
         context.finish()
         let done = expectation(description: "scalar filter output readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
-        var pixels: [UInt8]
-        #if canImport(CoreGraphics)
-        // Reproduce the reference's CGImage-to-bitmap conversion. Extended
-        // floating colors cannot use an rgba8Unorm store as this conversion.
         let isFloat = context.backdrop.pixelFormat == .rgba16Float
         XCTAssertTrue(isFloat || context.backdrop.pixelFormat == .rgba8Unorm)
         let staging = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
@@ -84,6 +85,23 @@ final class GraphicsContextScalarFilterOutputTests: XCTestCase {
         let height = context.backdrop.height
         let bytesPerPixel = isFloat ? 8 : 4
         let data = Data(bytes: contents, count: width * height * bytesPerPixel)
+        if let directory = ProcessInfo.processInfo.environment["VUI_SCALAR_RAW_CAPTURE_DIRECTORY"] {
+            let key = "scene-\(scene)-scale-\(scale)-recorded-\(recorded)-\(isFloat ? 16 : 8)"
+            try data.write(to: URL(fileURLWithPath: directory).appendingPathComponent(key + ".bin"))
+            if ProcessInfo.processInfo.environment["VUI_SCALAR_EXPORT_RAW_ONLY"] == "1" {
+                let metadata: [String: Any] = ["width": width, "height": height,
+                    "bitsPerComponent": isFloat ? 16 : 8, "bytesPerRow": width * bytesPerPixel]
+                try JSONSerialization.data(withJSONObject: metadata, options: [.sortedKeys])
+                    .write(to: URL(fileURLWithPath: directory).appendingPathComponent(key + ".json"))
+                return .deferred
+            }
+        }
+        XCTAssertNotEqual(ProcessInfo.processInfo.environment["VUI_SCALAR_EXPORT_RAW_ONLY"], "1",
+                          "Deferred comparison requires complete raw captures")
+        var pixels: [UInt8]
+        #if canImport(CoreGraphics)
+        // Reproduce the reference's CGImage-to-bitmap conversion. Extended
+        // floating colors cannot use an rgba8Unorm store as this conversion.
         let provider = try XCTUnwrap(CGDataProvider(data: data as CFData))
         var info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
         if isFloat { info.formUnion([.floatComponents, .byteOrder16Little]) }
@@ -94,10 +112,6 @@ final class GraphicsContextScalarFilterOutputTests: XCTestCase {
                 ? CGColorSpace.extendedSRGB : CGColorSpace.sRGB)),
             bitmapInfo: info, provider: provider,
             decode: nil, shouldInterpolate: false, intent: .defaultIntent))
-        if let directory = ProcessInfo.processInfo.environment["VUI_SCALAR_RAW_CAPTURE_DIRECTORY"] {
-            try data.write(to: URL(fileURLWithPath: directory).appendingPathComponent(
-                "scene-\(scene)-scale-\(scale)-recorded-\(recorded)-\(isFloat ? 16 : 8).bin"))
-        }
         pixels = [UInt8](repeating: 0, count: width * height * 4)
         try pixels.withUnsafeMutableBytes { bytes in
             let bitmap = try XCTUnwrap(CGContext(data: bytes.baseAddress,
@@ -114,7 +128,7 @@ final class GraphicsContextScalarFilterOutputTests: XCTestCase {
             try Data(pixels).write(to: URL(fileURLWithPath: directory).appendingPathComponent(
                 "scene-\(scene)-scale-\(scale)-recorded-\(recorded).rgba"))
         }
-        return pixels
+        return .pixels(pixels)
     }
 
     func testSaturationCompleteMaterializedMatrices() throws {
@@ -215,6 +229,7 @@ final class GraphicsContextScalarFilterOutputTests: XCTestCase {
         // correcting those consumers independently of matrix construction.
         try await withGraphicsTestDeviceContext { device in
             defer { retainedDeviceResources = nil }
+            var deferredRows = 0
             for scene in 0..<960 {
                 for scale: CGFloat in [1, 2] {
                     let ordinal = scene * 2 + (scale == 1 ? 0 : 1)
@@ -231,14 +246,25 @@ final class GraphicsContextScalarFilterOutputTests: XCTestCase {
                     XCTAssertEqual(native.count, Int(32 * scale) * Int(24 * scale) * 4)
                     let immediate = try render(scene, scale: scale, recorded: false, device: device)
                     let replayed = try render(scene, scale: scale, recorded: true, device: device)
-                    XCTAssertEqual(immediate.count, native.count)
-                    XCTAssertEqual(replayed.count, native.count)
-                    let maximum = zip(immediate, native).map { abs(Int($0) - Int($1)) }.max() ?? 0
-                    XCTAssertLessThanOrEqual(maximum, 2,
-                        "scalar filter scene=\(scene) scale=\(scale)")
-                    XCTAssertEqual(immediate, replayed,
-                        "scalar filter replay scene=\(scene) scale=\(scale)")
+                    switch (immediate, replayed) {
+                    case let (.pixels(immediate), .pixels(replayed)):
+                        XCTAssertEqual(immediate.count, native.count)
+                        XCTAssertEqual(replayed.count, native.count)
+                        let maximum = zip(immediate, native).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                        XCTAssertLessThanOrEqual(maximum, 2,
+                            "scalar filter scene=\(scene) scale=\(scale)")
+                        XCTAssertEqual(immediate, replayed,
+                            "scalar filter replay scene=\(scene) scale=\(scale)")
+                    case (.deferred, .deferred):
+                        deferredRows += 2
+                    default:
+                        XCTFail("Scalar replay must use the same comparison path")
+                    }
                 }
+            }
+            if deferredRows != 0 {
+                XCTAssertEqual(deferredRows, 3840)
+                print("SCALAR_NORMALIZATION_DEFERRED rows=\(deferredRows)")
             }
         }
     }

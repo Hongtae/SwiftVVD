@@ -44,7 +44,7 @@ final class GraphicsContextShaderShadingDitherTests: XCTestCase {
         context.finish()
         let completed = expectation(description: "shader shading dither readback")
         commands.addCompletedHandler { _ in completed.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [completed], timeout: 10)
         let result = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
         if let folder = ProcessInfo.processInfo.environment["VUI_SHADER_SHADING_DITHER_CAPTURE_DIRECTORY"] {

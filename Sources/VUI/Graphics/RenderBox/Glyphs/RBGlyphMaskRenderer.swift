@@ -42,10 +42,12 @@ struct RBGlyphMaskRenderer {
         bytes.append(tail.withUnsafeBytes { Data($0) })
         let writesDepth = pass.clipDepthState == .write && pass.depthFormat.isDepthFormat
         guard let region = bytes.withUnsafeBytes({ params.uploadBufferArena.copy($0, alignment: 4) }),
-              let pipeline = params.deviceResources.renderState(
+              let pipeline = params.deviceResources.renderState(frame: pass.frame,
                 shader: writesDepth ? .glyphCoverageDepthTask : .glyphCoverageTask,
                 colorFormat: pass.colorFormat, depthFormat: pass.depthFormat, blendState: .opaque,
-                sampleCount: 1, hasPassAttachments: true, layerFormat: pass.descriptor.layerFormat),
+                sampleCount: 1, hasPassAttachments: true,
+                coverageFormat: pass.coverageFormat,
+                layerFormat: pass.layerFormat),
               let depth = params.deviceResources.depthStencilState(depth: writesDepth ? .write : .none,
                 stencil: resetsStencil ? .pathReset : .none)
         else { return false }
@@ -53,8 +55,8 @@ struct RBGlyphMaskRenderer {
         let index = pass.device.indexRegions[2]
         let indexID = pass.frame.bufferID(index.resource), indexOffset = index.offset
         pass.bufferBindings[0] = .init(identifier: identifier, offset: offset, length: length)
-        if pass.queue == nil { pass.queue = pass.frame.acquireQueue() }
-        pass.queue!.operations.append(.init(bounds: bounds,
+
+        pass.draw(.init(bounds: bounds,
             state: SIMD2(17, UInt32(inverse ? (first ? 21 : 22) : (first ? 19 : 20)) << 16),
             scissor: pass.commandScissor(scissor), indexBufferID: indexID, buffers: pass.commandBuffers,
             read: 8 | (first ? 0 : 0x10) | (writesDepth ? 0x20 : 0) | (resetsStencil ? 1 : 0),

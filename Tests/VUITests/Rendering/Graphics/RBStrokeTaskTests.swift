@@ -115,7 +115,7 @@ final class RBStrokeTaskTests: XCTestCase {
             let frame = context.drawingBackend.renderFrame
             let pass = try XCTUnwrap(RBRenderPass(frame: frame, commandBuffer: commands,
                 backdrop: context.backdrop, viewport: context.viewport, deviceResources: context.deviceResources,
-                uploadBufferArena: context.uploadBufferArena, initialState: .clear, usesDepth: true, extraAttachments: .coverage))
+                uploadBufferArena: context.uploadBufferArena, initialState: .clear, extraAttachments: [.coverage, .depthStencil]))
             let params = RBRenderParams(frame: frame, commandBuffer: commands, deviceResources: context.deviceResources,
                 uploadBufferArena: context.uploadBufferArena, format: context.backdrop.pixelFormat, size: SIMD2(64, 64))
             XCTAssertTrue(pass.renderPlane(rect: CGRect(origin: .zero, size: size), transform: pass.pixelToClip,
@@ -145,7 +145,7 @@ final class RBStrokeTaskTests: XCTestCase {
             pass.finish()
             let done = expectation(description: "Stroke completion")
             commands.addCompletedHandler { _ in done.fulfill() }
-            XCTAssertTrue(commands.commit())
+            XCTAssertNoThrow(try commands.commit())
             wait(for: [done], timeout: 15)
             let pixels = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
             let expected = references.subdata(in: fixture.scene * 16384..<(fixture.scene + 1) * 16384)
@@ -201,7 +201,7 @@ final class RBStrokeTaskTests: XCTestCase {
             context.finish()
             let done = expectation(description: "Recorded Stroke completion")
             commands.addCompletedHandler { _ in done.fulfill() }
-            XCTAssertTrue(commands.commit())
+            XCTAssertNoThrow(try commands.commit())
             wait(for: [done], timeout: 15)
             let pixels = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
             let expected = references.subdata(in: index * 16384..<(index + 1) * 16384)

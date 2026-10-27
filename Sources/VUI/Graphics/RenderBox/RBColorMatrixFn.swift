@@ -56,6 +56,17 @@ class RBColorMatrixFn {
         preconditionFailure("Abstract color matrix function")
     }
     var next: RBColorMatrixFn?
+    var isBrightnessContrastPair: Bool {
+        guard let next, next.next == nil else { return false }
+        return self is RBColorStyle.MatrixFn<RBColorStyle.Brightness> &&
+                next is RBColorStyle.MatrixFn<RBColorStyle.Contrast> ||
+            self is RBColorStyle.MatrixFn<RBColorStyle.Contrast> &&
+                next is RBColorStyle.MatrixFn<RBColorStyle.Brightness>
+    }
+    var hasKnownColorInfo: Bool { false }
+    func colorInfo(_ info: inout RBColorInfo) {
+        preconditionFailure("This color function has no metadata receiver.")
+    }
     var hasAlphaOffset: Bool { preconditionFailure("Abstract color matrix function") }
     func copy() -> RBColorMatrixFn { preconditionFailure("Abstract color matrix function") }
     // Float command carriers remain separate from prepared Half execution.
@@ -209,6 +220,18 @@ enum RBColorStyle {
     final class MatrixFn<Style: RBColorStyleValue>: RBColorMatrixFn {
         let style: Style
         init(_ style: Style) { self.style = style }
+        override var hasKnownColorInfo: Bool {
+            // Scalar matrix functions contribute only the successor's info.
+            (style is Matrix || style is Brightness || style is Contrast || style is Saturation ||
+                style is HueRotation || style is AlphaMultiply || style is ColorMultiply) &&
+                (next?.hasKnownColorInfo ?? true)
+        }
+        override func colorInfo(_ info: inout RBColorInfo) {
+            precondition(hasKnownColorInfo)
+            if let color = style as? ColorMultiply { info.color(color.color) }
+            else if let alpha = style as? AlphaMultiply { info.color(alpha.color) }
+            next?.colorInfo(&info)
+        }
         override var hasAlphaOffset: Bool {
             test(.hasAlphaOffset, flags: [])
         }

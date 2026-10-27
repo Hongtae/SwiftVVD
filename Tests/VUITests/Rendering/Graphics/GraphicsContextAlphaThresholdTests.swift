@@ -37,7 +37,7 @@ final class GraphicsContextAlphaThresholdTests: XCTestCase {
         context.finish()
         let done = expectation(description: "alpha threshold readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         return try readGraphicsRGBA8(context.backdrop, device: device)
     }
@@ -214,7 +214,8 @@ final class GraphicsContextAlphaThresholdTests: XCTestCase {
                             XCTAssertNotNil(context.drawingBackend.renderPass)
                         }
                         let pass = try XCTUnwrap(
-                            context.drawingBackend.queuedRenderPass(viewport: context.viewport))
+                            context.drawingBackend.queuedRenderPass(viewport: context.viewport,
+                                                                    extraAttachments: .layer))
                         return (pass, context.renderTargets.backdrop, context.viewTransform, effect)
                     }
                     let (pass, target, transform, effect) = try prepare()
@@ -235,7 +236,7 @@ final class GraphicsContextAlphaThresholdTests: XCTestCase {
                     XCTAssertTrue(pass.isFinished)
                     let done = expectation(description: "independent layer pass")
                     commands.addCompletedHandler { _ in done.fulfill() }
-                    XCTAssertTrue(commands.commit())
+                    XCTAssertNoThrow(try commands.commit())
                     wait(for: [done], timeout: 10)
                     return try readGraphicsRGBA8(target, device: device)
                 }
@@ -298,7 +299,7 @@ final class GraphicsContextAlphaThresholdTests: XCTestCase {
         XCTAssertTrue(pass.isFinished)
         let done = expectation(description: "retained pass completes")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         let pixels = try readGraphicsRGBA8(target, device: device)
         withExtendedLifetime((liveContext, retainedBackend)) {}

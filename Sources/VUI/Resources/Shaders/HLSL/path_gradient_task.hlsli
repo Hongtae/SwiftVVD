@@ -15,6 +15,10 @@ struct PathGradient {
     float parameter0; float parameter1; float parameter2;
     uint color0; uint color1; uint color2; uint color3; uint palette;
     uint state;
+#ifdef GRADIENT_BLEND
+    uint blendFunction;
+    uint flags;
+#endif
 };
 [[vk::push_constant]] ConstantBuffer<PathGradient> paint;
 struct GradientInput {

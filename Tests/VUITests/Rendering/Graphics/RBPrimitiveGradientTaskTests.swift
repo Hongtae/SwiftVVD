@@ -17,7 +17,7 @@ final class RBPrimitiveGradientTaskTests: XCTestCase {
             let frame = context.drawingBackend.renderFrame
             let pass = try XCTUnwrap(RBRenderPass(frame: frame, commandBuffer: commands,
                 backdrop: context.backdrop, viewport: context.viewport, deviceResources: context.deviceResources,
-                uploadBufferArena: context.uploadBufferArena, initialState: .clear, usesDepth: true, extraAttachments: .coverage))
+                uploadBufferArena: context.uploadBufferArena, initialState: .clear, extraAttachments: .coverage))
             let params = RBRenderParams(frame: frame, commandBuffer: commands, deviceResources: context.deviceResources,
                 uploadBufferArena: context.uploadBufferArena, format: context.backdrop.pixelFormat, size: SIMD2(24, 24))
             func record() throws {
@@ -127,7 +127,7 @@ final class RBPrimitiveGradientTaskTests: XCTestCase {
     private func complete(_ commands: CommandBuffer) {
         let done = expectation(description: "Primitive Gradient GPU completion")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 15)
     }
 }

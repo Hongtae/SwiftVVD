@@ -9,11 +9,24 @@ import Foundation
 import VVD
 
 extension GraphicsContext {
+    func prepareImage(_ image: ImageDrawing, rect: CGRect,
+                      paint: RBFill.Image? = nil) -> RBTexture? {
+        let paint = paint ?? RBFill.Image(image: image.image,
+            transform: RBFill.Image.imageTransform(image.image, in: rect),
+            tint: SIMD4(repeating: 1), usesImageAlpha: false)
+        let pixels = CGAffineTransform(translationX: contentOffset.x, y: contentOffset.y)
+            .concatenating(CGAffineTransform(scaleX: contentScaleFactor, y: contentScaleFactor))
+            .concatenating(CGAffineTransform(translationX: viewport.minX, y: viewport.minY))
+        return drawingBackend.prepareImageTexture(paint,
+            receiving: RBAffineTransform(transform.concatenating(pixels)),
+            workingColor: RBDrawingStateGetDefaultColorSpace(storage.state))
+    }
+
     // Image coordinates and rectangle distance have independent interpolants.
     // Clip composition also needs coverage outside the image's original frame.
     func encodeImagePrimitive(renderPass: RenderCommandPass,
                               image: ImageDrawing,
-                              source: Texture,
+                              source: RBTexture,
                               rect: CGRect,
                               style: FillStyle,
                               color: BackendColor,
@@ -34,9 +47,9 @@ extension GraphicsContext {
             .concatenating(CGAffineTransform(
                 translationX: viewport.minX, y: viewport.minY))
         let pixelTransform = transform.concatenating(pixels)
-        var clip = deviceClipBoundingRect.applying(pixels).intersection(viewport)
+        var clip = deviceClipBoundingRect.applying(pixels).intersectionBounds(viewport)
         if clipOpacity != nil && !inverse {
-            clip = clip.intersection(rect.applying(pixelTransform).integral)
+            clip = clip.intersectionBounds(rect.applying(pixelTransform).integral)
         }
         if clipOpacity != nil {
             // Coverage geometry uses the same integer domain as its scissor.
@@ -74,7 +87,11 @@ extension GraphicsContext {
         }
         let vertices = [vertex(1, 0), vertex(0, 0), vertex(1, 1), vertex(0, 1)]
         let softwareCompositing = compositing != nil && compositing != .normal
-        guard let state = deviceResources.renderState(
+        let prepared = source
+        guard prepared.gpuTexture != nil || deviceResources.device.features.contains(.nullResourceBindings),
+              let sourceColorSpace = prepared.colorSpace,
+              let transferBindings = deviceResources.imageTransferBindings,
+              let state = deviceResources.renderState(frame: drawingBackend.renderFrame,
             shader: softwareCompositing ? .imagePrimitiveBlend : .imagePrimitive,
             colorFormat: renderPass.colorFormat,
             depthFormat: renderPass.depthFormat,
@@ -94,9 +111,10 @@ extension GraphicsContext {
         defer {
             bindings.setSamplerState(deviceResources.defaultSampler, binding: 0)
         }
-        bindings.setTexture(source, binding: 0)
+        bindings.setTexture(prepared.gpuTexture, binding: 0)
         if softwareCompositing { bindings.setTexture(backdrop, binding: 1) }
         encoder.setResource(bindings, index: 0)
+        encoder.setResource(transferBindings, index: 1)
         var mapping = ImageTextureMapping(image: image, frame: rect)
         if let usesImageAlpha { mapping.usesImageAlpha = usesImageAlpha ? 1 : 0 }
         var tint = clipOpacity.map { BackendColor($0, $0, $0, $0) } ?? color
@@ -105,8 +123,13 @@ extension GraphicsContext {
             tint = BackendColor(Float(Float16(tint.r) * alpha), Float(Float16(tint.g) * alpha),
                                 Float(Float16(tint.b) * alpha), Float(Float16(tint.a) * alpha))
         }
+        let conversion: UInt32 = sourceColorSpace == renderTargets.colorSpace ? 0
+            : (8 | (renderTargets.colorSpace == .linearSRGB ? 16 : 0))
         let flags: UInt32 = (style.isAntialiased ? 1 : 0)
             | (clipOpacity != nil ? 2 : 0) | (inverse ? 4 : 0)
+            | conversion
+            | (RenderBackend.usesRGBA8LinearFiltering(prepared.gpuTexture,
+                interpolation: image.image.interpolation) ? 128 : 0)
             | (compositing.map { UInt32($0.rawValue) << 8 } ?? 0)
         let constants = (tint.float4, lowering.edges.x, lowering.edges.y,
                          lowering.kind, flags)
@@ -151,20 +174,20 @@ extension GraphicsContext {
               (colorFormat == .rgba8Unorm || drawingBackend.discardsColor),
               RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
               (0...1).contains(opacity), rect.width > 0, rect.height > 0,
-              case let .texture(resource) = image.image.contents,
-              let pass = blendMode == .normal
-                ? beginRenderPassBackdropTarget() : beginRenderPassCompositionTarget()
+              case .texture = image.image.contents
         else { return false }
+        guard let source = prepareImage(image, rect: rect, paint: paint) else { return true }
+        guard let pass = blendMode == .normal
+            ? beginRenderPassBackdropTarget() : beginRenderPassCompositionTarget() else { return false }
         defer { pass.end() }
-        guard let source = resource.texture(for: pass.encoder),
-              blendMode == .normal || drawingBackend.encodeBlendTexturesCommand(renderPass: pass,
+        guard blendMode == .normal || drawingBackend.encodeBlendTexturesCommand(renderPass: pass,
                 source: backdrop, backdrop: backdrop,
                 textureFrame: viewport, blendMode: .copy, color: .white),
               encodeImagePrimitive(renderPass: pass, image: image, source: source,
                 rect: rect, style: style, color: paint.map {
-                    let tint = $0.prepareTint(in: .sRGB)
+                    let tint = $0.prepareTint(in: renderTargets.colorSpace)
                     return BackendColor(tint.x, tint.y, tint.z, tint.w)
-                } ?? image.premultipliedTintColor(in: environment),
+                } ?? image.premultipliedTintColor(in: environment, colorSpace: renderTargets.colorSpace),
                 usesImageAlpha: paint?.usesImageAlpha, compositing: blendMode)
         else { return true }
         if blendMode != .normal { renderTargets.switchCompositedToBackdrop() }

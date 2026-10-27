@@ -73,7 +73,7 @@ final class GraphicsContextClipSimplificationTests: XCTestCase {
         context.finish()
         let completed = expectation(description: "primitive clip readback")
         commands.addCompletedHandler { _ in completed.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [completed], timeout: 10)
         let result = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
         if let folder = ProcessInfo.processInfo.environment["VUI_CLIP_SIMPLIFICATION_CAPTURE_DIRECTORY"] {

@@ -227,7 +227,7 @@ final class RBCustomStrokeTests: XCTestCase {
             let pass = try XCTUnwrap(RBRenderPass(frame: frame, commandBuffer: commands,
                 backdrop: context.backdrop, viewport: viewport, deviceResources: context.deviceResources,
                 uploadBufferArena: context.uploadBufferArena, initialState: .clear,
-                usesDepth: true, extraAttachments: .coverage))
+                extraAttachments: [.coverage, .stencil]))
             let good = shader(library).makeRBShader(in: .init())
             _ = try good.closure.function.function(in: frame, closure: good.closure, usage: .shapeStyle)
             let custom = shader(library, kind: kind).makeRBShader(in: .init())
@@ -243,7 +243,7 @@ final class RBCustomStrokeTests: XCTestCase {
                 let params = RBRenderParams(frame: frame, commandBuffer: commands,
                     deviceResources: context.deviceResources, uploadBufferArena: context.uploadBufferArena,
                     format: context.backdrop.pixelFormat, size: SIMD2(24, 24))
-                pathContext = stroke.coverage.path.path.context
+                pathContext = stroke.coverage.path.path.context as? Path.PathBox
                 XCTAssertTrue(RBStroke.render(coverage: stroke.coverage, transform: .identity, custom: paint,
                     alpha: 0.75, masked: false, images: [], in: pass, params: params))
             }
@@ -339,7 +339,7 @@ final class RBCustomStrokeTests: XCTestCase {
     private func complete(_ commands: CommandBuffer) {
         let done = expectation(description: "Custom Stroke completion")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 15)
     }
 }

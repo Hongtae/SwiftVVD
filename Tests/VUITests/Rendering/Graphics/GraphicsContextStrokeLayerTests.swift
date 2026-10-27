@@ -19,6 +19,60 @@ final class GraphicsContextStrokeLayerTests: XCTestCase {
     }
 
     @MainActor
+    func testEllipseStrokePaintsPreserveDirectReplayAndRetainedPathOutput() async throws {
+        try await withDevice { device in
+            let rect = CGRect(x: 4, y: 5, width: 16, height: 14)
+            for paint in 0..<2 {
+                var expected: [UInt8]?
+                for boxed in [false, true] {
+                    for recorded in [false, true] {
+                        let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+                        var drawing = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+                            viewport: CGRect(x: 0, y: 0, width: 24, height: 24), contentOffset: .zero,
+                            contentScaleFactor: 1, resolution: CGSize(width: 24, height: 24), commandBuffer: commands))
+                        retainedDeviceResources = drawing.deviceResources
+                        drawing.clear(with: .clear)
+                        func draw(_ context: inout GraphicsContext) {
+                            context.clip(to: Path(CGRect(x: 0, y: 0, width: 24, height: 24)),
+                                         style: .init(antialiased: false))
+                            let ellipse = Path(ellipseIn: rect)
+                            var path = ellipse
+                            if boxed {
+                                path = Path()
+                                path.addPath(ellipse)
+                            }
+                            let shading: GraphicsContext.Shading = paint == 0 ? .color(.red)
+                                : .linearGradient(Gradient(colors: [.red, .blue]),
+                                    startPoint: .zero, endPoint: CGPoint(x: 24, y: 24))
+                            context.stroke(path, with: shading, style: .init(lineWidth: 3))
+                        }
+                        if recorded {
+                            var recording = drawing.recordingContext(size: CGSize(width: 24, height: 24))
+                            draw(&recording)
+                            recording.recording!.moveContents().draw(in: drawing)
+                        } else { draw(&drawing) }
+                        drawing.finish()
+                        let done = expectation(description: "Ellipse stroke paint")
+                        commands.addCompletedHandler { @Sendable _ in done.fulfill() }
+                        XCTAssertNoThrow(try commands.commit())
+                        wait(for: [done], timeout: 15)
+                        let pixels = try readGraphicsRGBA8(drawing.backdrop, device: device, clampsRGBToAlpha: false)
+                        XCTAssertTrue(pixels.contains { $0 != 0 })
+                        if let expected { XCTAssertEqual(pixels, expected) }
+                        else { expected = pixels }
+                        if let directory = ProcessInfo.processInfo.environment["VUI_STROKE_SHAPE_PAINT_EXPORT"] {
+                            let folder = URL(fileURLWithPath: directory)
+                            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                            try Data(pixels).write(to: folder.appendingPathComponent("\(paint)-\(boxed)-\(recorded).rgba"))
+                        }
+                        withExtendedLifetime(drawing) {}
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testSingleSegmentGradientStrokeCompleteBuffers() async throws {
         try await checkScenes(Array(50..<54))
     }
@@ -148,7 +202,7 @@ final class GraphicsContextStrokeLayerTests: XCTestCase {
         context.finish()
         let done = expectation(description: "stroke layer readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         let actual = try readGraphicsRGBA8(context.backdrop, device: device)
         if let directory = ProcessInfo.processInfo.environment["VUI_STROKE_LAYER_CAPTURE_DIRECTORY"] {

@@ -40,8 +40,9 @@ extension GraphicsContext {
         func apply(to context: inout GraphicsContext, receivingBounds: CGRect? = nil) {
             switch contents {
             case let .path(path, style, options):
-                context.storage.shared.shape.setRenderingMode(style: style, shapeDistance: context.storage.shapeDistance)
-                context.clip(to: path, style: style, options: options, primitiveBounds: nil, opacity: alpha)
+                context.storage.shared.shape.setPath(path, style: style, shapeDistance: context.storage.shapeDistance)
+                context.clip(to: path, style: style, options: options, primitiveBounds: nil, opacity: alpha,
+                             source: context.storage.shared.shape.data)
             case let .item(clip):
                 guard let item = clip.item else { preconditionFailure("ItemClip has retired") }
                 let size = CGSize(width: context.viewport.width / context.contentScaleFactor,
@@ -103,7 +104,7 @@ extension GraphicsContext {
                 // Re-recording must preserve an inherited box even when no
                 // path command represents that boundary.
                 context.deviceClipBoundingRect = context.deviceClipBoundingRect
-                    .intersection(deviceClipBoundingRect.applying(baseTransform))
+                    .intersectionBounds(deviceClipBoundingRect.applying(baseTransform))
             }
             if let style {
                 var inputBounds = context.deviceClipBoundingRect
@@ -111,7 +112,7 @@ extension GraphicsContext {
                     let basis = style.transform.concatenating(baseTransform)
                     if RBDisplayList.Style.isFiniteInvertible(basis) {
                         let local = inputBounds.applying(basis.inverted())
-                        let expanded = GraphicsContext.filterInputBounds(local, filter: style.executionFilter)
+                        let expanded = GraphicsContext.filterInputBounds(local, style: style)
                         if expanded != local { inputBounds = expanded.applying(basis) }
                     }
                 }
@@ -137,10 +138,10 @@ extension GraphicsContext {
         func bounds(_ geometry: CGRect) -> CGRect {
             guard opacity > 0, !geometry.isNull, !geometry.isEmpty else { return .null }
             guard let style, RBDisplayList.Style.isFiniteInvertible(transform) else {
-                return geometry.applying(transform).intersection(deviceClipBoundingRect)
+                return geometry.applying(transform).intersectionBounds(deviceClipBoundingRect)
             }
             let clip = deviceClipBoundingRect
-            return GraphicsContext.filteredContentBounds(geometry.applying(transform).intersection(clip),
+            return GraphicsContext.filteredContentBounds(geometry.applying(transform).intersectionBounds(clip),
                 styles: style.executionStyles, limit: clip)
         }
     }
@@ -172,7 +173,7 @@ extension GraphicsContext {
     }
 
     @discardableResult
-    func record(bounds: CGRect, _ contents: RBDisplayList.Item.Contents) -> Bool {
+    func record(bounds: CGRect, _ contents: RBDisplayList.Item.Contents, source: RBShape? = nil) -> Bool {
         guard let recording else { return false }
         var command = RBDisplayList.Item.Recording(state: DrawingState(self), contents: contents,
                                                    geometryBounds: bounds)
@@ -180,18 +181,34 @@ extension GraphicsContext {
             let resolved = resolvedDrawingShading(shading, bounds: command.shadingBounds)
             command.replaceShading(resolved)
             if case let .color(color)? = resolved.properties.first {
-                command.color = RecordedColor(color.resolve(in: environment))
+                command.color = RecordedColor(color.resolveHDR(in: environment))
             } else if case let .resolved(.fillColor(paint)) = resolved.storage {
                 command.color = paint.value
             }
         }
-        let item = RBDisplayList.Item.make(recording: command, using: recording.builder.heap)
+        command.usesCommandColorFunctionInput = recording.builder.profile.rawValue == 0 ||
+            recording.builder.preservesExecutionCommands
+        if recording.builder.profile.rawValue != 0,
+           !recording.builder.preservesExecutionCommands,
+           command.state.blendMode.mayDiscardAlpha,
+           Float(command.state.opacity) == 0 || command.color?.components.w == 0 {
+            switch command.contents {
+            case .fill, .stroke: return true
+            default: break
+            }
+        }
+        // The execution adapter retains commands for its receiving copy.
+        // The ordinary source list selects which commands to record.
+        let culling = recording.builder.preservesExecutionCommands ? nil :
+            recording.builder.cullingBounds(storage.state)
+        guard let item = RBDisplayList.Item.make(recording: command, using: recording.builder.heap,
+            cullingBounds: culling, source: source) else { return true }
         recording.builder.append(item, state: storage.state)
         return true
     }
 
-    func recordingLayerContext() -> GraphicsContext {
-        let state = storage.destinationList.builder.beginLayer(storage.state)
+    func recordingLayerContext(flags: UInt32 = 0) -> GraphicsContext {
+        let state = storage.destinationList.builder.beginLayer(storage.state, flags: flags)
         let shared: Storage.Shared
         if storage.shared.colorSpace == state.pointee.defaultColorSpace {
             shared = storage.shared
@@ -212,6 +229,22 @@ extension GraphicsContext {
 
 extension RBDisplayList.Item {
     var hasCompositableContent: Bool {
+        if recording == nil, let item = self as?
+            RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color> {
+            guard item.alpha > 0 else { return false }
+            let styles = item.style?.executionStyles ?? []
+            if item.fill.value.components.w == 0, !styles.contains(where: {
+                switch $0.executionFilter.style {
+                case let .colorMatrix(matrix): matrix.a5 > 0
+                case let .shadow(_, _, _, _, options): options.contains(.invertsAlpha)
+                default: false
+                }
+            }) { return false }
+            return item.blendMode != .clear || styles.contains {
+                guard case let .shadow(_, _, _, mode, options) = $0.executionFilter.style else { return false }
+                return mode != .clear && !options.intersection([.shadowOnly, .disablesGroup]).isEmpty
+            }
+        }
         guard state.opacity > 0 else { return false }
         if case let .layer(contents, _) = self.contents,
            !contents.hasCompositableContent { return false }
@@ -238,6 +271,9 @@ extension RBDisplayList.Item {
             if let color = recording.color {
                 context.drawingBackend.colorInfo.include(color.components, linear: color.colorSpace == .linearSRGB)
             }
+            if !context.drawingBackend.discardsColor, let info = colorInfo {
+                context.drawingBackend.colorInfo.include(info)
+            }
         }
         if let item = self as? RBDisplayList.LayerItem, let layer = item.layer {
             for child in layer.items {
@@ -248,6 +284,11 @@ extension RBDisplayList.Item {
     }
 
     func draw(in context: GraphicsContext, copyingStylesWith transform: RBDisplayList.CachedTransform) {
+        if recording == nil, let item = self as?
+            RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color> {
+            context.drawPreparedPrimitive(item, copyingStylesWith: transform)
+            return
+        }
         guard prepareRecordedColor(in: context) else { return }
         var context = context
         let receivingTransform = context.transform

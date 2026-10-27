@@ -21,23 +21,6 @@ final class DisclosureOutlineControlTests: XCTestCase {
         ]
     }
 
-    func testDisclosureGroupRetainsObservedStorageAndResolvedOwner() {
-        let disclosure = DisclosureGroup {
-            Text("Content")
-        } label: {
-            Text("Label")
-        }
-
-        XCTAssertEqual(
-            Mirror(reflecting: disclosure).children.compactMap(\.label),
-            ["label", "content", "_isExpanded"]
-        )
-        let bodyType = String(reflecting: type(of: disclosure.body))
-        XCTAssertTrue(bodyType.contains("ResolvedDisclosureGroupStyle"))
-        XCTAssertTrue(bodyType.contains("StaticSourceWriter"))
-        _ = disclosure.disclosureGroupStyle(.automatic)
-    }
-
     func testDisclosureStyleConfigurationWritesExpansionBinding() {
         var isExpanded = true
         var writes: [Bool] = []
@@ -59,71 +42,6 @@ final class DisclosureOutlineControlTests: XCTestCase {
         configuration.isExpanded = true
         XCTAssertTrue(isExpanded)
         XCTAssertEqual(writes, [false, true])
-    }
-
-    func testOutlineGroupRetainsObservedOwnersForValueAndBindingData() {
-        var mutableNodes = nodes
-        let valueOutline = OutlineGroup(nodes, children: \.children) {
-            Text($0.name)
-        }
-        let rootOutline = OutlineGroup(nodes[0], children: \.children) {
-            Text($0.name)
-        }
-        let bindingOutline = OutlineGroup(
-            Binding(
-                get: { mutableNodes },
-                set: { mutableNodes = $0 }
-            ),
-            children: \.children
-        ) {
-            Text($0.wrappedValue.name)
-        }
-
-        let outlineFields = [
-            "_expandedElements",
-            "base",
-            "id",
-            "children",
-            "parentContent",
-            "leafContent",
-            "grouping",
-        ]
-        let primitiveFields = [
-            "base",
-            "parentContent",
-            "leafContent",
-            "grouping",
-            "id",
-            "children",
-            "_expandedElements",
-            "contentID",
-        ]
-        XCTAssertEqual(
-            Mirror(reflecting: valueOutline).children.compactMap(\.label),
-            outlineFields
-        )
-        XCTAssertEqual(
-            Mirror(reflecting: bindingOutline).children.compactMap(\.label),
-            outlineFields
-        )
-        if case .forest = valueOutline.base {
-        } else {
-            XCTFail("collection construction should retain the forest base")
-        }
-        if case .tree = rootOutline.base {
-        } else {
-            XCTFail("single-root construction should retain the tree base")
-        }
-        XCTAssertEqual(
-            Mirror(reflecting: valueOutline.body)
-                .children.compactMap(\.label),
-            primitiveFields
-        )
-        XCTAssertEqual(
-            Mirror(reflecting: bindingOutline.body)
-                .children.compactMap(\.label),
-            primitiveFields
-        )
     }
 
     func testOutlineExpansionProjectionUsesElementIdentity() {

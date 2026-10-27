@@ -57,7 +57,7 @@ final class GraphicsContextInverseLayerClipTests: XCTestCase {
                     XCTAssertEqual(callbacks, 1)
                     let done = expectation(description: "layer clip readback")
                     commands.addCompletedHandler { _ in done.fulfill() }
-                    XCTAssertTrue(commands.commit())
+                    XCTAssertNoThrow(try commands.commit())
                     wait(for: [done], timeout: 10)
                     let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
                     if let output {

@@ -103,6 +103,21 @@ extension GraphicsImage {
         return resource.texture
     }
 
+    var hasRasterSource: Bool {
+        guard case let .texture(resource) = contents else { return false }
+        return resource.hasRasterSource
+    }
+
+    var pixelFormat: PixelFormat? {
+        guard case let .texture(resource) = contents else { return nil }
+        return resource.pixelFormat
+    }
+
+    var sourceResource: AnyObject? {
+        guard case let .texture(resource) = contents else { return nil }
+        return resource.sourceResource
+    }
+
     var symbol: ResolvedVectorSymbol? {
         guard case let .vectorGlyph(contents) = contents else { return nil }
         return contents.symbol
@@ -174,18 +189,104 @@ extension GraphicsImage {
 
 // GPU lifetime is shared independently of an image's mutable value metadata.
 final class ImageTexture: AppLifetimeResource, @unchecked Sendable, Equatable {
-    private let storage: Mutex<(texture: Texture?, ready: GPUSemaphore?, producer: CommandQueue?)>
-    let pixelSize: CGSize
-    let identity: ObjectIdentifier
+    private static let bitmapIdentifiers = Atomic<UInt64>(0)
 
-    init(_ texture: Texture, ready: GPUSemaphore? = nil, producer: CommandQueue? = nil) {
-        self.storage = Mutex((texture, ready, producer))
+    // Source provenance is independent of precision and backing availability.
+    // Internal execution wrappers have no published bitmap/GPU source kind.
+    enum SourceKind: UInt8 {
+        case bitmap = 0
+        case gpuTexture = 4
+    }
+
+    // Storage format alone does not establish another producer's range.
+    enum MetadataSource: Equatable {
+        case unavailable
+        case gpuTexture
+        case bitmap(component: UInt8, headroom: SIMD2<Float16>)
+    }
+
+    private let storage: Mutex<(texture: Texture?, ready: GPUSemaphore?, producer: CommandQueue?, provider: RBImageProvider?, bitmap: VVD.Image?)>
+    private let bitmapPixelFormat: PixelFormat?
+    let pixelSize: CGSize
+    private let resourceIdentity: ObjectIdentifier?
+    var identity: ObjectIdentifier { resourceIdentity ?? ObjectIdentifier(self) }
+    // Sample encoding stays with the source across precision and target changes.
+    let colorSpace: RBColorSpace
+    let metadataSource: MetadataSource
+    let sourceKind: SourceKind?
+    // A bitmap header keeps its own identity even when its backing is shared,
+    // unavailable, or retired. Supplied GPU inputs retain object identity.
+    let bitmapIdentifier: UInt64?
+
+    init(_ texture: Texture, colorSpace: RBColorSpace? = nil,
+         sourceKind: SourceKind? = nil,
+         metadataSource: MetadataSource = .unavailable,
+         ready: GPUSemaphore? = nil, producer: CommandQueue? = nil) {
+        self.storage = Mutex((texture, ready, producer, nil, nil))
+        self.bitmapPixelFormat = nil
         self.pixelSize = CGSize(width: texture.width, height: texture.height)
-        self.identity = ObjectIdentifier(texture)
+        self.resourceIdentity = ObjectIdentifier(texture)
+        self.colorSpace = colorSpace ?? RBRenderParams.defaultColorSpace(for: texture.pixelFormat)
+        self.metadataSource = metadataSource
+        self.sourceKind = sourceKind
+        self.bitmapIdentifier = sourceKind == .bitmap
+            ? Self.bitmapIdentifiers.wrappingAdd(1, ordering: .relaxed).newValue : nil
         super.init()
     }
 
-    var texture: Texture? { storage.withLock { $0.texture } }
+    init(provider: RBImageProvider) {
+        self.storage = Mutex((nil, nil, nil, provider, nil))
+        self.bitmapPixelFormat = nil
+        self.pixelSize = provider.size
+        self.resourceIdentity = nil
+        self.colorSpace = provider.output.mode.colorSpace
+        self.metadataSource = .bitmap(component: provider.output.format == .rgba16Float ? 5 : 1,
+            headroom: provider.output.imageHeadroom)
+        self.sourceKind = .bitmap
+        self.bitmapIdentifier = Self.bitmapIdentifiers.wrappingAdd(1, ordering: .relaxed).newValue
+        super.init()
+    }
+
+    init(bitmap: VVD.Image, colorSpace: RBColorSpace,
+         metadataSource: MetadataSource = .unavailable) {
+        self.storage = Mutex((nil, nil, nil, nil, bitmap))
+        self.bitmapPixelFormat = bitmap.pixelFormat == .rgb8 || bitmap.pixelFormat == .rgba8
+            ? .rgba8Unorm : .rgba16Unorm
+        self.pixelSize = CGSize(width: bitmap.width, height: bitmap.height)
+        self.resourceIdentity = nil
+        self.colorSpace = colorSpace
+        self.metadataSource = metadataSource
+        self.sourceKind = .bitmap
+        self.bitmapIdentifier = Self.bitmapIdentifiers.wrappingAdd(1, ordering: .relaxed).newValue
+        super.init()
+    }
+
+    var bitmapSource: VVD.Image? { storage.withLock { $0.bitmap } }
+
+    var pixelFormat: PixelFormat? { bitmapPixelFormat ?? texture?.pixelFormat }
+
+    var hasRasterSource: Bool { bitmapSource != nil || texture != nil }
+
+    var sourceResource: AnyObject? {
+        if sourceKind == .bitmap { return self }
+        return texture
+    }
+
+    var texture: Texture? {
+        let state = storage.withLock { $0 }
+        return state.provider?.texture ?? state.texture
+    }
+
+    // A completed failed producer keeps its image header and cache identity.
+    // Purged resources instead have no remaining production/device state.
+    func isReusable(with commandQueue: CommandQueue?) -> Bool {
+        storage.withLock { state in
+            if state.bitmap != nil { return true }
+            guard let commandQueue else { return state.texture != nil || state.provider != nil }
+            guard let device = state.texture?.device ?? state.provider?.device.rbDevice.graphicsDevice else { return false }
+            return device as AnyObject === commandQueue.device as AnyObject
+        }
+    }
 
     func texture(for encoder: CommandEncoder) -> Texture? {
         texture(for: encoder.commandBuffer)
@@ -193,15 +294,27 @@ final class ImageTexture: AppLifetimeResource, @unchecked Sendable, Equatable {
 
     func texture(for commandBuffer: CommandBuffer) -> Texture? {
         let state = storage.withLock { $0 }
-        guard let texture = state.texture,
+        if let provider = state.provider { return provider.texture(for: commandBuffer) }
+        return Self.texture(state.texture, ready: state.ready, producer: state.producer,
+                            for: commandBuffer)
+    }
+
+    static func texture(_ texture: Texture?, ready: GPUSemaphore?, producer: CommandQueue?,
+                        for commandBuffer: CommandBuffer) -> Texture? {
+        guard let texture,
               texture.device as AnyObject === commandBuffer.device as AnyObject else { return nil }
-        if let ready = state.ready,
-           state.producer as AnyObject? !== commandBuffer.commandQueue as AnyObject {
+        if let ready,
+           producer as AnyObject? !== commandBuffer.commandQueue as AnyObject {
             // Submit the dependency ahead of this still-uncommitted buffer.
             // This works before encoder creation and while a pass is open.
             guard let dependency = commandBuffer.commandQueue.makeCommandBuffer() else { return nil }
             dependency.encodeWaitSemaphore(ready, value: 1)
-            guard dependency.commit() else { return nil }
+            do {
+                try dependency.commit()
+            } catch {
+                Log.error("Command submission failed: \(error)")
+                return nil
+            }
         }
         return texture
     }
@@ -212,11 +325,12 @@ final class ImageTexture: AppLifetimeResource, @unchecked Sendable, Equatable {
 
     override func purgeResources(reason: ResourcePurgeReason) {
         if reason == .appTermination {
-            storage.withLock { $0 = (nil, nil, nil) }
+            storage.withLock { $0 = (nil, nil, nil, nil, nil) }
         }
     }
 
     static func == (lhs: ImageTexture, rhs: ImageTexture) -> Bool {
-        lhs.identity == rhs.identity
+        lhs.identity == rhs.identity && lhs.colorSpace == rhs.colorSpace &&
+            lhs.metadataSource == rhs.metadataSource && lhs.sourceKind == rhs.sourceKind
     }
 }

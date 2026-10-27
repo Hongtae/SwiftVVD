@@ -38,7 +38,8 @@ struct RBRenderParams {
     // target. Callers that preserve encoded values must supply that space.
     static func defaultColorSpace(for format: PixelFormat) -> RBColorSpace {
         switch format {
-        case .rgba16Float, .bgra8Unorm_srgb, .rgba8Unorm_srgb: .linearSRGB
+        case .rgba16Float, .rgba32Float, .r8Unorm_srgb, .rg8Unorm_srgb,
+             .bgra8Unorm_srgb, .rgba8Unorm_srgb: .linearSRGB
         default: .sRGB
         }
     }

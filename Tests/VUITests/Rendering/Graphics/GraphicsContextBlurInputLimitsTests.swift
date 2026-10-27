@@ -23,8 +23,9 @@ final class GraphicsContextBlurInputLimitsTests: XCTestCase {
     }
 
     private func checkScenes(_ scenes: [Int], comparePixels: Bool = true) throws {
-        let device = try makeGraphicsTestDeviceContext()
-        let limited = TextureLimitDevice(device.device)
+        let physical = try makeGraphicsTestDeviceContext()
+        let limited = TextureLimitDevice(physical.device)
+        let device = GraphicsDeviceContext(device: limited)
         let owner = RBDevice(device: limited)
         defer { withExtendedLifetime(owner) {} }
         let size = CGSize(width: 32, height: 32)
@@ -34,7 +35,10 @@ final class GraphicsContextBlurInputLimitsTests: XCTestCase {
         if let capture {
             try FileManager.default.createDirectory(at: capture, withIntermediateDirectories: true)
         }
-        var retainedDeviceResources: AnyObject?
+        // Initialize immutable device resources outside per-scene allocation tracking.
+        let resourceQueue = try XCTUnwrap(device.renderQueue())
+        var retainedDeviceResources: AnyObject? = try XCTUnwrap(
+            RenderDeviceResources.sharedInstance(commandQueue: resourceQueue))
         for scene in scenes {
             let compressed = try XCTUnwrap(Data(base64Encoded: blurInputLimitsReferences[scene]!))
             let output = OutputStream.toMemory()
@@ -72,7 +76,7 @@ final class GraphicsContextBlurInputLimitsTests: XCTestCase {
                 context.finish()
                 let done = expectation(description: "blur input limits readback")
                 commands.addCompletedHandler { _ in done.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 wait(for: [done], timeout: 10)
                 XCTAssertTrue(limited.requests.allSatisfy { $0.width <= 56 && $0.height <= 38 },
                     "scene \(scene), recorded \(recorded), requests \(limited.requests)")
@@ -102,51 +106,28 @@ final class GraphicsContextBlurInputLimitsTests: XCTestCase {
 
     // Reject excessive requests before the real backend can assert. Successful
     // requests still execute on the real GPU and are checked against full images.
-    private final class TextureLimitDevice: GraphicsDevice, @unchecked Sendable {
-        let base: GraphicsDevice
+    private final class TextureLimitDevice: GraphicsDeviceFeatureMask, @unchecked Sendable {
         var requests: [CGSize] = []
-        var name: String { base.name }
-        var features: GraphicsDeviceFeatures { base.features }
 
-        init(_ base: GraphicsDevice) { self.base = base }
+        init(_ base: GraphicsDevice) {
+            super.init(base, features: base.features)
+        }
 
-        func makeTexture(descriptor: TextureDescriptor) -> Texture? {
+        override func makeTexture(descriptor: TextureDescriptor) -> Texture? {
             requests.append(CGSize(width: descriptor.width, height: descriptor.height))
             guard descriptor.width <= 256, descriptor.height <= 256 else { return nil }
-            return base.makeTexture(descriptor: descriptor)
+            return super.makeTexture(descriptor: descriptor)
         }
-        func makeTransientRenderTarget(type: TextureType, pixelFormat: PixelFormat,
-                                       width: Int, height: Int, depth: Int, sampleCount: Int) -> Texture? {
+
+        override func makeTransientRenderTarget(type: TextureType, pixelFormat: PixelFormat,
+                                                width: Int, height: Int, depth: Int, sampleCount: Int) -> Texture? {
             requests.append(CGSize(width: width, height: height))
             guard width <= 256, height <= 256 else { return nil }
-            return base.makeTransientRenderTarget(type: type, pixelFormat: pixelFormat,
+            return super.makeTransientRenderTarget(type: type, pixelFormat: pixelFormat,
                 width: width, height: height, depth: depth, sampleCount: sampleCount)
         }
-        func makeCommandQueue(flags: CommandQueueFlags) -> CommandQueue? { base.makeCommandQueue(flags: flags) }
-        func makeShaderModule(from shader: VVD.SPIRVModule) -> ShaderModule? { base.makeShaderModule(from: shader) }
-        func makeShaderBindingSet(layout: ShaderBindingSetLayout) -> ShaderBindingSet? {
-            base.makeShaderBindingSet(layout: layout)
-        }
-        func makeRenderPipelineState(descriptor: RenderPipelineDescriptor,
-                                     reflection: UnsafeMutablePointer<PipelineReflection>?) -> RenderPipelineState? {
-            base.makeRenderPipelineState(descriptor: descriptor, reflection: reflection)
-        }
-        func makeComputePipelineState(descriptor: ComputePipelineDescriptor,
-                                      reflection: UnsafeMutablePointer<PipelineReflection>?) -> ComputePipelineState? {
-            base.makeComputePipelineState(descriptor: descriptor, reflection: reflection)
-        }
-        func makeDepthStencilState(descriptor: DepthStencilDescriptor) -> DepthStencilState? {
-            base.makeDepthStencilState(descriptor: descriptor)
-        }
-        func makeBuffer(length: Int, storageMode: StorageMode, cpuCacheMode: CPUCacheMode) -> GPUBuffer? {
-            base.makeBuffer(length: length, storageMode: storageMode, cpuCacheMode: cpuCacheMode)
-        }
-        func makeSamplerState(descriptor: SamplerDescriptor) -> SamplerState? {
-            base.makeSamplerState(descriptor: descriptor)
-        }
-        func makeEvent() -> GPUEvent? { base.makeEvent() }
-        func makeSemaphore() -> GPUSemaphore? { base.makeSemaphore() }
     }
+
 }
 
 private func blurInputLimitsScene(_ context: inout GraphicsContext, scene: Int) {

@@ -31,7 +31,7 @@ final class GraphicsContextConstantGradientProvidersTests: XCTestCase {
                     } else { draw(&context, scene: scene) }
                     let done = expectation(description: "constant gradient readback")
                     commands.addCompletedHandler { _ in done.fulfill() }
-                    XCTAssertTrue(commands.commit())
+                    XCTAssertNoThrow(try commands.commit())
                     wait(for: [done], timeout: 10)
                     let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
                     if let output {

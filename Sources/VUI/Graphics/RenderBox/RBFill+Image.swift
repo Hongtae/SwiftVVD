@@ -27,17 +27,66 @@ extension RBFill.Image {
                     sourceRect: window, scale: scale), orientation: image.orientation),
                 tint: SIMD4(repeating: 1), usesImageAlpha: false)
             paint.window = RBRect(window)
+            paint.sourceCoordinateMode = 2
             paint.coordinateMode = 2
             return paint
         default: return nil
         }
     }
 
-    func prepare(in frame: RBRenderFrame) -> RBTexture? {
-        guard case let .texture(source) = image.contents,
-              let commands = frame.commandBuffer,
-              let texture = source.texture(for: commands) else { return nil }
-        return frame.device.textureCache(texture, create: true)?.resource
+    func getImage(size: CGSize, transform receiving: RBAffineTransform,
+                  colorSpace: RBColorSpace) -> ImageTexture? {
+        guard case let .texture(source) = image.contents, source.sourceKind == .bitmap,
+              window.origin == .zero, window.size == SIMD2(repeating: 1),
+              sourceCoordinateMode == 0, !usesImageAlpha,
+              image.resizingInfo?.capInsets == nil || image.resizingInfo?.capInsets == EdgeInsets(),
+              RBFill.Color(value: RecordedColor(SIMD4<Float>(tint), colorSpace: .sRGB))
+                .isWhite(in: colorSpace) else { return nil }
+        // Source projection lanes are Float; the affine product widens them
+        // before multiplying by the Item's Double transform in its own order.
+        let projection = RBAffineTransform(
+            x: SIMD2(Double(Float(transform.a)), Double(Float(transform.b))),
+            y: SIMD2(Double(Float(transform.c)), Double(Float(transform.d))),
+            origin: SIMD2(Double(Float(transform.tx)), Double(Float(transform.ty))))
+        let product = projection * receiving
+        guard product.x == SIMD2(Double(size.width), 0),
+              product.y == SIMD2(0, Double(size.height)), product.origin == .zero else { return nil }
+        return source
+    }
+
+    func prepare(in frame: RBRenderFrame) -> RBTexture.Owner? {
+        return frame.withQueueContext {
+            guard case let .texture(source) = image.contents,
+                  let commands = frame.commandBuffer,
+                  let cache = frame.device.textureCache(source, create: true) else { return nil }
+            if source.bitmapSource != nil {
+                return cache.prepareBitmap(in: frame, commands: commands).map(RBTexture.Owner.init)
+            }
+            guard let texture = source.texture(for: commands) else { return nil }
+            return RBTexture.Owner(cache.prepare(texture))
+        }
+    }
+
+    func prepare(_ params: RBRenderParams, receiving: RBAffineTransform?,
+                 conversion: UInt8 = 0) -> RBTexture.Owner? {
+        return params.frame.withQueueContext {
+            guard case let .texture(source) = image.contents,
+                  let cache = params.frame.device.textureCache(source, create: true) else { return nil }
+            if source.bitmapSource != nil {
+                let request = cache.makeParams(self, workingColor: params.workingColorSpace,
+                                               receiving: receiving, conversion: conversion)
+                return cache.prepare(request, params: params).map(RBTexture.Owner.init)
+            }
+            guard let texture = source.texture(for: params.commandBuffer) else { return nil }
+            // Bitmap source production keeps its own conversion boundary. Supplied
+            // single-level color textures use the cache's prepared-level receiver.
+            guard conversion != 0 || (source.sourceKind != .bitmap &&
+                  [.rgba8Unorm, .bgra8Unorm].contains(texture.pixelFormat) &&
+                  texture.mipmapCount == 1) else { return RBTexture.Owner(cache.prepare(texture)) }
+            let request = cache.makeParams(self, workingColor: params.workingColorSpace,
+                                           receiving: receiving, conversion: conversion)
+            return cache.prepare(texture, request: request, params: params).map(RBTexture.Owner.init)
+        }
     }
 
     func setImage(_ globals: inout RBShader.ImageGlobals, transform receiving: RBAffineTransform,
@@ -74,15 +123,16 @@ extension RBFill {
     static func setImageGlobals(_ bytes: Data, maximumSize: Int,
                                 in pass: RBRenderPass, params: RBRenderParams) -> RBBufferRegion? {
         precondition(bytes.count <= maximumSize)
-        // Reserve the largest image payload, but publish only the initialized
-        // variant. Monotonic arena storage keeps queued data immutable.
-        guard let allocation = params.uploadBufferArena.allocate(length: maximumSize, alignment: 4) else { return nil }
+        // Reserve enough space for either variant, then consume only the bytes
+        // initialized by the selected payload.
+        guard let allocation = pass.frame.allocateBufferRegion(length: maximumSize, alignment: 4,
+                                                               reserve: true) else { return nil }
         bytes.withUnsafeBytes {
             allocation.resource.contents.advanced(by: allocation.offset)
                 .copyMemory(from: $0.baseAddress!, byteCount: $0.count)
         }
         allocation.buffer.flush()
-        let region = RBBufferRegion(resource: allocation.resource, offset: allocation.offset, size: bytes.count)
+        let region = pass.frame.commitBufferRegion(allocation, size: bytes.count)
         pass.bufferBindings[0] = .init(identifier: pass.frame.bufferID(region.resource),
             offset: region.offset, length: region.size)
         return region

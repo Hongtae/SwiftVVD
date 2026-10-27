@@ -212,10 +212,16 @@ extension RBDisplayList {
         }
 
         static func make(_ command: GraphicsContext.DrawingClip, heap: RBHeap.Storage? = nil,
-                         prepared: Bool = false) -> Clip {
+                         prepared: Bool = false, source: RBShapeData? = nil) -> Clip {
             switch command.contents {
             case let .path(path, style, options):
                 let mode: UInt8 = options.contains(.inverse) ? 1 : 0
+                if let source, let heap {
+                    let factory = ClipFactory(heap: heap, alpha: command.alpha, mode: mode,
+                        transform: command.transform, prepared: prepared, command: command)
+                    source.apply(factory)
+                    if let result = factory.result { return result }
+                }
                 if var primitive = RBCoverage.Primitive(path: path) {
                     primitive.mode = style.isAntialiased ? 0 : 1
                     return make(coverage: primitive, command: command, heap: heap, prepared: prepared, mode: mode)
@@ -458,10 +464,36 @@ extension RBDisplayList {
             let preparesColorPath = contents.rootLayer?.singleItem is GenericItem1<RBCoverage.Path, RBFill.Color> ||
                 (contents.rootLayer?.singleItem as? LayerItem)?.layer?.singleItem
                     is GenericItem1<RBCoverage.Path, RBFill.Color>
+            let preparesPrimitiveThreshold: Bool
+            if !inverse, mode == 0, opacity == 1, effect.isEmpty,
+               command.transform == .identity,
+               transform.clipTransform.b == 0, transform.clipTransform.c == 0,
+               transform.clipTransform.a == transform.clipTransform.d,
+               transform.clipTransform.a > 0,
+               transform.clipTransform.tx == 0, transform.clipTransform.ty == 0,
+               Style.isFiniteInvertible(transform.clipTransform),
+               let source = contents.rootLayer, source.scale == 0,
+               let input = source.singleItem as? GenericItem1<RBCoverage.Primitive, RBFill.Color>,
+               input.alpha == 1, input.blendMode == .normal {
+                if let filter = source.firstFilter as? GenericFilter<RBAlphaThresholdEffect> {
+                    preparesPrimitiveThreshold = filter.next == nil && filter.canRenderPrepared &&
+                        input.style == nil
+                } else if source.firstFilter == nil, let style = input.style as? AlphaThresholdStyle {
+                    preparesPrimitiveThreshold = style.next == nil && style.canPrepareLayerClip &&
+                        style.effect.canRenderPrepared && style.filterOptions.isEmpty &&
+                        Style.isFiniteInvertible(style.transform) &&
+                        (input.recording == nil || !builder.preservesExecutionCommands)
+                } else {
+                    preparesPrimitiveThreshold = false
+                }
+            } else {
+                preparesPrimitiveThreshold = false
+            }
             if let source = contents.rootLayer,
                effect.layerEffect is GenericEffect<RBCustomEffect> ||
                 builder.profile.rawValue != 0 && effect.isEmpty &&
-                (preparesCustom || preparesColorStroke || preparesGlyphs || preparesColorPath) {
+                (preparesCustom || preparesColorStroke || preparesGlyphs || preparesColorPath ||
+                    preparesPrimitiveThreshold) {
                 let layer = source.copy(using: builder)
                 let basis = layerTransform(using: transform)
                 let copiedMode: UInt8 = inverse ? (mode == 0 ? 1 : 0) : mode
@@ -482,7 +514,7 @@ extension RBDisplayList {
                 var copiedEffect = effect.copy(using: builder)
                 layer.applyTransform(basis)
                 copiedEffect.applyTransform(basis)
-                if copiedEffect.layerEffect?.permitsAlphaOnlyInput != false { layer.discardColor() }
+                layer.discardColor(copiedEffect)
                 let contents = RBLayerExecutionView(layer: layer, profile: builder.profile)
                 let command = GraphicsContext.DrawingClip(transform: .identity,
                     contents: .layer(contents, Double(opacity), copiedMode == 1 ? .inverse : []), effect: copiedEffect)
@@ -518,7 +550,7 @@ extension RBDisplayList {
                     var effect = effect.copy(using: builder)
                     layer.applyTransform(basis)
                     effect.applyTransform(basis)
-                    if builder.profile.rawValue != 0 { layer.discardColor() }
+                    if builder.profile.rawValue != 0 { layer.discardColor(effect) }
                     let contents = RBLayerExecutionView(layer: layer, profile: builder.profile)
                     let command = GraphicsContext.DrawingClip(transform: .identity,
                         contents: .layer(contents, Double(opacity), copiedMode == 1 ? .inverse : []),
@@ -526,6 +558,88 @@ extension RBDisplayList {
                     return transform.makeClipList(value: LayerClip(heap: builder.heap, contents: contents, effect: effect,
                         opacity: opacity, mode: copiedMode, command: command, ownsPrimaryLayer: true), next: tail)
                 }
+            }
+            if builder.profile.rawValue != 0, !inverse, mode <= 1,
+               opacity.isFinite, opacity > 0, opacity <= 1, effect.isEmpty,
+               Style.isFiniteInvertible(command.transform),
+               Style.isFiniteInvertible(transform.clipTransform),
+               let source = contents.rootLayer, source.canPrepareImageGaussianMaskGroup {
+                // Keep sibling filters independent and copy their clips through
+                // one transform cache. Normal conversion retains this group too.
+                let layer = source.copy(using: builder)
+                layer.applyTransform(layerTransform(using: transform))
+                layer.discardColor()
+                // A previously scalar root can acquire new filtered children
+                // when source Styles are consumed by the receiving copy.
+                for item in layer.items { (item as? LayerItem)?.layer?.discardColor() }
+                let contents = RBLayerExecutionView(layer: layer, profile: builder.profile)
+                let command = GraphicsContext.DrawingClip(transform: .identity,
+                    contents: .layer(contents, Double(opacity), mode == 1 ? .inverse : []))
+                return transform.makeClipList(value: LayerClip(heap: builder.heap, contents: contents,
+                    opacity: opacity, mode: mode, command: command, ownsPrimaryLayer: true), next: tail)
+            }
+            let preparesPrimitiveGaussian: Bool = {
+                guard let input = contents.rootLayer?.singleItem as? GenericItem1<RBCoverage.Primitive, RBFill.Color>,
+                      let style = input.style as? FilterStyle<RBFilter.GaussianBlur> else { return false }
+                return style.canPreparePrimitiveLayerFilter || style.canPreparePrimitiveColor(input)
+            }()
+            if builder.profile.rawValue != 0, !inverse, mode <= 1,
+               opacity.isFinite, opacity > 0, opacity <= 1, effect.isEmpty,
+               let source = contents.rootLayer, source.firstFilter == nil,
+               source.scale == 0, source.flags & 0x144d == 0,
+               let input = source.singleItem, input.clip == nil, input.blendMode == .normal,
+               input.alpha.isFinite, input.alpha > 0, input.alpha <= 1,
+               let basis = (input as? GenericItem1<RBCoverage.Primitive, RBFill.Image>)?.transform ??
+                (input as? GenericItem1<RBCoverage.Path, RBFill.Image>)?.transform ??
+                (input as? GenericItem1<RBCoverage.Primitive, RBFill.Color>)?.transform,
+               Style.isFiniteInvertible(basis),
+               Style.isFiniteInvertible(command.transform),
+               Style.isFiniteInvertible(transform.clipTransform),
+               let style = input.style as? FilterStyle<RBFilter.GaussianBlur>,
+               preparesPrimitiveGaussian || style.canPrepareImageLayerFilter,
+               preparesPrimitiveGaussian ||
+                ((input as? GenericItem1<RBCoverage.Primitive, RBFill.Image>)?.fill ??
+                 (input as? GenericItem1<RBCoverage.Path, RBFill.Image>)?.fill).map({
+                    $0.destinationRect == nil && [.none, .low].contains($0.image.interpolation)
+                }) == true {
+                let layer = source.copy(using: builder)
+                let simplified = builder.simplifyClipLayer(layer, inverse: mode == 1)
+                if let item = simplified.item {
+                    let basis = layerTransform(using: transform)
+                    let clips = item.clip
+                    item.clip = nil
+                    item.applyTransform(basis, applyingOuterState: false)
+                    var result = transform.makeClipList(from: item, alpha: opacity, mode: mode, next: tail)
+                    // Generic copy lists are prepended when installed as ClipNodes.
+                    // Keep the filtered clip ahead of its rectangular tail so the
+                    // tail bounds the scissor without replacing receiver coverage.
+                    var node = clips
+                    while let current = node {
+                        result = current.clip.copy(using: basis, tail: result, inverse: false)
+                        node = current.next
+                    }
+                    return result
+                }
+                if let layer = simplified.layer {
+                    layer.applyTransform(layerTransform(using: transform))
+                    // Style preparation can create a child beneath an already
+                    // alpha-only source. Visit that newly prepared child too.
+                    if layer.flags & 2 != 0, let wrapper = layer.singleItem as? LayerItem {
+                        wrapper.layer?.discardColor(wrapper.effect)
+                    }
+                    layer.discardColor()
+                    let contents = RBLayerExecutionView(layer: layer, profile: builder.profile)
+                    let command = GraphicsContext.DrawingClip(transform: .identity,
+                        contents: .layer(contents, Double(opacity), mode == 1 ? .inverse : []))
+                    return transform.makeClipList(value: LayerClip(heap: builder.heap, contents: contents,
+                        opacity: opacity, mode: mode, command: command, ownsPrimaryLayer: true), next: tail)
+                }
+                guard mode == 0 else { return tail }
+                let command = GraphicsContext.DrawingClip(transform: .identity,
+                    contents: .path(Path(), FillStyle(), []))
+                let clip = GenericClip(heap: builder.heap, coverage: RBCoverage.Primitive(),
+                    transform: .identity, alpha: 1, mode: 0, command: command)
+                return transform.makeClipList(value: clip, next: tail)
             }
             if let copy = primitiveMatrixCopy(using: transform, tail: tail, inverse: inverse) {
                 return copy
@@ -636,7 +750,7 @@ extension RBDisplayList {
                   RBDisplayList.Style.isFiniteInvertible(item.state.transform)
             else { return retainedCopy(using: transform, tail: tail, inverse: inverse) }
             let covered = path.boundingBoxOfPath.applying(item.state.transform)
-                .intersection(item.state.clip?.bounds.cgRect ?? .infinite)
+                .intersectionBounds(item.state.clip?.bounds.cgRect ?? .infinite)
             guard item.state.deviceClipBoundingRect.contains(covered) else {
                 return retainedCopy(using: transform, tail: tail, inverse: inverse)
             }
@@ -689,7 +803,8 @@ extension RBDisplayList {
                   Style.isFiniteInvertible(command.transform),
                   Style.isFiniteInvertible(transform.clipTransform),
                   let source = contents.rootLayer, let input = source.singleItem,
-                  input.recording != nil, input.hasPrimitiveColorFilterInput,
+                  input.recording != nil,
+                  input.hasPrimitiveColorFilterInput || input.hasSampledColorFilterInput,
                   input.blendMode == .normal, input.clip == nil else { return nil }
             if let style = input.style as? ColorMatrixStyle {
                 guard source.firstFilter == nil,
@@ -756,6 +871,45 @@ extension RBDisplayList {
 
         private func retainedCopy(using transform: CachedTransform, tail: ClipList?, inverse: Bool) -> ClipList {
             let builder = transform.builder
+            let filteredSource: Layer?
+            if !inverse, mode == 1, let source = contents.rootLayer,
+               source.flags == 2, source.scale == 0, source.firstFilter == nil,
+               let wrapper = source.singleItem as? LayerItem,
+               wrapper.style == nil, wrapper.effect.isEmpty, wrapper.blendMode == .normal,
+               let clips = wrapper.clip,
+               (clips.containsOnlyCoverageClips(allowingInverse:
+                    wrapper.layer?.singleItem is GenericItem1<RBCoverage.Primitive, RBFill.Image> ||
+                    wrapper.layer?.singleItem is GenericItem1<RBCoverage.Path, RBFill.Image>,
+                    allowingPaths:
+                    wrapper.layer?.singleItem is GenericItem1<RBCoverage.Primitive, RBFill.Image> ||
+                    wrapper.layer?.singleItem is GenericItem1<RBCoverage.Path, RBFill.Image>) &&
+               (clips.next == nil ||
+                wrapper.layer?.singleItem is GenericItem1<RBCoverage.Primitive, RBFill.Image> ||
+                wrapper.layer?.singleItem is GenericItem1<RBCoverage.Path, RBFill.Image>)) ||
+                wrapper.layer?.canPreparePrimitiveColorGaussian == true &&
+                    clips.containsOnlyColorGaussianClips() {
+                filteredSource = wrapper.layer
+            } else {
+                filteredSource = contents.rootLayer
+            }
+            if builder.profile.rawValue != 0, effect.isEmpty,
+               let source = contents.rootLayer, let filteredSource,
+               let blur = filteredSource.firstFilter as? GenericFilter<RBFilter.GaussianBlur>,
+               blur.next == nil, blur.canRenderPrepared,
+               filteredSource.scale.isFinite, filteredSource.scale >= 0, filteredSource.scale <= 1,
+               filteredSource.singleItem is GenericItem1<RBCoverage.Primitive, RBFill.Color> ||
+                filteredSource.singleItem is GenericItem1<RBCoverage.Primitive, RBFill.Image> ||
+                filteredSource.singleItem is GenericItem1<RBCoverage.Path, RBFill.Image> {
+                let layer = source.copy(using: builder)
+                layer.applyTransform(layerTransform(using: transform))
+                layer.discardColor()
+                let mode: UInt8 = inverse ? (mode == 0 ? 1 : 0) : mode
+                let contents = RBLayerExecutionView(layer: layer, profile: builder.profile)
+                let command = GraphicsContext.DrawingClip(transform: .identity,
+                    contents: .layer(contents, Double(opacity), mode == 1 ? .inverse : []))
+                return transform.makeClipList(value: LayerClip(heap: builder.heap, contents: contents,
+                    opacity: opacity, mode: mode, command: command, ownsPrimaryLayer: true), next: tail)
+            }
             if let source = contents.rootLayer, source.hasArenaGradientPaint {
                 // The command fallback may retain the Layer shape, but cannot
                 // borrow stop storage from the source Contents after it retires.
@@ -850,6 +1004,39 @@ extension RBDisplayList {
         var clip: Clip { value.pointee.clip.takeUnretainedValue() }
         var bounds: RBRect { value.pointee.bounds }
         var isRectangular: Bool { value.pointee.isRectangular }
+
+        func containsOnlyCoverageClips(allowingInverse: Bool = false, allowingPaths: Bool = false) -> Bool {
+            var node: ClipNode? = self
+            while let current = node {
+                guard current.clip.mode <= (allowingInverse ? 1 : 0),
+                      current.clip is GenericClip<RBCoverage.Primitive> ||
+                        allowingPaths && current.clip is GenericClip<RBCoverage.Path> else { return false }
+                node = current.next
+            }
+            return true
+        }
+
+        func containsOnlyColorGaussianClips(transform: CGAffineTransform? = nil) -> Bool {
+            var node: ClipNode? = self
+            while let current = node {
+                if let path = current.clip as? GenericClip<RBCoverage.Path> {
+                    guard path.mode <= 1, path.alpha == 1, path.coverage.rule <= 1,
+                          path.coverage.mode <= 1, path.coverage.scalar == 0,
+                          Style.isFiniteInvertible(path.transform),
+                          transform == nil || path.transform == transform else { return false }
+                } else if let rectangle = current.clip as? GenericClip<RBCoverage.Primitive> {
+                    let coverage = rectangle.coverage
+                    guard rectangle.mode == 0, rectangle.alpha == 1,
+                          coverage.kind == 2, coverage.mode <= 1, coverage.flags == 0,
+                          coverage.aspect == 1, coverage.cornerRadii == .zero,
+                          coverage.strokeWidth == 0, coverage.blurDistance == 0,
+                          Style.isFiniteInvertible(rectangle.transform),
+                          transform == nil || rectangle.transform == transform else { return false }
+                } else { return false }
+                node = current.next
+            }
+            return true
+        }
 
         init(clip: Clip, next: ClipNode?, heap: RBHeap.Storage? = nil) {
             self.heap = heap

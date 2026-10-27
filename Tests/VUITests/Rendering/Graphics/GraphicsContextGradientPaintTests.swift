@@ -53,7 +53,7 @@ final class GraphicsContextGradientPaintTests: XCTestCase {
         } else { paint(&context) }
         let done = expectation(description: "gradient paint readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         return try readGraphicsRGBA8(context.backdrop, device: device)
     }

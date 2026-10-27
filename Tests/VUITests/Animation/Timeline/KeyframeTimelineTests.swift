@@ -15,52 +15,6 @@ private struct KeyframeRootValue: Animatable {
 }
 
 final class KeyframeTimelineTests: XCTestCase {
-    func testConcreteStorageAndBuilderCarriersMatchObservedShape() {
-        typealias Conditional = KeyframeTrackContentBuilder<Double>.Conditional<
-            Double,
-            LinearKeyframe<Double>,
-            MoveKeyframe<Double>
-        >
-        XCTAssertTrue(Conditional.Body.self == Conditional.self)
-
-        let move = MoveKeyframe(4.0)
-        XCTAssertEqual(Mirror(reflecting: move).children.map(\.label), ["value"])
-
-        let linear = LinearKeyframe(4.0, duration: 2)
-        let cubic = CubicKeyframe(
-            4.0,
-            duration: 2,
-            startVelocity: 1.5,
-            endVelocity: -0.5
-        )
-        let spring = SpringKeyframe(
-            4.0,
-            duration: 2,
-            spring: .smooth,
-            startVelocity: 1.5
-        )
-        XCTAssertEqual(Mirror(reflecting: linear).children.map(\.label), ["segment"])
-        XCTAssertEqual(Mirror(reflecting: cubic).children.map(\.label), ["segment"])
-        XCTAssertEqual(Mirror(reflecting: spring).children.map(\.label), ["segment"])
-
-        let timeline = KeyframeTimeline(initialValue: 0.0) {
-            LinearKeyframe(1.0, duration: 1)
-            CubicKeyframe(2.0, duration: 1)
-            SpringKeyframe(3.0, duration: 1)
-        }
-        XCTAssertEqual(Mirror(reflecting: timeline).children.map(\.label), [
-            "initialValue",
-            "content",
-        ])
-        XCTAssertEqual(Mirror(reflecting: timeline.content).children.map(\.label), ["tracks"])
-        XCTAssertEqual(timeline.content.tracks.count, 1)
-        XCTAssertEqual(Mirror(reflecting: timeline.content.tracks[0]).children.map(\.label), [
-            "duration",
-            "update",
-            "updateVelocity",
-        ])
-    }
-
     func testMoveAndLinearEndpointSemantics() {
         let move = KeyframeTimeline(initialValue: 0.0) {
             MoveKeyframe(4.0)

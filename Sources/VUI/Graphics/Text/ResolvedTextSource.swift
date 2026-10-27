@@ -838,7 +838,7 @@ struct ResolvedTextSource {
         }
 
         struct Attachment {
-            var texture: Texture
+            var texture: Texture?
             var frame: CGRect
             var textureFrame: CGRect
             var resource: ImageTexture?
@@ -1585,11 +1585,11 @@ struct ResolvedTextSource {
 
                 case let .attachment(data):
                     guard glyph.scalar == UnicodeScalar(0),
-                          let texture = data.texture else {
+                          data.resource != nil || data.texture != nil else {
                         return
                     }
                     attachments.append(Drawing.Attachment(
-                        texture: texture,
+                        texture: data.texture,
                         frame: CGRect(
                             x: baseline.x,
                             y: baseline.y - data.offset.y,
@@ -3187,17 +3187,20 @@ struct ResolvedTextSource {
                     fontResource: style?.fontResource, scaleFactor: scaleFactor)
 
                 var glyph = Glyph(scalar: UnicodeScalar(0), face: face)
-                var frame: CGRect = .zero
-                if let texture = image.texture {
-                    frame = CGRect(x: 0, y: 0, width: texture.width, height: texture.height)
-                }
                 let resource: ImageTexture?
+                let texture: Texture?
+                let frame: CGRect
                 if case let .texture(texture) = image.image.contents {
                     resource = texture
+                    // Header extent belongs to layout. The receiving Frame
+                    // resolves its backing independently of production progress.
+                    frame = CGRect(origin: .zero, size: texture.pixelSize)
                 } else {
                     resource = nil
+                    frame = .zero
                 }
-                glyph.content = .attachment(.init(texture: image.texture,
+                texture = resource == nil ? image.texture : nil
+                glyph.content = .attachment(.init(texture: texture,
                                                    frame: frame,
                                                    offset: CGPoint(x: 0, y: baseline),
                                                    resource: resource))

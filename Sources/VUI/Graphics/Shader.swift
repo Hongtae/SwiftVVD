@@ -481,6 +481,7 @@ extension GraphicsContext {
         } else {
             receivingTexture = nil
         }
+        let preparedImages = drawingBackend.prepareCustomImages(closure)
         let pass: RenderCommandPass?
         if let receivingTexture {
             pass = beginRenderPass(viewport: viewport, renderTarget: receivingTexture,
@@ -528,7 +529,7 @@ extension GraphicsContext {
         let targetBounds = CGRect(x: -contentOffset.x, y: -contentOffset.y,
                                   width: viewport.width / contentScaleFactor,
                                   height: viewport.height / contentScaleFactor)
-        let domain = (outputBounds ?? targetBounds).intersection(targetBounds)
+        let domain = (outputBounds ?? targetBounds).intersectionBounds(targetBounds)
         if domain.isNull || domain.isEmpty {
             pass.end()
             if receivingTexture != nil {
@@ -561,7 +562,8 @@ extension GraphicsContext {
         let upperLeft = planeVertex(0, 0)
         let lowerRight = planeVertex(1, 1)
         let upperRight = planeVertex(1, 0)
-        let result = drawingBackend.encodeCustomShaderCommand(renderPass: pass, closure: closure, options: options, usage: usage,
+        let result = drawingBackend.encodeCustomShaderCommand(renderPass: pass, closure: closure,
+            preparedImages: preparedImages, options: options, usage: usage,
             boundingRect: .zero, sourceTexture: texture, stencil: .ignore,
             vertices: [lowerLeft, upperLeft, lowerRight, lowerRight, upperLeft, upperRight],
             blendState: .opaque, drawingContext: drawingContext,
@@ -610,7 +612,7 @@ extension GraphicsContext {
         outputBounds = outputBounds.insetBy(
             dx: -abs(resolvedShader.maxSampleOffset.width),
             dy: -abs(resolvedShader.maxSampleOffset.height)
-        ).intersection(sourceBounds)
+        ).intersectionBounds(sourceBounds)
         guard !outputBounds.isNull, !outputBounds.isEmpty else { return true }
 
         let transform = self.transform.concatenating(viewTransform)
@@ -632,12 +634,14 @@ extension GraphicsContext {
             lowerRight, upperLeft, upperRight,
         ]
 
+        let preparedImages = drawingBackend.prepareCustomImages(shader.closure)
         guard let renderPass = beginRenderPass(enableStencil: false) else {
             return false
         }
         let result = drawingBackend.encodeCustomShaderCommand(
             renderPass: renderPass,
             closure: shader.closure,
+            preparedImages: preparedImages,
             options: shader.options,
             usage: usage,
             boundingRect: frame,
@@ -658,6 +662,7 @@ extension GraphicsContext {
     func encodeCustomShaderShadingCommand(
         renderPass: RenderCommandPass,
         shader: RBShader,
+        preparedImages: [Result<RBTexture.Owner, any Error>],
         boundingRect: CGRect,
         stencil: _Stencil,
         blendState: BlendState,
@@ -771,6 +776,7 @@ extension GraphicsContext {
         return drawingBackend.encodeCustomShaderCommand(
             renderPass: renderPass,
             closure: shader.closure,
+            preparedImages: preparedImages,
             options: shader.options,
             usage: .shapeStyle,
             boundingRect: boundingRect,

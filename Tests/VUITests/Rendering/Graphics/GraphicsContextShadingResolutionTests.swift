@@ -113,7 +113,7 @@ final class GraphicsContextShadingResolutionTests: XCTestCase {
         if scene == 1 || scene == 3 || scene == 8 || scene == 12 { XCTAssertEqual(counter.calls, 1) }
         let done = expectation(description: "shading resolution readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         return try readGraphicsRGBA8(context.backdrop, device: device)
     }

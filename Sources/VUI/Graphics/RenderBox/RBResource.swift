@@ -5,23 +5,69 @@
 //  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
+import Synchronization
 import VVD
 
 class RBResource {
-    let object: AnyObject
+    let object: AnyObject?
     private(set) var parent: RBResource?
+    private var parentOwner: RBResourceOwner<RBResource>?
     private(set) var frameID: UInt32 = 0
     private(set) var age: UInt32 = 0
     var index: UInt32 = 0
+    private(set) var ownerCount = 0
+    private(set) var isVolatile = false
+    let canPurge: Bool
+    // Unpooled owners also retire on their logical Device queue. This weak
+    // bridge is independent of whether the resource has a recycling target.
+    weak var ownerContext: RBDevice.Device?
 
-    init(object: AnyObject, parent: RBResource? = nil) {
+    init(object: AnyObject?, parent: RBResource? = nil, parentOwner: RBResourceOwner<RBResource>? = nil,
+         canPurge: Bool = false) {
         self.object = object
+        self.canPurge = canPurge
         self.parent = parent
+        self.parentOwner = parentOwner
     }
 
     deinit {
         // A view's backing resource retires before its own backend object.
         parent = nil
+        parentOwner = nil
+    }
+
+    func retainOwner() { ownerCount += 1 }
+
+    func releaseOwner() {
+        precondition(ownerCount > 0)
+        ownerCount -= 1
+        if ownerCount == 0 { finalize() }
+    }
+
+    func finalize() {}
+
+    func withRecyclingContext<Result>(_ body: () -> Result) -> Result {
+        if let device = ownerContext { return device.withQueueContext(body) }
+        return body()
+    }
+
+    func setPurgeableState(_ state: TexturePurgeableState) -> TexturePurgeableState {
+        preconditionFailure("A purgeable resource must provide its backend state receiver.")
+    }
+
+    // Zero/one preserve the requested flag or report discarded old contents;
+    // two means restoration failed without publishing the requested flag.
+    @discardableResult
+    func setVolatile(_ value: Bool) -> UInt32 {
+        if value == isVolatile { return value ? 1 : 0 }
+        guard canPurge else {
+            isVolatile = value
+            return value ? 1 : 0
+        }
+        let old = setPurgeableState(value ? .volatile : .nonVolatile)
+        if !value && setPurgeableState(.keepCurrent) != .nonVolatile { return 2 }
+        isVolatile = value
+        return old == .empty || value ? 1 : 0
     }
 
     func setFrameID(_ frameID: UInt32, age: UInt32) {
@@ -36,22 +82,200 @@ class RBResource {
 final class RBBuffer: RBResource {
     var buffer: GPUBuffer { object as! GPUBuffer }
     let length: Int
-    let contents: UnsafeMutableRawPointer
+    private var mapping: UnsafeMutableRawPointer?
+    var contents: UnsafeMutableRawPointer { mapping! }
+    let isShared: Bool
+    typealias Owner = RBResourceOwner<RBBuffer>
+    typealias Pool = RBResourcePool<RBBuffer>
 
-    init?(buffer: GPUBuffer) {
+    init?(buffer: GPUBuffer, shared: Bool = false) {
         guard let contents = buffer.contents() else { return nil }
         self.length = buffer.length
-        self.contents = contents
-        super.init(object: buffer)
+        self.mapping = contents
+        self.isShared = shared
+        super.init(object: buffer, canPurge: true)
+    }
+
+    override func setPurgeableState(_ state: TexturePurgeableState) -> TexturePurgeableState {
+        buffer.setPurgeableState(state)
+    }
+
+    @discardableResult
+    override func setVolatile(_ value: Bool) -> UInt32 {
+        let result = super.setVolatile(value)
+        if value { mapping = nil }
+        else if result != 2 && mapping == nil {
+            // Restored storage may have a different CPU mapping.
+            mapping = buffer.contents()
+            if mapping == nil { return 2 }
+        }
+        return result
+    }
+
+    override func releaseOwner() {
+        super.releaseOwner()
+        if isShared && ownerCount == 1 { ownerContext?.requestBufferCollection() }
     }
 }
 
 final class RBTexture: RBResource {
-    var texture: Texture { object as! Texture }
+    // Rendered cache entries can be published while their recording is still
+    // unsubmitted. Sharing them requires the same recording, or an accepted
+    // earlier submission on the same queue. Keep this separate from uploads,
+    // which submit before publication and carry an explicit GPU dependency.
+    final class Preparation: @unchecked Sendable {
+        weak var producer: AnyObject?
+        let queue: AnyObject
+        let source: Preparation?
+        let result = Mutex((encodingFailed: false, completed: Optional<Bool>.none))
 
-    init(texture: Texture) {
-        super.init(object: texture)
+        init(_ commands: CommandBuffer, source: Preparation?) {
+            self.source = source
+            producer = commands as AnyObject
+            queue = commands.commandQueue as AnyObject
+        }
+
+        func canSample(on commands: CommandBuffer) -> Bool {
+            guard queue === commands.commandQueue as AnyObject,
+                  source?.canSample(on: commands) != false else { return false }
+            let state = result.withLock { $0 }
+            guard !state.encodingFailed else { return false }
+            if let success = state.completed { return success }
+            guard let producer = producer as? CommandBuffer else { return false }
+            return producer as AnyObject === commands as AnyObject || producer.status == .committed
+        }
+
+        func failEncoding() {
+            result.withLock { $0.encodingFailed = true }
+        }
     }
+
+    private var preparation: Preparation?
+    // Portable uploads submit independently before cache publication. Their
+    // completion state does not add a parent to the prepared resource.
+    private let upload = Mutex<(ready: GPUSemaphore?, producer: CommandQueue?)>((nil, nil))
+    var gpuTexture: Texture? { object as? Texture }
+    // Allocated targets and prepared source entries require GPU storage. The
+    // Device default can instead retain a logical owner with no GPU object;
+    // sampled consumers transport that value through gpuTexture.
+    var texture: Texture { gpuTexture! }
+    // Allocated task textures and prepared images carry their resolved encoding.
+    // Supplied targets may leave it to the receiving pass.
+    private(set) var colorSpace: RBColorSpace?
+    // Only allocation paths with checked Usage inputs enter the shared pool.
+    let sharedUsage: UInt8?
+    let usage: UInt8
+    let swizzle: UInt8
+    let isView: Bool
+    // The backend view retains its backing wrapper. This weak identity is
+    // used by the Device view list without adding a logical Resource parent.
+    weak var viewSource: (any Texture)?
+    weak var recyclingDevice: RBDevice.Device?
+    // Scratch storage can be reused before completion only on this queue.
+    // Retain its identity so another queue cannot acquire the same address.
+    var reuseQueue: AnyObject?
+    typealias Owner = RBResourceOwner<RBTexture>
+    typealias Pool = RBResourcePool<RBTexture>
+    let allocatedSize: UInt32
+
+    init(texture: Texture?, colorSpace: RBColorSpace? = nil, heap: RBResourceHeap? = nil,
+         parent: RBResource? = nil, sharedUsage: UInt8? = nil, usage: UInt8 = 6, swizzle: UInt8 = 0,
+         viewSource: (any Texture)? = nil) {
+        precondition(heap == nil || parent == nil)
+        self.colorSpace = colorSpace
+        self.sharedUsage = sharedUsage
+        self.usage = sharedUsage ?? usage
+        self.swizzle = swizzle
+        self.isView = parent is RBTexture || viewSource != nil
+        self.viewSource = viewSource
+        let isTransient = texture?.isTransient ?? false
+        self.allocatedSize = isTransient ? 0 : UInt32(truncatingIfNeeded: texture?.allocatedSize ?? 0)
+        // Finish the optional owner construction before delegating initialization.
+        // Keeping its branch in the super call can extend self ownership in
+        // optimized builds.
+        let backing: RBResource? = parent ?? heap as RBResource?
+        let parentOwner = backing.map(RBResourceOwner<RBResource>.init)
+        let canPurge = texture != nil && backing == nil && viewSource == nil && self.usage != 6 && !isTransient
+        super.init(object: texture, parent: backing, parentOwner: parentOwner, canPurge: canPurge)
+    }
+
+    override func withRecyclingContext<Result>(_ body: () -> Result) -> Result {
+        if let device = recyclingDevice { return device.withQueueContext(body) }
+        if let parent { return parent.withRecyclingContext(body) }
+        return super.withRecyclingContext(body)
+    }
+
+    override func finalize() {
+        if let device = recyclingDevice {
+            recyclingDevice = nil
+            device.recycleTexture(self)
+        } else if parent is RBResourceHeap {
+            makeAliasable()
+        }
+    }
+
+    override func setPurgeableState(_ state: TexturePurgeableState) -> TexturePurgeableState {
+        texture.setPurgeableState(state)
+    }
+
+    func prepareForReuse(colorSpace: RBColorSpace?) { self.colorSpace = colorSpace }
+
+    func setUpload(ready: GPUSemaphore, producer: CommandQueue) {
+        upload.withLock { $0 = (ready, producer) }
+    }
+
+    func completeUpload() {
+        upload.withLock { $0 = (nil, nil) }
+    }
+
+    @discardableResult
+    func setPreparation(on commands: CommandBuffer, source: RBTexture) -> Preparation {
+        // Preserve the input result, rather than its resource owner, when
+        // later levels are scheduled before an earlier pass has encoded.
+        let state = Preparation(commands, source: source.preparedSource)
+        preparation = state
+        commands.addCompletedHandler { _, error in
+            state.result.withLock { $0.completed = error == nil }
+        }
+        return state
+    }
+
+    private var preparedSource: Preparation? {
+        preparation ?? (parent as? RBTexture)?.preparedSource
+    }
+
+    func canSample(on commands: CommandBuffer) -> Bool {
+        if let parent = parent as? RBTexture, !parent.canSample(on: commands) { return false }
+        return preparation?.canSample(on: commands) ?? true
+    }
+
+    func prepareForSampling(on commands: CommandBuffer) -> Bool {
+        if let preparation, !preparation.canSample(on: commands) { return false }
+        if let parent = parent as? RBTexture, !parent.prepareForSampling(on: commands) { return false }
+        let state = upload.withLock { $0 }
+        guard state.ready != nil else { return true }
+        return ImageTexture.texture(texture, ready: state.ready, producer: state.producer,
+                                    for: commands) != nil
+    }
+
+    func makeAliasable() {
+        guard let heap = parent as? RBResourceHeap else { return }
+        heap.withRecyclingContext { texture.makeAliasable() }
+    }
+
+    static func makeTaskDescriptor(format: PixelFormat, size: SIMD2<Int32>,
+                                   mipLevels: UInt32) -> TextureDescriptor? {
+        guard size.x > 0, size.y > 0 else { return nil }
+        var usage: TextureUsage = [.renderTarget, .sampled, .copySource]
+        if [.rgba8Unorm, .bgra8Unorm, .rgba8Unorm_srgb, .bgra8Unorm_srgb].contains(format) {
+            usage.insert(.pixelFormatView)
+        }
+        return TextureDescriptor(textureType: .type2D, pixelFormat: format,
+            width: Int(size.x), height: Int(size.y), mipmapLevels: Int(mipLevels),
+            usage: usage)
+    }
+
+
 }
 
 struct RBBufferRegion {

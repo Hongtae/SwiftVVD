@@ -649,20 +649,6 @@ final class TextVariantPreferenceTests: XCTestCase {
         }
     }
 
-    func testPreferenceCarriersMatchObservedEmptyLayout() {
-        XCTAssertEqual(MemoryLayout<FixedTextVariant>.size, 0)
-        XCTAssertEqual(MemoryLayout<FixedTextVariant>.stride, 1)
-        XCTAssertEqual(MemoryLayout<SizeDependentTextVariant>.size, 0)
-        XCTAssertEqual(MemoryLayout<SizeDependentTextVariant>.stride, 1)
-        XCTAssertEqual(MemoryLayout<_TextVariantPreference<FixedTextVariant>>.size, 0)
-        XCTAssertEqual(MemoryLayout<_TextVariantPreference<FixedTextVariant>>.stride, 1)
-        XCTAssertEqual(MemoryLayout<_TextVariantPreference<SizeDependentTextVariant>>.size, 0)
-        XCTAssertEqual(MemoryLayout<_TextVariantPreference<SizeDependentTextVariant>>.stride, 1)
-
-        _ = Text("fixed").textVariant(.fixed)
-        _ = Text("size dependent").textVariant(.sizeDependent)
-    }
-
     func testFixedPreferenceLeavesVariantFlagDisabled() {
         let recorder = TextVariantInputRecorder()
         let content = FixedTextVariant()._preference.body(

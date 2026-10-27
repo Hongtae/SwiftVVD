@@ -220,7 +220,7 @@ final class GraphicsContextVectorVisibilityTests: XCTestCase {
             }
             let completed = expectation(description: "GPU completed")
             buffer.addCompletedHandler { _ in completed.fulfill() }
-            XCTAssertTrue(buffer.commit())
+            XCTAssertNoThrow(try buffer.commit())
             wait(for: [completed], timeout: 10)
             let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
             return (pixels, context.contentBoundingRect)

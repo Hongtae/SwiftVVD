@@ -37,7 +37,7 @@ final class GraphicsContextImageShadowBlendSpacesTests: XCTestCase {
                         } else { draw(&context, image: image, scene: scene) }
                         let done = expectation(description: "image shadow blends readback")
                         commands.addCompletedHandler { _ in done.fulfill() }
-                        XCTAssertTrue(commands.commit())
+                        XCTAssertNoThrow(try commands.commit())
                         wait(for: [done], timeout: 10)
                         let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
                         if let output {

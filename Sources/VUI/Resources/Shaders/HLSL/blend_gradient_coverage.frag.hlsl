@@ -28,7 +28,7 @@ float4 blend_gradient_coverage(FragmentInput input) : SV_Target0
         half4 covered = src * coverage;
         // Normalized fixed-function receiving clamps the covered source
         // before source-over, including negative filtered gradient colors.
-        if (input.color.r != 0)
+        if (input.color.r != 0 && frameColorInfo.extendedRange == 0)
             covered = saturate(covered);
         result = float4(covered) + float4(dst) * (1.0 - float(covered.a));
     }

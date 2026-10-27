@@ -32,7 +32,7 @@ final class GraphicsContextPrimitiveFillCoverageTests: XCTestCase {
                 XCTAssertEqual(primitiveFillCalls.count, scene == 0 ? 1 : 0)
                 let done = expectation(description: "primitive fill readback")
                 commands.addCompletedHandler { _ in done.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 wait(for: [done], timeout: 10)
                 let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
                 if let output {

@@ -84,7 +84,7 @@ final class GraphicsContextDrawSelectionTests: XCTestCase {
                     context.finish()
                     let done = expectation(description: "draw selection readback")
                     commands.addCompletedHandler { _ in done.fulfill() }
-                    XCTAssertTrue(commands.commit())
+                    XCTAssertNoThrow(try commands.commit())
                     wait(for: [done], timeout: 10)
                     let actual = try readGraphicsRGBA8(context.backdrop, device: device)
                     if scene >= 54 {

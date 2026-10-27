@@ -47,39 +47,43 @@ final class RBLayerTransferTests: XCTestCase {
             .appendingPathComponent("../../../../Sources/VUI/Resources/Shaders/SPIRV").standardized
         func function(_ name: String) throws -> VVD.ShaderFunction {
             let halfNames = ["primitive_color", "primitive_color_hard", "primitive_masked_color", "task_image"]
-            let usesHalf = halfOutput && halfNames.contains { name == $0 + ".frag" || name == $0 + "_layer.frag" }
-            let name = usesHalf ? String(name.dropLast(5)) + "_half.frag" : name
+            var components = name.split(separator: ".").map(String.init)
+            let base = components[0].hasSuffix("_layer")
+                ? String(components[0].dropLast(6)) : components[0]
+            if halfOutput && halfNames.contains(base) { components.insert("16", at: 1) }
+            let name = components.joined(separator: ".")
             let module = try XCTUnwrap(SPIRVModule(data: Data(contentsOf: root.appendingPathComponent(name + ".spv"))))
             let entry = try XCTUnwrap(module.functions.first)
             return try XCTUnwrap(device.makeShaderModule(from: module)?.makeFunction(name: entry.name, stage: entry.stage))
         }
-        let vertex = try function("default.vert")
+        let vertex = try function("default_vertex.vert")
         let color = try function("vertex_color.frag")
+        let plane = try function("pass_plane.frag")
         var functions: [_Shader: RenderDeviceResources.ShaderFunctions] = [:]
-        functions[.passPlane] = .init(vertexFunction: vertex, fragmentFunction: color)
+        functions[.passPlane] = .init(vertexFunction: vertex, fragmentFunction: plane)
         functions[.projectiveImage] = .init(vertexFunction: try function("projective.vert"), fragmentFunction: color)
         for (key, name): (_Shader, String) in [
-            (.primitiveColor, "primitive_color.frag"),
-            (.primitiveMaskedColor, "primitive_masked_color.frag"),
-            (.primitiveCoverage, "primitive_coverage.frag"),
-            (.primitiveCoverageDepth, "primitive_coverage_depth.frag"),
-            (.layerImage, "layer_image.frag"),
+            (.primitiveColor, "primitive_color.rte16.p16c.frag"),
+            (.primitiveMaskedColor, "primitive_masked_color.rte16.p16c.frag"),
+            (.primitiveCoverage, "primitive_coverage.rte16.p16c.frag"),
+            (.primitiveCoverageDepth, "primitive_coverage_depth.rte16.p16c.frag"),
+            (.layerImage, "layer_image.rte16.p16c.frag"),
             (.layerPlane, "layer_plane.frag"),
             (.layerSpill, "layer_spill.frag")
         ] {
             functions[key] = .init(vertexFunction: vertex, fragmentFunction: try function(name))
         }
         for (key, name): (_Shader, String) in [
-            (.primitiveColorHard, "primitive_color_hard"), (.taskImage, "task_image"),
-            (.taskImageCoverage, "task_image_coverage"), (.taskImageCoverageDepth, "task_image_coverage_depth"),
-            (.taskColorMatrix, "task_color_matrix"), (.taskThreshold, "task_threshold")
+            (.primitiveColorHard, "primitive_color_hard.rte16.p16c"), (.taskImage, "task_image.rte16.p16c"),
+            (.taskImageCoverage, "task_image_coverage.rte16"), (.taskImageCoverageDepth, "task_image_coverage_depth.rte16"),
+            (.taskColorMatrix, "task_color_matrix.rte16"), (.taskThreshold, "task_threshold.p16c")
         ] {
             functions[key] = .init(vertexFunction: vertex, fragmentFunction: try function(name + ".frag"))
         }
         for (key, vertexName, fragmentName): (_Shader, String, String?) in [
             (.pathEdgesTask, "path_edges_task", nil),
-            (.pathInteriorTask, "path_interior_task", "path_interior_task"),
-            (.pathExteriorTask, "path_exterior", "path_exterior_task"),
+            (.pathInteriorTask, "path_interior_task", "path_interior_task.16"),
+            (.pathExteriorTask, "path_exterior", "path_exterior_task.16"),
             (.pathColorTask, "path_paint_task", "path_color_task"),
             (.pathEvenOddColorTask, "path_paint_task", "path_even_odd_color_task"),
             (.pathGradientTask, "path_gradient_task", "path_gradient_task")
@@ -90,18 +94,24 @@ final class RBLayerTransferTests: XCTestCase {
                 fragmentFunction: try fragmentName.map { try function($0 + ".frag") })
         }
         for (key, name): (_Shader, String) in [
-            (.primitiveColor, "primitive_color"), (.primitiveColorHard, "primitive_color_hard"),
-            (.primitiveMaskedColor, "primitive_masked_color"), (.taskImage, "task_image"),
-            (.pathColorTask, "path_color_task"), (.pathEvenOddColorTask, "path_even_odd_color_task"),
-            (.pathGradientTask, "path_gradient_task"), (.taskColorMatrix, "task_color_matrix"),
-            (.layerImage, "layer_image")
+            (.primitiveColor, "primitive_color_layer.rte16.p16c.frag"),
+            (.primitiveColorHard, "primitive_color_hard_layer.rte16.p16c.frag"),
+            (.primitiveMaskedColor, "primitive_masked_color_layer.rte16.p16c.frag"),
+            (.taskImage, "task_image_layer.rte16.frag"),
+            (.pathColorTask, "path_color_task_layer.frag"),
+            (.pathEvenOddColorTask, "path_even_odd_color_task_layer.frag"),
+            (.pathGradientTask, "path_gradient_task_layer.frag"),
+            (.taskColorMatrix, "task_color_matrix_layer.rte16.frag"),
+            (.layerImage, "layer_image_layer.rte16.p16c.frag")
         ] {
             if functions[key] != nil {
-                functions[key]?.layerFragmentFunction = try function(name + "_layer.frag")
+                functions[key]?.layerFragmentFunction = try function(name)
             }
         }
-        functions[.taskThreshold]?.layerFragmentFunction = try function("layer_threshold.frag")
-        let sampler = try XCTUnwrap(device.makeSamplerState(descriptor: SamplerDescriptor()))
+        functions[.taskThreshold]?.layerFragmentFunction = try function("layer_threshold.p16c.frag")
+        let sampler = try XCTUnwrap(device.makeSamplerState(descriptor: SamplerDescriptor(
+            minFilter: .linear, magFilter: .linear)))
+        let nearest = try XCTUnwrap(device.makeSamplerState(descriptor: SamplerDescriptor()))
         let pixel = try XCTUnwrap(device.makeSamplerState(descriptor: SamplerDescriptor(
             minFilter: .linear, magFilter: .linear, normalizedCoordinates: false)))
         let mask = try XCTUnwrap(device.makeTexture(descriptor: TextureDescriptor(
@@ -118,7 +128,7 @@ final class RBLayerTransferTests: XCTestCase {
         return RenderDeviceResources(device: device, shaderFunctions: functions,
             bindingLayout1: .init(bindings: [.init(binding: 0, type: .textureSampler, arrayLength: 1)]),
             bindingLayout2: .init(bindings: []), defaultSampler: sampler, pixelSampler: pixel,
-            nearestSampler: sampler, defaultMaskTexture: mask, gradientNoiseBuffer: noise, colorTransferBuffer: transfer, primitiveOutputUsesFloat16: halfOutput)
+            nearestSampler: nearest, defaultMaskTexture: mask, gradientNoiseBuffer: noise, colorTransferBuffer: transfer, primitiveOutputUsesFloat16: halfOutput)
     }
 
     private func withState(_ body: (RBDisplayList.RenderState) throws -> Void) throws {
@@ -212,16 +222,14 @@ final class RBLayerTransferTests: XCTestCase {
             middle.nextTextureTask = bottom
             let texture = RBRenderTaskTexture(heap: state.heap)
             texture.tasks = top
-            XCTAssertEqual(texture.extraAttachments(minimumLevel: 3), [])
-            XCTAssertEqual(texture.extraAttachments(minimumLevel: 2), [])
-            XCTAssertEqual(texture.extraAttachments(minimumLevel: 1), .layer)
-            XCTAssertEqual(texture.extraAttachments(minimumLevel: 0), [.coverage, .layer])
-            // Coverage in the first selected task must not hide a later spill.
+            XCTAssertEqual(texture.extraAttachments().rawValue, 13)
+            // Clip inventory does not replace the task's requirement flags.
             top.prepareClip(for: source, bounds: bounds, index: 0)
-            XCTAssertEqual(texture.extraAttachments(minimumLevel: 2), .coverage)
-            XCTAssertEqual(texture.extraAttachments(minimumLevel: 1), [.coverage, .layer])
+            XCTAssertEqual(texture.extraAttachments().rawValue, 13)
+            texture.tasks = middle
+            XCTAssertEqual(texture.extraAttachments().rawValue, 7)
             middle.flags = 0
-            XCTAssertEqual(texture.extraAttachments(minimumLevel: 0), .coverage)
+            XCTAssertEqual(texture.extraAttachments().rawValue, 5)
         }
     }
 
@@ -236,7 +244,7 @@ final class RBLayerTransferTests: XCTestCase {
                     for spill in [false, true] {
                         let commands = RenderPassCountingCommandBuffer(
                             try XCTUnwrap(try XCTUnwrap(device.renderQueue()).makeCommandBuffer()))
-                        let frame = RBRenderFrame(device: resources.renderDevice.rbDevice, commandBuffer: commands)
+                        let frame = RBRenderFrame(device: resources.renderDevice, commandBuffer: commands)
                         let state = RBDisplayList.RenderState(frame: frame)
                         let params = RBRenderParams(frame: frame, commandBuffer: commands,
                             deviceResources: resources, uploadBufferArena: RenderUploadBufferArena(frame: frame),
@@ -261,17 +269,19 @@ final class RBLayerTransferTests: XCTestCase {
                         }
                         var commandCount = 0
                         source.renderPass = { pass in
-                            XCTAssertEqual(pass.descriptor.layerFormat, format)
-                            XCTAssertEqual(pass.descriptor.value.colorAttachments[1].loadAction, .dontCare)
+                            let hasLayer = spill || device.device.features.contains(.transientAttachmentMemory)
+                            XCTAssertEqual(pass.descriptor.layerFormat, hasLayer ? format : .invalid)
+                            XCTAssertEqual(pass.descriptor.value.colorAttachments[1].loadAction, .clear)
                             XCTAssertEqual(pass.descriptor.value.colorAttachments[2].loadAction,
-                                           spill ? .clear : .dontCare)
+                                           hasLayer ? .clear : .dontCare)
                             let background = SIMD4<Float>(0, 0, 1, 1)
                             guard pass.fill(background, bounds: self.bounds) else { return false }
                             func composite() -> Bool {
                                 pass.append(shader: .layerSpill,
                                     vertices: pass.planeVertices(self.viewport, transform: pass.pixelToClip,
                                                                 color: SIMD4(repeating: 1)),
-                                    blend: .opaque, state: SIMD2(35, pass.blendStateBits(opaque: false)),
+                                    blend: .premultipliedAlphaBlend,
+                                    state: SIMD2(35, pass.blendStateBits(opaque: false)),
                                     bounds: self.viewport, scissor: nil, read: 6, write: 2)
                             }
                             if spill {
@@ -330,11 +340,355 @@ final class RBLayerTransferTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testAuxiliaryLayerFormatsPreserveChannelsAndPrecision() async throws {
+        // Original format inputs, actual attachment descriptors and complete
+        // GPU bytes independently guard the auxiliary layer selection.
+        // kind: 0 = UInt8 normalized, 1 = UInt16 normalized, 2 = Half, 3 = Float.
+        let formats: [(format: PixelFormat, layer: PixelFormat, channels: Int, kind: Int)] = [
+            (.r8Unorm, .bgra8Unorm, 1, 0),
+            (.rg8Unorm, .bgra8Unorm, 2, 0),
+            (.r16Unorm, .rgba16Unorm, 1, 1),
+            (.rg16Unorm, .rgba16Unorm, 2, 1),
+            (.r16Float, .rgba16Float, 1, 2),
+            (.rg16Float, .rgba16Float, 2, 2),
+            (.r32Float, .rgba32Float, 1, 3),
+            (.rg32Float, .rgba32Float, 2, 3),
+            (.rgba8Unorm, .rgba8Unorm, 4, 0),
+            (.rgba8Unorm_srgb, .rgba8Unorm_srgb, 4, 0),
+            (.bgra8Unorm, .bgra8Unorm, 4, 0),
+            (.bgra8Unorm_srgb, .bgra8Unorm_srgb, 4, 0),
+            (.rgba16Unorm, .rgba16Unorm, 4, 1),
+            (.rgba16Float, .rgba16Float, 4, 2),
+            (.rgba32Float, .rgba32Float, 4, 3)
+        ]
+        try await withGraphicsTestDeviceContext { device in
+            let resources = try resources(device.device)
+            let queue = try XCTUnwrap(device.renderQueue())
+            for input in formats {
+                // Binary fractions are exact in both Float and Half. An
+                // intervening normalized-eight-bit layer cannot retain them.
+                let foreground: SIMD4<Float> = input.kind >= 2
+                    ? SIMD4(0.5, 0.25, 0.125, 1) : SIMD4(1, 0, 0, 1)
+                func pixel(_ color: SIMD4<Float>) -> Data {
+                    var color = color
+                    if input.format == .bgra8Unorm || input.format == .bgra8Unorm_srgb {
+                        let red = color.x
+                        color.x = color.z
+                        color.z = red
+                    }
+                    var data = Data()
+                    for component in 0..<input.channels {
+                        switch input.kind {
+                        case 0:
+                            data.append(UInt8((color[component] * 255).rounded()))
+                        case 1:
+                            var value = UInt16((color[component] * 65535).rounded()).littleEndian
+                            withUnsafeBytes(of: &value) { data.append(contentsOf: $0) }
+                        case 2:
+                            var value = Float16(color[component]).bitPattern.littleEndian
+                            withUnsafeBytes(of: &value) { data.append(contentsOf: $0) }
+                        default:
+                            var value = color[component].bitPattern.littleEndian
+                            withUnsafeBytes(of: &value) { data.append(contentsOf: $0) }
+                        }
+                    }
+                    return data
+                }
+                let outside = pixel(SIMD4(repeating: 1)), inside = pixel(foreground)
+                var expected = Data()
+                for y in 0..<32 {
+                    for x in 0..<32 {
+                        expected.append((5..<18).contains(x) && (7..<18).contains(y) ? inside : outside)
+                    }
+                }
+                XCTAssertEqual(expected.count, 32 * 32 * input.format.bytesPerPixel)
+                for requiresDepth in [false, true] {
+                    for splitQueue in [false, true] {
+                        let label = "\(input.format)-depth-\(requiresDepth)-split-\(splitQueue)"
+                        let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
+                        let frame = RBRenderFrame(device: resources.renderDevice, commandBuffer: commands)
+                        let target = try XCTUnwrap(device.device.makeTexture(descriptor: .init(
+                            textureType: .type2D, pixelFormat: input.format, width: 32, height: 32,
+                            usage: [.renderTarget, .copySource])))
+                        try resources.renderDevice.withQueueContext {
+                            let pass = try XCTUnwrap(RBRenderPass(frame: frame, commandBuffer: commands,
+                                backdrop: target, viewport: self.viewport, deviceResources: resources,
+                                uploadBufferArena: RenderUploadBufferArena(frame: frame), initialState: .clear,
+                                extraAttachments: requiresDepth ? [.layer, .depth] : [.layer], colorSpace: .linearSRGB))
+                            XCTAssertEqual(pass.attachments[2].pixelFormat, input.layer, label)
+                            XCTAssertEqual(pass.descriptor.layerFormat, input.layer, label)
+                            let layer = try XCTUnwrap(pass.attachments[2].owner?.resource)
+                            XCTAssertEqual(layer.texture.pixelFormat, input.layer, label)
+                            XCTAssertEqual(layer.colorSpace, .linearSRGB, label)
+                            XCTAssertEqual(layer.texture.width, 32, label)
+                            XCTAssertEqual(layer.texture.height, 32, label)
+                            XCTAssertEqual(layer.texture.mipmapCount, 1, label)
+                            XCTAssertTrue(pass.fill(SIMD4(repeating: 1), bounds: self.bounds), label)
+                            func composite() -> Bool {
+                                pass.append(shader: .layerSpill,
+                                    vertices: pass.planeVertices(self.viewport, transform: pass.pixelToClip,
+                                                                color: SIMD4(repeating: 1)),
+                                    blend: .premultipliedAlphaBlend,
+                                    state: SIMD2(35, pass.blendStateBits(opaque: false)),
+                                    bounds: self.viewport, scissor: nil, read: 6, write: 2)
+                            }
+                            // All channels of an unread layer must start at
+                            // zero, including alpha outside the later fill.
+                            XCTAssertTrue(composite(), label)
+                            pass.pushLayer()
+                            XCTAssertTrue(pass.fill(foreground, bounds: RBBounds(
+                                origin: SIMD2(5, 7), size: SIMD2(13, 11))), label)
+                            pass.popLayer()
+                            if splitQueue { frame.flushPass(pass, final: false) }
+                            XCTAssertTrue(composite(), label)
+                            pass.finish()
+                            XCTAssertEqual(commands.descriptors.count, 1, label)
+                            XCTAssertEqual(commands.encoders.count, 1, label)
+                            XCTAssertEqual(commands.descriptors.first?.colorAttachments[2].renderTarget?.pixelFormat,
+                                           input.layer, label)
+                        }
+                        complete(commands)
+                        let staging = try XCTUnwrap(device.makeCPUAccessible(texture: target))
+                        let actual = Data(bytes: try XCTUnwrap(staging.contents()), count: expected.count)
+                        XCTAssertEqual(actual, expected, label)
+                        if let directory = ProcessInfo.processInfo.environment["VUI_LAYER_FORMAT_CAPTURE_DIRECTORY"] {
+                            let folder = URL(fileURLWithPath: directory)
+                            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                            try actual.write(to: folder.appendingPathComponent(label + ".bin"))
+                        }
+                        withExtendedLifetime((frame, resources)) {}
+                    }
+                }
+            }
+        }
+    }
+
+    // Exercise optional first-read initialization independently of physical
+    // specialized-memory availability. Actual device policy has a separate guard.
+    private final class OptionalAttachmentDevice: GraphicsDeviceFeatureMask, @unchecked Sendable {
+        override var features: GraphicsDeviceFeatures { super.features.union(.transientAttachmentMemory) }
+
+        override func makeTransientRenderTarget(type: TextureType, pixelFormat: PixelFormat,
+                                               width: Int, height: Int, depth: Int,
+                                               sampleCount: Int) -> Texture? {
+            super.makeTransientRenderTarget(type: type, pixelFormat: pixelFormat,
+                width: width, height: height, depth: depth, sampleCount: sampleCount)
+                ?? super.makeTexture(descriptor: .init(textureType: type, pixelFormat: pixelFormat,
+                    width: width, height: height, depth: depth, sampleCount: sampleCount,
+                    usage: .renderTarget))
+        }
+    }
+
+    @MainActor
+    func testFinalAttachmentLoadsFollowReadsAcrossQueueChunks() async throws {
+        try await withGraphicsTestDeviceContext { base in
+            let device = GraphicsDeviceContext(device: OptionalAttachmentDevice(
+                base.device, features: base.device.features))
+            let resources = try resources(device.device)
+            let queue = try XCTUnwrap(device.renderQueue())
+            let configurations: [(name: String, required: RBRenderPass.ExtraAttachments)] = [
+                ("required-false", []),
+                ("required-true", [.coverage, .layer]),
+                ("required-stencil", .stencil),
+                ("required-depth", .depth),
+                ("required-depth-stencil", .depthStencil)
+            ]
+            for configuration in configurations {
+                for scenario in 0..<4 {
+                    let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
+                    let frame = RBRenderFrame(device: resources.renderDevice, commandBuffer: commands)
+                    let target = try XCTUnwrap(device.device.makeTexture(descriptor: .init(
+                        textureType: .type2D, pixelFormat: .rgba8Unorm, width: 32, height: 32,
+                        usage: [.renderTarget, .copySource])))
+                    let pass = try resources.renderDevice.withQueueContext {
+                        let pass = try XCTUnwrap(RBRenderPass(frame: frame, commandBuffer: commands,
+                            backdrop: target, viewport: self.viewport, deviceResources: resources,
+                            uploadBufferArena: RenderUploadBufferArena(frame: frame), initialState: .clear,
+                            extraAttachments: configuration.required))
+                        // Optional allocation and the first read are independent.
+                        // No layer/coverage write precedes either actual input read.
+                        XCTAssertTrue(pass.fill(SIMD4(0, 1, 0, 1), bounds: self.bounds))
+                        if scenario == 1 {
+                            XCTAssertTrue(pass.append(shader: .layerSpill,
+                                vertices: pass.planeVertices(self.viewport, transform: pass.pixelToClip,
+                                                            color: SIMD4(repeating: 1)),
+                                blend: .premultipliedAlphaBlend,
+                                state: SIMD2(35, pass.blendStateBits(opaque: false)),
+                                bounds: self.viewport, scissor: nil, read: 6, write: 2))
+                        } else if scenario == 2 {
+                            var words = [UInt32](repeating: 0, count: 10)
+                            words[7] = 1 // Hard plane coverage; the shader still reads the clip input.
+                            XCTAssertTrue(pass.append(shader: .primitiveMaskedColor,
+                                vertices: pass.planeVertices(self.viewport, transform: pass.pixelToClip,
+                                                            color: SIMD4(1, 0, 0, 1)),
+                                blend: .premultipliedAlphaBlend,
+                                constants: words.withUnsafeBytes { Data($0) },
+                                state: SIMD2(66, 16384 | pass.blendStateBits(opaque: false)),
+                                bounds: self.viewport, scissor: nil, read: 3, write: 2))
+                        } else if scenario == 3 {
+                            // Crossing the real command capacity preserves one
+                            // encoder and the initialization from its first chunk.
+                            for _ in 0..<1024 {
+                                XCTAssertTrue(pass.fill(SIMD4(0, 1, 0, 1), bounds: self.bounds))
+                            }
+                            XCTAssertEqual(pass.queue?.operations.count, 1)
+                        }
+                        pass.finish()
+                        return pass
+                    }
+                    // The capacity flush publishes CPU encoding asynchronously.
+                    // Join it before inspecting descriptors or allowing an assertion to unwind.
+                    frame.endEncoding()
+                    XCTAssertEqual(commands.descriptors.count, 1)
+                    XCTAssertEqual(commands.encoders.count, 1)
+                    let descriptor = try XCTUnwrap(commands.descriptors.first)
+                    XCTAssertEqual(descriptor.colorAttachments[1].loadAction,
+                                   scenario == 2 || scenario == 3 ? .clear : .dontCare)
+                    XCTAssertEqual(descriptor.colorAttachments[2].loadAction,
+                                   scenario == 1 || scenario == 3 ? .clear : .dontCare)
+                    let depthStencil = descriptor.depthStencilAttachment
+                    XCTAssertEqual(depthStencil.depthLoadAction ?? depthStencil.loadAction, .clear)
+                    // The append adapter translates its legacy clip-input
+                    // bit into coverage, not stencil. Only the nonfinal
+                    // chunk conservatively retains stencil in this matrix.
+                    XCTAssertEqual(depthStencil.stencilLoadAction ?? depthStencil.loadAction,
+                                   scenario == 3 ? .clear : .dontCare)
+                    XCTAssertEqual(pass.descriptor.value.colorAttachments[1].loadAction,
+                                   descriptor.colorAttachments[1].loadAction)
+                    XCTAssertEqual(pass.descriptor.value.colorAttachments[2].loadAction,
+                                   descriptor.colorAttachments[2].loadAction)
+                    complete(commands)
+                    let staging = try XCTUnwrap(device.makeCPUAccessible(texture: target))
+                    let bytes = Data(bytes: try XCTUnwrap(staging.contents()), count: 32 * 32 * 4)
+                    let expected: [UInt8] = Array(repeating: [0, 255, 0, 255], count: 32 * 32).flatMap { $0 }
+                    XCTAssertEqual(Array(bytes), expected)
+                    if let directory = ProcessInfo.processInfo.environment["VUI_ATTACHMENT_INITIALIZATION_CAPTURE_DIRECTORY"] {
+                        let folder = URL(fileURLWithPath: directory)
+                        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                        try bytes.write(to: folder.appendingPathComponent("\(configuration.name)-scenario-\(scenario).rgba"))
+                    }
+                    withExtendedLifetime((frame, resources)) {}
+                }
+            }
+        }
+    }
+
     private func complete(_ commands: CommandBuffer) {
         let done = expectation(description: "transferred prepared task GPU completion")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
+    }
+
+    @MainActor
+    func testCopySpillPreservesTheReceivingWindowAndBorrowedPaintOwner() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let resources = try resources(device.device)
+            for format in [PixelFormat.rgba8Unorm, .bgra8Unorm] {
+                for (packed, outside) in [(false, false), (true, false), (false, true), (true, true)] {
+                    let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(
+                        try XCTUnwrap(device.renderQueue()).makeCommandBuffer()))
+                    let frame = RBRenderFrame(device: resources.renderDevice, commandBuffer: commands)
+                    let state = RBDisplayList.RenderState(frame: frame)
+                    var finished = false
+                    defer { if !finished { XCTAssertTrue(state.finish()) } }
+                    state.params = RBRenderParams(frame: frame, commandBuffer: commands,
+                        deviceResources: resources, uploadBufferArena: RenderUploadBufferArena(frame: frame),
+                        format: format, size: SIMD2(32, 32))
+                    let options = RBDisplayList.RenderingOptions(transform: .identity, pixels: .identity,
+                        opacity: 1, viewport: viewport)
+                    let paint = try item(CGRect(x: outside ? 80 : 6, y: 5, width: 10, height: 9),
+                                         color: SIMD4(1, 0, 0, 1))
+                    let child = RBDisplayList.Layer(taking: [paint])
+                    let wrapper = RBDisplayList.LayerItem(layer: child, profile: .init(rawValue: 0))
+                    wrapper.blendMode = .copy
+                    let background = try item(viewport, color: SIMD4(0, 0, 1, 1))
+                    let root = RBDisplayList.Layer(taking: [background, wrapper])
+                    weak var temporaryChild: RBDisplayList.LayerTask?
+                    paint.preparing = { temporaryChild = $0 }
+                    let task = try XCTUnwrap(root.makeTask(state, input: bounds, output: bounds,
+                        flags: [], scale: 1, options: options))
+                    XCTAssertNil(temporaryChild)
+                    XCTAssertNil(task.children)
+                    XCTAssertNil(state.context)
+                    let prepared = Array(task.items)
+                    XCTAssertEqual(prepared.compactMap(\.recordedItem).map(ObjectIdentifier.init),
+                                   (outside ? [background, wrapper] : [background, paint]).map(ObjectIdentifier.init))
+                    let spills = prepared.compactMap { value -> RBDisplayList.SpillItem? in
+                        if case let .spill(pointer) = value { return pointer.pointee }
+                        return nil
+                    }
+                    if outside {
+                        XCTAssertTrue(spills.isEmpty)
+                    } else {
+                        XCTAssertEqual(spills.map(\.starts), [true, false])
+                        XCTAssertEqual(spills.map { $0.blend.rawValue }, [6, 2])
+                        XCTAssertEqual(spills.last?.bounds.origin, bounds.origin)
+                        XCTAssertEqual(spills.last?.bounds.size, bounds.size)
+                    }
+                    XCTAssertTrue(background.next === wrapper && paint.next == nil)
+                    XCTAssertTrue(wrapper.layer === child && child.firstItem === paint)
+                    let texture: RBRenderTaskTexture
+                    if packed {
+                        texture = RBDisplayList.RenderState.PackedTexture(heap: state.heap,
+                            format: format, colorSpace: .sRGB, size: SIMD2(32, 32), mipLevels: 1)
+                    } else {
+                        texture = RBDisplayList.RenderState.RootTexture(heap: state.heap,
+                            params: state.params!, factory: {
+                                device.device.makeTexture(descriptor: .init(textureType: .type2D,
+                                    pixelFormat: format, width: 32, height: 32, usage: [.renderTarget, .copySource]))
+                            }, initialState: .clear)
+                    }
+                    task.assign(to: texture, origin: .zero)
+                    RBRenderTask.schedule([task], maximum: SIMD2(1024, 1024), state: state)
+                    XCTAssertTrue(texture.render(in: state))
+                    XCTAssertTrue(state.finish())
+                    finished = true
+                    complete(commands)
+                    let target = try XCTUnwrap(texture.texture)
+                    let staging = try XCTUnwrap(device.makeCPUAccessible(texture: target))
+                    var pixels = Array(UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()),
+                                                              count: 32 * 32 * 4))
+                    if format == .bgra8Unorm {
+                        for index in stride(from: 0, to: pixels.count, by: 4) { pixels.swapAt(index, index + 2) }
+                    }
+                    var expected: [UInt8] = []
+                    for y in 0..<32 {
+                        for x in 0..<32 {
+                            expected += !outside && (6..<16).contains(x) && (5..<14).contains(y)
+                                ? [255, 0, 0, 255] : [0, 0, 0, 0]
+                        }
+                    }
+                    XCTAssertEqual(pixels, expected)
+                    if let directory = ProcessInfo.processInfo.environment["VUI_COPY_LAYER_EXPORT"] {
+                        let folder = URL(fileURLWithPath: directory)
+                        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                        try Data(pixels).write(to: folder.appendingPathComponent("\(format)-\(packed)-\(outside).rgba"))
+                    }
+                }
+            }
+            // A padded child crossing the parent cannot use the connected
+            // inline consumer. Preparation must decline before an encoder exists.
+            let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(
+                try XCTUnwrap(device.renderQueue()).makeCommandBuffer()))
+            let frame = RBRenderFrame(device: resources.renderDevice, commandBuffer: commands)
+            let state = RBDisplayList.RenderState(frame: frame)
+            defer { XCTAssertTrue(state.finish()) }
+            state.params = RBRenderParams(frame: frame, commandBuffer: commands,
+                deviceResources: resources, uploadBufferArena: RenderUploadBufferArena(frame: frame),
+                format: .rgba8Unorm, size: SIMD2(32, 32))
+            let paint = try item(viewport, color: SIMD4(1, 0, 0, 1))
+            let wrapper = RBDisplayList.LayerItem(layer: RBDisplayList.Layer(taking: [paint]),
+                                                 profile: .init(rawValue: 0))
+            wrapper.blendMode = .copy
+            let root = RBDisplayList.Layer(taking: [wrapper])
+            let options = RBDisplayList.RenderingOptions(transform: .identity, pixels: .identity,
+                opacity: 1, viewport: viewport)
+            XCTAssertNil(root.makeTask(state, input: bounds, output: bounds,
+                flags: [], scale: 1, options: options))
+            XCTAssertTrue(commands.descriptors.isEmpty)
+        }
     }
 
     @MainActor
@@ -347,7 +701,7 @@ final class RBLayerTransferTests: XCTestCase {
                 for packed in [false, true] {
                     let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(
                         try XCTUnwrap(device.renderQueue()).makeCommandBuffer()))
-                    let frame = RBRenderFrame(device: resources.renderDevice.rbDevice, commandBuffer: commands)
+                    let frame = RBRenderFrame(device: resources.renderDevice, commandBuffer: commands)
                     let state = RBDisplayList.RenderState(frame: frame)
                     let params = RBRenderParams(frame: frame, commandBuffer: commands, deviceResources: resources,
                         uploadBufferArena: RenderUploadBufferArena(frame: frame), format: format, size: SIMD2(32, 32))
@@ -429,7 +783,7 @@ final class RBLayerTransferTests: XCTestCase {
                     }
                     task!.assign(to: texture, origin: .zero)
                     RBRenderTask.schedule([task!], maximum: SIMD2(1024, 1024), state: state)
-                    XCTAssertEqual(texture.extraAttachments(minimumLevel: 0), .layer)
+                    XCTAssertEqual(texture.extraAttachments().rawValue, 7)
                     XCTAssertTrue(texture.render(in: state))
                     XCTAssertEqual(visited, [0, 1, 2, 3, 4, 5])
                     XCTAssertEqual(commands.descriptors.count, 1)
@@ -473,7 +827,7 @@ final class RBLayerTransferTests: XCTestCase {
         try await withGraphicsTestDeviceContext { device in
             let resources = try resources(device.device)
             let commands = try XCTUnwrap(try XCTUnwrap(device.renderQueue()).makeCommandBuffer())
-            let frame = RBRenderFrame(device: resources.renderDevice.rbDevice, commandBuffer: commands)
+            let frame = RBRenderFrame(device: resources.renderDevice, commandBuffer: commands)
             let state = RBDisplayList.RenderState(frame: frame)
             defer { XCTAssertTrue(state.finish()) }
             state.params = RBRenderParams(frame: frame, commandBuffer: commands, deviceResources: resources,
@@ -598,7 +952,7 @@ final class RBLayerTransferTests: XCTestCase {
     private func renderConsumer(scene: Int, inline: Bool, packed: Bool, format: PixelFormat,
                                 device: GraphicsDeviceContext, resources: RenderDeviceResources) throws -> [UInt8] {
         let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(try XCTUnwrap(device.renderQueue()).makeCommandBuffer()))
-        let frame = RBRenderFrame(device: resources.renderDevice.rbDevice, commandBuffer: commands)
+        let frame = RBRenderFrame(device: resources.renderDevice, commandBuffer: commands)
         let state = RBDisplayList.RenderState(frame: frame)
         let params = RBRenderParams(frame: frame, commandBuffer: commands, deviceResources: resources,
             uploadBufferArena: RenderUploadBufferArena(frame: frame), format: format, size: SIMD2(32, 32))
@@ -733,7 +1087,7 @@ final class RBLayerTransferTests: XCTestCase {
     private func render(transferring: Bool, device: GraphicsDeviceContext,
                         resources: RenderDeviceResources, format: PixelFormat) throws -> ([UInt8], Int) {
         let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(try XCTUnwrap(device.renderQueue()).makeCommandBuffer()))
-        let frame = RBRenderFrame(device: resources.renderDevice.rbDevice, commandBuffer: commands)
+        let frame = RBRenderFrame(device: resources.renderDevice, commandBuffer: commands)
         let state = RBDisplayList.RenderState(frame: frame)
         let params = RBRenderParams(frame: frame, commandBuffer: commands,
             deviceResources: resources, uploadBufferArena: RenderUploadBufferArena(frame: frame),

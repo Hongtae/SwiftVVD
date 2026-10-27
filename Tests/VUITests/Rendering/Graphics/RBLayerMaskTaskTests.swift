@@ -290,8 +290,8 @@ final class RBLayerMaskTaskTests: XCTestCase {
             XCTAssertEqual(passes, 272)
             if let featureMask {
                 let outputs = featureMask.loadedShaderOutputs
-                for name in ["plane_scalar_color.frag", "primitive_scalar_color.frag",
-                             "primitive_scalar_color_hard.frag", "primitive_masked_scalar_color.frag"] {
+                for name in ["plane_scalar_color.frag", "primitive_scalar_color.rte16.p16c.frag",
+                             "primitive_scalar_color_hard.rte16.p16c.frag", "primitive_masked_scalar_color.rte16.p16c.frag"] {
                     XCTAssertEqual(outputs[name], [.float4], name)
                 }
                 XCTAssertEqual(outputs["image_mask_coverage_depth.frag"], [.float2])
@@ -313,7 +313,7 @@ final class RBLayerMaskTaskTests: XCTestCase {
     private func complete(_ commands: CommandBuffer) {
         let done = expectation(description: "mask task GPU completion after CPU scope")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
     }
     private func appendMask(_ context: inout GraphicsContext, scene: Int) {

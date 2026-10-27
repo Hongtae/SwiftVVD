@@ -98,7 +98,7 @@ final class GraphicsContextFilterInputCoverageTests: XCTestCase {
                 context.finish()
                 let done = expectation(description: "filter input readback")
                 commands.addCompletedHandler { _ in done.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 wait(for: [done], timeout: 10)
                 let actual = try readGraphicsRGBA8(context.backdrop, device: device)
                 if let capture {

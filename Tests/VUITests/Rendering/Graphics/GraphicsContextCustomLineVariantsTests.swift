@@ -112,7 +112,7 @@ final class GraphicsContextCustomLineVariantsTests: XCTestCase {
         context.finish()
         let done = expectation(description: "custom line variant readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         return try readGraphicsRGBA8(context.backdrop, device: device)
     }

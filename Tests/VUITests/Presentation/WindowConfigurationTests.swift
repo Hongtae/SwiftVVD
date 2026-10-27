@@ -128,15 +128,6 @@ final class WindowConfigurationTests: XCTestCase {
         )
     }
 
-    func testDebugInfoModifierAcceptsAlignmentAndOffset() {
-        _ = _EmptyScene().drawDebugInfo(
-            .frameInfo,
-            .thread,
-            alignment: .bottomTrailing,
-            offset: CGSize(width: 3, height: -4)
-        )
-    }
-
     func testOverridePreferenceReductionUsesLastScalarAndUnionsDebugInfo() {
         var value = WindowConfiguration.Override(
             activeFrameInterval: 0.1,

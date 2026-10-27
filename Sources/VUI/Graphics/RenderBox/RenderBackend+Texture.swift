@@ -99,8 +99,9 @@ extension RenderBackend {
         if let bounds = quadraticSamplingBounds {
             bindingSet1.setSamplerState(deviceResources.pixelSampler, binding: 0)
             defer { bindingSet1.setSamplerState(deviceResources.defaultSampler, binding: 0) }
-            let constants = SIMD4<Float>(Float(bounds.minX), Float(bounds.minY),
-                                         Float(bounds.maxX), Float(bounds.maxY))
+            let constants = (SIMD4<Float>(Float(bounds.minX), Float(bounds.minY),
+                                          Float(bounds.maxX), Float(bounds.maxY)),
+                             UInt32(Self.usesRGBA8LinearFiltering(texture) ? 128 : 0))
             return withUnsafeBytes(of: constants) {
                 self.encodeDrawCommand(renderPass: renderPass,
                                        shader: .imageQuadratic,
@@ -184,7 +185,7 @@ extension RenderBackend {
             bottomRight, topLeft, topRight,
         ]
 
-        guard let renderState = deviceResources.renderState(
+        guard let renderState = deviceResources.renderState(frame: renderFrame,
             shader: .projectiveImage,
             colorFormat: renderPass.colorFormat,
             depthFormat: renderPass.depthFormat,

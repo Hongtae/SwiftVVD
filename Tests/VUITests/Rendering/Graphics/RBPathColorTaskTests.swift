@@ -7,8 +7,15 @@ final class RBPathColorTaskTests: XCTestCase {
     private var retainedResources: RenderDeviceResources?
     override func tearDownWithError() throws { retainedResources = nil }
 
-    func testPathColorOpacityAndFillRulesReachTheGPU() throws {
-        let device = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testPathColorOpacityAndFillRulesReachTheGPU() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            defer { retainedResources = nil }
+            try checkPathColorOpacityAndFillRules(device)
+        }
+    }
+
+    private func checkPathColorOpacityAndFillRules(_ device: GraphicsDeviceContext) throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "path_color_task", withExtension: "zst"))
         let output = OutputStream.toMemory()
         guard case .success = decompress(input: InputStream(url: url)!, output: output, algorithm: .zstd) else {
@@ -43,8 +50,15 @@ final class RBPathColorTaskTests: XCTestCase {
                 XCTAssertEqual(pixels.count, expected.count)
                 let maximum = zip(pixels, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
                 XCTAssertLessThanOrEqual(maximum, 2, "scale \(scale), evenOdd \(evenOdd)")
-                let pathPass = try XCTUnwrap(commands.encoders.first { $0.indexDraws.contains { $0.count == 64 } })
-                XCTAssertEqual(pathPass.indexDraws.suffix(scale == 6 ? 2 : 4).map(\.count),
+                let ordered = context.deviceResources.usesOrderedPathAccumulation
+                let pathPassIndex = try XCTUnwrap(commands.encoders.firstIndex {
+                    $0.pathIndexDrawCounts(orderedAccumulation: ordered).contains(64)
+                })
+                let pathPass = commands.encoders[pathPassIndex]
+                let depthStencil = commands.descriptors[pathPassIndex].depthStencilAttachment
+                XCTAssertEqual(depthStencil.depthLoadAction ?? depthStencil.loadAction, .clear)
+                XCTAssertEqual(depthStencil.stencilLoadAction ?? depthStencil.loadAction, .clear)
+                XCTAssertEqual(Array(pathPass.pathIndexDrawCounts(orderedAccumulation: ordered).suffix(scale == 6 ? 2 : 4)),
                     scale == 6 ? [64, 4] : [64, 63, 64, 4])
                 if let folder = ProcessInfo.processInfo.environment["VUI_PATH_COLOR_TASK_CAPTURE_DIRECTORY"] {
                     let directory = URL(fileURLWithPath: folder)
@@ -57,8 +71,15 @@ final class RBPathColorTaskTests: XCTestCase {
         XCTAssertEqual(offset, reference.count)
     }
 
-    func testPathColorCopiesItsPaintToFrameOwnedOperands() throws {
-        let device = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testPathColorCopiesItsPaintToFrameOwnedOperands() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            defer { retainedResources = nil }
+            try checkPathColorFrameOperands(device)
+        }
+    }
+
+    private func checkPathColorFrameOperands(_ device: GraphicsDeviceContext) throws {
         let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
         let size = CGSize(width: 144, height: 144)
         let context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
@@ -68,22 +89,23 @@ final class RBPathColorTaskTests: XCTestCase {
         let frame = context.drawingBackend.renderFrame
         let pass = try XCTUnwrap(RBRenderPass(frame: frame, commandBuffer: commands,
             backdrop: context.backdrop, viewport: context.viewport, deviceResources: context.deviceResources,
-            uploadBufferArena: context.uploadBufferArena, initialState: .clear, usesDepth: true, extraAttachments: .coverage))
+            uploadBufferArena: context.uploadBufferArena, initialState: .clear, extraAttachments: [.coverage, .stencil]))
         let params = RBRenderParams(frame: frame, commandBuffer: commands,
             deviceResources: context.deviceResources, uploadBufferArena: context.uploadBufferArena,
             format: context.backdrop.pixelFormat, size: SIMD2(144, 144))
-        func record() throws {
+        func record(masked: Bool = false) throws {
             let immediate = try XCTUnwrap(RBPathImmediateRenderer(
                 coverage: RBCoverage.Path(path: Self.path(), style: FillStyle(eoFill: true)),
                 transform: .init(scaleX: 6, y: 6), pass: pass, arena: context.uploadBufferArena))
             let paint = RBFill.Color(value: RecordedColor(SIMD4(0.25, 0.5, 0.75, 0.1666259765625), colorSpace: .sRGB))
-            XCTAssertTrue(immediate.render(paint, params: params))
+            XCTAssertTrue(immediate.render(paint, masked: masked, params: params))
         }
         try record()
         let operation = try XCTUnwrap(pass.queue?.operations.last)
         XCTAssertEqual(operation.state, SIMD2(1106, 131072))
         XCTAssertEqual(operation.read, 0x0b)
         XCTAssertEqual(operation.write, 0x0b)
+        XCTAssertEqual(operation.stencil, .pathReset)
         XCTAssertEqual(operation.flags, 0x40)
         XCTAssertEqual(operation.buffers.count, 1)
         XCTAssertEqual(operation.buffers[0].length, 44)
@@ -97,12 +119,25 @@ final class RBPathColorTaskTests: XCTestCase {
         let expected: [Float16] = [0.041656494140625, 0.08331298828125, 0.125, 0.1666259765625]
         XCTAssertEqual(data.suffix(8), expected.withUnsafeBytes { Data($0) })
         XCTAssertEqual(operation.bounds, CGRect(x: 7, y: 7, width: 53, height: 56))
+        // A clip is a read dependency even when there is no depth attachment
+        // to order the coverage producer and the masked paint indirectly.
+        try record(masked: true)
+        let masked = try XCTUnwrap(pass.queue?.operations.last)
+        XCTAssertEqual(masked.read, 0x1b)
+        XCTAssertEqual(masked.write, 0x0b)
         pass.finish()
         complete(commands)
     }
 
-    func testResolvedPathColorPreservesTypedCoverageAndPixels() throws {
-        let device = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testResolvedPathColorPreservesTypedCoverageAndPixels() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            defer { retainedResources = nil }
+            try checkResolvedPathColorCoverageAndPixels(device)
+        }
+    }
+
+    private func checkResolvedPathColorCoverageAndPixels(_ device: GraphicsDeviceContext) throws {
         for scale in [6, 32] {
             for evenOdd in [false, true] {
                 var images: [[UInt8]] = []
@@ -140,9 +175,12 @@ final class RBPathColorTaskTests: XCTestCase {
                     context.finish()
                     complete(commands)
                     images.append(try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false))
-                    let pathPass = try XCTUnwrap(commands.encoders.first { $0.indexDraws.contains { $0.count == 64 } },
+                    let ordered = context.deviceResources.usesOrderedPathAccumulation
+                    let pathPass = try XCTUnwrap(commands.encoders.first {
+                        $0.pathIndexDrawCounts(orderedAccumulation: ordered).contains(64)
+                    },
                         "resolved \(resolved), replay \(replay), scale \(scale), evenOdd \(evenOdd)")
-                    XCTAssertEqual(pathPass.indexDraws.suffix(scale == 6 ? 2 : 4).map(\.count),
+                    XCTAssertEqual(Array(pathPass.pathIndexDrawCounts(orderedAccumulation: ordered).suffix(scale == 6 ? 2 : 4)),
                         scale == 6 ? [64, 4] : [64, 63, 64, 4])
                 }
                 XCTAssertEqual(images[0], images[1], "scale \(scale), evenOdd \(evenOdd)")
@@ -163,7 +201,7 @@ final class RBPathColorTaskTests: XCTestCase {
     private func complete(_ commands: CommandBuffer) {
         let done = expectation(description: "Path paint GPU completion")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 15)
     }
 }

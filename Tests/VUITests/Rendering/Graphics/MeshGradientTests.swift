@@ -1,3 +1,4 @@
+import Synchronization
 import Foundation
 import VVD
 import XCTest
@@ -825,18 +826,18 @@ final class MeshGradientTests: XCTestCase {
 
     private func waitForCompletion(_ commandBuffer: CommandBuffer) throws {
         let condition = NSCondition()
-        var completed = false
+        let completed = Mutex(false)
         commandBuffer.addCompletedHandler { _ in
             condition.lock()
-            completed = true
+            completed.withLock { $0 = true }
             condition.broadcast()
             condition.unlock()
         }
         condition.lock()
         defer { condition.unlock() }
-        XCTAssertTrue(commandBuffer.commit())
+        XCTAssertNoThrow(try commandBuffer.commit())
         let timeout = Date(timeIntervalSinceNow: 5)
-        while !completed {
+        while !completed.withLock({ $0 }) {
             if !condition.wait(until: timeout) {
                 XCTFail("GPU command buffer timed out")
                 break

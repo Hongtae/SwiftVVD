@@ -238,7 +238,9 @@ final class NamedImageProvider: AnyImageProviderBox, @unchecked Sendable {
     }
 
     override func makeTexture(_ context: GraphicsContext) -> Texture? {
-        loadImage(context)?.texture
+        guard let source = loadImage(context) else { return nil }
+        if source.bitmapSource != nil { return context.drawingBackend.prepareImageTexture(source)?.gpuTexture }
+        return source.texture
     }
 
     override func resolveImage(in context: GraphicsContext) -> Image.Resolved {
@@ -268,7 +270,7 @@ final class NamedImageProvider: AnyImageProviderBox, @unchecked Sendable {
 
                 let sceneResources = context.sceneResources
                 if let image = sceneResources.cachedTextures[url.absoluteString] as? ImageTexture,
-                   image.texture != nil {
+                   image.hasRasterSource {
                     self.scale = sceneResources.contentScaleFactor
                     return image
                 }
@@ -277,6 +279,12 @@ final class NamedImageProvider: AnyImageProviderBox, @unchecked Sendable {
                 do {
                     Log.debug("url: \(url)")
                     let data = try Data(contentsOf: url, options: [])
+                    if let bitmap = data.withUnsafeBytes({ VVD.Image(data: $0, preservingSource: true) }),
+                       let resource = ImageTexture(bitmap: bitmap, encodedData: data) {
+                        sceneResources.cachedTextures[url.absoluteString] = resource
+                        self.scale = sceneResources.contentScaleFactor
+                        return resource
+                    }
                     image = data.withUnsafeBytes { ptr in
                         VVD.Image(data: ptr)
                     }
@@ -340,10 +348,8 @@ final class RenderedImageProviderBox: AnyImageProviderBox, @unchecked Sendable {
         let environment = context.environment
         var cached = cachedImage.withLock { $0 }
         let reusable = cached.map { cached in
-            guard !cached.tracker.hasDifferentUsedValues(environment._plist),
-                  let texture = cached.image.texture else { return false }
-            guard let queue = context.storage.inputs.resourceCommandQueue else { return true }
-            return texture.device as AnyObject === queue.device as AnyObject
+            !cached.tracker.hasDifferentUsedValues(environment._plist) &&
+                cached.image.isReusable(with: context.storage.inputs.resourceCommandQueue)
         } ?? false
         if !reusable {
             let tracker = cached?.tracker ?? PropertyList.Tracker()
@@ -370,7 +376,7 @@ final class TextureImageProvider: AnyImageProviderBox, @unchecked Sendable {
     let label: Text?
 
     init(texture: Texture, scale: CGFloat, orientation: Image.Orientation, label: Text?) {
-        self.resource = ImageTexture(texture)
+        self.resource = ImageTexture(texture, sourceKind: .gpuTexture, metadataSource: .gpuTexture)
         self.scale = scale
         self.orientation = orientation
         self.label = label

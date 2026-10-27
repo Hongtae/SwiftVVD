@@ -26,7 +26,7 @@ final class GraphicsContextSolidColorTransportTests: XCTestCase {
         context.finish()
         let done = expectation(description: "solid color transport")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         let staging = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
         let contents = try XCTUnwrap(staging.contents())

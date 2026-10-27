@@ -173,9 +173,7 @@ final class RBPaintReceivingTests: XCTestCase {
     func testImageCopiesRegisterTheSameResourceInEachReceivingHeap() throws {
         let device = try makeGraphicsTestDeviceContext()
         let image = try bitmap(device: device)
-        // Direct images have a connected typed recording/receiving path.
-        // Tiled-image construction still retains its command representation.
-        for scene in 0..<32 {
+        for scene in 0..<64 {
             let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
             let context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
                 viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
@@ -207,7 +205,7 @@ final class RBPaintReceivingTests: XCTestCase {
             XCTAssertEqual(copy.usesImageAlpha, original.usesImageAlpha)
             XCTAssertEqual(source.headerFlags & 0x80, 0)
             XCTAssertEqual(replay.headerFlags & 0x80, 0)
-            XCTAssertEqual(received.headerFlags & 0x80, 0)
+            XCTAssertEqual(received.headerFlags & 0x80, scene >= 32 && scene & 1 != 0 ? 0x80 : 0)
             for builder in [replayBuilder, pixelBuilder] {
                 let count = builder.heap.withUnsafeMutablePointerToHeader { header in
                     var count = 0
@@ -246,6 +244,62 @@ final class RBPaintReceivingTests: XCTestCase {
         }
     }
 
+    func testPreparedImageVerticesPreserveSamplingBoundaries() throws {
+        struct Operand: Decodable {
+            let scene: Int
+            let kind: Int
+            let view: [Float]
+            let image: [Float]
+            let window: [Float]
+        }
+        let fixture = try XCTUnwrap(Bundle.module.url(forResource: "image_boundary_operands", withExtension: "json"))
+        let operands = try JSONDecoder().decode([Operand].self, from: Data(contentsOf: fixture))
+        XCTAssertEqual(operands.count, 64)
+        let device = try makeGraphicsTestDeviceContext()
+        let image = try bitmap(device: device)
+        for operand in operands where operand.kind != 21 {
+            let scene = operand.scene
+            let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+            let context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+                viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
+                resolution: viewport.size, commandBuffer: commands))
+            retainedResources = context.deviceResources
+            var recorder = context.recordingContext(size: viewport.size)
+            configure(&recorder, scene: scene)
+            drawLayer(&recorder, scene: scene, image: image)
+            let contents = recorder.recording!.moveContents()
+            let builder = RBDisplayList.Builder()
+            builder.setProfile(.init(rawValue: 2))
+            let copy = try XCTUnwrap(contents.rootLayer?.singleItem).copy(using: builder)
+            copy.applyTransform(.init(builder: builder), applyingOuterState: true)
+            let layer = RBDisplayList.Layer()
+            builder.draw(copy, in: layer)
+            let item = try XCTUnwrap(try leaf(XCTUnwrap(layer.singleItem)) as?
+                RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Image>)
+            let draw = try XCTUnwrap(RBImageDraw(coverage: item.coverage, image: item.fill,
+                itemTransform: item.transform, tint: item.fill.prepareTint(in: .sRGB, alpha: item.alpha),
+                viewport: viewport, scissor: viewport, flags: 0, depth: 1, coverageOnly: false))
+            XCTAssertEqual(draw.vertices.count, 4)
+            for (index, corner) in [SIMD2<Float>(0, 0), SIMD2(1, 0), SIMD2(1, 1), SIMD2(0, 1)].enumerated() {
+                let v = operand.view, m = operand.image
+                let p = SIMD2(v[4].addingProduct(corner.y, v[2]).addingProduct(corner.x, v[0]),
+                              v[5].addingProduct(corner.y, v[3]).addingProduct(corner.x, v[1]))
+                var uv = SIMD2(m[4].addingProduct(p.y, m[2]).addingProduct(p.x, m[0]),
+                               m[5].addingProduct(p.y, m[3]).addingProduct(p.x, m[1]))
+                if scene >= 32 {
+                    uv = (uv - SIMD2(operand.window[0], operand.window[1])) /
+                        SIMD2(operand.window[2], operand.window[3])
+                }
+                let vertex = draw.vertices[index]
+                XCTAssertEqual(SIMD2(vertex.position.0, vertex.position.1), p, "scene \(scene) vertex \(index)")
+                XCTAssertEqual(SIMD2(vertex.color.0, vertex.color.1), uv, "scene \(scene) vertex \(index)")
+            }
+            context.finish()
+            complete(commands)
+            withExtendedLifetime((contents, builder, layer)) {}
+        }
+    }
+
     private func bitmap(device: GraphicsDeviceContext) throws -> VUI.Image {
         var bytes: [UInt8] = []
         for i in 0..<16 {
@@ -263,7 +317,7 @@ final class RBPaintReceivingTests: XCTestCase {
     private func complete(_ commands: CommandBuffer) {
         let done = expectation(description: "Paint receiving completion")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 15)
     }
 

@@ -1503,7 +1503,7 @@ extension ResolvedStyledText {
                     fragments.removeAll(keepingCapacity: true)
                     let lineRect = CGRect(x: 0, y: 0, width: size.width, height: height)
                     var usedRect = CGRect(x: 0, y: 0, width: 0, height: height)
-                    if usedRect.intersection(lineRect).isEmpty, usedRect.width == 0 {
+                    if usedRect.intersectionBounds(lineRect).isEmpty, usedRect.width == 0 {
                         usedRect.size.width = 1
                     }
                     publish(Fragment(lineRect: lineRect, usedRect: usedRect,

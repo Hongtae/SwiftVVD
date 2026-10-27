@@ -117,7 +117,13 @@ class AppMain<A>: ApplicationDelegate, AppContext where A: App {
     }
 
     func initialize(application: Application) {
-        self.graphicsDeviceContext = makeGraphicsDeviceContext()
+        guard let graphics = makeGraphicsDeviceContext(required: .colorAttachmentInput,
+                                                       optional: .rasterOrderColorAttachmentAccess) else {
+            Log.error("VUI requires a graphics device with single-sample color attachment input support.")
+            application.terminate(exitCode: 1)
+            return
+        }
+        self.graphicsDeviceContext = graphics
         self.audioDeviceContext = makeAudioDeviceContext()
 
         let graph = AppGraph(app: app)

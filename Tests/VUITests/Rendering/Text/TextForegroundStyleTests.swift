@@ -2187,7 +2187,7 @@ final class TextForegroundStyleTests: XCTestCase {
         }
         let done = expectation(description: "foreground readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 15)
         return try readGraphicsRGBA8(context.backdrop, device: device)
     }

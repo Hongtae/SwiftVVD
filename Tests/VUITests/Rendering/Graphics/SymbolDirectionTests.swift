@@ -145,7 +145,7 @@ final class SymbolDirectionTests: XCTestCase {
     private func waitForCommands(_ commands: CommandBuffer) throws {
         let complete = expectation(description: "directional raster completion")
         commands.addCompletedHandler { _ in complete.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [complete], timeout: 10)
     }
 

@@ -181,7 +181,7 @@ final class RBPathPrimitiveAffineTests: XCTestCase {
             context.finish()
             let done = expectation(description: "Affine completion")
             commands.addCompletedHandler { _ in done.fulfill() }
-            XCTAssertTrue(commands.commit())
+            XCTAssertNoThrow(try commands.commit())
             wait(for: [done], timeout: 15)
             let pixels = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
             let expected = reference.subdata(in: scene * 16384..<(scene + 1) * 16384)

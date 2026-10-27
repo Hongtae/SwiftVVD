@@ -248,7 +248,7 @@ final class ShaderPointerArgumentsTests: XCTestCase {
         context.finish()
         let completed = expectation(description: "pointer argument readback")
         commands.addCompletedHandler { _ in completed.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [completed], timeout: 10)
         return try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
     }

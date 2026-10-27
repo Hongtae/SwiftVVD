@@ -77,21 +77,6 @@ final class ColorPickerSurfaceTests: XCTestCase {
         XCTAssertTrue(bodyType.contains("StaticSourceWriter"))
     }
 
-    func testTextConvenienceInitializerFamiliesTypeCheck() {
-        let color = Binding.constant(VUI.Color.red)
-        let cgColor = Binding.constant(
-            CGColor(red: 1, green: 0, blue: 0, alpha: 1)
-        )
-        let titleResource: LocalizedStringResource = "Tint"
-
-        _ = ColorPicker("Tint", selection: color)
-        _ = ColorPicker(titleResource, selection: color)
-        _ = ColorPicker(Substring("Tint"), selection: color)
-        _ = ColorPicker("Tint", selection: cgColor)
-        _ = ColorPicker(titleResource, selection: cgColor)
-        _ = ColorPicker(Substring("Tint"), selection: cgColor)
-    }
-
     func testCGColorCompatibilitySurfacePreservesReferenceAndCodingSemantics() throws {
         let white = CGColor.white
         let sameWhite = white

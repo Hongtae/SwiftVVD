@@ -205,24 +205,32 @@ extension GraphicsContext {
 
     public func fill(_ path: Path, with shading: Shading, style: FillStyle = FillStyle()) {
         if shading.properties.isEmpty { return }
-        storage.shared.shape.setRenderingMode(style: style, shapeDistance: storage.shapeDistance)
+        storage.shared.shape.setPath(path, style: style, shapeDistance: storage.shapeDistance)
         var shading = shading
         if let resolvedStyle = pathStyle(&shading) {
             resolvedStyle.draw(path, style: .fill(style), in: self, bounds: nil)
             return
         }
         shading = storage.shared.setShading(shading, in: self)
-        drawPreparedFill(path, shading: shading, style: style)
+        drawPreparedFill(path, shading: shading, style: style, source: storage.shared.shape)
     }
 
     // Item-local paint already has its geometry compensation. Executing it
     // must not republish that paint into the frontend's shared preparation.
-    func drawPreparedFill(_ path: Path, shading: Shading, style: FillStyle) {
+    func drawPreparedFill(_ path: Path, shading: Shading, style: FillStyle, source: RBShape? = nil) {
         if shading.properties.isEmpty { return }
         if recording != nil, record(bounds: path.boundingBoxOfPath,
-                                    .fill(path, shading, style)) {
+                                    .fill(path, shading, style), source: source) {
             return
         }
+        drawingBackend.device.withQueueContext {
+            drawPreparedFillOnDevice(path, shading: shading, style: style)
+        }
+    }
+
+    // Immediate and replayed fallback fills share the prepared-image/cache
+    // lifetime boundary with task execution, including deferred encoder work.
+    private func drawPreparedFillOnDevice(_ path: Path, shading: Shading, style: FillStyle) {
         if case let .backdrop(color) = shading.properties.first {
             drawBackdrop(color, coverage: .fill(path, style), bounds: path.boundingBoxOfPath)
             return
@@ -235,6 +243,8 @@ extension GraphicsContext {
            }) { return }
         if drawCustomRoot(path, shading: shading, style: style) { return }
         if drawPathRoot(path, shading: shading, style: style) { return }
+        if let paint = RBFill.Image.recording(shading),
+           drawImageRoot(path, paint: paint, style: style) { return }
         // Geometry reduction retains its paint basis independently. Consume
         // the resulting coverage before rebuilding only the retained clips.
         if storage.state.pointee.style == nil, blendMode == .normal,
@@ -258,9 +268,10 @@ extension GraphicsContext {
             if var receiver = resolvingClips(item.clip, primitiveBounds: bounds) {
                 receiver.transform = item.transform
                 primitive.coverage = item.coverage
+                let images = receiver.drawingBackend.prepareCustomImages(item.fill.closure)
                 if let pass = receiver.beginRenderPass(enableStencil: false, enableMSAA: false) {
                     let encoded = receiver.encodeCustomShaderShadingCommand(renderPass: pass,
-                        shader: shader, boundingRect: paintBounds, stencil: .ignore,
+                        shader: shader, preparedImages: images, boundingRect: paintBounds, stencil: .ignore,
                         blendState: .opaque, primitive: primitive, customFill: item.fill)
                     pass.end()
                     if encoded {
@@ -313,8 +324,11 @@ extension GraphicsContext {
             guard recording == nil, !drawingBackend.hasExtendedFilterInput,
                   styles.count == 1,
                   let shadow = styles[0] as? RBDisplayList.ShadowStyle,
-                  shadow.supportsColorOperations, shadow.options.isEmpty,
-                  shadow.radius > 0,
+                  shadow.options.isEmpty, shadow.filterOptions.isEmpty,
+                  shadow.blendMode == .normal,
+                  shadow.radius.isFinite, shadow.radius > 0,
+                  shadow.offset.x.isFinite, shadow.offset.y.isFinite,
+                  RBDisplayList.Style.isFiniteInvertible(shadow.transform),
                   blendMode == .normal, colorFormat == .rgba8Unorm,
                   RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
                   storage.state.pointee.maskTexture == nil,
@@ -327,6 +341,30 @@ extension GraphicsContext {
                   case let .color(color) = shading.properties[0],
                   var source = FilledPrimitive(path: path, color: color.resolve(in: environment)),
                   source.aspect != 1 else { return false }
+            if let clip = shadow.clip {
+                // A hard rectangular output clip covering the entire receiver
+                // does not change either item in the shadow group. Keep that
+                // clip on the recorded Style while using the same raster basis
+                // as the otherwise identical unclipped group.
+                guard clip.isRectangular else { return false }
+                let pixels = viewTransform.concatenating(CGAffineTransform(
+                    a: viewport.width * 0.5, b: 0, c: 0, d: -viewport.height * 0.5,
+                    tx: viewport.midX, ty: viewport.midY))
+                var node: RBDisplayList.ClipNode? = clip
+                while let current = node {
+                    guard let primitive = current.clip as? RBDisplayList.GenericClip<RBCoverage.Primitive>,
+                          primitive.mode == 0, primitive.alpha == 1,
+                          primitive.coverage.rectangular(transform:
+                            (RBAffineTransform(primitive.transform) * RBAffineTransform(pixels)).cgAffineTransform)
+                    else { return false }
+                    node = current.next
+                }
+                guard clip.bounds.applying(pixels).cgRect.integral.intersectionBounds(viewport) == viewport else {
+                    return false
+                }
+            } else if shadow.hasClip {
+                return false
+            }
             source.isAntialiased = true
             let groupOpacity = Float(Float16(Float(opacity)))
             guard groupOpacity > 0 else { return false }
@@ -358,7 +396,9 @@ extension GraphicsContext {
                     if sourceEncoded { context.drawSource(coverage: .primitive(source)) }
                 }
                 if !input.drawWithExtendedFilterInput(bounds: path.boundingBoxOfPath,
-                    minimumScale: 0, content: drawInput) {
+                    // This closure encodes an already resolved Primitive and
+                    // requires a raster backend, not a recording context.
+                    minimumScale: 0, preparesStyle: false, content: drawInput) {
                     drawInput(input)
                 }
                 guard sourceEncoded else { return false }
@@ -472,7 +512,7 @@ extension GraphicsContext {
                 let pixels = viewTransform.concatenating(CGAffineTransform(
                     a: viewport.width * 0.5, b: 0, c: 0, d: -viewport.height * 0.5,
                     tx: viewport.midX, ty: viewport.midY))
-                let bounds = path.boundingBoxOfPath.applying(transform).intersection(deviceClipBoundingRect)
+                let bounds = path.boundingBoxOfPath.applying(transform).intersectionBounds(deviceClipBoundingRect)
                 let extent = bounds.applying(pixels).integral.insetBy(dx: -1, dy: -1)
                 guard !bounds.isNull, !bounds.isEmpty,
                       [extent.minX, extent.minY, extent.width, extent.height].allSatisfy(\.isFinite),
@@ -525,7 +565,7 @@ extension GraphicsContext {
                 coverage.mode = style.isAntialiased ? 0 : 1
                 let item = RBDisplayList.GenericItem(
                     coverage: coverage,
-                    fill: RBFill.Color(value: RecordedColor(color.resolve(in: environment))),
+                    fill: RBFill.Color(value: RecordedColor(color.resolveHDR(in: environment))),
                     transform: transform,
                     clip: RBDisplayList.CachedTransform(builder: storage.destinationList.builder)
                         .transformClip(storage.state.pointee.clip))
@@ -548,16 +588,25 @@ extension GraphicsContext {
             ((storage.state.pointee.maskTexture == nil && recordedClips.isEmpty) || receiving != nil) &&
             RBDisplayList.Style.isFiniteInvertible(transform)
         let drawsNormalPrimitive = blendMode == .normal && drawsUnmaskedFiniteFill
+        let drawsShadowPathSource: Bool
+        if case .path = path.storage,
+           let styles = storage.state.pointee.style?.executionStyles,
+           styles.count == 1, styles[0] is RBDisplayList.ShadowStyle {
+            // The outer group blend does not choose its Path input's coverage.
+            drawsShadowPathSource = drawsUnmaskedFiniteFill
+        } else {
+            drawsShadowPathSource = false
+        }
         let drawsDestructivePath = (blendMode == .copy || blendMode == .destinationIn) &&
-            filters.isEmpty && drawsUnmaskedFiniteFill
+            !hasFilters && drawsUnmaskedFiniteFill
         let drawsReplacementPrimitive = (blendMode == .copy || blendMode == .clear) &&
-            filters.isEmpty && drawsUnmaskedFiniteFill && colorFormat == .rgba8Unorm
+            !hasFilters && drawsUnmaskedFiniteFill && colorFormat == .rgba8Unorm
         let drawsHardReplacement = !style.isAntialiased && drawsReplacementPrimitive
         let drawsHardDestinationIn = !style.isAntialiased && blendMode == .destinationIn &&
-            filters.isEmpty && drawsUnmaskedFiniteFill && colorFormat == .rgba8Unorm
+            !hasFilters && drawsUnmaskedFiniteFill && colorFormat == .rgba8Unorm
         // A fill rule changes compound coverage, not a single known primitive.
         if needsSourceCoverage || drawsNormalPrimitive,
-           (filters.isEmpty || drawsNormalPrimitive),
+           (!hasFilters || drawsNormalPrimitive),
            (!style.isEOFilled || drawsNormalPrimitive || drawsDestructivePath || drawsReplacementPrimitive),
            (style.isAntialiased || drawsHardReplacement || drawsHardDestinationIn || drawsNormalPrimitive),
            (colorFormat == .rgba8Unorm || colorFormat == .rgba16Float),
@@ -592,7 +641,7 @@ extension GraphicsContext {
             }
         }
         if drawsNormalPrimitive || drawsReplacementPrimitive || drawsDestructivePath,
-           filters.isEmpty, colorFormat == .rgba8Unorm,
+           !hasFilters, colorFormat == .rgba8Unorm,
            RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
            shading.properties.count == 1,
            var primitive = FilledPrimitive(path: path, color: Color.white.resolve(in: environment)),
@@ -611,7 +660,7 @@ extension GraphicsContext {
             }
         }
         if drawsNormalPrimitive || drawsReplacementPrimitive,
-           filters.isEmpty, colorFormat == .rgba8Unorm,
+           !hasFilters, colorFormat == .rgba8Unorm,
            RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
            shading.properties.count == 1,
            var primitive = FilledPrimitive(path: path, color: Color.white.resolve(in: environment)),
@@ -635,7 +684,8 @@ extension GraphicsContext {
         let usesPathCoverage: Bool
         var usesGradientPathCoverage = false
         var gradientPlaneBounds: CGRect?
-        var drawsPathCoverage = drawsNormalPrimitive || drawsDestructivePath || drawsReplacementPrimitive
+        var drawsPathCoverage = drawsNormalPrimitive || drawsDestructivePath ||
+            drawsReplacementPrimitive || drawsShadowPathSource
         switch shading.properties.first {
         case .color?:
             usesPathCoverage = true
@@ -670,41 +720,61 @@ extension GraphicsContext {
             if let buffer = RBPathAccumulator.buffer(for: path, transform: pixels,
                                                       clip: clip) {
                 if usesGradientPathCoverage {
-                    let bounds = RBBounds(RBRect(buffer.bounds.intersection(clip)))
+                    let bounds = RBBounds(RBRect(buffer.bounds.intersectionBounds(clip)))
                     gradientPlaneBounds = CGRect(x: CGFloat(bounds.origin.x) - 1,
                                                  y: CGFloat(bounds.origin.y) - 1,
                                                  width: CGFloat(bounds.size.x) + 2,
                                                  height: CGFloat(bounds.size.y) + 2)
                 }
-                if style.isAntialiased,
-                   let mask = RBPathMaskRenderer(context: self).renderCoverage(
-                       buffer, style: style, inverse: false, opacity: 1),
-                   let pass = (receiving ?? self).beginRenderPass(enableStencil: false) {
-                    let resolved = resolvedDrawingShading(shading, bounds: path.boundingBoxOfPath)
-                    var masked = self
-                    masked.maskTexture = mask
-                    if let plane = gradientPlaneBounds,
-                       let gradient = lineStrokeGradient(resolved) {
-                        masked.encodeGradient(renderPass: pass, gradient: gradient.gradient,
-                            geometry: gradient.geometry, options: gradient.options,
-                            stencil: .ignore, blendState: .opaque, bounds: .null,
-                            planeBounds: plane, constantColor: gradient.constantColor)
-                    } else {
-                        masked.encodeShadingBoxCommand(renderPass: pass,
-                                                       resolvedShading: resolved,
-                                                       stencil: .ignore,
-                                                       blendState: .opaque,
-                                                       bounds: path.boundingBoxOfPath,
-                                                       coversViewport: true)
+                if style.isAntialiased {
+                    var sourceShading: Shading?
+                    if drawsShadowPathSource, case .color? = shading.properties.first {
+                        let resolved = resolvedDrawingShading(shading, bounds: path.boundingBoxOfPath)
+                        sourceShading = resolved
+                        if case let .color(color)? = resolved.properties.first {
+                            let source = RenderBackend.PathSource(coverage: .init(path: path, style: style),
+                                color: RecordedColor(color.resolveHDR(in: environment)))
+                            if drawingBackend.renderPathSource(source.coverage, color: source.color,
+                                coordinates: drawingCoordinates) {
+                                drawSource(coverage: .fill(path, style), pathSource: source,
+                                           colorOperations: resolved.supportsColorOperations,
+                                           colorInput: resolved.resolvedColorInput)
+                                recordContentBounds(path.boundingBoxOfPath, transparent: isTransparentNormalSource(resolved))
+                                return
+                            }
+                        }
                     }
-                    pass.end()
-                    guard masked.applyMaskToSource() else { return }
-                    (receiving ?? self).drawSource(coverage: .fill(path, style, mask: mask),
-                               colorOperations: resolved.supportsColorOperations,
-                               colorInput: resolved.resolvedColorInput)
-                    recordContentBounds(path.boundingBoxOfPath,
-                                        transparent: isTransparentNormalSource(resolved))
-                    return
+                    if let mask = RBPathMaskRenderer(context: self).renderCoverage(
+                        buffer, style: style, inverse: false, opacity: 1) {
+                        let resolved = sourceShading ?? resolvedDrawingShading(shading, bounds: path.boundingBoxOfPath)
+                        var masked = self
+                        masked.maskTexture = mask
+                        let prepared = masked.prepareShadingForDrawing(resolved, bounds: path.boundingBoxOfPath)
+                        guard let pass = (receiving ?? self).beginRenderPass(enableStencil: false) else { return }
+                        if let plane = gradientPlaneBounds,
+                           let gradient = lineStrokeGradient(resolved) {
+                            masked.encodeGradient(renderPass: pass, gradient: gradient.gradient,
+                                geometry: gradient.geometry, options: gradient.options,
+                                stencil: .ignore, blendState: .opaque, bounds: .null,
+                                planeBounds: plane, constantColor: gradient.constantColor)
+                        } else {
+                            masked.encodeShadingBoxCommand(renderPass: pass,
+                                                           resolvedShading: prepared.shading,
+                                                           preparedImages: prepared.images,
+                                                           stencil: .ignore,
+                                                           blendState: .opaque,
+                                                           bounds: path.boundingBoxOfPath,
+                                                           coversViewport: true)
+                        }
+                        pass.end()
+                        guard masked.applyMaskToSource() else { return }
+                        (receiving ?? self).drawSource(coverage: .fill(path, style, mask: mask),
+                                   colorOperations: resolved.supportsColorOperations,
+                                   colorInput: resolved.resolvedColorInput)
+                        recordContentBounds(path.boundingBoxOfPath,
+                                            transparent: isTransparentNormalSource(resolved))
+                        return
+                    }
                 }
             }
         }
@@ -743,6 +813,8 @@ extension GraphicsContext {
         }
 
         let isAntialiased = self.environment.disableMSAA == false && style.isAntialiased
+        let resolved = resolvedShading ?? resolvedDrawingShading(shading, bounds: path.boundingBoxOfPath)
+        let prepared = prepareShadingForDrawing(resolved, bounds: path.boundingBoxOfPath)
         if let renderPass = self.beginRenderPass(enableStencil: true, enableMSAA: isAntialiased) {
             let encoded = if let geometry {
                 drawingBackend.encodeStencilPathFillCommand(renderPass: renderPass,
@@ -752,7 +824,6 @@ extension GraphicsContext {
                                              path: path)
             }
             if encoded {
-                let resolved = resolvedShading ?? resolvedDrawingShading(shading, bounds: path.boundingBoxOfPath)
                 let stencil: _Stencil = style.isEOFilled ? .testEven : .testNonZero
                 let shaderGeometryBounds: CGRect?
                 if !style.isAntialiased, case .rect = path.storage {
@@ -768,7 +839,8 @@ extension GraphicsContext {
                         planeBounds: plane, constantColor: gradient.constantColor)
                 } else {
                     encodeShadingBoxCommand(renderPass: renderPass,
-                                            resolvedShading: resolved,
+                                            resolvedShading: prepared.shading,
+                                            preparedImages: prepared.images,
                                             stencil: stencil,
                                             blendState: .opaque,
                                             bounds: path.boundingBoxOfPath,
@@ -833,7 +905,7 @@ extension GraphicsContext {
               let indexBuffer = makeBuffer(geometry.triangleIndices),
               let pass = beginRenderPass(enableStencil: false, enableMSAA: antialiased) else { return false }
         defer { pass.end() }
-        guard let state = deviceResources.renderState(shader: .solidColor,
+        guard let state = deviceResources.renderState(frame: drawingBackend.renderFrame, shader: .solidColor,
                                                colorFormat: pass.colorFormat,
                                                depthFormat: pass.depthFormat,
                                                blendState: .opaque,
@@ -860,7 +932,7 @@ extension GraphicsContext {
 
     func stroke(_ path: Path, with shading: Shading, style: StrokeStyle,
                 isAntialiased: Bool, primitiveIsAntialiased: Bool,
-                preparesShading: Bool = true) {
+                preparesShading: Bool = true, preparesGeometry: Bool = true) {
         if shading.properties.isEmpty { return }
         let halfWidth = style.lineWidth * 0.5
         // Selection and offscreen inputs must include caps and joins, not just
@@ -875,11 +947,31 @@ extension GraphicsContext {
             resolvedStyle.draw(path, style: .stroke(style), in: self, bounds: nil)
             return
         }
+        if preparesGeometry {
+            // Direct/replay adapters carry a captured mode. Restore that input
+            // before constructing geometry instead of reading later scratch.
+            storage.shared.shape.setRenderingMode(
+                style: .init(antialiased: primitiveIsAntialiased), shapeDistance: storage.shapeDistance)
+            storage.shared.shape.setStrokedPath(path, style: style)
+        }
         if preparesShading { shading = storage.shared.setShading(shading, in: self) }
         if shading.properties.isEmpty { return }
         if recording != nil, record(bounds: strokeBounds,
                                     .stroke(path, shading, style, isAntialiased: isAntialiased,
-                                            primitiveIsAntialiased: primitiveIsAntialiased)) { return }
+                                            primitiveIsAntialiased: primitiveIsAntialiased),
+                                    source: storage.shared.shape) { return }
+        drawingBackend.device.withQueueContext {
+            drawPreparedStroke(path, shading: shading, style: style,
+                               isAntialiased: isAntialiased,
+                               primitiveIsAntialiased: primitiveIsAntialiased, bounds: strokeBounds)
+        }
+    }
+
+    // Keep prepared image owners stable until their consuming passes register
+    // Frame references, including immediate execution and recorded fallback.
+    private func drawPreparedStroke(_ path: Path, shading: Shading, style: StrokeStyle,
+                                    isAntialiased: Bool, primitiveIsAntialiased: Bool,
+                                    bounds strokeBounds: CGRect) {
         if drawStrokeRoot(path, shading: shading, style: style, isAntialiased: isAntialiased,
                           primitiveIsAntialiased: primitiveIsAntialiased, bounds: strokeBounds) { return }
         if isAntialiased, drawSmoothStroke(path, style: style, shading: shading) {
@@ -922,12 +1014,12 @@ extension GraphicsContext {
                     a: viewport.width * 0.5, b: 0, c: 0, d: -viewport.height * 0.5,
                     tx: viewport.midX, ty: viewport.midY))
                 let bounds = strokeBounds.applying(transform)
-                    .intersection(output.deviceClipBoundingRect).applying(pixels).integral
-                    .intersection(viewport)
+                    .intersectionBounds(output.deviceClipBoundingRect).applying(pixels).integral
+                    .intersectionBounds(viewport)
                 guard !bounds.isNull, !bounds.isEmpty else { return }
                 output.copyOnWrite()
                 output.storage.state.pointee.clipScissorRect =
-                    output.storage.state.pointee.clipScissorRect.map { $0.intersection(bounds) } ?? bounds
+                    output.storage.state.pointee.clipScissorRect.map { $0.intersectionBounds(bounds) } ?? bounds
             }
             // Rectangular clips remain a draw-scoped scissor. A mask instead
             // retains analytic edge coverage even for the hard line entry.
@@ -1010,19 +1102,21 @@ extension GraphicsContext {
                     a: viewport.width * 0.5, b: 0, c: 0, d: -viewport.height * 0.5,
                     tx: viewport.midX, ty: viewport.midY))
                 let bounds = strokeBounds.applying(transform)
-                    .intersection(output.deviceClipBoundingRect).applying(pixels).integral
-                    .intersection(viewport)
+                    .intersectionBounds(output.deviceClipBoundingRect).applying(pixels).integral
+                    .intersectionBounds(viewport)
                 guard !bounds.isNull, !bounds.isEmpty else { return }
                 output.copyOnWrite()
                 output.storage.state.pointee.clipScissorRect =
-                    output.storage.state.pointee.clipScissorRect.map { $0.intersection(bounds) } ?? bounds
+                    output.storage.state.pointee.clipScissorRect.map { $0.intersectionBounds(bounds) } ?? bounds
             }
             // The source shape selected this mode before clip preparation.
             // Removing a covering inverse clip must not reset the line mode.
             primitive.isAntialiased = primitiveIsAntialiased
+            let resolvedShader = shader.resolve(output)
+            let images = output.drawingBackend.prepareCustomImages(resolvedShader.closure)
             guard let pass = output.beginRenderPass(enableStencil: false, enableMSAA: false) else { return }
             let encoded = output.encodeCustomShaderShadingCommand(
-                renderPass: pass, shader: shader.resolve(output),
+                renderPass: pass, shader: resolvedShader, preparedImages: images,
                 boundingRect: shader.bounds.isNull ? path.boundingBoxOfPath : shader.bounds,
                 stencil: .ignore, blendState: .opaque, primitive: primitive)
             pass.end()
@@ -1079,13 +1173,15 @@ extension GraphicsContext {
         }
 
         let isAntialiased = self.environment.disableMSAA == false && isAntialiased
+        let resolved = resolvedDrawingShading(shading, bounds: path.boundingBoxOfPath)
+        let prepared = prepareShadingForDrawing(resolved, bounds: path.boundingBoxOfPath)
         if let renderPass = self.beginRenderPass(enableStencil: true, enableMSAA: isAntialiased) {
             if self.encodeStencilPathStrokeCommand(renderPass: renderPass,
                                                    path: path,
                                                    style: style) {
-                let resolved = resolvedDrawingShading(shading, bounds: path.boundingBoxOfPath)
                 self.encodeShadingBoxCommand(renderPass: renderPass,
-                                             resolvedShading: resolved,
+                                             resolvedShading: prepared.shading,
+                                             preparedImages: prepared.images,
                                              stencil: .testNonZero,
                                              blendState: .opaque,
                                              bounds: path.boundingBoxOfPath,
@@ -1102,6 +1198,7 @@ extension GraphicsContext {
     }
 
     public func stroke(_ path: Path, with shading: Shading, style: StrokeStyle) {
+        storage.shared.shape.setStrokedPath(path, style: style)
         // Provider preparation can retain a different kind of paint. Select
         // its receiver after the shared setter has completed exactly once.
         let drawingShading: Shading
@@ -1126,7 +1223,7 @@ extension GraphicsContext {
         }
         stroke(path, with: drawingShading, style: style, isAntialiased: isAntialiased,
                primitiveIsAntialiased: storage.shared.shape.isAntialiased,
-               preparesShading: preparesShading)
+               preparesShading: preparesShading, preparesGeometry: false)
     }
 
     public func stroke(_ path: Path, with shading: Shading, lineWidth: CGFloat = 1) {
@@ -1239,7 +1336,7 @@ extension GraphicsContext {
         }
 
         if case let .color(color) = property {
-            property = .color(color: Color(color.resolve(in: environment)))
+            property = .color(color: Color(color.resolveHDR(in: environment)))
         } else if case let .shader(shader, shaderBounds) = property {
             property = .resolved(.shader(shader.resolvePaint(in: environment, context: self), shaderBounds))
         }
@@ -1248,6 +1345,7 @@ extension GraphicsContext {
 
     func encodeShadingBoxCommand(renderPass: RenderCommandPass,
                                 shading: GraphicsContext.Shading,
+                                preparedImages: [Result<RBTexture.Owner, any Error>] = [],
                                 stencil: _Stencil,
                                 blendState: BlendState,
                                 bounds: CGRect = .null,
@@ -1259,6 +1357,7 @@ extension GraphicsContext {
         encodeShadingBoxCommand(
             renderPass: renderPass,
             resolvedShading: resolvedDrawingShading(shading, bounds: bounds),
+            preparedImages: preparedImages,
             stencil: stencil,
             blendState: blendState,
             bounds: bounds,
@@ -1269,6 +1368,7 @@ extension GraphicsContext {
 
     func encodeShadingBoxCommand(renderPass: RenderCommandPass,
                                 resolvedShading: GraphicsContext.Shading,
+                                preparedImages: [Result<RBTexture.Owner, any Error>] = [],
                                 stencil: _Stencil,
                                 blendState: BlendState,
                                 bounds: CGRect = .null,
@@ -1292,6 +1392,7 @@ extension GraphicsContext {
                 encodeShadingBoxCommand(
                     renderPass: renderPass,
                     resolvedShading: .init(storage: .resolved(resolved)),
+                    preparedImages: preparedImages,
                     stencil: stencil,
                     blendState: blendState,
                     bounds: bounds,
@@ -1303,6 +1404,7 @@ extension GraphicsContext {
                 encodeResolvedShadingBoxCommand(
                     renderPass: renderPass,
                     shading: value,
+                    preparedImages: preparedImages,
                     stencil: stencil,
                     blendState: blendState,
                     bounds: bounds,
@@ -1317,6 +1419,7 @@ extension GraphicsContext {
                     return
                 }
                 encodeShadingBoxCommand(renderPass: renderPass, shading: shading,
+                                        preparedImages: preparedImages,
                                         stencil: stencil, blendState: blendState,
                                         bounds: bounds, shaderGeometryBounds: shaderGeometryBounds,
                                         coversViewport: coversViewport)
@@ -1367,6 +1470,7 @@ extension GraphicsContext {
                 _ = encodeCustomShaderShadingCommand(
                     renderPass: renderPass,
                     shader: shader.makeRBShader(in: environment, context: self),
+                    preparedImages: preparedImages,
                     boundingRect: shaderBounds.isNull ? bounds : shaderBounds,
                     stencil: stencil,
                     blendState: blendState,
@@ -1397,7 +1501,7 @@ extension GraphicsContext {
         var result = _premultipliedVertexColor(color.backendColor(in: self.environment))
         if maskTexture.pixelFormat == .r16Float ||
            (storage.state.pointee.style?.executionStyles ?? []).contains(where: { $0 is RBDisplayList.AlphaThresholdStyle }) {
-            let source = RecordedColor(color.resolve(in: environment)).components
+            let source = RecordedColor(color.resolveHDR(in: environment)).components
             result = (Float(Float16(source.x * source.w)), Float(Float16(source.y * source.w)),
                      Float(Float16(source.z * source.w)), source.w)
         }

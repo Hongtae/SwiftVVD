@@ -3,6 +3,59 @@ import XCTest
 @testable import VUI
 
 final class RBGaussianPreparationTests: XCTestCase {
+    func testCanvasPrimitiveBlurPreservesReducedSourceAndReceivingCopy() throws {
+        let size = CGSize(width: 32, height: 32)
+        let bounds = [CGRect(x: 3.25, y: 4.5, width: 21.5, height: 19.25),
+                      CGRect(x: 3.25, y: 11.5, width: 24.5, height: 6.75),
+                      CGRect(x: 11.5, y: 3.25, width: 6.75, height: 24.5)]
+        for scene in [3, 27, 28, 29, 63, 64, 65] {
+            for clipped in [false, true] {
+                let list = RBDisplayList(viewport: CGRect(origin: .zero, size: size))
+                list.builder.setProfile(.init(rawValue: 1))
+                var context = GraphicsContext(recording: list, environment: .init(),
+                    inputs: .init(sceneResources: SceneResources(), viewport: CGRect(origin: .zero, size: size),
+                                  contentScaleFactor: 1, resourceCommandQueue: nil))
+                if clipped {
+                    context.clip(to: Path(CGRect(origin: .zero, size: size)), style: .init(antialiased: false))
+                }
+                context.opacity = scene < 36 ? 1 : 0.5
+                if scene != 3 {
+                    context.concatenate(CGAffineTransform(a: 0.85, b: 0.125, c: -0.15, d: 0.9, tx: 4, ty: 0.75))
+                }
+                context.addFilter(.blur(radius: 7))
+                context.fill(Path(ellipseIn: bounds[scene % 3]), with: .color(.red.opacity(0.37)))
+                let root = try XCTUnwrap(list.builder.contents?.rootLayer)
+                let group = try XCTUnwrap(root.singleItem as? RBDisplayList.LayerItem)
+                let layer = try XCTUnwrap(group.layer)
+                let filter = try XCTUnwrap(layer.firstFilter as? RBDisplayList.GenericFilter<RBFilter.GaussianBlur>)
+                let sourceScale: Float = scene == 3 ? 0.75 : 0.846713125705719
+                let sourceRadii: SIMD2<Float> = scene == 3 ? SIMD2(5.25, 5.25)
+                    : SIMD2(5.092127799987793, 5.407872200012207)
+                XCTAssertEqual(root.flags, 0x100)
+                XCTAssertNil(group.style)
+                XCTAssertEqual(group.clip != nil, clipped)
+                XCTAssertEqual(group.alpha, scene < 36 ? 1 : 0.5)
+                XCTAssertEqual(layer.flags, 0x480)
+                XCTAssertEqual(layer.scale, sourceScale)
+                XCTAssertEqual(filter.filter.radii, sourceRadii)
+                XCTAssertNil(filter.next)
+                XCTAssertEqual(layer.singleItem?.alpha, 1)
+                XCTAssertNil(layer.singleItem?.clip)
+                let receiver = RBDisplayList.Builder()
+                let copy = layer.copy(using: receiver)
+                copy.applyTransform(RBDisplayList.CachedTransform(builder: receiver, transform: .identity))
+                let received = try XCTUnwrap(copy.firstFilter as? RBDisplayList.GenericFilter<RBFilter.GaussianBlur>)
+                XCTAssertFalse(copy === layer)
+                XCTAssertFalse(received === filter)
+                XCTAssertEqual(copy.scale, scene == 3 ? 0.75 : 0.8219950199127197)
+                XCTAssertEqual(received.filter.radii, scene == 3 ? SIMD2(5.25, 5.25) : SIMD2(4.943472862243652, 5.25))
+                XCTAssertEqual(layer.scale, sourceScale)
+                XCTAssertEqual(filter.filter.radii, sourceRadii)
+                withExtendedLifetime((context, list, receiver)) {}
+            }
+        }
+    }
+
     private func item(_ rect: CGRect, hard: Bool = false) throws -> RBDisplayList.GenericItem<RBCoverage.Primitive, RBFill.Color> {
         var coverage = try XCTUnwrap(RBCoverage.Primitive(path: Path(rect)))
         coverage.mode = hard ? 1 : 0

@@ -67,7 +67,7 @@ final class GraphicsContextGradientColorModeTests: XCTestCase {
         context.finish()
         let completed = expectation(description: "receiving-space readback")
         commands.addCompletedHandler { _ in completed.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [completed], timeout: 10)
         let pixels = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
         XCTAssertEqual(pixels.count, 4096)

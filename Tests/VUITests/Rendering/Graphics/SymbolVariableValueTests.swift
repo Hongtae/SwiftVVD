@@ -90,7 +90,7 @@ final class SymbolVariableValueTests: XCTestCase {
                 } else { try paint(&context) }
                 let complete = expectation(description: "variable image rendering")
                 commands.addCompletedHandler { _ in complete.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 wait(for: [complete], timeout: 10)
                 let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
                 XCTAssertTrue(pixels.contains { $0 > 0 })

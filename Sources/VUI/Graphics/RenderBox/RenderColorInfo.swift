@@ -15,6 +15,11 @@ final class RenderColorInfo {
     private(set) var hasExtendedColor = false
     private var buffer: GPUBuffer?
 
+    func include(_ info: RBColorInfo) {
+        guard info.flags & 2 != 0 else { return }
+        includeExtendedRange()
+    }
+
     func include(_ color: SIMD4<Float>, linear: Bool = false) {
         guard !hasExtendedColor else { return }
         // Range classification uses half-precision components in the
@@ -34,6 +39,11 @@ final class RenderColorInfo {
         }
         let rgb = SIMD3(component(color.x), component(color.y), component(color.z))
         guard (0..<3).contains(where: { rgb[$0] < lower[$0] || rgb[$0] > upper[$0] }) else { return }
+        includeExtendedRange()
+    }
+
+    private func includeExtendedRange() {
+        guard !hasExtendedColor else { return }
         hasExtendedColor = true
         if let buffer, let contents = buffer.contents() {
             contents.storeBytes(of: UInt32(1), as: UInt32.self)

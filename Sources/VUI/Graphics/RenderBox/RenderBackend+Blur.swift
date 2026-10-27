@@ -14,12 +14,21 @@ extension RenderBackend {
         outputScissor: ScissorRect?,
         linearColor: Bool = false
     ) {
+        let dithers = options.contains(.dithersResult)
         let renderer = RBFilter.BlurRenderer(
             radii: radii,
             size: SIMD2(renderTargets.width, renderTargets.height))
-        let format: PixelFormat = linearColor ? .rgba8Unorm_srgb : renderTargets.colorFormat
         var input = renderTargets.source
-        if linearColor {
+        let opaqueLinear = linearColor && options.contains(.opaque) && renderTargets.colorSpace == .sRGB &&
+            [.rgba8Unorm, .bgra8Unorm].contains(input.pixelFormat)
+        let format: PixelFormat = opaqueLinear && input.pixelFormat == .bgra8Unorm
+            ? .bgra8Unorm_srgb : linearColor ? .rgba8Unorm_srgb : renderTargets.colorFormat
+        if opaqueLinear {
+            // Opaque normalization consumes encoded premultiplied input
+            // through the linear view, without an alpha-resolve stage.
+            guard let view = input.makeTextureView(pixelFormat: format) else { return }
+            input = view
+        } else if linearColor {
             guard
                 let texture = commandBuffer.device.makeTexture(
                     descriptor: TextureDescriptor(
@@ -48,7 +57,7 @@ extension RenderBackend {
         }
         while let step = renderer.nextPass() {
             let target: Texture
-            if step.completes && !linearColor {
+            if step.completes && !linearColor && !dithers {
                 target = renderTargets.composited
             } else {
                 guard
@@ -84,37 +93,75 @@ extension RenderBackend {
                 texture: input,
                 textureFrame: textureFrame,
                 variance: 0,
-                options: step.completes ? options : [],
+                options: step.completes ? options.subtracting(.dithersResult) : [],
                 blurPass: step.axis,
                 blendState: .opaque,
                 color: .white,
                 resampling: step.resampling,
                 preparedKernel: step.kernel,
-                pixelSampleScale: step.sampleScale)
+                pixelSampleScale: step.sampleScale,
+                usesSRGBTransport: opaqueLinear)
             pass.end()
             guard encoded else { return }
             input = target
         }
         if linearColor {
-            guard
-                let encodedView = input.makeTextureView(
-                    pixelFormat: .rgba8Unorm),
-                let pass = beginRenderPass(
-                    viewport: viewport,
-                    renderTarget: renderTargets.composited,
-                    loadAction: .clear,
-                    clearColor: .clear,
-                    useStencil: false,
-                    useMSAA: false)
-            else { return }
+            guard let encodedView = input.makeTextureView(
+                pixelFormat: format == .bgra8Unorm_srgb ? .bgra8Unorm : .rgba8Unorm) else { return }
+            if opaqueLinear && dithers {
+                input = encodedView
+            } else {
+                let target: Texture
+                if dithers {
+                    guard let scratch = commandBuffer.device.makeTexture(descriptor: TextureDescriptor(
+                        textureType: .type2D, pixelFormat: renderTargets.colorFormat,
+                        width: renderTargets.width, height: renderTargets.height,
+                        usage: [.renderTarget, .sampled])) else { return }
+                    target = scratch
+                } else {
+                    target = renderTargets.composited
+                }
+                guard let pass = beginRenderPass(viewport: viewport, renderTarget: target,
+                    loadAction: .clear, clearColor: .clear, useStencil: false, useMSAA: false)
+                else { return }
+                if let outputScissor { pass.encoder.setScissorRect(outputScissor) }
+                let encoded = encodeDrawCommand(renderPass: pass,
+                    shader: opaqueLinear ? .image : .filterResolveLinear,
+                    stencil: .ignore, vertices: blurFrameVertices(), texture: encodedView,
+                    blendState: .opaque)
+                pass.end()
+                guard encoded else { return }
+                input = target
+            }
+        }
+        if dithers {
+            // The final Image consumes stored blur pixels, after any alpha
+            // resolve, in the receiving pass's pixel coordinates.
+            guard let pass = beginRenderPass(viewport: viewport,
+                renderTarget: renderTargets.composited, loadAction: .clear,
+                clearColor: .clear, useStencil: false, useMSAA: false) else { return }
             if let outputScissor { pass.encoder.setScissorRect(outputScissor) }
-            let encoded = encodeDrawCommand(
-                renderPass: pass,
-                shader: .filterResolveLinear,
-                stencil: .ignore,
-                vertices: blurFrameVertices(),
-                texture: encodedView,
-                blendState: .opaque)
+            var paint = RBFill.Image(image: GraphicsImage(texture: input, scale: 1),
+                transform: .identity, tint: SIMD4(repeating: 1), usesImageAlpha: false)
+            paint.flags = 2
+            let constants = paint.layerConstants(window: SIMD4(0, 0, 1, 1), alpha: 1,
+                sourceFormat: input.pixelFormat, scalarOutput: discardsColor,
+                noiseOffset: SIMD2(Float(fragmentOutputOffset.x), Float(fragmentOutputOffset.y)))
+            guard let bindings = commandBuffer.device.makeShaderBindingSet(layout: .init(bindings: [
+                .init(binding: 0, type: .textureSampler, arrayLength: 1),
+                .init(binding: 1, type: .storageBuffer, arrayLength: 1)])) else {
+                pass.end()
+                return
+            }
+            bindings.setTexture(input, binding: 0)
+            bindings.setSamplerState(deviceResources.nearestSampler, binding: 0)
+            let noise = deviceResources.gradientNoiseBuffer
+            bindings.setBuffer(noise, offset: 0, length: noise.length, binding: 1)
+            let encoded = constants.withUnsafeBytes {
+                encodeDrawCommand(renderPass: pass, shader: .layerImage, stencil: .ignore,
+                    vertices: blurFrameVertices(), texture: input, blendState: .opaque,
+                    fragmentConstants: $0, bindings: bindings)
+            }
             pass.end()
             guard encoded else { return }
         }
@@ -144,7 +191,8 @@ extension RenderBackend {
         linearOutput: Bool = false,
         resampling: UInt32 = 0,
         preparedKernel: RBFilter.NarrowBlurKernel? = nil,
-        pixelSampleScale: Float = 0
+        pixelSampleScale: Float = 0,
+        usesSRGBTransport: Bool = false
     ) -> Bool {
         struct PushConstant {
             var offsets0: SIMD4<Float>
@@ -158,6 +206,7 @@ extension RenderBackend {
             var noiseOffset: Float2
             var pixelSampleScale: Float
         }
+        guard !usesSRGBTransport || deviceResources.srgbTransportBuffer != nil else { return false }
         var cachedKernel = RBFilter.NarrowBlurKernel()
         let kernel =
             preparedKernel
@@ -173,7 +222,10 @@ extension RenderBackend {
             pairCount: kernel.pairCount,
             outputOptions: (linearOutput ? 1 : 0)
                 | (options.contains(.opaque) ? 2 : 0)
-                | (options.contains(.dithersResult) ? 4 : 0) | (resampling << 8),
+                | (options.contains(.dithersResult) ? 4 : 0) | (resampling << 8)
+                | (Self.usesRGBA8LinearFiltering(texture) ? 128 : 0)
+                | (usesSRGBTransport && [.rgba8Unorm_srgb, .bgra8Unorm_srgb].contains(texture.pixelFormat) ? 2048 : 0)
+                | (usesSRGBTransport && [.rgba8Unorm_srgb, .bgra8Unorm_srgb].contains(renderPass.colorFormat) ? 4096 : 0),
             noiseOffset: (Float(fragmentOutputOffset.x),
                           Float(fragmentOutputOffset.y)),
             pixelSampleScale: pixelSampleScale)
@@ -198,7 +250,7 @@ extension RenderBackend {
             bottomRight, topLeft, topRight
         ]
 
-        guard let renderState = deviceResources.renderState(
+        guard let renderState = deviceResources.renderState(frame: renderFrame,
             shader: .filterBlur,
             colorFormat: renderPass.colorFormat,
             depthFormat: renderPass.depthFormat,
@@ -223,12 +275,15 @@ extension RenderBackend {
         guard let bindings = commandBuffer.device.makeShaderBindingSet(
             layout: ShaderBindingSetLayout(bindings: [
                 ShaderBinding(binding: 0, type: .textureSampler, arrayLength: 1),
-                ShaderBinding(binding: 1, type: .storageBuffer, arrayLength: 1)
+                ShaderBinding(binding: 1, type: .storageBuffer, arrayLength: 1),
+                ShaderBinding(binding: 2, type: .storageBuffer, arrayLength: 1)
             ])) else { return false }
         bindings.setSamplerState(deviceResources.pixelSampler, binding: 0)
         bindings.setTexture(texture, binding: 0)
         let noise = deviceResources.gradientNoiseBuffer
         bindings.setBuffer(noise, offset: 0, length: noise.length, binding: 1)
+        let transport = deviceResources.srgbTransportBuffer ?? deviceResources.colorTransferBuffer ?? noise
+        bindings.setBuffer(transport, offset: 0, length: transport.length, binding: 2)
         encoder.setResource(bindings, index: 0)
 
         withUnsafeBytes(of: blurParameters) {

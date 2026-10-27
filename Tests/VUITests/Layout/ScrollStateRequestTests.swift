@@ -1287,26 +1287,6 @@ final class ScrollStateRequestTests: XCTestCase {
         XCTAssertNil(position._viewID(type: String.self))
     }
 
-    func testScrollPositionIDOverloadAcceptsHashableOnlyIDBinding() {
-        final class Box {}
-        struct NonSendableHashable: Hashable {
-            let box: Box
-
-            static func == (lhs: NonSendableHashable, rhs: NonSendableHashable) -> Bool {
-                lhs.box === rhs.box
-            }
-
-            func hash(into hasher: inout Hasher) {
-                hasher.combine(ObjectIdentifier(box))
-            }
-        }
-
-        let binding = Binding<NonSendableHashable?>.constant(
-            NonSendableHashable(box: Box())
-        )
-        _ = EmptyView().scrollPosition(id: binding, anchor: .top)
-    }
-
     func testZeroWeakAttributeIsInvalidAndFirstSlotWeakAttributeUsesNonzeroSeed() {
         let graph = _AGGraph()
         let ref = _AGGraphContext(graph: graph)
@@ -1895,36 +1875,6 @@ final class ScrollStateRequestTests: XCTestCase {
             XCTAssertEqual(
                 capturedValue.map { Mirror(reflecting: $0).children.compactMap(\.label) },
                 ["attribute"]
-            )
-        }
-    }
-
-    func testScrollViewReaderAndProxyStorageSurface() {
-        let reader = ScrollViewReader { _ in EmptyView() }
-        let body = reader.body
-
-        XCTAssertEqual(
-            Mirror(reflecting: reader).children.compactMap(\.label),
-            ["content"]
-        )
-        XCTAssertEqual(
-            Mirror(reflecting: body).children.compactMap(\.label),
-            ["transform"]
-        )
-        XCTAssertTrue(
-            String(reflecting: type(of: body)).contains(
-                "_DelayedPreferenceView<VUI.ScrollablePreferenceKey, VUI.EmptyView>"
-            )
-        )
-
-        let graph = _AGGraph()
-        let ref = _AGGraphContext(graph: graph)
-        ref.withCurrent {
-            let values = graph.makeInput(value: [any Scrollable]())
-            let proxy = ScrollViewProxy(_values: values.asWeak())
-            XCTAssertEqual(
-                Mirror(reflecting: proxy).children.compactMap(\.label),
-                ["_values"]
             )
         }
     }

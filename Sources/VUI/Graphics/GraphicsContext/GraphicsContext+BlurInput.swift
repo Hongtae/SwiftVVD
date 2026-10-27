@@ -29,26 +29,26 @@ extension GraphicsContext {
         let worldToInput = worldToPixels.concatenating(
             CGAffineTransform(scaleX: CGFloat(scale), y: CGFloat(scale)))
         let inputBounds = bounds.applying(transform).applying(worldToInput)
-        let radii = axes * (Float(contentScaleFactor) * scale * style.filter.radius)
+        let radii = axes * (Float(contentScaleFactor) * scale * style.filter.radii)
         let margin = SIMD2((radii.x * 2.8).rounded(.up), (radii.y * 2.8).rounded(.up))
         let outputBounds = inputBounds.insetBy(dx: -CGFloat(margin.x), dy: -CGFloat(margin.y))
         let clip = style.clipBoundingRect.applying(worldToInput)
-            .intersection(
+            .intersectionBounds(
                 viewport.applying(
                     CGAffineTransform(scaleX: CGFloat(scale), y: CGFloat(scale))
                 ))
         if !requiresInputLayer, !drawingBackend.discardsColor, scale == 1, clip.contains(outputBounds) { return false }
-        let output = outputBounds.integral.intersection(clip.integral)
+        let output = outputBounds.integral.intersectionBounds(clip.integral)
         guard !output.isNull, !output.isEmpty else { return true }
         // Region adjustment keeps bilinear taps in transparent surrounding
         // pixels. Reduced and alpha-only tasks retain another border pixel.
         // Only source pixels within the backwards-expanded receiving ROI can
         // contribute. A large offscreen source must not size the input target.
-        let requiredSource = inputBounds.intersection(
+        let requiredSource = inputBounds.intersectionBounds(
             output.insetBy(dx: -CGFloat(margin.x), dy: -CGFloat(margin.y)))
         // The integer receiving ROI does not replace the fractional layer
         // bounds consumed by the filter's bilinear-margin adjustment.
-        let adjustedOutput = output.intersection(outputBounds)
+        let adjustedOutput = output.intersectionBounds(outputBounds)
             .insetBy(dx: -1.5, dy: -1.5)
         var extent = requiredSource.union(adjustedOutput).integral
         if scale != 1 || drawingBackend.discardsColor {
@@ -103,6 +103,12 @@ extension GraphicsContext {
         input.drawingBackend.discardsColor = drawingBackend.discardsColor
         input.drawingBackend.hasExtendedFilterInput = true
         input.drawingBackend.copiesLayerContents = drawingBackend.copiesLayerContents
+        if scale == 1 {
+            // Unit-scale padding changes the target origin, not the final
+            // Image's receiving pixel basis.
+            input.drawingBackend.fragmentOutputOffset = drawingBackend.fragmentOutputOffset +
+                CGPoint(x: extent.minX - viewport.minX, y: extent.minY - viewport.minY)
+        }
         input.clear(with: .clear)
         if !recordedClips.isEmpty {
             guard let clipped = input.resolvingClips(recordedClipValues) else {
@@ -117,7 +123,7 @@ extension GraphicsContext {
         }
         var destination = self
         destination.transform = .identity
-        destination.deviceClipBoundingRect = deviceClipBoundingRect.intersection(
+        destination.deviceClipBoundingRect = deviceClipBoundingRect.intersectionBounds(
             style.clipBoundingRect)
         guard let destination = destination.resolvingClips(style.clipValues,
             primitiveBounds: destination.deviceClipBoundingRect, solidFillCoverage: true)

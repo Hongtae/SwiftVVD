@@ -5,7 +5,20 @@ import XCTest
 
 final class GraphicsContextSharedPaintReplacementTests: XCTestCase {
     func testPublicPreparedPaintReplacementAndProviderReuse() throws {
+        try checkReplacement(references: Dictionary(uniqueKeysWithValues: replacementReferences.enumerated().map { ($0.offset, $0.element) }),
+                             font: .system(size: 8), capturePrefix: "")
+    }
+
+    func testSharedTextWithRegisteredFontResource() throws {
+        try checkReplacement(references: sharedTextResourceReferences,
+                             font: .custom("Roboto-Regular", fixedSize: 8), capturePrefix: "roboto-")
+    }
+
+    private func checkReplacement(references: [Int: String], font: VUI.Font, capturePrefix: String) throws {
         let device = try makeGraphicsTestDeviceContext()
+        let previous = appContext
+        appContext = StyleTestAppContext(graphicsDeviceContext: device)
+        defer { appContext = previous }
         let queue = try XCTUnwrap(device.renderQueue())
         let bytes = Data([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255])
         let texture = try XCTUnwrap(VVD.Image(width: 2, height: 2, pixelFormat: .rgba8,
@@ -23,8 +36,8 @@ final class GraphicsContextSharedPaintReplacementTests: XCTestCase {
         shader.dithersColor = false
         let size = CGSize(width: 40, height: 32)
         let selected = ProcessInfo.processInfo.environment["VUI_SHARED_PAINT_INPUT"].flatMap(Int.init)
-        for input in selected.map({ [$0] }) ?? Array(0..<64) {
-            let compressed = try XCTUnwrap(Data(base64Encoded: replacementReferences[input]))
+        for input in references.keys.sorted() where selected == nil || selected == input {
+            let compressed = try XCTUnwrap(Data(base64Encoded: references[input]!))
             let stream = OutputStream.toMemory()
             guard case .success = decompress(input: InputStream(data: compressed), output: stream, algorithm: .zstd)
             else { return XCTFail("Invalid replacement reference") }
@@ -44,23 +57,29 @@ final class GraphicsContextSharedPaintReplacementTests: XCTestCase {
                     root.clear(with: .clear)
                     if recorded {
                         var source = root.recordingContext(size: size)
-                        replacementPaint(&source, input, shader, image)
+                        replacementPaint(&source, input, shader, image, font)
                         source.recording!.moveContents().draw(in: root)
-                    } else { replacementPaint(&root, input, shader, image) }
+                    } else { replacementPaint(&root, input, shader, image, font) }
                     let target = root.backdrop
                     let done = expectation(description: "replacement paint completes")
                     commands.addCompletedHandler { _ in done.fulfill() }
-                    XCTAssertTrue(commands.commit())
+                    XCTAssertNoThrow(try commands.commit())
                     wait(for: [done], timeout: 10)
                     let pixels = try readGraphicsRGBA8(target, device: device, clampsRGBToAlpha: false)
                     XCTAssertEqual(pixels.count, reference.count)
+                    if input % 32 == 19 || input % 32 == 20 {
+                        let hasTextInk = (0..<18).contains { y in
+                            (14..<40).contains { x in pixels[(y * 40 + x) * 4 + 3] != 0 }
+                        }
+                        XCTAssertTrue(hasTextInk, "input \(input), text resources must produce visible ink")
+                    }
                     let maximum = zip(pixels, reference).map { abs(Int($0)-Int($1)) }.max()!
                     XCTAssertLessThanOrEqual(maximum, 2, "input \(input), recorded \(recorded), msaa \(msaa)")
                     variants.append(pixels)
                     if let folder = ProcessInfo.processInfo.environment["VUI_SHARED_PAINT_CAPTURE_DIRECTORY"] {
                         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
                         try Data(pixels).write(to: URL(fileURLWithPath: folder).appendingPathComponent(
-                            "input-\(input)-recorded-\(recorded)-msaa-\(msaa).rgba"))
+                            "\(capturePrefix)input-\(input)-recorded-\(recorded)-msaa-\(msaa).rgba"))
                     }
                 }
             }
@@ -73,7 +92,7 @@ private func replacementFill(_ context: GraphicsContext, _ shading: GraphicsCont
     context.fill(Path(rect), with: shading, style: .init(antialiased: false))
 }
 
-private func replacementPaint(_ root: inout GraphicsContext, _ input: Int, _ shader: VUI.Shader, _ image: VUI.Image) {
+private func replacementPaint(_ root: inout GraphicsContext, _ input: Int, _ shader: VUI.Shader, _ image: VUI.Image, _ font: VUI.Font) {
     let operation = input % 32
     root.opacity = 0.75
     if input < 32 {
@@ -110,9 +129,9 @@ private func replacementPaint(_ root: inout GraphicsContext, _ input: Int, _ sha
     case 16: shading = root.resolve(.tiledImage(image))
     case 17: root.draw(image, in: rect)
     case 18: root.draw(root.resolve(image), in: rect)
-    case 19: root.draw(Text("Hi").font(.system(size: 8)).foregroundStyle(.red), in: rect)
+    case 19: root.draw(Text("Hi").font(font).foregroundStyle(.red), in: rect)
     case 20:
-        var text = root.resolve(Text("Hi").font(.system(size: 8)))
+        var text = root.resolve(Text("Hi").font(font))
         text.shading = .color(.blue)
         root.draw(text, in: rect)
     case 21: shading = .palette([.color(.red), .color(.green)])
@@ -201,4 +220,11 @@ private let replacementReferences: [String] = [
     "KLUv/WAAE10BADgAZr+/Zr+/DICAGQ5wXGXLhH/6EkSHAH4roAKkGSPzB0RxIQDUHZuugh8=",
     "KLUv/WAAE10BADgAZr+/Zr+/DICAGQ5wXGXLhH/6EkSHAH4roAKkGSPzB0RxIQDUHZuugh8=",
     "KLUv/WAAE3UBAEgAZr+/jxhIYAAMgFAv8HFcZcuEf/QliAoB/FVADUhmjMwfbsRuGdR3R6erYAQ=",
+]
+
+private let sharedTextResourceReferences: [Int: String] = [
+    19: "KLUv/WAAE/UEAAQGAGa/vwAAAAAAAAAAPxARP0sTFEt7ICF7DwQED4cjJYcEAQEEThQVTlwYGVyXJymXEwUFEz4QET4AAAAAgSEjgUgTE0imKy2mpCsspEYSE0ZNFBVNlicplhIFBRKjKiyjFiAgL7MtDjAq9LAKtkzxAw0ZhRb6g/qcVJCmKUcJo+CPSyEHBCQhETKixQXQRXBdWvhy1ugUd5x0VVwB",
+    20: "KLUv/WAAE3UEABQFAGa/vwAAAAAAAAAAIDk5ACdEREFycgAGCwsARnx8AAECAipJSQAyWFhTkpIACA4OAB40NAAAAABGe3sAJEBAXKKiWZ2dSH9/AChGRl2jo5ycFSAAM7MtDjBU6AkVbJnwAw0ZhRb6B/U5qyBJcbRU8HFS4DEUjEEabkPBEKBVsXmpmrZbIynuOOkqvwI=",
+    51: "KLUv/WAAE/UEAAQGAGa/vwAAAAAAAAAAPw4PP0sQEkt7Gx17DwMED4ceIIcEAQEEThESTlwUFlyXISOXEwQEEz4ODz4AAAAAgRwegUgQEUimJCempCQnpEYPEUZNERJNliEjlhIEBBKjJCajFiAgL7MtDjAq9LAKtkzxAw0ZhRb6g/qcVJCmKUcJo+CPSyEHBCQhETKixQXQRXBdWvhy1ugUd5x0VVwB",
+    52: "KLUv/WAAE10EACKFEx2QiQszIJjo6cyVGsGHy2MushL+LRnYtjDNzMv+PtYuFMXhnGFK272MJGmsRVhK9p+SYIQC16qAEPF7B2OQ52SfAzjGRGuFlRr8/y/L4xWgwCbIeGsPADOzLQ4wVD2hasuEHw0ZtYX+qc9ZNUkRLYWPk+qBwgZJNytAgE4BL800bI2kcLx0ldM=",
 ]

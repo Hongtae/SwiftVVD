@@ -197,7 +197,7 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
                 target.finish()
                 let done = expectation(description: "Public compound mask completion")
                 commands.addCompletedHandler { _ in done.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 wait(for: [done], timeout: 10)
                 let staging = try XCTUnwrap(device.makeCPUAccessible(texture: target.backdrop))
                 let actual = Array(UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()), count: 64 * 64 * 4))
@@ -290,7 +290,7 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
                                "Color mask flag scene=\(scene)")
                 let done = expectation(description: "Glyph Color completion")
                 commands.addCompletedHandler { _ in done.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 wait(for: [done], timeout: 10)
                 let staging = try XCTUnwrap(device.makeCPUAccessible(texture: target.backdrop))
                 let actual = Array(UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()), count: 64 * 64 * 4))
@@ -387,7 +387,7 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
                 }
                 let done = expectation(description: "Shape clipped Glyph Color completion")
                 commands.addCompletedHandler { _ in done.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 wait(for: [done], timeout: 10)
                 let staging = try XCTUnwrap(device.makeCPUAccessible(texture: target.backdrop))
                 let actual = Array(UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()), count: 64 * 64 * 4))
@@ -510,7 +510,7 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
                 }
                 let done = expectation(description: "Glyph Path clip modes completion")
                 commands.addCompletedHandler { _ in done.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 wait(for: [done], timeout: 10)
                 let staging = try XCTUnwrap(device.makeCPUAccessible(texture: target.backdrop))
                 let actual = Array(UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()), count: side * side * 4))
@@ -574,7 +574,7 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
                 target.finish()
                 let done = expectation(description: "Glyph mask consumer completion")
                 commands.addCompletedHandler { _ in done.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 wait(for: [done], timeout: 10)
                 let staging = try XCTUnwrap(device.makeCPUAccessible(texture: target.backdrop))
                 let actual = Array(UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()), count: 64 * 64 * 4))
@@ -655,11 +655,35 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
                     return Data(value.prefix(40))
                 }
                 XCTAssertEqual(planes, reference.planes, "coverage planes scene=\(scene)")
-                XCTAssertEqual(encoders.flatMap(\.drawStencilReferences).filter { $0 == 1 }.count,
-                               reference.stencilMarks, "stencil marks scene=\(scene)")
+                let markingStates = try Set([RBDepthState.none, .read].map { depth in
+                    ObjectIdentifier(try XCTUnwrap(context.deviceResources.depthStencilState(
+                        depth: depth, stencil: .pathMark)) as AnyObject)
+                })
+                let inactiveStates = try Set([RBDepthState.none, .read, .write].map { depth in
+                    ObjectIdentifier(try XCTUnwrap(context.deviceResources.depthStencilState(
+                        depth: depth, stencil: .none)) as AnyObject)
+                })
+                var markingDraws = 0
+                var inactiveReferences = 0
+                for encoder in encoders {
+                    XCTAssertEqual(encoder.drawStencilReferences.count, encoder.drawDepthStencilStates.count)
+                    for (value, state) in zip(encoder.drawStencilReferences, encoder.drawDepthStencilStates)
+                        where value == 1 {
+                        let state = try XCTUnwrap(state)
+                        if markingStates.contains(state) {
+                            markingDraws += 1
+                        } else {
+                            // Reference values persist when a draw disables stencil testing.
+                            XCTAssertTrue(inactiveStates.contains(state), "stencil state scene=\(scene)")
+                            inactiveReferences += 1
+                        }
+                    }
+                }
+                XCTAssertEqual(markingDraws, reference.stencilMarks, "stencil marks scene=\(scene)")
+                print("GLYPH_COMPOUND_STENCIL scene=\(scene) marks=\(markingDraws) inactiveReferences=\(inactiveReferences)")
                 let done = expectation(description: "Compound mask completion")
                 commands.addCompletedHandler { _ in done.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 wait(for: [done], timeout: 10)
                 let staging = try XCTUnwrap(device.makeCPUAccessible(texture: targets.backdrop))
                 let actual = Array(UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()), count: 64 * 64 * 4))
@@ -733,7 +757,7 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
                 XCTAssertEqual(encoder.indexBindings.first?.instances, scene & 16 != 0 && scene < 44 ? 1 : 4)
                 let done = expectation(description: "Glyph grouped task GPU completion")
                 commands.addCompletedHandler { _ in done.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 wait(for: [done], timeout: 10)
                 let staging = try XCTUnwrap(device.makeCPUAccessible(texture: targets.backdrop))
                 let actual = Array(UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()), count: 64 * 64 * 4))
@@ -797,13 +821,17 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
                             let c = try XCTUnwrap(rbFrame.glyphBitmapRegion(bitmaps[2], using: arena))
                             XCTAssertTrue(a.resource === c.resource)
                             firstBuffer = a.resource
-                            XCTAssertNotNil(arena.allocate(length: 262_145, alignment: 16))
+                            let remainder = try XCTUnwrap(rbFrame.allocateBufferRegion(
+                                length: 1, alignment: 1, reserve: true))
+                            XCTAssertTrue(remainder.resource === a.resource)
+                            _ = rbFrame.commitBufferRegion(remainder, size: remainder.size)
                             let b = try XCTUnwrap(rbFrame.glyphBitmapRegion(bitmaps[1], using: arena))
                             XCTAssertFalse(a.resource === b.resource)
                         }
                     let pass = try XCTUnwrap(RBRenderPass(frame: rbFrame, commandBuffer: commands,
                         backdrop: targets.backdrop, viewport: viewport, deviceResources: context.deviceResources,
-                        uploadBufferArena: arena, initialState: .clear, usesDepth: true, extraAttachments: .coverage))
+                        uploadBufferArena: arena, initialState: .clear, extraAttachments: [.coverage, .depthStencil]))
+                    defer { pass.finish() }
                     let params = RBRenderParams(frame: rbFrame, commandBuffer: commands,
                         deviceResources: context.deviceResources, uploadBufferArena: arena,
                         format: .rgba8Unorm, size: SIMD2(64, 64))
@@ -811,6 +839,8 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
                         color: item.fill.prepare(in: pass.colorSpace), masked: false)
                         .render(item.coverage, transform: item.transform, grouped: grouped))
                     let operations = try XCTUnwrap(pass.queue).operations
+                    let firstOperation = try XCTUnwrap(operations.first)
+                    let secondOperation = try XCTUnwrap(operations.dropFirst().first)
                     XCTAssertEqual(operations.map(\.state.x), grouped ? [9, 9, 18] : [11, 11])
                     XCTAssertEqual(operations.map(\.read), grouped ? [40, 40, 43] : [2, 2])
                     XCTAssertEqual(operations.map(\.write), grouped ? [9, 9, 11] : [2, 2])
@@ -818,7 +848,7 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
                     XCTAssertEqual(operations.map(\.stencilReference), grouped ? [1, 1, 0] : [0, 0])
                     XCTAssertEqual(operations.map(\.stencil), grouped ? [.pathMark, .pathMark, .pathReset] : [.none, .none])
                     XCTAssertEqual(operations.prefix(2).map { $0.buffers[1].length }, [32, 16])
-                    XCTAssertNotEqual(operations[0].buffers[2].identifier, operations[1].buffers[2].identifier)
+                    XCTAssertNotEqual(firstOperation.buffers[2].identifier, secondOperation.buffers[2].identifier)
                     let rectangles: [[SIMD4<Int16>]] = [
                         [SIMD4(4, 20, 7, 16), SIMD4(25, 19, 11, 17)], [SIMD4(12, 24, 11, 12)]]
                     let byteCounts: [[UInt32]] = [[112, 187], [132]]
@@ -859,11 +889,13 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
                 while font != nil && Date() < deadline { Thread.sleep(forTimeInterval: 0.001) }
                 XCTAssertNil(font)
                 XCTAssertNil(frame)
-                XCTAssertNil(firstBuffer)
+                try XCTUnwrap(firstBuffer).withRecyclingContext {
+                    XCTAssertEqual(firstBuffer?.ownerCount, 2, "Pool and recording outlive Frame")
+                }
                 let done = DispatchSemaphore(value: 0)
                 commands.addCompletedHandler { _ in done.signal() }
                 for _ in 0..<2 {
-                    XCTAssertTrue(commands.commit())
+                    XCTAssertNoThrow(try commands.commit())
                     XCTAssertEqual(done.wait(timeout: .now() + 10), .success)
                     let buffer = try XCTUnwrap(device.makeCPUAccessible(texture: targets.backdrop))
                     let actual = Array(UnsafeRawBufferPointer(start: try XCTUnwrap(buffer.contents()), count: 64 * 64 * 4))
@@ -908,7 +940,10 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
                     let c = try XCTUnwrap(rbFrame.glyphBitmapRegion(bitmaps[2], using: arena))
                     XCTAssertTrue(a.resource === c.resource)
                     firstBuffer = a.resource
-                    XCTAssertNotNil(arena.allocate(length: 262_145, alignment: 16))
+                    let remainder = try XCTUnwrap(rbFrame.allocateBufferRegion(
+                        length: 1, alignment: 1, reserve: true))
+                    XCTAssertTrue(remainder.resource === a.resource)
+                    _ = rbFrame.commitBufferRegion(remainder, size: remainder.size)
                     let b = try XCTUnwrap(rbFrame.glyphBitmapRegion(bitmaps[1], using: arena))
                     let d = try XCTUnwrap(rbFrame.glyphBitmapRegion(bitmaps[3], using: arena))
                     XCTAssertTrue(b.resource === d.resource)
@@ -933,14 +968,16 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
             while font != nil && Date() < deadline { Thread.sleep(forTimeInterval: 0.001) }
             XCTAssertNil(font)
             XCTAssertNil(frame)
-            XCTAssertNil(firstBuffer)
+            try XCTUnwrap(firstBuffer).withRecyclingContext {
+                XCTAssertEqual(firstBuffer?.ownerCount, 2, "Pool and recording outlive Frame")
+            }
             let url = try XCTUnwrap(Bundle.module.url(forResource: "glyph_mask_rendering", withExtension: "json"))
             let references = try JSONDecoder().decode([Reference].self, from: Data(contentsOf: url))
             let expected = try references[0].pixels()
             let done = DispatchSemaphore(value: 0)
             commands.addCompletedHandler { _ in done.signal() }
             for _ in 0..<2 {
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 XCTAssertEqual(done.wait(timeout: .now() + 10), .success)
                 let buffer = try XCTUnwrap(device.makeCPUAccessible(texture: targets.backdrop))
                 let actual = Array(UnsafeRawBufferPointer(start: try XCTUnwrap(buffer.contents()), count: 64 * 64 * 4))
@@ -1005,7 +1042,7 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
             let pass = try XCTUnwrap(RBRenderPass(frame: frame, commandBuffer: commands,
                 backdrop: context.backdrop, viewport: viewport, deviceResources: context.deviceResources,
                 uploadBufferArena: context.uploadBufferArena, initialState: .clear,
-                usesDepth: true, extraAttachments: .coverage))
+                extraAttachments: [.coverage, .depthStencil]))
             let params = RBRenderParams(frame: frame, commandBuffer: commands,
                 deviceResources: context.deviceResources, uploadBufferArena: context.uploadBufferArena,
                 format: context.backdrop.pixelFormat, size: SIMD2(64, 64))
@@ -1041,7 +1078,7 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
             pass.finish()
             let done = expectation(description: "Gradient Frame completion")
             commands.addCompletedHandler { _ in done.fulfill() }
-            XCTAssertTrue(commands.commit())
+            XCTAssertNoThrow(try commands.commit())
             wait(for: [done], timeout: 10)
         }
     }
@@ -1094,7 +1131,7 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
                 XCTAssertEqual(defined, operand.globals, "Gradient operands scene=\(scene)")
                 let done = expectation(description: "Gradient text completion")
                 commands.addCompletedHandler { _ in done.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 wait(for: [done], timeout: 10)
                 let staging = try XCTUnwrap(device.makeCPUAccessible(texture: target.backdrop))
                 let actual = Data(bytes: try XCTUnwrap(staging.contents()), count: 64 * 64 * 4)

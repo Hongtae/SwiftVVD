@@ -6,7 +6,17 @@
 //
 
 #include "image.hlsli"
-#include "color_transfer.hlsli"
+#include "half_rounding.hlsli"
+#define SRGB_TRANSPORT_BINDING 2
+#include "srgb8_transport.hlsli"
+#include "srgb8_sampling.hlsli"
+
+float4 roundHalf4(float4 value)
+{
+    return float4(round_to_half_rte(value.r), round_to_half_rte(value.g),
+                  round_to_half_rte(value.b), round_to_half_rte(value.a));
+}
+
 
 [[vk::binding(1, 0)]] StructuredBuffer<uint> noiseSamples;
 
@@ -29,10 +39,17 @@ float3 halfColor(float3 color) { return f16tof32(f32tof16(color) & 0xffffu); }
 float4 blurSample(float2 uv, float2 resolution)
 {
     // Quantize texture samples independently of native half support.
-    return f16tof32(f32tof16(imageTexture.SampleLevel(imageSampler, clamp(uv, 0.5, resolution - 0.5), 0.0)));
+    float4 sampled;
+    [branch] if ((constants.outputOptions & 2048u) != 0)
+        sampled = sampleSRGB8LinearPixel(clamp(uv, 0.5, resolution - 0.5));
+    else if ((constants.outputOptions & 128u) != 0)
+        sampled = sampleRGBA8LinearPixel(imageTexture, clamp(uv, 0.5, resolution - 0.5));
+    else
+        sampled = imageTexture.SampleLevel(imageSampler, clamp(uv, 0.5, resolution - 0.5), 0.0);
+    return roundHalf4(sampled);
 }
 
-half4 filter_blur(FragmentInput input, float4 position : SV_Position) : SV_Target0
+float4 filter_blur(FragmentInput input, float4 position : SV_Position) : SV_Target0
 {
     float2 resolution = float2(constants.resolution[0], constants.resolution[1]);
     float2 direction = float2(constants.direction[0], constants.direction[1]);
@@ -60,7 +77,7 @@ half4 filter_blur(FragmentInput input, float4 position : SV_Position) : SV_Targe
     // Keep the accumulated value until the attachment conversion. Half
     // rounding belongs to the color operations that consume the blur result.
     if ((constants.outputOptions & 3) != 0)
-        color = float4(half4(color));
+        color = float4(roundHalf4(color));
     color *= input.color;
     if ((constants.outputOptions & 1) != 0)
         color = premultipliedLinearToSrgb(color);
@@ -68,7 +85,7 @@ half4 filter_blur(FragmentInput input, float4 position : SV_Position) : SV_Targe
         color = float4(halfColor(color.rgb / max(color.a, f16tof32(0x1d1f))), 1.0);
     if ((constants.outputOptions & 4) != 0)
     {
-        float4 ditherInput = float4(half4(color));
+        float4 ditherInput = float4(roundHalf4(color));
         // Input padding preserves the receiving pass's pixel basis.
         uint2 pixel = uint2(int2(floor(position.xy + constants.noiseOffset))) & 31u;
         uint packed = noiseSamples[pixel.y * 32u + pixel.x];
@@ -78,5 +95,10 @@ half4 filter_blur(FragmentInput input, float4 position : SV_Position) : SV_Targe
             noise, f16tof32(0x2004), f16tof32(0x9c04)));
         color.rgb = halfColor(mad(offset, ditherInput.a, ditherInput.rgb));
     }
-    return half4(color);
+    if ((constants.outputOptions & 4096u) != 0)
+    {
+        float4 narrowed = roundHalf4(color);
+        return float4(srgb8Store(narrowed.rgb), narrowed.a);
+    }
+    return color;
 }

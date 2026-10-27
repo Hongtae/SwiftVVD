@@ -60,7 +60,7 @@ final class RBLayerChainOwnerTests: XCTestCase {
         let destination = RBDisplayList.Layer(taking: [try item()], flags: 0x100)
         destination.headroom = SIMD2(1, 0)
         XCTAssertEqual(source.itemColorInfo?.headroom, 2.5)
-        XCTAssertNil(source.colorInfo)
+        XCTAssertEqual(source.colorInfo, RBColorInfo(headroom: 2.5, flags: 2))
 
         destination.appendLayerItems(from: source)
 
@@ -87,6 +87,81 @@ final class RBLayerChainOwnerTests: XCTestCase {
         XCTAssertEqual(destination.flags, 0x3e900)
         XCTAssertTrue(source.firstFilter === filter)
         XCTAssertEqual(source.headroom, SIMD2(2, 4))
+
+        let alpha = RBColorStyle.MatrixFn(RBColorStyle.AlphaMultiply(
+            color: RecordedColor(SIMD4(1.3, 0.5, 0.5, 0.4), colorSpace: .sRGB)))
+        let multiply = RBColorStyle.MatrixFn(RBColorStyle.ColorMultiply(
+            color: RecordedColor(SIMD4(1.3, 0.5, 0.5, 0.4), colorSpace: .sRGB)))
+        for function in [alpha as RBColorMatrixFn, multiply] {
+            function.next = RBColorStyle.MatrixFn(RBColorStyle.Brightness(amount: 0.2))
+            let filtered = RBDisplayList.Layer(taking: [try item()])
+            filtered.headroom = SIMD2(3, 2)
+            filtered.appendFilter(RBDisplayList.GenericFilter(
+                RBFilter.ColorMatrix(options: [], function: function)))
+            let aggregate = filtered.itemColorInfo
+            XCTAssertEqual(filtered.colorInfo, RBColorInfo(headroom: 2, flags: 2))
+            XCTAssertEqual(filtered.itemColorInfo, aggregate)
+
+            let copied = function.copy()
+            XCTAssertFalse(copied === function)
+            XCTAssertFalse(copied.next === function.next)
+            XCTAssertTrue(copied.hasKnownColorInfo)
+            if copied.hasKnownColorInfo {
+                var info = RBColorInfo(headroom: 4, flags: 1)
+                copied.colorInfo(&info)
+                XCTAssertEqual(info, RBColorInfo(headroom: 4, flags: 3))
+            }
+        }
+    }
+
+    func testFilteredChildrenTransferWithoutLosingOwnersOrInventingMetadata() throws {
+        let builder = RBDisplayList.Builder()
+        builder.setProfile(.init(rawValue: 1))
+        let prefix = try item()
+        let paints = [try item(4), try item(8)]
+        let children = paints.map { RBDisplayList.Layer(taking: [$0], flags: 0x480) }
+        let filters = children.map { child in
+            let blur = RBDisplayList.GenericFilter(RBFilter.GaussianBlur(radius: 1, options: []))
+            child.appendFilter(blur)
+            return blur
+        }
+        let groups = children.map { child in
+            let group = RBDisplayList.LayerItem(layer: child, profile: builder.profile)
+            group.alpha = Float16(0.6)
+            return group
+        }
+        let source = RBDisplayList.Layer(taking: groups)
+        let destination = RBDisplayList.Layer(taking: [prefix], flags: 0x100)
+        let wrapper = RBDisplayList.LayerItem(layer: source, profile: builder.profile)
+        XCTAssertEqual(source.itemColorInfo, RBColorInfo())
+        XCTAssertNotNil(destination.itemColorInfo)
+
+        builder.draw(wrapper, in: destination)
+
+        XCTAssertNil(wrapper.layer)
+        XCTAssertTrue(source.isEmpty)
+        XCTAssertEqual(source.itemColorInfo, RBColorInfo())
+        XCTAssertEqual(destination.itemColorInfo, RBColorInfo())
+        XCTAssertEqual(destination.items.count, 3)
+        XCTAssertTrue(destination.firstItem === prefix)
+        XCTAssertTrue(prefix.next === groups[0])
+        XCTAssertTrue(groups[0].next === groups[1])
+        XCTAssertTrue(destination.lastItem === groups[1])
+        XCTAssertNil(groups[1].next)
+        for index in 0..<2 {
+            XCTAssertTrue(groups[index].layer === children[index])
+            XCTAssertTrue(children[index].singleItem === paints[index])
+            XCTAssertTrue(children[index].firstFilter === filters[index])
+            XCTAssertEqual(groups[index].alpha, Float16(0.6))
+            XCTAssertEqual(children[index].flags, 0x480)
+            XCTAssertEqual(children[index].scale, 0)
+            XCTAssertEqual(filters[index].filter.radii, SIMD2(repeating: 1))
+            XCTAssertEqual(paints[index].destructions, 0)
+        }
+        source.destroy()
+        XCTAssertEqual(paints.map(\.destructions), [0, 0])
+        destination.destroy()
+        XCTAssertEqual(paints.map(\.destructions), [1, 1])
     }
 
     func testMetadataMergeUsesOrderedHalfComparisonAndColorBounds() {
@@ -116,18 +191,36 @@ final class RBLayerChainOwnerTests: XCTestCase {
         builder.setProfile(.init(rawValue: 2))
         for variant in 0..<6 {
             let first = try item()
+            let second = try item(4)
             if variant == 5 { first.blendMode = .multiply }
-            let source = RBDisplayList.Layer(taking: [first, try item(4)], flags: variant == 2 ? 0x4000 : 0)
+            let source = RBDisplayList.Layer(taking: [first, second], flags: variant == 2 ? 0x4000 : 0)
             let wrapper = RBDisplayList.LayerItem(layer: source, profile: builder.profile)
             if variant == 0 { wrapper.alpha = 0.75 }
             if variant == 1 { wrapper.blendMode = .copy }
             if variant == 3 { source.scale = 1 }
             let destination = RBDisplayList.Layer(flags: 0x100)
-            if variant == 4 { destination.appendItem(RBDisplayList.Item()) }
+            let prefix = RBDisplayList.Item()
+            if variant == 4 { destination.appendItem(prefix) }
             builder.draw(wrapper, in: destination)
-            XCTAssertTrue(destination.items.last === wrapper)
-            XCTAssertTrue(wrapper.layer === source)
-            XCTAssertEqual(source.items.count, 2)
+            if variant == 4 {
+                XCTAssertNil(wrapper.layer)
+                XCTAssertTrue(source.isEmpty)
+                XCTAssertEqual(source.itemColorInfo, RBColorInfo())
+                XCTAssertNil(destination.itemColorInfo)
+                XCTAssertEqual(destination.items.count, 3)
+                XCTAssertTrue(destination.firstItem === prefix)
+                XCTAssertTrue(prefix.next === first)
+                XCTAssertTrue(first.next === second)
+                XCTAssertTrue(destination.lastItem === second)
+                XCTAssertNil(second.next)
+                XCTAssertEqual([first.destructions, second.destructions], [0, 0])
+                destination.destroy()
+                XCTAssertEqual([first.destructions, second.destructions], [1, 1])
+            } else {
+                XCTAssertTrue(destination.items.last === wrapper)
+                XCTAssertTrue(wrapper.layer === source)
+                XCTAssertEqual(source.items.count, 2)
+            }
         }
         let source = RBDisplayList.Layer(taking: [RBDisplayList.Item()])
         XCTAssertNil(source.itemColorInfo)
@@ -160,5 +253,62 @@ final class RBLayerChainOwnerTests: XCTestCase {
         XCTAssertTrue(wrapper.layer === source)
         XCTAssertEqual(source.items.count, 2)
         XCTAssertFalse(source.firstItem === copy.firstItem)
+    }
+
+    func testCustomContentsCopyReducesOnlyTheFirstBlendBeforeLayerAdmission() throws {
+        let viewport = CGRect(x: 0, y: 0, width: 24, height: 20)
+        let library = ShaderLibrary(data: try Data(contentsOf: XCTUnwrap(Bundle.module.url(
+            forResource: "promoted_values", withExtension: "spv"))))
+        let shader = Shader(function: ShaderFunction(library: library, name: "promoted_values"),
+                            arguments: [.float(1), .float(0.25)])
+        func recording() -> GraphicsContext {
+            let list = RBDisplayList(viewport: viewport)
+            list.builder.setProfile(.init(rawValue: 1))
+            return GraphicsContext(recording: list, environment: .init(),
+                inputs: .init(sceneResources: SceneResources(), viewport: viewport,
+                              contentScaleFactor: 1, resourceCommandQueue: nil))
+        }
+        for laterCustom in [false, true] {
+            let source = recording()
+            let path = Path(CGRect(x: 4, y: 4, width: 16, height: 12))
+            var paint = source
+            paint.blendMode = .multiply
+            paint.fill(path, with: .shader(shader), style: .init(antialiased: false))
+            source.fill(path, with: .color(.red), style: .init(antialiased: false))
+            if laterCustom {
+                paint.fill(path, with: .shader(shader), style: .init(antialiased: false))
+            }
+            let contents = source.recording!.moveContents()
+            let originals = contents.items
+            XCTAssertEqual(originals[0].blendMode, .multiply)
+            XCTAssertEqual(contents.rootLayer?.flags, 0x4100)
+
+            let receiving = recording()
+            receiving.drawLayer(flags: 0x10) { child in contents.draw(in: child) }
+
+            let root = try XCTUnwrap(receiving.recording?.builder.contents?.rootLayer)
+            let copy: RBDisplayList.Layer
+            if laterCustom {
+                let wrapper = try XCTUnwrap(root.singleItem as? RBDisplayList.LayerItem)
+                copy = try XCTUnwrap(wrapper.layer)
+                XCTAssertEqual(copy.flags, 0x4010)
+                XCTAssertEqual(copy.items.last?.blendMode, .multiply)
+            } else {
+                copy = root
+                XCTAssertEqual(copy.flags, 0x100)
+                XCTAssertFalse(copy.items.contains { $0 is RBDisplayList.LayerItem })
+            }
+            XCTAssertEqual(copy.items.count, originals.count)
+            XCTAssertEqual(copy.items[0].blendMode, .normal)
+            for (original, copied) in zip(originals, copy.items) {
+                XCTAssertFalse(original === copied)
+            }
+            typealias Custom = RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Custom>
+            let original = try XCTUnwrap(originals[0] as? Custom)
+            let copied = try XCTUnwrap(copy.items[0] as? Custom)
+            XCTAssertTrue(original.fill.closure.function === copied.fill.closure.function)
+            XCTAssertEqual(original.blendMode, .multiply)
+            XCTAssertEqual(contents.items.map(ObjectIdentifier.init), originals.map(ObjectIdentifier.init))
+        }
     }
 }

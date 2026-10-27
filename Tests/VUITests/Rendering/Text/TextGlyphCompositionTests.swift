@@ -224,7 +224,7 @@ final class TextGlyphCompositionTests: XCTestCase {
         }
         let done = expectation(description: "Glyph composition readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 15)
         let staging = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
         return Array(UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()), count: Int(extent.width * extent.height) * 4))

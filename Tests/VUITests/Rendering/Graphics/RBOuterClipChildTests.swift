@@ -158,7 +158,7 @@ final class RBOuterClipChildTests: XCTestCase {
         XCTAssertEqual(commands.encoders.count, 1)
         let done = expectation(description: "Outer clip task completion")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 15)
         withExtendedLifetime((layer, clip, state)) {}
     }
@@ -244,7 +244,7 @@ final class RBOuterClipChildTests: XCTestCase {
         XCTAssertEqual(commands.encoders.count, 2)
         let done = expectation(description: "Masked child texture completion")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 15)
         withExtendedLifetime((layer, clip, state, resource)) {}
     }
@@ -295,7 +295,7 @@ final class RBOuterClipChildTests: XCTestCase {
                 context.finish()
                 let done = expectation(description: "Outer clip child GPU completion")
                 commands.addCompletedHandler { _ in done.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 wait(for: [done], timeout: 15)
                 let pixels = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
                 let expected = reference[scene * 2304..<(scene + 1) * 2304]

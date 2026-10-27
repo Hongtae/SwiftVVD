@@ -269,7 +269,7 @@ final class SymbolLayerValueTests: XCTestCase {
                         } else { paint(&context) }
                         let completed = expectation(description: "rendering family output")
                         commands.addCompletedHandler { _ in completed.fulfill() }
-                        XCTAssertTrue(commands.commit())
+                        XCTAssertNoThrow(try commands.commit())
                         wait(for: [completed], timeout: 10)
                         let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
                         let label = "\(name), mode \(modeIndex), input \(index), recorded \(recorded)"
@@ -346,7 +346,7 @@ final class SymbolLayerValueTests: XCTestCase {
                 let commands = try XCTUnwrap(queue.makeCommandBuffer())
                 let completed = expectation(description: "variable raster production")
                 commands.addCompletedHandler { _ in completed.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 wait(for: [completed], timeout: 10)
                 let bytes = try readGraphicsRGBA8(XCTUnwrap(resource.texture), device: device)
                 pixels.append(bytes)
@@ -392,7 +392,7 @@ final class SymbolLayerValueTests: XCTestCase {
                     } else { paint(&context) }
                     let completed = expectation(description: "variable layer output")
                     commands.addCompletedHandler { _ in completed.fulfill() }
-                    XCTAssertTrue(commands.commit())
+                    XCTAssertNoThrow(try commands.commit())
                     wait(for: [completed], timeout: 10)
                     let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
                     let label = "\(name), input \(index), recorded \(recorded)"

@@ -3359,6 +3359,7 @@ struct DisplayList: Equatable, CustomStringConvertible {
         private(set) var index = Index()
         private(set) var time = Time.zero
         private(set) var nextTime = Time.infinity
+        private var inTransitionGroup = false
 
         var animatorCount: Int {
             oldCache.animators.count
@@ -3575,10 +3576,17 @@ struct DisplayList: Equatable, CustomStringConvertible {
                                 contents.draw(in: layer)
                             }
                         }
-                    } else if let local = contents as? LocalContents {
-                        renderItems(in: local.list, context: context, includeDebug: includeDebug)
                     } else {
-                        contents.draw(in: context)
+                        let wasInTransitionGroup = inTransitionGroup
+                        inTransitionGroup = false
+                        defer { inTransitionGroup = wasInTransitionGroup }
+                        context.drawLayer(flags: wasInTransitionGroup ? 0 : 0x10) { layer in
+                            if let local = contents as? LocalContents {
+                                renderItems(in: local.list, context: layer, includeDebug: includeDebug)
+                            } else {
+                                contents.draw(in: layer)
+                            }
+                        }
                     }
                 }
 

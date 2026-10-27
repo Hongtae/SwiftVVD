@@ -71,7 +71,7 @@ final class GraphicsContextNormalCompositionTests: XCTestCase {
         context.bindingSet2.setTexture(context.sourceTexture, binding: 1)
         let done = expectation(description: "GPU completed")
         context.commandBuffer.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(context.commandBuffer.commit())
+        XCTAssertNoThrow(try context.commandBuffer.commit())
         wait(for: [done], timeout: 10)
         let buffer = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
         return Array(UnsafeRawBufferPointer(start: try XCTUnwrap(buffer.contents()),

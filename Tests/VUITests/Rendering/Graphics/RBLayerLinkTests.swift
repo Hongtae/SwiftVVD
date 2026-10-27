@@ -66,30 +66,39 @@ final class RBLayerLinkTests: XCTestCase {
         XCTAssertEqual(layer.boundingRect, .zero)
     }
 
-    func testFilteredCopiesAndReleasedOwnersPreserveBorrowedCommandSnapshots() throws {
+    func testFilteredCopiesPreserveTypedBoundsAfterSourceRetirement() throws {
         var source: RBMovedDisplayListContents? = record(count: 3)
         weak var sourceLayer = source?.contents?.rootLayer
         let snapshot = try XCTUnwrap(source).items
         let builder = RBDisplayList.Builder()
+        defer { withExtendedLifetime(builder) {} }
         let selected = RBLayerExecutionView(taking: [snapshot[0].copy(using: builder),
-                                                          snapshot[2].copy(using: builder)], profile: builder.profile)
+                                                    snapshot[2].copy(using: builder)], profile: builder.profile)
+        let expected = [
+            CGRect(x: 2, y: 3, width: 3, height: 5),
+            CGRect(x: 6, y: 3, width: 3, height: 5),
+            CGRect(x: 10, y: 3, width: 3, height: 5)
+        ]
         withExtendedLifetime(source) {
-            XCTAssertEqual(source?.items.map(\.geometryBounds), snapshot.map(\.geometryBounds))
+            XCTAssertTrue(snapshot.allSatisfy { $0.recording != nil })
+            XCTAssertEqual(snapshot.map { $0.bounds(flags: []).cgRect }, expected)
             XCTAssertTrue(snapshot[0].next === snapshot[1])
             XCTAssertTrue(snapshot[1].next === snapshot[2])
-            XCTAssertEqual(selected.items.map(\.geometryBounds), [snapshot[0].geometryBounds, snapshot[2].geometryBounds])
+            XCTAssertFalse(selected.items[0] === snapshot[0])
+            XCTAssertFalse(selected.items[1] === snapshot[2])
+            XCTAssertEqual(selected.items.map { $0.bounds(flags: []).cgRect }, [expected[0], expected[2]])
             XCTAssertTrue(selected.items[0].next === selected.items[1])
         }
 
         source = nil
         XCTAssertNil(sourceLayer)
         XCTAssertTrue(snapshot.allSatisfy { $0.next == nil })
-        XCTAssertEqual(snapshot.map(\.geometryBounds), [
-            CGRect(x: 2, y: 3, width: 3, height: 5),
-            CGRect(x: 6, y: 3, width: 3, height: 5),
-            CGRect(x: 10, y: 3, width: 3, height: 5)
-        ])
+        // Retaining wrappers does not preserve their retired commands. Query
+        // coverage only on the independent receiving items after retirement.
+        XCTAssertTrue(snapshot.allSatisfy { $0.recording == nil })
         XCTAssertEqual(selected.items.count, 2)
+        XCTAssertEqual(selected.items.map { $0.bounds(flags: []).cgRect }, [expected[0], expected[2]])
+        XCTAssertTrue(selected.items[0].next === selected.items[1])
     }
 
     func testLongChainsReleaseItemsInOriginalOrderWithoutRecursiveTeardown() {

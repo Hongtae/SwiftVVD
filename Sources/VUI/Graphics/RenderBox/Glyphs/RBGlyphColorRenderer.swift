@@ -52,9 +52,11 @@ struct RBGlyphColorRenderer {
         let shader: _Shader = plane ? .glyphColorPlaneTask : .glyphColorMaskTask
         let depthRole: RBDepthState = plane && pass.depthFormat.isDepthFormat ? .read : .none
         guard let globalsRegion = bytes.withUnsafeBytes({ params.uploadBufferArena.copy($0, alignment: 4) }),
-              let pipeline = params.deviceResources.renderState(shader: shader,
+              let pipeline = params.deviceResources.renderState(frame: pass.frame, shader: shader,
                 colorFormat: pass.colorFormat, depthFormat: pass.depthFormat, blendState: pass.colorBlend,
-                sampleCount: 1, hasPassAttachments: true, layerFormat: pass.descriptor.layerFormat,
+                sampleCount: 1, hasPassAttachments: true,
+                coverageFormat: pass.coverageFormat,
+                layerFormat: pass.layerFormat,
                 colorOutput: pass.outputAttachment),
               let depth = params.deviceResources.depthStencilState(depth: depthRole,
                 stencil: resetsStencil ? .pathReset : .none)
@@ -85,8 +87,8 @@ struct RBGlyphColorRenderer {
         let count = instances?.count ?? 1
         let resources = params.deviceResources
         let output: UInt8 = pass.outputAttachment == 2 ? 4 : 2
-        if pass.queue == nil { pass.queue = pass.frame.acquireQueue() }
-        pass.queue!.operations.append(.init(bounds: bounds,
+
+        pass.draw(.init(bounds: bounds,
             state: SIMD2(plane ? 18 : 11, pass.blendStateBits(opaque: false) | (masked ? 16384 : 0)),
             scissor: pass.commandScissor(scissor), indexBufferID: indexID, buffers: pass.commandBuffers,
             read: output | (plane ? 8 : 0) | (masked ? 0x10 : 0)

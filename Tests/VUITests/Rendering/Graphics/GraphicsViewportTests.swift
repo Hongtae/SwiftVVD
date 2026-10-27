@@ -17,7 +17,7 @@ final class GraphicsViewportTests: XCTestCase {
                 return try XCTUnwrap(module.makeFunction(name: module.functionNames.first!.name, stage: module.functionNames.first!.stage))
             }
             var descriptor = RenderPipelineDescriptor()
-            descriptor.vertexFunction = try function("default.vert")
+            descriptor.vertexFunction = try function("default_vertex.vert")
             descriptor.fragmentFunction = try function("vertex_color.frag")
             descriptor.primitiveTopology = .triangleStrip
             descriptor.colorAttachments = [.init(index: 0, pixelFormat: .rgba8Unorm, blendState: .opaque)]
@@ -63,7 +63,7 @@ final class GraphicsViewportTests: XCTestCase {
                     pass.end()
                     let completed = expectation(description: "strip restart readback")
                     commands.addCompletedHandler { _ in completed.fulfill() }
-                    XCTAssertTrue(commands.commit())
+                    XCTAssertNoThrow(try commands.commit())
                     wait(for: [completed], timeout: 10)
                     let pixels = try readGraphicsRGBA8(texture, device: device)
                     if let reference { XCTAssertEqual(pixels, reference) }

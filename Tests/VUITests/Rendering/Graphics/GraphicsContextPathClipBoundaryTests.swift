@@ -77,8 +77,9 @@ final class GraphicsContextPathClipBoundaryTests: XCTestCase {
 
     private func assertInitializedAffinePathBuffers(suppliedInputs: Bool) throws {
         let references = try decodedResource("path_clip_affine_buffers")
-        let paths = try JSONSerialization.jsonObject(with: Data(
-            decodedResource("path_clip_affine_path_inputs"))) as! [[[Any]]]
+        // Decode decimal coordinates directly as Double, preserving input bits.
+        let paths = try JSONDecoder().decode([[AffinePathElement]].self, from: Data(
+            decodedResource("path_clip_affine_path_inputs")))
         let rows = try JSONSerialization.jsonObject(with: Data(
             decodedResource("path_clip_affine_buffer_inputs"))) as! [[String: Any]]
         XCTAssertEqual(rows.count, 1488)
@@ -91,17 +92,7 @@ final class GraphicsContextPathClipBoundaryTests: XCTestCase {
                 CGAffineTransform(scaleX: CGFloat(density), y: CGFloat(density)))
             var data = Path.PathData()
             for element in paths[scene / 4 % 32] {
-                func point(_ index: Int) -> CGPoint {
-                    CGPoint(x: (element[index] as! NSNumber).doubleValue,
-                            y: (element[index + 1] as! NSNumber).doubleValue)
-                }
-                switch element[0] as! String {
-                case "move": data.move(to: point(1))
-                case "line": data.addLine(to: point(1))
-                case "quad": data.addQuadCurve(to: point(1), control: point(3))
-                case "cubic": data.addCurve(to: point(1), control1: point(3), control2: point(5))
-                default: data.closeSubpath()
-                }
+                data.append(element.value)
             }
             var path = boundaryClipPath(scene / 4 % 32)
             if suppliedInputs {
@@ -119,6 +110,37 @@ final class GraphicsContextPathClipBoundaryTests: XCTestCase {
             offset += length
         }
         XCTAssertEqual(offset, references.count)
+    }
+
+    private struct AffinePathElement: Decodable {
+        let value: Path.Element
+
+        init(from decoder: Decoder) throws {
+            var input = try decoder.unkeyedContainer()
+            let command = try input.decode(String.self)
+            func point() throws -> CGPoint {
+                CGPoint(x: try input.decode(Double.self), y: try input.decode(Double.self))
+            }
+            switch command {
+            case "move": value = .move(to: try point())
+            case "line": value = .line(to: try point())
+            case "quad":
+                let end = try point()
+                value = .quadCurve(to: end, control: try point())
+            case "cubic":
+                let end = try point()
+                let first = try point()
+                value = .curve(to: end, control1: first, control2: try point())
+            case "close": value = .closeSubpath
+            default:
+                throw DecodingError.dataCorruptedError(in: input,
+                    debugDescription: "Unknown path command: \(command)")
+            }
+            guard input.isAtEnd else {
+                throw DecodingError.dataCorruptedError(in: input,
+                    debugDescription: "Unexpected path operands")
+            }
+        }
     }
 
     func testCurveSubdivisionAtIntegralBoundary() {
@@ -185,6 +207,21 @@ final class GraphicsContextPathClipBoundaryTests: XCTestCase {
                               bufferReferences: "", distinctInverseBuffers: true, affine: true)
     }
 
+    @MainActor
+    func testAnalyticBoundaryMasksWithoutHalfStageIO() async throws {
+        try await assertMasks(includeKind: { (12...27).contains($0) },
+                              maskReferences: pathClipInsideMaskReferences,
+                              bufferReferences: pathClipInsideBufferReferences,
+                              distinctInverseBuffers: false, disableHalfStageIO: true)
+        try await assertMasks(includeKind: { $0 != 4 && !(12...27).contains($0) },
+                              maskReferences: pathClipCroppedMaskReferences,
+                              bufferReferences: pathClipCroppedBufferReferences,
+                              distinctInverseBuffers: true, disableHalfStageIO: true)
+        try await assertMasks(includeKind: { $0 != 4 }, maskReferences: "",
+                              bufferReferences: "", distinctInverseBuffers: true,
+                              affine: true, disableHalfStageIO: true)
+    }
+
     func testInitializedCroppedBoundaryBuffers() throws {
         let references = try decodedReferences(pathClipAllBufferReferences)
         let metadata = try JSONSerialization.jsonObject(with: Data(
@@ -230,14 +267,16 @@ final class GraphicsContextPathClipBoundaryTests: XCTestCase {
     @MainActor
     private func assertMasks(includeKind: (Int) -> Bool, maskReferences: String,
                              bufferReferences: String, distinctInverseBuffers: Bool,
-                             affine: Bool = false) async throws {
+                             affine: Bool = false, disableHalfStageIO: Bool = false) async throws {
         let references = try affine ? decodedResource("path_clip_affine_aa_masks") :
             decodedReferences(maskReferences)
         let bufferReferences = try affine ? decodedResource("path_clip_affine_aa_buffers") :
             decodedReferences(bufferReferences)
         var offset = 0
         var bufferOffset = 0
-        try await withGraphicsTestDeviceContext { device in
+        try await withGraphicsTestDeviceContext { sourceDevice in
+            let device = disableHalfStageIO ? GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(
+                sourceDevice.device, features: sourceDevice.device.features.subtracting(.float16InputOutput))) : sourceDevice
             defer { retainedDeviceResources = nil }
             for input in 0..<(affine ? 12 : 2) {
                 let density = input % 2 + 1
@@ -285,7 +324,7 @@ final class GraphicsContextPathClipBoundaryTests: XCTestCase {
                         context.finish()
                         let done = expectation(description: "analytic boundary mask")
                         commands.addCompletedHandler { _ in done.fulfill() }
-                        XCTAssertTrue(commands.commit())
+                        XCTAssertNoThrow(try commands.commit())
                         wait(for: [done], timeout: 10)
                         let staging = try XCTUnwrap(device.makeCPUAccessible(texture: readable))
                         let pointer = try XCTUnwrap(staging.contents())
@@ -298,7 +337,10 @@ final class GraphicsContextPathClipBoundaryTests: XCTestCase {
                         }
                         if let directory = ProcessInfo.processInfo.environment[
                             "VUI_PATH_CLIP_BOUNDARY_MASK_CAPTURE_DIRECTORY"] {
-                            let folder = URL(fileURLWithPath: directory)
+                            let folder = disableHalfStageIO ?
+                                URL(fileURLWithPath: directory).appendingPathComponent("without_half_io")
+                                    .appendingPathComponent(affine ? "affine" : "base") :
+                                URL(fileURLWithPath: directory)
                             try FileManager.default.createDirectory(at: folder,
                                                                     withIntermediateDirectories: true)
                             let scene = profile * 256 + (density - 1) * 128 + kind * 4 +
@@ -454,7 +496,8 @@ final class GraphicsContextPathClipBoundaryTests: XCTestCase {
     private func boundsRecord(_ bounds: CGRect) -> Any {
         if bounds.isNull { return "null" }
         if bounds.isInfinite { return "infinite" }
-        return [bounds.minX, bounds.minY, bounds.width, bounds.height]
+        // JSONSerialization accepts Double on every supported Foundation.
+        return [bounds.minX, bounds.minY, bounds.width, bounds.height].map(Double.init)
     }
 
     private func assertBounds(_ bounds: CGRect, reference: Any, scene: Int, recorded: Bool) {
@@ -491,7 +534,7 @@ final class GraphicsContextPathClipBoundaryTests: XCTestCase {
         context.finish()
         let done = expectation(description: "path clip boundary readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         return try readGraphicsRGBA8(context.backdrop, device: device)
     }

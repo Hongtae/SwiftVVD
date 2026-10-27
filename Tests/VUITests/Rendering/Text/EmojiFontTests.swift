@@ -241,7 +241,7 @@ final class EmojiFontTests: XCTestCase {
             context.draw(text, in: rect, shading: .color(color))
             let completed = expectation(description: "Emoji GPU completion")
             buffer.addCompletedHandler { _ in completed.fulfill() }
-            XCTAssertTrue(buffer.commit())
+            XCTAssertNoThrow(try buffer.commit())
             wait(for: [completed], timeout: 5)
             let staging = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
             return Array(UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()), count: 96 * 80 * 4))

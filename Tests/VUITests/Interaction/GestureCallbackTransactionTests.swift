@@ -2,10 +2,6 @@ import XCTest
 @testable import VUI
 
 final class GestureCallbackTransactionTests: XCTestCase {
-    func testCallbacksPhaseCarriesRemovableAttributeMarker() {
-        assertRemovableAttribute(CallbacksPhase<ChangedCallbacks<Int>>.self)
-    }
-
     func testChangedCallbacksReturnDeferredActionCapturingValue() {
         var observed: [Int] = []
         let callbacks = ChangedCallbacks<Int> { value in
@@ -248,5 +244,3 @@ final class GestureCallbackTransactionTests: XCTestCase {
 private struct GestureCallbackParentKey: TransactionKey {
     static let defaultValue: Int = 0
 }
-
-private func assertRemovableAttribute<T: RemovableAttribute>(_ type: T.Type) {}

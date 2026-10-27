@@ -1,3 +1,4 @@
+import Synchronization
 import XCTest
 @testable import VVD
 @testable import VUI
@@ -526,7 +527,8 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 context.clear(with: clearColor)
             }
             handler(context)
-            XCTAssertTrue(commandBuffer.commit())
+            do { try commandBuffer.commit() }
+            catch { XCTFail("Submission failed: \(error)") }
         }
         var redraw = false
         for tick in 0...3 {
@@ -566,17 +568,18 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
             in: initialContext
         )
         let initialCondition = NSCondition()
-        var initialCompleted = false
+        let initialCompleted = Mutex(false)
         initialCommandBuffer.addCompletedHandler { _ in
             initialCondition.lock()
-            initialCompleted = true
+            initialCompleted.withLock { $0 = true }
             initialCondition.broadcast()
             initialCondition.unlock()
         }
         initialCondition.lock()
-        XCTAssertTrue(initialCommandBuffer.commit())
+        do { try initialCommandBuffer.commit() }
+        catch { XCTFail("Submission failed: \(error)") }
         let initialTimeout = Date(timeIntervalSinceNow: 5)
-        while !initialCompleted {
+        while !initialCompleted.withLock({ $0 }) {
             if !initialCondition.wait(until: initialTimeout) {
                 XCTFail("GPU command buffer timed out")
                 break
@@ -623,17 +626,18 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
             in: context
         )
         let condition = NSCondition()
-        var completed = false
+        let completed = Mutex(false)
         commandBuffer.addCompletedHandler { _ in
             condition.lock()
-            completed = true
+            completed.withLock { $0 = true }
             condition.broadcast()
             condition.unlock()
         }
         condition.lock()
-        XCTAssertTrue(commandBuffer.commit())
+        do { try commandBuffer.commit() }
+        catch { XCTFail("Submission failed: \(error)") }
         let timeout = Date(timeIntervalSinceNow: 5)
-        while !completed {
+        while !completed.withLock({ $0 }) {
             if !condition.wait(until: timeout) {
                 XCTFail("GPU command buffer timed out")
                 break
@@ -3720,7 +3724,8 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 context.clear(with: clearColor)
             }
             handler(context)
-            XCTAssertTrue(commandBuffer.commit())
+            do { try commandBuffer.commit() }
+            catch { XCTFail("Submission failed: \(error)") }
         }
         let startDate = controller.date
         var tick: UInt64 = 0
@@ -3857,7 +3862,8 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 context.clear(with: clearColor)
             }
             handler(context)
-            XCTAssertTrue(commandBuffer.commit())
+            do { try commandBuffer.commit() }
+            catch { XCTFail("Submission failed: \(error)") }
         }
         let startDate = controller.date
         var tick: UInt64 = 0
@@ -4575,7 +4581,8 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 context.clear(with: clearColor)
             }
             handler(context)
-            XCTAssertTrue(commandBuffer.commit())
+            do { try commandBuffer.commit() }
+            catch { XCTFail("Submission failed: \(error)") }
         }
 
         controller.updateFrame(
@@ -4621,17 +4628,18 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
             in: context
         )
         let condition = NSCondition()
-        var completed = false
+        let completed = Mutex(false)
         commandBuffer.addCompletedHandler { _ in
             condition.lock()
-            completed = true
+            completed.withLock { $0 = true }
             condition.broadcast()
             condition.unlock()
         }
         condition.lock()
-        XCTAssertTrue(commandBuffer.commit())
+        do { try commandBuffer.commit() }
+        catch { XCTFail("Submission failed: \(error)") }
         let timeout = Date(timeIntervalSinceNow: 5)
-        while !completed {
+        while !completed.withLock({ $0 }) {
             if !condition.wait(until: timeout) {
                 XCTFail("GPU command buffer timed out")
                 break
@@ -4818,7 +4826,8 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 context.clear(with: clearColor)
             }
             handler(context)
-            XCTAssertTrue(commandBuffer.commit())
+            do { try commandBuffer.commit() }
+            catch { XCTFail("Submission failed: \(error)") }
         }
         let startDate = controller.date
         var tick: UInt64 = 0
@@ -4897,7 +4906,8 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 context.clear(with: clearColor)
             }
             handler(context)
-            XCTAssertTrue(commandBuffer.commit())
+            do { try commandBuffer.commit() }
+            catch { XCTFail("Submission failed: \(error)") }
         }
         let startDate = controller.date
         var tick: UInt64 = 0
@@ -5080,7 +5090,8 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 context.clear(with: clearColor)
             }
             handler(context)
-            XCTAssertTrue(commandBuffer.commit())
+            do { try commandBuffer.commit() }
+            catch { XCTFail("Submission failed: \(error)") }
         }
         let startDate = controller.date
         var tick: UInt64 = 0
@@ -5186,7 +5197,8 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 context.clear(with: clearColor)
             }
             handler(context)
-            XCTAssertTrue(commandBuffer.commit())
+            do { try commandBuffer.commit() }
+            catch { XCTFail("Submission failed: \(error)") }
         }
         let startDate = controller.date
         var tick: UInt64 = 0
@@ -5432,7 +5444,8 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 context.clear(with: clearColor)
             }
             handler(context)
-            XCTAssertTrue(commandBuffer.commit())
+            do { try commandBuffer.commit() }
+            catch { XCTFail("Submission failed: \(error)") }
         }
         let startDate = controller.date
         var tick: UInt64 = 0
@@ -5545,7 +5558,8 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 context.clear(with: clearColor)
             }
             handler(context)
-            XCTAssertTrue(commandBuffer.commit())
+            do { try commandBuffer.commit() }
+            catch { XCTFail("Submission failed: \(error)") }
         }
         let startDate = controller.date
         var tick: UInt64 = 0
@@ -5721,7 +5735,8 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 context.clear(with: clearColor)
             }
             handler(context)
-            XCTAssertTrue(commandBuffer.commit())
+            do { try commandBuffer.commit() }
+            catch { XCTFail("Submission failed: \(error)") }
         }
         let startDate = controller.date
         let renderer = DisplayList.GraphicsRenderer()
@@ -5775,17 +5790,18 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 in: context
             )
             let condition = NSCondition()
-            var completed = false
+            let completed = Mutex(false)
             commandBuffer.addCompletedHandler { _ in
                 condition.lock()
-                completed = true
+                completed.withLock { $0 = true }
                 condition.broadcast()
                 condition.unlock()
             }
             condition.lock()
-            XCTAssertTrue(commandBuffer.commit())
+            do { try commandBuffer.commit() }
+            catch { XCTFail("Submission failed: \(error)") }
             let timeout = Date(timeIntervalSinceNow: 5)
-            while !completed {
+            while !completed.withLock({ $0 }) {
                 if !condition.wait(until: timeout) {
                     XCTFail("GPU command buffer timed out")
                     break
@@ -6200,7 +6216,8 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 context.clear(with: clearColor)
             }
             handler(context)
-            XCTAssertTrue(commandBuffer.commit())
+            do { try commandBuffer.commit() }
+            catch { XCTFail("Submission failed: \(error)") }
         }
         let startDate = controller.date
         var tick: UInt64 = 0
@@ -6334,7 +6351,8 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 context.clear(with: clearColor)
             }
             handler(context)
-            XCTAssertTrue(commandBuffer.commit())
+            do { try commandBuffer.commit() }
+            catch { XCTFail("Submission failed: \(error)") }
         }
         let startDate = controller.date
         var tick: UInt64 = 0
@@ -6517,7 +6535,8 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 context.clear(with: clearColor)
             }
             handler(context)
-            XCTAssertTrue(commandBuffer.commit())
+            do { try commandBuffer.commit() }
+            catch { XCTFail("Submission failed: \(error)") }
         }
         let startDate = controller.date
         var tick: UInt64 = 0
@@ -6733,7 +6752,8 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 context.clear(with: clearColor)
             }
             handler(context)
-            XCTAssertTrue(commandBuffer.commit())
+            do { try commandBuffer.commit() }
+            catch { XCTFail("Submission failed: \(error)") }
         }
         let startDate = controller.date
         var tick: UInt64 = 0
@@ -6814,7 +6834,8 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 context.clear(with: clearColor)
             }
             handler(context)
-            XCTAssertTrue(commandBuffer.commit())
+            do { try commandBuffer.commit() }
+            catch { XCTFail("Submission failed: \(error)") }
         }
         let startDate = controller.date
         var tick: UInt64 = 0
@@ -6920,7 +6941,8 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 context.clear(with: clearColor)
             }
             handler(context)
-            XCTAssertTrue(commandBuffer.commit())
+            do { try commandBuffer.commit() }
+            catch { XCTFail("Submission failed: \(error)") }
         }
         let startDate = controller.date
         var tick: UInt64 = 0
@@ -7049,7 +7071,8 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
                 context.clear(with: clearColor)
             }
             handler(context)
-            XCTAssertTrue(commandBuffer.commit())
+            do { try commandBuffer.commit() }
+            catch { XCTFail("Submission failed: \(error)") }
         }
         let startDate = controller.date
         var tick: UInt64 = 0

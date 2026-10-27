@@ -1,3 +1,4 @@
+import Synchronization
 import XCTest
 import VVD
 @testable import VUI
@@ -38,17 +39,17 @@ final class GraphicsContextRenderPassTests: XCTestCase {
         }
         root.finish()
         let condition = NSCondition()
-        var completed = false
+        let completed = Mutex(false)
         commands.addCompletedHandler { _ in
             condition.lock()
-            completed = true
+            completed.withLock { $0 = true }
             condition.broadcast()
             condition.unlock()
         }
         condition.lock()
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         let timeout = Date(timeIntervalSinceNow: 10)
-        while !completed {
+        while !completed.withLock({ $0 }) {
             if !condition.wait(until: timeout) {
                 XCTFail("GPU command buffer timed out")
                 break
@@ -67,6 +68,7 @@ final class GraphicsContextRenderPassTests: XCTestCase {
     }
 
     private final class TestTexture: Texture, @unchecked Sendable {
+        let allocatedSize = 0
         let format: PixelFormat
         var formatReads = 0
 
@@ -150,7 +152,7 @@ final class GraphicsContextRenderPassTests: XCTestCase {
                 renderTarget: TestTexture(.stencil8), resolveTarget: TestTexture(.depth32Float))
         )
         let pass = RenderCommandPass(
-            encoder: TestEncoder(), descriptor: descriptor, sampleCount: 4)
+            encoder: TestEncoder(), descriptor: descriptor, viewport: .zero, sampleCount: 4)
 
         XCTAssertEqual(pass.colorFormat, .rgba8Unorm)
         XCTAssertEqual(pass.depthFormat, .stencil8)
@@ -166,7 +168,7 @@ final class GraphicsContextRenderPassTests: XCTestCase {
             ], depthStencilAttachment: .init(resolveTarget: TestTexture(.stencil8)))
         ] {
             let pass = RenderCommandPass(
-                encoder: TestEncoder(), descriptor: descriptor, sampleCount: 1)
+                encoder: TestEncoder(), descriptor: descriptor, viewport: .zero, sampleCount: 1)
             XCTAssertEqual(pass.colorFormat, .invalid)
             XCTAssertEqual(pass.depthFormat, .invalid)
         }
@@ -177,7 +179,7 @@ final class GraphicsContextRenderPassTests: XCTestCase {
             colorAttachments: [.init(renderTarget: TestTexture(.rgba8Unorm))],
             depthStencilAttachment: .init(renderTarget: TestTexture(.stencil8)))
         let pass = RenderCommandPass(
-            encoder: TestEncoder(), descriptor: descriptor, sampleCount: 4)
+            encoder: TestEncoder(), descriptor: descriptor, viewport: .zero, sampleCount: 4)
 
         descriptor.colorAttachments[0].renderTarget = TestTexture(.bgra8Unorm)
         descriptor.depthStencilAttachment.renderTarget = nil
@@ -198,7 +200,7 @@ final class GraphicsContextRenderPassTests: XCTestCase {
             ],
             depthStencilAttachment: .init(renderTarget: depth, resolveTarget: unused))
         let pass = RenderCommandPass(
-            encoder: TestEncoder(), descriptor: descriptor, sampleCount: 1)
+            encoder: TestEncoder(), descriptor: descriptor, viewport: .zero, sampleCount: 1)
 
         for _ in 0..<8 {
             XCTAssertEqual(pass.colorFormat, .rgba8Unorm)
@@ -212,7 +214,7 @@ final class GraphicsContextRenderPassTests: XCTestCase {
     func testEndCompletesEncoderOnlyOnce() {
         let encoder = TestEncoder()
         let pass = RenderCommandPass(
-            encoder: encoder, descriptor: RenderPassDescriptor(), sampleCount: 1)
+            encoder: encoder, descriptor: RenderPassDescriptor(), viewport: .zero, sampleCount: 1)
         pass.end()
         pass.end()
         XCTAssertEqual(encoder.endCount, 1)
@@ -231,7 +233,7 @@ final class GraphicsContextRenderPassTests: XCTestCase {
                     encoder: encoder,
                     descriptor: RenderPassDescriptor(depthStencilAttachment: .init(
                         renderTarget: format == .invalid ? nil : TestTexture(format))),
-                    sampleCount: 1)
+                    viewport: .zero, sampleCount: 1)
                 XCTAssertEqual(encoder.frontFacings, [.clockwise])
                 XCTAssertEqual(encoder.stencilReferences, hasStencil ? [0] : [])
                 XCTAssertTrue(encoder.cullModes.isEmpty)
@@ -251,7 +253,7 @@ final class GraphicsContextRenderPassTests: XCTestCase {
             encoder: encoder,
             descriptor: RenderPassDescriptor(depthStencilAttachment: .init(
                 resolveTarget: TestTexture(.stencil8))),
-            sampleCount: 4)
+            viewport: .zero, sampleCount: 4)
         XCTAssertEqual(encoder.frontFacings, [.clockwise])
         XCTAssertTrue(encoder.stencilReferences.isEmpty)
         pass.end()
@@ -274,7 +276,7 @@ final class GraphicsContextRenderPassTests: XCTestCase {
             descriptor: RenderPassDescriptor(
                 colorAttachments: [.init(renderTarget: context.sourceTexture)],
                 depthStencilAttachment: .init(renderTarget: context.stencilBuffer)),
-            sampleCount: 1)
+            viewport: .zero, sampleCount: 1)
         let copy = pass
         let bounds = CGRect(x: 1, y: 1, width: 6, height: 6)
         let path = Path(bounds)
@@ -395,7 +397,7 @@ final class GraphicsContextRenderPassTests: XCTestCase {
         encoder.setStencilReferenceValues(front: 37, back: 91)
         let pass = RenderCommandPass(
             encoder: encoder, descriptor: descriptor,
-            sampleCount: msaa ? targets.msaaSampleCount : 1)
+            viewport: .zero, sampleCount: msaa ? targets.msaaSampleCount : 1)
         let prepareDraw = {
             if repeatStatePerDraw {
                 encoder.setFrontFacing(.clockwise)
@@ -430,17 +432,17 @@ final class GraphicsContextRenderPassTests: XCTestCase {
         pass.end()
 
         let condition = NSCondition()
-        var completed = false
+        let completed = Mutex(false)
         commands.addCompletedHandler { _ in
             condition.lock()
-            completed = true
+            completed.withLock { $0 = true }
             condition.broadcast()
             condition.unlock()
         }
         condition.lock()
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         let timeout = Date(timeIntervalSinceNow: 5)
-        while !completed {
+        while !completed.withLock({ $0 }) {
             if !condition.wait(until: timeout) {
                 XCTFail("GPU command buffer timed out")
                 break

@@ -43,7 +43,7 @@ final class VulkanImageOwnershipTests: XCTestCase {
         encoder.copy(from: staging, sourceOffset: bufferOrigin,
                      to: texture, destinationOffset: origin, size: size)
         encoder.endEncoding()
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
     }
 
     private func read(_ texture: Texture, on queue: CommandQueue,
@@ -60,7 +60,7 @@ final class VulkanImageOwnershipTests: XCTestCase {
         encoder.endEncoding()
         let finished = DispatchSemaphore(value: 0)
         commands.addCompletedHandler { _ in finished.signal() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         let result = finished.wait(timeout: .now() + 10)
         if result != .success, let gate = gate as? VulkanTimelineSemaphore {
             // Unblock teardown after a failed ordering assertion.
@@ -123,7 +123,9 @@ final class VulkanImageOwnershipTests: XCTestCase {
             }
             let submitted = commands
             DispatchQueue.concurrentPerform(iterations: submitted.count) { index in
-                if !submitted[index].commit() {
+                do {
+                    try submitted[index].commit()
+                } catch {
                     XCTFail("Concurrent image submission failed")
                     completed.leave()
                 }
@@ -178,7 +180,7 @@ final class VulkanImageOwnershipTests: XCTestCase {
             // Exercise the recovery window after a real source release was
             // submitted, without adding a production submission-failure hook.
             if releaseBeforeReject {
-                XCTAssertTrue(VulkanCommandBuffer.imageOwnership?.prepare() == true)
+                XCTAssertNoThrow(try XCTUnwrap(VulkanCommandBuffer.imageOwnership).prepare())
             }
             return false
         }
@@ -193,7 +195,7 @@ final class VulkanImageOwnershipTests: XCTestCase {
             try upload(texture, on: queues[0])
             let rejected = try XCTUnwrap(queues[1].makeCommandBuffer() as? VulkanCommandBuffer)
             rejected.endEncoder(RejectedEncoder(image: image, queue: queues[1], releaseBeforeReject: false))
-            XCTAssertFalse(rejected.commit())
+            XCTAssertThrowsError(try rejected.commit())
             XCTAssertEqual(image.layout(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
             XCTAssertEqual(try read(texture, on: queues[2]), pixels)
         }
@@ -209,7 +211,7 @@ final class VulkanImageOwnershipTests: XCTestCase {
                 try upload(texture, on: queues[0])
                 let rejected = try XCTUnwrap(queues[1].makeCommandBuffer() as? VulkanCommandBuffer)
                 rejected.endEncoder(RejectedEncoder(image: image, queue: queues[1], releaseBeforeReject: true))
-                XCTAssertFalse(rejected.commit())
+                XCTAssertThrowsError(try rejected.commit())
                 XCTAssertEqual(image.layout(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
                 XCTAssertEqual(try read(texture, on: queues[retryIndex]), pixels)
                 XCTAssertEqual(try read(texture, on: queues[0]), pixels)

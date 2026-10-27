@@ -10,31 +10,48 @@ import VVD
 
 extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fill == RBFill.Custom {
     func canRenderCustom(options: RBDisplayList.RenderingOptions) -> Bool {
-        guard style == nil, blendMode == .normal, coverage.flags == 0,
+        guard style == nil,
+              blendMode == .normal ||
+                blendMode == .multiply ||
+                coverage.kind == 7 && coverage.strokeWidth > 0 && blendMode == .copy ||
+                coverage.kind == 2 && coverage.strokeWidth > 0 &&
+                    (blendMode == .copy || blendMode == .clear) &&
+                    (clip == nil || clip!.isRectangular) &&
+                    (options.receiverClip == nil || options.receiverClip!.isRectangular),
+              coverage.flags == 0,
               (coverage.kind == 0 || (2...8).contains(coverage.kind)), coverage.mode <= 1,
               coverage.strokeWidth.isFinite, coverage.strokeWidth >= 0, coverage.blurDistance == 0,
-              alpha.isFinite, (0...1).contains(alpha), canRenderClips(options: options) else { return false }
+              alpha.isFinite, (0...1).contains(alpha),
+              canRenderClips(options: options, allowsPath: coverage.mode == 1) else { return false }
         let pixels = transform.concatenating(options.transform).concatenating(options.pixels)
         guard RBDisplayList.Style.isFiniteInvertible(pixels) else { return false }
         if coverage.kind == 0 { return true }
         let geometry = CGAffineTransform(scaleX: CGFloat(coverage.aspect), y: 1).concatenating(pixels)
-        return coverage.lowering(pixelTransform: geometry, clipBounds: options.viewport) != nil
+        guard let lowering = coverage.lowering(pixelTransform: geometry, clipBounds: options.viewport) else { return false }
+        // Copy keeps the concrete distance receiver selected after lowering.
+        // Small-area and unequal-corner variants retain their own executors.
+        return blendMode == .normal || blendMode == .multiply || coverage.kind == 2 ||
+            lowering.kind == 3 && lowering.innerInsets == .zero
     }
 
     func renderCustom(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
                       offset: SIMD2<Int32>, masked: Bool, blend: RBBlendFunction) -> Bool {
-        precondition(blend == .normal)
+        precondition(blend == .normal || blend == .multiply ||
+            (coverage.kind == 2 && coverage.strokeWidth > 0 && blend.function <= 1 && !masked ||
+             coverage.kind == 7 && coverage.strokeWidth > 0 && blend.function == 0) &&
+            coverage.mode <= 1)
         if coverage.kind == 0 { return true }
         guard let context = state.context, let params = state.params else {
             preconditionFailure("A Custom item requires its active task and rendering parameters.")
         }
-        guard let scissor = pass.scissor else { return true }
+        guard pass.scissor != nil else { return true }
         let options = context.pointee.task.options
         var pixels = transform.concatenating(options.transform).concatenating(options.pixels)
         pixels.tx += CGFloat(offset.x)
         pixels.ty += CGFloat(offset.y)
-        let region = CGRect(x: Int(scissor.x), y: Int(scissor.y), width: Int(scissor.z), height: Int(scissor.w))
         let geometry = CGAffineTransform(scaleX: CGFloat(coverage.aspect), y: 1).concatenating(pixels)
+        let region = CGRect(x: Int(pass.scissor!.x), y: Int(pass.scissor!.y),
+                            width: Int(pass.scissor!.z), height: Int(pass.scissor!.w))
         guard let lowering = coverage.lowering(pixelTransform: geometry, clipBounds: region) else { return false }
         if lowering.drawBounds.isEmpty { return true }
         guard let width = Int32(exactly: pass.viewport.width),
@@ -42,19 +59,29 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         let receiving = RBAffineTransform(pixels) * RBAffineTransform(
             CGAffineTransform(translationX: -pass.viewport.minX, y: -pass.viewport.minY))
         let coordinates = fill.setCustom(passSize: SIMD2(width, height), transform: receiving)
+        let paintAlpha = alpha * Float16(options.opacity)
+        let blendBits = blend == .normal ? pass.blendStateBits(opaque: false) :
+            (blend == .plusLighter ? 11 : blend.function) << 16 |
+            (pass.outputAttachment == 2 ? 32768 : 0)
+        let commandState = SIMD2<UInt32>(0,
+                                        blendBits | (masked ? 16384 : 0))
         let draw = RBCustomPrimitiveDraw(lowering: lowering, transform: geometry,
                                         coordinates: coordinates, viewport: pass.viewport)
+        // Smooth copy/clear mixes the unmodified paint and destination using
+        // geometry coverage. Hard coverage retains its fixed blend factors.
+        let factors = blend == .normal ? pass.colorBlend :
+            blend.colorBlendState(partialCoverage: masked || lowering.mode != 1 && lowering.kind != 1)
         return pass.frame.recordCustomShader(taskPass: pass,
             deviceResources: params.deviceResources, uploadBufferArena: params.uploadBufferArena,
             preparedImages: state.preparedCustomImages(for: self),
-            taskAlpha: alpha * Float16(options.opacity), taskMasked: masked,
+            taskAlpha: paintAlpha, taskMasked: masked,
             closure: fill.closure, dithersColor: fill.dithersColor, usage: .shapeStyle,
             boundingRect: draw.bounds, sourceTexture: nil, stencil: .ignore,
-            vertices: draw.vertices, blendState: pass.colorBlend,
+            vertices: draw.vertices, blendState: factors ?? .opaque,
             drawingContext: .init(vectors: coordinates + [.zero, .zero, .zero, .zero, SIMD2(repeating: 1)]),
-            primitiveCoverage: draw.constants,
+            primitiveCoverage: draw.constants, rasterViewport: draw.rasterViewport, paintBlend: factors == nil ? blend.function : nil,
             primitiveIndexDraws: pass.device.primitiveIndexDraws(hasInnerMesh: draw.hasInnerMesh),
-            customFill: fill).handled
+            customFill: fill, primitiveSource: (coverage, pixels), preparedState: commandState).handled
     }
 }
 
@@ -63,6 +90,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
 private struct RBCustomPrimitiveDraw {
     let vertices: [_Vertex]
     let constants: [SIMD4<Float>]
+    let rasterViewport: CGRect?
     let hasInnerMesh: Bool
     let bounds: CGRect
 
@@ -78,13 +106,18 @@ private struct RBCustomPrimitiveDraw {
         let axisX = SIMD2(Float(lowering.frame.width * matrix.a) * sx, Float(lowering.frame.width * matrix.b) * sy)
         let axisY = SIMD2(Float(lowering.frame.height * matrix.c) * sx, Float(lowering.frame.height * matrix.d) * sy)
         let unitWidth = lowering.expandedWidth * lowering.reciprocalHeight
+        let rasterViewport = RBPrimitiveRaster.viewport(for: lowering, in: viewport)
+        self.rasterViewport = rasterViewport
         func corner(_ u: Float, _ v: Float, _ x: Float, _ y: Float) -> _Vertex {
             let point = SIMD2(origin.x.addingProduct(v, axisY.x).addingProduct(u, axisX.x),
                               origin.y.addingProduct(v, axisY.y).addingProduct(u, axisX.y))
             let paint = SIMD2(coordinates[2].x.addingProduct(point.y, coordinates[1].x)
                 .addingProduct(point.x, coordinates[0].x),
                 coordinates[2].y.addingProduct(point.y, coordinates[1].y).addingProduct(point.x, coordinates[0].y))
-            return _Vertex(position: (point.x, point.y),
+            let position = (point.x, point.y)
+            let rasterPosition = rasterViewport != nil || lowering.kind == 2 && lowering.strokeRadius > 0
+                ? RBPrimitiveRaster.position(position, viewport: viewport, rasterViewport: rasterViewport) : position
+            return _Vertex(position: rasterPosition,
                 texcoord: ((point.x + 1) * 0.5, (1 - point.y) * 0.5), color: (x, y, paint.x, paint.y))
         }
         let halfWidth = unitWidth * 0.5
@@ -108,7 +141,8 @@ private struct RBCustomPrimitiveDraw {
 
 extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == RBFill.Custom {
     func canRenderCustom(options: RBDisplayList.RenderingOptions) -> Bool {
-        guard style == nil, blendMode == .normal, coverage.rule <= 1, coverage.mode <= 1,
+        guard style == nil, blendMode == .normal || blendMode == .multiply,
+              coverage.rule <= 1, coverage.mode <= 1,
               alpha.isFinite, (0...1).contains(alpha), canRenderClips(options: options) else { return false }
         let pixels = transform.concatenating(options.transform).concatenating(options.pixels)
         let basis = coverage.transform.map { $0.concatenating(pixels) } ?? pixels
@@ -117,7 +151,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == 
 
     func renderCustom(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
                       offset: SIMD2<Int32>, masked: Bool, blend: RBBlendFunction) -> Bool {
-        precondition(blend == .normal)
+        precondition(blend == .normal || blend == .multiply)
         guard let context = state.context, let params = state.params else {
             preconditionFailure("A Custom Path requires its active task and parameters.")
         }
@@ -134,7 +168,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == 
         let coordinates = fill.setCustom(passSize: SIMD2(width, height), transform: receiving)
         return immediate.render(fill, coordinates: coordinates,
             alpha: alpha * Float16(options.opacity), masked: masked,
-            images: state.preparedCustomImages(for: self), params: params)
+            blend: blend, images: state.preparedCustomImages(for: self), params: params)
     }
 }
 

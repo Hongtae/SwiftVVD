@@ -3,39 +3,25 @@ import VVD
 @testable import VUI
 
 final class GraphicsContextCompositionFailureTests: XCTestCase {
-    private final class RejectingUploadDevice: GraphicsDevice, @unchecked Sendable {
-        let name = "Rejecting upload device"
-        var features: GraphicsDeviceFeatures { base?.features ?? [] }
-        let base: GraphicsDevice?
+    private final class RejectingUploadDevice: GraphicsDeviceFeatureMask, @unchecked Sendable {
+        override var name: String { "Rejecting upload device" }
         private var allowedAllocations: Int
         var rejectsUploads = false
-        init(base: GraphicsDevice? = nil, allowedAllocations: Int = 0) {
-            self.base = base
+
+        init(base: GraphicsDevice, allowedAllocations: Int = 0) {
             self.allowedAllocations = allowedAllocations
+            super.init(base, features: base.features)
         }
-        func makeBuffer(length: Int, storageMode: StorageMode, cpuCacheMode: CPUCacheMode) -> GPUBuffer? {
+
+        override func makeBuffer(length: Int, storageMode: StorageMode, cpuCacheMode: CPUCacheMode) -> GPUBuffer? {
             if !rejectsUploads {
-                return base?.makeBuffer(length: length, storageMode: storageMode, cpuCacheMode: cpuCacheMode)
+                return super.makeBuffer(length: length, storageMode: storageMode, cpuCacheMode: cpuCacheMode)
             }
             guard allowedAllocations > 0 else { return nil }
             allowedAllocations -= 1
             // A small real chunk lets a later upload fail after earlier draws encoded.
-            return base?.makeBuffer(length: min(length, 256), storageMode: storageMode, cpuCacheMode: cpuCacheMode)
+            return super.makeBuffer(length: min(length, 256), storageMode: storageMode, cpuCacheMode: cpuCacheMode)
         }
-        func makeCommandQueue(flags: CommandQueueFlags) -> CommandQueue? { base?.makeCommandQueue(flags: flags) }
-        func makeShaderModule(from module: VVD.SPIRVModule) -> ShaderModule? { base?.makeShaderModule(from: module) }
-        func makeShaderBindingSet(layout: ShaderBindingSetLayout) -> ShaderBindingSet? { base?.makeShaderBindingSet(layout: layout) }
-        func makeRenderPipelineState(descriptor: RenderPipelineDescriptor,
-                                     reflection: UnsafeMutablePointer<PipelineReflection>?) -> RenderPipelineState? { base?.makeRenderPipelineState(descriptor: descriptor, reflection: reflection) }
-        func makeComputePipelineState(descriptor: ComputePipelineDescriptor,
-                                      reflection: UnsafeMutablePointer<PipelineReflection>?) -> ComputePipelineState? { base?.makeComputePipelineState(descriptor: descriptor, reflection: reflection) }
-        func makeDepthStencilState(descriptor: DepthStencilDescriptor) -> DepthStencilState? { base?.makeDepthStencilState(descriptor: descriptor) }
-        func makeTexture(descriptor: TextureDescriptor) -> Texture? { base?.makeTexture(descriptor: descriptor) }
-        func makeTransientRenderTarget(type: TextureType, pixelFormat: PixelFormat,
-                                       width: Int, height: Int, depth: Int, sampleCount: Int) -> Texture? { base?.makeTransientRenderTarget(type: type, pixelFormat: pixelFormat, width: width, height: height, depth: depth, sampleCount: sampleCount) }
-        func makeSamplerState(descriptor: SamplerDescriptor) -> SamplerState? { base?.makeSamplerState(descriptor: descriptor) }
-        func makeEvent() -> GPUEvent? { base?.makeEvent() }
-        func makeSemaphore() -> GPUSemaphore? { base?.makeSemaphore() }
     }
 
     func testSmoothStrokeUploadFailureEndsPassesWithoutPublishingDestination() throws {
@@ -104,7 +90,7 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
             XCTAssertTrue(try XCTUnwrap(commands.encoders.last).isCompleted)
             let done = expectation(description: "Following clear completes")
             commands.addCompletedHandler { _ in done.fulfill() }
-            XCTAssertTrue(commands.commit())
+            XCTAssertNoThrow(try commands.commit())
             wait(for: [done], timeout: 10)
         }
     }
@@ -139,7 +125,7 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(commands.encoders.last).isCompleted)
         let done = expectation(description: "Following work completes")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
     }
 
@@ -172,8 +158,8 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
             XCTAssertTrue(commands.status == .ready)
             try clearWithoutUpload(context, color: .green)
             finish(commands)
-            XCTAssertEqual(Array(try readGraphicsRGBA8(context.backdrop, device: device).prefix(4)), [0,255,0,255])
-            XCTAssertEqual(Array(try readGraphicsRGBA8(source, device: device).prefix(4)), [255,0,0,255])
+            XCTAssertEqual(Array(try readGraphicsRGBA8(GraphicsDeviceFeatureMask.unwrappedTexture(context.backdrop), device: device).prefix(4)), [0,255,0,255])
+            XCTAssertEqual(Array(try readGraphicsRGBA8(GraphicsDeviceFeatureMask.unwrappedTexture(source), device: device).prefix(4)), [255,0,0,255])
         }
     }
 
@@ -195,8 +181,8 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         XCTAssertTrue(commands.encoders.allSatisfy(\.isCompleted))
         XCTAssertTrue(commands.status == .ready)
         finish(commands)
-        XCTAssertEqual(Array(try readGraphicsRGBA8(source, device: device).prefix(4)), [255,0,0,255])
-        XCTAssertEqual(Array(try readGraphicsRGBA8(backdrop, device: device).prefix(4)), [0,0,255,255])
+        XCTAssertEqual(Array(try readGraphicsRGBA8(GraphicsDeviceFeatureMask.unwrappedTexture(source), device: device).prefix(4)), [255,0,0,255])
+        XCTAssertEqual(Array(try readGraphicsRGBA8(GraphicsDeviceFeatureMask.unwrappedTexture(backdrop), device: device).prefix(4)), [0,0,255,255])
     }
 
     func testLinearBlurFailurePreservesSourceAcrossIntermediatePasses() throws {
@@ -220,7 +206,7 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
             XCTAssertTrue(commands.encoders.allSatisfy(\.isCompleted))
             XCTAssertTrue(commands.status == .ready)
             finish(commands)
-            let staging = try XCTUnwrap(device.makeCPUAccessible(texture: source))
+            let staging = try XCTUnwrap(device.makeCPUAccessible(texture: GraphicsDeviceFeatureMask.unwrappedTexture(source)))
             let pointer = try XCTUnwrap(staging.contents())
             XCTAssertEqual(Array(UnsafeRawBufferPointer(start: pointer, count: 4)), [255, 0, 0, 255])
         }
@@ -252,8 +238,11 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         func encodeSignalSemaphore(_ semaphore: any GPUSemaphore, value: UInt64) {
             base.encodeSignalSemaphore(semaphore, value: value)
         }
-        func addCompletedHandler(_ handler: @escaping CommandBufferHandler) { base.addCompletedHandler(handler) }
-        @discardableResult func commit() -> Bool { base.commit() }
+        func addCompletedHandler(_ handler: @escaping @Sendable (CommandBuffer) -> Void) { base.addCompletedHandler(handler) }
+        func addCompletedHandler(_ handler: @escaping @Sendable (CommandBuffer, CommandBufferError?) -> Void) {
+            base.addCompletedHandler(handler)
+        }
+        func commit() throws(CommandBufferError) { try base.commit() }
     }
 
     // Setup and recovery must not consume the allocations reserved for the
@@ -268,7 +257,7 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
     private func finish(_ commands: any CommandBuffer) {
         let done = expectation(description: "GPU completion after failure")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
     }
 
@@ -284,14 +273,15 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
     private func failingUploadContext(_ commands: any CommandBuffer, size: CGSize,
                                       allowedAllocations: Int = 0,
                                       colorFormat: PixelFormat = .rgba8Unorm) throws -> GraphicsContext {
-        let receiver = RenderPassCountingCommandBuffer(commands)
         let rejecting = RejectingUploadDevice(base: commands.device, allowedAllocations: allowedAllocations)
+        let receiver = RenderPassCountingCommandBuffer(rejecting.wrapping(commands))
         receiver.deviceOverride = rejecting
-        let owner = RBDevice(device: receiver.device)
-        defer { withExtendedLifetime(owner) {} }
-        let frame = RBRenderFrame(device: owner.rbDevice, commandBuffer: receiver)
         // Inject draw-upload failures after the Device's immutable index storage
         // is ready; this fixture does not simulate fatal Device initialization.
+        let immutableResources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: receiver.commandQueue))
+        defer { withExtendedLifetime(immutableResources) {} }
+        let frame = RBRenderFrame(device: immutableResources.renderDevice,
+                                  commandBuffer: receiver)
         rejecting.rejectsUploads = true
         return try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
             viewport: CGRect(origin: .zero, size: size), contentOffset: .zero,
@@ -331,7 +321,7 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         try clearWithoutUpload(root, color: .blue)
         let backdrop = root.backdrop
         let bounds = root.contentBoundsState.bounds
-        try root.drawLayer(in: root.viewport) { child, _ in
+        try root.rasterizeLayer(in: root.viewport) { child, _ in
             try clearWithoutUpload(child, color: .red)
         }
         XCTAssertTrue(root.backdrop === backdrop)
@@ -339,7 +329,7 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         XCTAssertTrue(commands.encoders.allSatisfy(\.isCompleted))
         XCTAssertTrue(commands.status == .ready)
         finish(commands)
-        XCTAssertEqual(Array(try readGraphicsRGBA8(root.backdrop, device: device).prefix(4)), [0,0,255,255])
+        XCTAssertEqual(Array(try readGraphicsRGBA8(GraphicsDeviceFeatureMask.unwrappedTexture(root.backdrop), device: device).prefix(4)), [0,0,255,255])
     }
 
     func testExtendedFilterInputFailurePreservesParentDestination() throws {
@@ -365,7 +355,7 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
             XCTAssertTrue(commands.encoders.allSatisfy(\.isCompleted))
             XCTAssertTrue(commands.status == .ready)
             finish(commands)
-            let staging = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
+            let staging = try XCTUnwrap(device.makeCPUAccessible(texture: GraphicsDeviceFeatureMask.unwrappedTexture(context.backdrop)))
             let pixels = UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()), count: 32 * 24 * 4)
             XCTAssertEqual(Array(pixels[(6 * 32 + 10) * 4..<(6 * 32 + 10) * 4 + 4]), [0, 255, 0, 255])
         }
@@ -480,7 +470,7 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
                 XCTAssertTrue(context.backdrop === backdrop)
                 XCTAssertTrue(commands.status == .ready)
                 finish(commands)
-                let pixels = try XCTUnwrap(device.makeCPUAccessible(texture: context.sourceTexture))
+                let pixels = try XCTUnwrap(device.makeCPUAccessible(texture: GraphicsDeviceFeatureMask.unwrappedTexture(context.sourceTexture)))
                 let pointer = try XCTUnwrap(pixels.contents())
                 let center = Array(UnsafeRawBufferPointer(start: pointer.advanced(by: (12 * 32 + 16) * 4), count: 4))
                 XCTAssertEqual(center, [255, 0, 0, 255])

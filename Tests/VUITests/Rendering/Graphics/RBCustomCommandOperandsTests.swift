@@ -85,12 +85,13 @@ final class RBCustomCommandOperandsTests: XCTestCase {
             let frame = context.drawingBackend.renderFrame
             let pass = try XCTUnwrap(RBRenderPass(frame: frame, commandBuffer: commands,
                 backdrop: context.backdrop, viewport: context.viewport, deviceResources: context.deviceResources,
-                uploadBufferArena: context.uploadBufferArena, initialState: .clear, usesDepth: true, extraAttachments: .coverage))
+                uploadBufferArena: context.uploadBufferArena, initialState: .clear, extraAttachments: [.coverage, .stencil]))
             let shader = Shader(function: ShaderFunction(library: library, name: "missing_storage"),
                 arguments: arguments(input, image: image)).makeRBShader(in: EnvironmentValues())
             let custom = RBFill.Custom(closure: shader.closure, bounds: RBRect(CGRect.zero))
+            let images = context.drawingBackend.prepareCustomImages(shader.closure)
             let result = frame.recordCustomShader(taskPass: pass, deviceResources: context.deviceResources,
-                uploadBufferArena: context.uploadBufferArena, accumulatorCoverage: .nonZero,
+                uploadBufferArena: context.uploadBufferArena, preparedImages: images, accumulatorCoverage: .nonZero,
                 taskStencil: .pathReset, closure: shader.closure, dithersColor: false, usage: .shapeStyle,
                 boundingRect: context.viewport, sourceTexture: nil, stencil: .ignore, vertices: [],
                 blendState: pass.colorBlend, primitiveIndexDraws: frame.device.primitiveIndexDraws(hasInnerMesh: false),
@@ -156,7 +157,7 @@ final class RBCustomCommandOperandsTests: XCTestCase {
     private func complete(_ commands: CommandBuffer) {
         let done = expectation(description: "Path receiving GPU completion")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 15)
     }
 }

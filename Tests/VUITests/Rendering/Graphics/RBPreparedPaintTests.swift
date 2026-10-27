@@ -132,7 +132,7 @@ final class RBPreparedPaintTests: XCTestCase {
                 context.finish()
                 let done = expectation(description: "prepared paint completion")
                 commands.addCompletedHandler { _ in done.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 wait(for: [done], timeout: 10)
                 let actual = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
                 let expected = native[(scene * 2304)..<((scene + 1) * 2304)]
@@ -235,7 +235,7 @@ final class RBPreparedPaintTests: XCTestCase {
             context.finish()
             let done = expectation(description: "custom receiving completion")
             commands.addCompletedHandler { _ in done.fulfill() }
-            XCTAssertTrue(commands.commit())
+            XCTAssertNoThrow(try commands.commit())
             wait(for: [done], timeout: 10)
             let actual = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
             let expected = native[offset..<(offset + actual.count)]

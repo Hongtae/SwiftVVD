@@ -237,7 +237,7 @@ final class GraphicsContextGeneralPathFillTests: XCTestCase {
         }
         let done = expectation(description: "GPU completed")
         buffer.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(buffer.commit())
+        XCTAssertNoThrow(try buffer.commit())
         wait(for: [done], timeout: 10)
         let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
         if let capture, let diagnostic {

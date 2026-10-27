@@ -41,7 +41,7 @@ extension RBCustomShader {
             precondition(references.wrappingAdd(1, ordering: .relaxed).oldValue > 0)
         }
 
-        func retainForDeferredError() -> Bool {
+        func retainIfActive() -> Bool {
             var count = references.load(ordering: .relaxed)
             while count > 0 {
                 let result = references.compareExchange(expected: count, desired: count + 1,
@@ -149,18 +149,13 @@ extension RBCustomShader {
         func function(in frame: RBRenderFrame, closure: Closure, usage: Shader.UsageType) throws -> RBFunction {
             precondition(closure.function === self)
             let device = frame.device
-            return try device.queue.sync {
-                try function(on: device, closure: closure, usage: usage)
+            return try device.withQueueContext {
+                guard let prepared = device.functionLibrary(library, name: name, usage: usage) else {
+                    throw RBShaderError.unknownFunction(name)
+                }
+                prepared.setFrameID(frame.frameID, age: frame.age)
+                return try prepared.function(closure, usage: usage)
             }
-        }
-
-        func function(on device: RBDevice.Device, closure: Closure, usage: Shader.UsageType) throws -> RBFunction {
-            dispatchPrecondition(condition: .onQueue(device.queue))
-            precondition(closure.function === self)
-            guard let prepared = device.functionLibrary(library, name: name, usage: usage) else {
-                throw RBShaderError.unknownFunction(name)
-            }
-            return try prepared.function(closure, usage: usage)
         }
 
         func retain() {

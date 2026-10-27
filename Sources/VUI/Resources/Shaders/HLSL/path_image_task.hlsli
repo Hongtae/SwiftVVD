@@ -17,6 +17,9 @@ struct PathImage {
     uint unused4; uint unused5; uint unused6; uint unused7;
     uint imageFlags;
     uint state;
+#ifdef IMAGE_BLEND
+    uint blendState;
+#endif
 };
 [[vk::push_constant]] ConstantBuffer<PathImage> paint;
 struct ImageInput {

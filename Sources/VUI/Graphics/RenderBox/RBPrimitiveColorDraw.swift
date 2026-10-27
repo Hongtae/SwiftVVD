@@ -14,12 +14,14 @@ struct RBPrimitiveColorDraw {
     let shader: _Shader
     let vertices: [_Vertex]
     let constants: Data
+    let rasterViewport: CGRect?
     let hasInnerMesh: Bool
     let bounds: CGRect
 
     init(lowering: RBCoverage.Primitive.Lowering, color: SIMD4<Float>,
          transform matrix: CGAffineTransform, viewport: CGRect,
-         inverted: Bool = false, coversMesh: Bool = false) {
+         inverted: Bool = false, coversMesh: Bool = false,
+         separateCoverageAlpha: Bool = false, rasterViewport: CGRect? = nil) {
         // Float words keep the uniform layout portable without requiring
         // native 16-bit storage support from the graphics device.
         let hardCoverage = lowering.mode == 1 && !inverted
@@ -33,7 +35,7 @@ struct RBPrimitiveColorDraw {
         // The plane payload contains only its transform and paint. Geometry
         // alpha belongs to the distance-coverage payload, not to plane paint.
         let alpha = coversMesh || lowering.kind == 1 ? 1 : lowering.alpha
-        let color = color * SIMD4(repeating: alpha)
+        let color = color * SIMD4(repeating: separateCoverageAlpha ? 1 : alpha)
         let roundedColor = SIMD4(Float(Float16(color.x)), Float(Float16(color.y)),
                                 Float(Float16(color.z)), Float(Float16(color.w)))
         let origin: Float2
@@ -55,9 +57,13 @@ struct RBPrimitiveColorDraw {
             axisX = (Float(lowering.frame.size.width * matrix.a), Float(lowering.frame.size.width * matrix.b))
             axisY = (Float(lowering.frame.size.height * matrix.c), Float(lowering.frame.size.height * matrix.d))
         }
+        self.rasterViewport = rasterViewport
         let makeVertex = { (x: Float, y: Float, u: Float, v: Float) in
-            _Vertex(position: (origin.0.addingProduct(y, axisY.0).addingProduct(x, axisX.0),
-                               origin.1.addingProduct(y, axisY.1).addingProduct(x, axisX.1)),
+            let position = (origin.0.addingProduct(y, axisY.0).addingProduct(x, axisX.0),
+                            origin.1.addingProduct(y, axisY.1).addingProduct(x, axisX.1))
+            let rasterPosition = rasterViewport != nil || lowering.kind == 2 && lowering.strokeRadius > 0 && !coversMesh
+                ? RBPrimitiveRaster.position(position, viewport: viewport, rasterViewport: rasterViewport) : position
+            return _Vertex(position: rasterPosition,
                 texcoord: (u, v), color: (roundedColor.x, roundedColor.y, roundedColor.z, roundedColor.w))
         }
         let unitWidth = lowering.expandedWidth * lowering.reciprocalHeight
@@ -87,9 +93,14 @@ struct RBPrimitiveColorDraw {
         self.shader = inverted ? .primitiveColorInverse :
             hardCoverage ? .primitiveColorHard :
             smoothStrokeCoverage ? .primitiveColorStroke : .primitiveColor
-        self.constants = withUnsafeBytes(of: constants) { bytes in
-            Data(hardCoverage || smoothStrokeCoverage ? bytes : UnsafeRawBufferPointer(rebasing: bytes.prefix(36)))
+        var payload = withUnsafeBytes(of: constants) { bytes in
+            Data(hardCoverage || smoothStrokeCoverage || separateCoverageAlpha
+                 ? bytes : UnsafeRawBufferPointer(rebasing: bytes.prefix(36)))
         }
+        if separateCoverageAlpha {
+            withUnsafeBytes(of: alpha) { payload.append(contentsOf: $0) }
+        }
+        self.constants = payload
         self.hasInnerMesh = !lowering.extraIndices.isEmpty
         self.bounds = CGRect(x: Int(lowering.drawBounds.origin.x), y: Int(lowering.drawBounds.origin.y),
                              width: Int(lowering.drawBounds.size.x), height: Int(lowering.drawBounds.size.y))
@@ -99,7 +110,7 @@ struct RBPrimitiveColorDraw {
                 blendState: BlendState? = nil) -> Bool {
         let blend = blendState ?? (backend.deviceResources.primitiveOutputUsesFloat16
             ? .premultipliedAlphaBlend : .opaque)
-        guard let pipelineState = backend.deviceResources.renderState(shader: shader,
+        guard let pipelineState = backend.deviceResources.renderState(frame: backend.renderFrame, shader: shader,
                   colorFormat: pass.colorFormat, depthFormat: pass.depthFormat,
                   blendState: blend, sampleCount: pass.sampleCount),
               let depth = backend.deviceResources.depthStencilState(.ignore),
@@ -108,6 +119,8 @@ struct RBPrimitiveColorDraw {
         let indexDraws = frame.device.primitiveIndexDraws(hasInnerMesh: hasInnerMesh)
         for draw in indexDraws { _ = frame.bufferID(draw.region.resource) }
         let encoder = pass.encoder
+        if let rasterViewport { RBPrimitiveRaster.setViewport(rasterViewport, on: encoder) }
+        defer { if rasterViewport != nil { RBPrimitiveRaster.setViewport(pass.viewport, on: encoder) } }
         encoder.setRenderPipelineState(pipelineState)
         encoder.setDepthStencilState(depth)
         encoder.pushConstant(stages: .fragment, offset: 0, data: constants)

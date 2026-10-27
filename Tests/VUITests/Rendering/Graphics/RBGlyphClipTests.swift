@@ -214,7 +214,7 @@ final class RBGlyphClipTests: XCTestCase {
                 received.draw(in: target)
                 let completed = expectation(description: "Glyph mask GPU completion")
                 buffer.addCompletedHandler { _ in completed.fulfill() }
-                XCTAssertTrue(buffer.commit())
+                XCTAssertNoThrow(try buffer.commit())
                 wait(for: [completed], timeout: 10)
                 let data = try XCTUnwrap(device.makeCPUAccessible(texture: target.backdrop))
                 return Array(UnsafeRawBufferPointer(start: try XCTUnwrap(data.contents()), count: 32 * 32 * 4))

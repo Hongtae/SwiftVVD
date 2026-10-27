@@ -48,7 +48,7 @@ final class GraphicsContextShaderShadingCoordinatesTests: XCTestCase {
         context.finish()
         let completed = expectation(description: "shader shading coordinate readback")
         commands.addCompletedHandler { _ in completed.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [completed], timeout: 10)
         let result = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
         XCTAssertEqual(result.count, Int(pixels.width * pixels.height * 4))

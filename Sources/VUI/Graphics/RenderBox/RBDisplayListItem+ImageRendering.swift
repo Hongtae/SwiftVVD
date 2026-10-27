@@ -19,7 +19,7 @@ extension RBFill.Image: RBFillTransform {
 
     func copy(in heap: RBHeap.Storage) -> Self {
         let result = self
-        if let source = image.texture { heap.ownResource(source) }
+        if let source = image.sourceResource { heap.ownResource(source) }
         return result
     }
 
@@ -33,13 +33,18 @@ extension RBFill.Image: RBFillTransform {
 
 extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fill == RBFill.Image {
     func canRenderImage(options: RBDisplayList.RenderingOptions) -> Bool {
-        guard style == nil, blendMode == .normal,
+        guard style == nil,
+              blendMode == .normal || RBBlendFunction(blendMode: blendMode) != nil && options.receiverClip == nil,
               (2...5).contains(coverage.kind), coverage.flags == 0, coverage.mode <= 1,
               coverage.strokeWidth == 0, coverage.blurDistance == 0,
               alpha.isFinite, (0...1).contains(alpha), fill.destinationRect == nil,
+              (1...2).contains(fill.coordinateMode),
+              fill.coordinateMode != 2 || (!fill.usesImageAlpha &&
+                [fill.window.origin.x, fill.window.origin.y, fill.window.size.x, fill.window.size.y].allSatisfy(\.isFinite) &&
+                fill.window.size.x > 0 && fill.window.size.y > 0),
               coverage.rect.size.x > 0, coverage.rect.size.y > 0,
               fill.image.maskColor == nil, [.none, .low].contains(fill.image.interpolation),
-              let texture = fill.image.texture, [.rgba8Unorm, .bgra8Unorm].contains(texture.pixelFormat),
+              let format = fill.image.pixelFormat, [.rgba8Unorm, .bgra8Unorm].contains(format),
               fill.tint.indices.allSatisfy({ fill.tint[$0].isFinite && (0...1).contains(fill.tint[$0]) }),
               RBDisplayList.Style.isFiniteInvertible(fill.transform),
               canRenderClips(options: options) else { return false }
@@ -52,6 +57,8 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
 
     func renderImage(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
                      offset: SIMD2<Int32>, masked: Bool, blend: RBBlendFunction) -> Bool {
+        precondition(blend == .normal || blend.clipMode != nil || blend.isPublicColorBlend &&
+                     pass.outputAttachment == 0 && [.rgba8Unorm, .bgra8Unorm].contains(pass.colorFormat))
         guard let context = state.context else {
             preconditionFailure("A prepared item requires its active task context.")
         }
@@ -62,26 +69,36 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         pixels.ty += CGFloat(offset.y)
         let coverageOnly = blend.clipMode != nil
         let tint = fill.prepareTint(in: pass.colorSpace, alpha: alpha * (coverageOnly ? 1 : Float16(options.opacity)))
+        guard let texture = state.preparedImage(for: self) else { return false }
         let flags: UInt32 = (masked ? 1 : 0) | (fill.usesImageAlpha ? 2 : 0) |
             (pass.colorSpace == .linearSRGB ? 4 : 0) | (pass.usesScalarColor ? 8 : 0) |
-            (blend.clipMode == 1 ? 16 : 0)
-        let texture = state.preparedImage(for: self)
-        guard let bindings = pass.imageBindings(texture.texture, interpolation: fill.image.interpolation),
+            (blend.clipMode == 1 ? 16 : 0) | (!coverageOnly && blend != .normal ? blend.function << 16 : 0)
+            | (RenderBackend.usesRGBA8LinearFiltering(texture.gpuTexture,
+                interpolation: fill.image.interpolation) ? 128 : 0)
+        guard let bindings = pass.imageBindings(texture.gpuTexture, interpolation: fill.image.interpolation),
               let draw = RBImageDraw(coverage: coverage, image: fill, itemTransform: pixels,
                 tint: tint, viewport: pass.viewport,
                 scissor: CGRect(x: Int(scissor.x), y: Int(scissor.y), width: Int(scissor.z), height: Int(scissor.w)),
                 flags: flags, depth: pass.depth, coverageOnly: coverageOnly) else { return false }
+        // Keep sampled paint independent of shape and mask coverage until
+        // destination composition. Blends with partial-coverage factors use
+        // hardware composition; the others read the destination in the shader.
+        let factors: BlendState? = coverageOnly ? nil : blend == .normal ? pass.colorBlend :
+            blend.colorBlendState(partialCoverage: masked || draw.hasPartialCoverage)
         let shader: _Shader = coverageOnly
-            ? (pass.clipDepthState == .write ? .taskImageCoverageDepth : .taskImageCoverage) : .taskImage
+            ? (pass.clipDepthState == .write ? .taskImageCoverageDepth : .taskImageCoverage)
+            : (factors == nil ? .taskBlendImage : .taskImage)
         let composition = coverageOnly ? blend.clipFirst == true
             ? BlendState(sourceBlendFactor: .one, destinationBlendFactor: .zero, blendOperation: .add) : .multiply
-            : pass.colorBlend
+            : factors ?? .opaque
+        let blendBits = blend == .normal ? pass.blendStateBits(opaque: false) :
+            (blend == .plusLighter ? 11 : blend.function) << 16
         let textureID = pass.device.withQueueContext { pass.frame.textureID(texture) }
         return pass.append(shader: shader, vertices: draw.vertices, blend: composition,
             constants: draw.constants,
             state: SIMD2(coverageOnly ? 4 : 7, coverageOnly
                 ? UInt32(blend.clipMode == 1 ? (blend.clipFirst == true ? 21 : 22) : (blend.clipFirst == true ? 19 : 20)) << 16
-                : pass.blendStateBits(opaque: false) | (masked ? 16384 : 0)),
+                : blendBits | (masked ? 16384 : 0)),
             bounds: draw.bounds, scissor: scissor, read: coverageOnly ? (blend.clipFirst == true ? 0 : 1) : ((pass.outputAttachment == 2 ? 4 : 2) | (masked ? 1 : 0)),
             write: coverageOnly ? 1 : (pass.outputAttachment == 2 ? 4 : 2),
             indexDraws: pass.device.primitiveIndexDraws(hasInnerMesh: draw.hasInnerMesh),
@@ -93,12 +110,13 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
 
 extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == RBFill.Image {
     func canRenderImage(options: RBDisplayList.RenderingOptions) -> Bool {
-        guard style == nil, clip == nil || clip!.isRectangular, canRenderClips(options: options),
-              blendMode == .normal, coverage.rule <= 1, coverage.mode <= 1,
+        guard style == nil, canRenderClips(options: options),
+              blendMode == .normal || RBBlendFunction(blendMode: blendMode) != nil && options.receiverClip == nil,
+              coverage.rule <= 1, coverage.mode <= 1,
               alpha.isFinite, (0...1).contains(alpha), options.viewport.origin == .zero,
               fill.coordinateMode == 2, fill.destinationRect == nil, !fill.usesImageAlpha,
               fill.image.maskColor == nil, [.none, .low].contains(fill.image.interpolation),
-              let texture = fill.image.texture, [.rgba8Unorm, .bgra8Unorm].contains(texture.pixelFormat),
+              let format = fill.image.pixelFormat, [.rgba8Unorm, .bgra8Unorm].contains(format),
               fill.tint == SIMD4(repeating: 1),
               [fill.window.origin.x, fill.window.origin.y, fill.window.size.x, fill.window.size.y].allSatisfy(\.isFinite),
               fill.window.size.x > 0, fill.window.size.y > 0,
@@ -111,7 +129,8 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == 
 
     func renderImage(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
                      offset: SIMD2<Int32>, masked: Bool, blend: RBBlendFunction) -> Bool {
-        precondition(!masked && blend == .normal)
+        precondition(blend == .normal || blend.isPublicColorBlend && pass.outputAttachment == 0 &&
+                     [.rgba8Unorm, .bgra8Unorm].contains(pass.colorFormat))
         guard let context = state.context, let params = state.params else {
             preconditionFailure("A Path item requires its active task and rendering parameters.")
         }
@@ -121,7 +140,9 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == 
         pixels.ty += CGFloat(offset.y)
         guard let immediate = RBPathImmediateRenderer(coverage: coverage, transform: pixels,
             pass: pass, arena: params.uploadBufferArena) else { return false }
+        guard let texture = state.preparedImage(for: self) else { return false }
         return immediate.render(fill, transform: RBAffineTransform(pixels),
-            alpha: Float(alpha * Float16(options.opacity)), texture: state.preparedImage(for: self), params: params)
+            masked: masked, alpha: Float(alpha * Float16(options.opacity)), blend: blend,
+            texture: texture, params: params)
     }
 }

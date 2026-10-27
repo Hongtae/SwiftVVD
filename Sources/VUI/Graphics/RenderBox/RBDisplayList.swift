@@ -8,12 +8,6 @@
 import Foundation
 import VVD
 
-struct RBColorSpace: RawRepresentable, Equatable {
-    var rawValue: UInt32
-    static let sRGB = Self(rawValue: 1)
-    static let linearSRGB = Self(rawValue: 2)
-}
-
 struct RBBlendMode: RawRepresentable, Equatable {
     var rawValue: Int32
     static let normal = Self(rawValue: 0)
@@ -27,7 +21,11 @@ final class RBDisplayList: RBDisplayListContents {
         unowned let list: RBDisplayList
         var layerIdentifier: UInt32 = 1
         var defaultColorSpace: RBColorSpace
-        var transform: CGAffineTransform = .identity
+        var transform: CGAffineTransform = .identity {
+            didSet { cropBoundsSerial = .max }
+        }
+        var cachedCropBounds = RBRect(.zero)
+        var cropBoundsSerial: UInt32 = .max
         var clipBoundingRect: CGRect
         var viewTransform: CGAffineTransform = .identity
         var contentOffset: CGPoint = .zero
@@ -37,9 +35,13 @@ final class RBDisplayList: RBDisplayListContents {
         var maskCoverageRect: CGRect?
         // Exact pixel-aligned destination clipping, independent of mask textures.
         var clipScissorRect: CGRect?
-        var style: Style?
+        var style: Style? {
+            didSet { cropBoundsSerial = .max }
+        }
         var isRecording = false
-        var clip: ClipNode?
+        var clip: ClipNode? {
+            didSet { cropBoundsSerial = .max }
+        }
         var recordedClips: [GraphicsContext.DrawingClip] { clip?.commands ?? [] }
         var recordedClipValues: [Clip] { clip?.values ?? [] }
 
@@ -98,9 +100,40 @@ final class RBDisplayList: RBDisplayListContents {
             list.builder.heap.ownObject(style)
         }
 
-        mutating func push(_ command: GraphicsContext.DrawingClip) {
+        mutating func push(_ command: GraphicsContext.DrawingClip, source: RBShapeData? = nil) {
+            let builder = list.builder
+            if command.transform == .identity, command.effect.isEmpty,
+               case let .layer(contents, opacity, options) = command.contents,
+               contents is RBLayerExecutionView, options.subtracting(.inverse).isEmpty,
+               let layer = contents.rootLayer,
+               builder.clipLayer(layer, in: &self, opacity: Float(opacity),
+                                 mode: options.contains(.inverse) ? 1 : 0) { return }
             let value = Clip.make(command, heap: list.builder.heap,
-                                  prepared: list.builder.profile.rawValue != 0)
+                                  prepared: list.builder.profile.rawValue != 0, source: source)
+            push(value)
+        }
+
+        mutating func append(_ source: ClipNode?, inverse: Bool) {
+            guard let source else { return }
+            let builder = list.builder
+            if inverse {
+                let transform = CachedTransform(builder: builder)
+                var node: ClipNode? = source
+                while let current = node {
+                    var copies = current.clip.copy(using: transform, tail: nil, inverse: true)
+                    while let copied = copies {
+                        builder.heap.ownObject(copied.value)
+                        clip = ClipNode(clip: copied.value, next: clip, heap: builder.heap)
+                        copies = copied.next
+                    }
+                    node = current.next
+                }
+            } else {
+                clip = builder.joinClipLists(clip, source)
+            }
+        }
+
+        mutating func push(_ value: Clip) {
             if list.builder.profile.rawValue != 0,
                ClipNode.elideAppend(&clip, clip: value) {
                 value.release()
@@ -162,6 +195,11 @@ extension RBLayerExecutionContents {
     // transparent. Keep command presence separate from pixel contribution.
     var hasLayerContents: Bool {
         items.contains { item in
+            if item.recording == nil, item is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color> {
+                guard item.alpha != 0 ||
+                    [.copy, .sourceOut, .destinationAtop].contains(item.blendMode) else { return false }
+                return item.blendMode != .clear || item.hasCompositableContent
+            }
             guard Float16(item.state.opacity) != 0 ||
                   [.copy, .sourceOut, .destinationAtop].contains(item.state.blendMode) else { return false }
             if item.state.blendMode == .clear { return item.hasCompositableContent }
@@ -202,7 +240,7 @@ extension RBDisplayList.Item {
             // Image coverage can come from a consumed Clip and replay as a
             // fill command. Its sampling/AA requirements belong to the paint
             // and coverage, independently of that command representation.
-            guard image.fill.image.texture != nil, image.fill.image.interpolation == .low,
+            guard image.fill.image.hasRasterSource, image.fill.image.interpolation == .low,
                   image.coverage.mode <= 1 else { return nil }
             minimum = max(image.coverage.mode == 0 ? 0 : 1, 0.5)
         } else {
@@ -214,7 +252,7 @@ extension RBDisplayList.Item {
                 else { return nil }
                 minimum = style.isAntialiased ? 0 : 1
             case let .image(image, _, style):
-                guard image.texture != nil, image.image.interpolation == .low
+                guard image.hasRasterSource, image.image.interpolation == .low
                 else { return nil }
                 minimum = max(style.isAntialiased ? 0 : 1, 0.5)
             case let .layer(contents, _):

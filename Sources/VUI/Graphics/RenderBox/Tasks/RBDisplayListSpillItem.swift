@@ -36,6 +36,13 @@ extension RBDisplayList {
             }
         }
 
+        var blend: RBBlendFunction {
+            switch self {
+            case let .recorded(item): RBBlendFunction(blendMode: item.takeUnretainedValue().blendMode)!
+            case let .spill(item): item.pointee.blend
+            }
+        }
+
         func bounds(flags: BoundsFlags) -> RBRect {
             switch self {
             case let .recorded(item): item.takeUnretainedValue().bounds(flags: flags)
@@ -75,7 +82,7 @@ extension RBDisplayList {
 
         func render(_ state: RenderState, in pass: RBRenderPass, offset: SIMD2<Int32>,
                     masked: Bool, blend: RBBlendFunction) -> Bool {
-            precondition(blend == .normal && flags & 0x201 == 0 && (!starts || !masked),
+            precondition(blend == self.blend && flags & 0x201 == 0 && (!starts || !masked),
                          "This spill requires its connected paint and filter consumers.")
             guard let context = state.context else {
                 preconditionFailure("A spill requires the receiving task context.")
@@ -86,7 +93,7 @@ extension RBDisplayList {
                 context.pointee.bounds.intersect(bounds)
                 return true
             }
-            precondition(self.blend == .normal && pass.outputAttachment == 2)
+            precondition((blend == .normal || blend.function == 0 && !masked) && pass.outputAttachment == 2)
             if let filter {
                 guard let params = state.params else {
                     preconditionFailure("An inline filter requires receiving parameters.")
@@ -106,11 +113,13 @@ extension RBDisplayList {
             defer { context.pointee.bounds = context.pointee.rootBounds }
             guard let scissor = pass.scissor else { return true }
             let rectangle = RBBounds(origin: bounds.origin &+ offset, size: bounds.size).rect.cgRect
+            let blendBits = blend.function << 16 | (masked ? 1 << 14 : 0)
             return pass.append(shader: masked ? .layerSpillMasked : .layerSpill,
                 vertices: pass.planeVertices(rectangle, transform: pass.pixelToClip,
                                              color: SIMD4(repeating: Float(alpha))),
-                blend: .opaque, state: SIMD2(35, pass.blendStateBits(opaque: false) | (masked ? 1 << 14 : 0)),
-                bounds: rectangle, scissor: scissor, read: masked ? 7 : 6, write: 6)
+                blend: blend.colorBlendState(partialCoverage: masked)!, state: SIMD2(35, blendBits),
+                bounds: rectangle, scissor: scissor,
+                read: masked ? 7 : blend.function == 0 ? 4 : 6, write: 2)
         }
     }
 }

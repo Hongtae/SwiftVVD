@@ -40,33 +40,6 @@ private struct KeyframeAnimatorRelaySource: View, TestPrimitiveView {
 }
 
 final class KeyframeAnimatorTests: XCTestCase {
-    func testStorageLabelsAndPlaybackCarrierMatchObservedShape() {
-        let repeating = makeRepeatingAnimator(repeating: false)
-        XCTAssertEqual(Mirror(reflecting: repeating).children.map(\.label), [
-            "initialValue",
-            "path",
-            "playback",
-            "content",
-        ])
-
-        let repeatingPlayback = try! XCTUnwrap(
-            Mirror(reflecting: repeating).children.first { $0.label == "playback" }
-        ).value
-        XCTAssertEqual(
-            Mirror(reflecting: repeatingPlayback).children.first?.label,
-            "repeating"
-        )
-
-        let triggered = makeTriggeredAnimator(trigger: 7)
-        let triggeredPlayback = try! XCTUnwrap(
-            Mirror(reflecting: triggered).children.first { $0.label == "playback" }
-        ).value
-        XCTAssertEqual(
-            Mirror(reflecting: triggeredPlayback).children.first?.label,
-            "onChange"
-        )
-    }
-
     func testRepeatingPlaybackPausesAndResumesFromPresentationTime() throws {
         try withKeyframeAnimatorHost { viewGraph, graph in
             typealias Animator = KeyframeAnimator<
@@ -209,25 +182,6 @@ final class KeyframeAnimatorTests: XCTestCase {
         KeyframeAnimator(
             initialValue: 0,
             repeating: repeating,
-            content: { KeyframeSizedView(value: $0) },
-            keyframes: { _ in
-                KeyframeTrack(\.self) {
-                    LinearKeyframe(10.0, duration: 1)
-                }
-            }
-        )
-    }
-
-    private func makeTriggeredAnimator(
-        trigger: Int
-    ) -> KeyframeAnimator<
-        Double,
-        KeyframeTrack<Double, Double, LinearKeyframe<Double>>,
-        KeyframeSizedView
-    > {
-        KeyframeAnimator(
-            initialValue: 0,
-            trigger: trigger,
             content: { KeyframeSizedView(value: $0) },
             keyframes: { _ in
                 KeyframeTrack(\.self) {

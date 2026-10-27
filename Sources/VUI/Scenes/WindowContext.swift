@@ -125,10 +125,8 @@ class WindowContext: @unchecked Sendable {
                     to: window
                 )
                 if let graphicsDevice = appContext?.graphicsDeviceContext {
-                    if RenderDeviceResources.cache(in: graphicsDevice) == false {
-                        Log.error("Failed to cache RenderDeviceResources")
-                    }
                     if let swapChain = graphicsDevice.renderQueue()?.makeSwapChain(target: window) {
+                        let resourcesReady = RenderDeviceResources.cache(in: graphicsDevice, requiredForWindow: true)
                         self.storage.withLock {
                             $0.state.frame = window.windowFrame.standardized
                             $0.state.bounds = window.contentBounds.standardized
@@ -144,7 +142,8 @@ class WindowContext: @unchecked Sendable {
                         }
 
                         self.swapChain = swapChain
-                        self.task = self.runUpdateTask(uuid: UUID())
+                        self.task = self.runUpdateTask(uuid: UUID(),
+                            pendingResourceCache: resourcesReady ? nil : graphicsDevice)
                     } else {
                         Log.error("Failed to create swapChain.")
                     }
@@ -193,7 +192,7 @@ class WindowContext: @unchecked Sendable {
     }
 
     @MainActor
-    private func runUpdateTask(uuid: UUID) -> Task<Void, Never> {
+    private func runUpdateTask(uuid: UUID, pendingResourceCache: GraphicsDeviceContext?) -> Task<Void, Never> {
         struct PeriodicFrameTiming {
             struct Summary {
                 var minimum = 0.0
@@ -242,6 +241,7 @@ class WindowContext: @unchecked Sendable {
         let timingSummaryInterval = 1.0
 
         let task = Task.detached(priority: .userInitiated) { @Sendable [weak self] in
+            var pendingResourceCache = pendingResourceCache
             var onFinalize = self?.onFinalize
             defer {
                 onFinalize?()
@@ -331,7 +331,11 @@ class WindowContext: @unchecked Sendable {
                 let date = Date(timeIntervalSinceNow: 0)
                 additionalDeltaNanoseconds = deltaNanoseconds
 
-                if let swapChain {
+                if let deviceContext = pendingResourceCache,
+                   RenderDeviceResources.cache(in: deviceContext, requiredForWindow: true) {
+                    pendingResourceCache = nil
+                }
+                if let swapChain, pendingResourceCache == nil {
                     var renderPass = swapChain.currentRenderPassDescriptor()
                     let device = swapChain.commandQueue.device
                     let backBuffer =
@@ -605,8 +609,11 @@ class WindowContext: @unchecked Sendable {
                             }
                         }
                         if let commandBuffer {
-                            commandBuffer.commit()
-
+                            do {
+                                try commandBuffer.commit()
+                            } catch {
+                                Log.error("Command submission failed: \(error)")
+                            }
                             if present {
                                 let presentStart = measurePresentTiming
                                     ? timestamp(0)
@@ -633,7 +640,11 @@ class WindowContext: @unchecked Sendable {
                             if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPass) {
                                 encoder.endEncoding()
                             }
-                            commandBuffer.commit()
+                            do {
+                                try commandBuffer.commit()
+                            } catch {
+                                Log.error("Command submission failed: \(error)")
+                            }
                             _=swapChain.present()
                         }
                     }

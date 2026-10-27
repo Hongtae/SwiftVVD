@@ -4,6 +4,7 @@ import VVD
 
 final class GraphicsImageTests: XCTestCase {
     private final class SampleTexture: Texture {
+        let allocatedSize = 0
         let width = 4
         let height = 2
         let depth = 1
@@ -198,7 +199,7 @@ final class GraphicsImageTests: XCTestCase {
             context.draw(context.resolve(source), in: CGRect(origin: .zero, size: size))
             let done = expectation(description: "Image orientation completion")
             context.commandBuffer.addCompletedHandler { _ in done.fulfill() }
-            XCTAssertTrue(context.commandBuffer.commit())
+            XCTAssertNoThrow(try context.commandBuffer.commit())
             wait(for: [done], timeout: 5)
             let staging = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
             let bytes = try XCTUnwrap(staging.contents()).assumingMemoryBound(to: UInt8.self)

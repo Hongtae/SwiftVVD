@@ -3,6 +3,117 @@ import XCTest
 @testable import VUI
 
 final class RBLayerFilterTests: XCTestCase {
+    func testDiscardedColorPreservesFilterOrderAndSourceOwners() throws {
+        for requiresRGB in [false, true] {
+            let source = RBDisplayList.Layer(flags: 0x80)
+            let saturation = RBDisplayList.GenericFilter(RBFilter.ColorMatrix(options: [],
+                function: RBColorStyle.MatrixFn(RBColorStyle.Saturation(amount: 0.35))))
+            let firstBlur = RBDisplayList.GenericFilter(RBFilter.GaussianBlur(radius: 1, options: []))
+            var matrix = ColorMatrix.identity
+            matrix.a4 = requiresRGB ? 0 : 0.65
+            matrix.a1 = requiresRGB ? 0.5 : 0
+            let alpha = RBDisplayList.GenericFilter(RBFilter.ColorMatrix(options: [],
+                function: RBColorStyle.MatrixFn(RBColorStyle.Matrix(matrix: matrix))))
+            let secondBlur = RBDisplayList.GenericFilter(RBFilter.GaussianBlur(radius: 2, options: []))
+            let contrast = RBDisplayList.GenericFilter(RBFilter.ColorMatrix(options: [],
+                function: RBColorStyle.MatrixFn(RBColorStyle.Contrast(amount: 1.4))))
+            for filter in [saturation, firstBlur, alpha, secondBlur, contrast] as [RBDisplayList.LayerFilter] {
+                source.appendFilter(filter)
+            }
+            let builder = RBDisplayList.Builder()
+            let copy = source.copy(using: builder)
+            copy.discardColor()
+            var filters: [RBDisplayList.LayerFilter] = []
+            var current = copy.firstFilter
+            while let filter = current {
+                filters.append(filter)
+                current = filter.next
+            }
+            XCTAssertEqual(copy.flags & 2 != 0, !requiresRGB)
+            XCTAssertEqual(filters.count, requiresRGB ? 4 : 3)
+            let offset = requiresRGB ? 1 : 0
+            let copiedFirstBlur = try XCTUnwrap(filters[offset] as? RBDisplayList.GenericFilter<RBFilter.GaussianBlur>)
+            let copiedAlpha = try XCTUnwrap(filters[offset + 1] as? RBDisplayList.GenericFilter<RBFilter.ColorMatrix>)
+            let copiedSecondBlur = try XCTUnwrap(filters[offset + 2] as? RBDisplayList.GenericFilter<RBFilter.GaussianBlur>)
+            XCTAssertEqual(copiedFirstBlur.filter.radii, SIMD2(repeating: 1))
+            XCTAssertEqual(copiedSecondBlur.filter.radii, SIMD2(repeating: 2))
+            XCTAssertEqual(copiedAlpha.filter.function.colorMatrix(options: []).a1, matrix.a1)
+            XCTAssertEqual(copiedAlpha.filter.function.colorMatrix(options: []).a4, matrix.a4)
+            XCTAssertNil(copiedSecondBlur.next)
+            let identities = filters.map(ObjectIdentifier.init)
+            copy.discardColor()
+            var repeated: [ObjectIdentifier] = []
+            current = copy.firstFilter
+            while let filter = current {
+                repeated.append(ObjectIdentifier(filter))
+                current = filter.next
+            }
+            XCTAssertEqual(repeated, identities)
+            XCTAssertEqual(source.flags, 0x80)
+            XCTAssertTrue(source.firstFilter === saturation)
+            XCTAssertTrue(saturation.next === firstBlur)
+            XCTAssertTrue(firstBlur.next === alpha)
+            XCTAssertTrue(alpha.next === secondBlur)
+            XCTAssertTrue(secondBlur.next === contrast)
+            XCTAssertNil(contrast.next)
+            XCTAssertFalse(copiedAlpha.filter.function === alpha.filter.function)
+        }
+    }
+
+    func testNestedFilteredSingletonTransfersOwnersBeforeCopyCombinesBlur() throws {
+        var primitive = try XCTUnwrap(RBCoverage.Primitive(path: Path(CGRect(x: 3, y: 3, width: 11, height: 10))))
+        primitive.mode = 1
+        let paint = RBDisplayList.GenericItem(coverage: primitive,
+            fill: RBFill.Color(value: RecordedColor(.init(red: 1, green: 1, blue: 1, opacity: 0.5))),
+            transform: .identity, clip: nil)
+        let child = RBDisplayList.Layer(taking: [paint], flags: 0x480)
+        let threshold = RBDisplayList.GenericFilter(RBAlphaThresholdEffect(
+            minimum: 0.25, maximum: 0.75,
+            color: RecordedColor(.init(red: 1, green: 0, blue: 0))))
+        let innerBlur = RBDisplayList.GenericFilter(RBFilter.GaussianBlur(radius: 1, options: []))
+        child.appendFilter(threshold)
+        child.appendFilter(innerBlur)
+        let item = RBDisplayList.LayerItem(layer: child, profile: .init(rawValue: 2))
+        let source = RBDisplayList.Layer(taking: [item], flags: 0x400)
+        let outerBlur = RBDisplayList.GenericFilter(RBFilter.GaussianBlur(radius: 1, options: []))
+        source.appendFilter(outerBlur)
+        let wrapper = RBDisplayList.LayerItem(layer: source, profile: .init(rawValue: 2))
+        wrapper.alpha = Float16(0.6)
+        let builder = RBDisplayList.Builder()
+        builder.setProfile(.init(rawValue: 2))
+        let destination = RBDisplayList.Layer()
+        builder.draw(wrapper, in: destination)
+
+        XCTAssertTrue(destination.singleItem === item)
+        XCTAssertTrue(item.layer === child)
+        XCTAssertEqual(item.alpha, Float16(0.6))
+        XCTAssertNil(source.firstItem)
+        XCTAssertNil(source.firstFilter)
+        XCTAssertNil(wrapper.layer)
+        XCTAssertTrue(child.firstFilter === threshold)
+        XCTAssertTrue(threshold.next === innerBlur)
+        XCTAssertTrue(innerBlur.next === outerBlur)
+        XCTAssertEqual(innerBlur.filter.radii, SIMD2(repeating: 1))
+        XCTAssertEqual(child.flags, 0x480)
+        XCTAssertEqual(child.scale, 0)
+
+        let copied = destination.copy(using: builder)
+        let copiedItem = try XCTUnwrap(copied.singleItem as? RBDisplayList.LayerItem)
+        let copiedLayer = try XCTUnwrap(copiedItem.layer)
+        let copiedThreshold = try XCTUnwrap(copiedLayer.firstFilter as? RBDisplayList.GenericFilter<RBAlphaThresholdEffect>)
+        let copiedBlur = try XCTUnwrap(copiedThreshold.next as? RBDisplayList.GenericFilter<RBFilter.GaussianBlur>)
+        XCTAssertFalse(copiedThreshold === threshold)
+        XCTAssertFalse(copiedBlur === innerBlur)
+        XCTAssertNil(copiedBlur.next)
+        XCTAssertEqual(copiedBlur.filter.radii, SIMD2(repeating: Float(2).squareRoot()))
+        XCTAssertTrue(innerBlur.next === outerBlur)
+        XCTAssertEqual(innerBlur.filter.radii, SIMD2(repeating: 1))
+        source.destroy()
+        XCTAssertTrue(child.firstItem === paint)
+        XCTAssertTrue(threshold.next === innerBlur)
+        withExtendedLifetime((builder, destination, copied)) {}
+    }
+
     private func function(_ offset: Float) -> RBColorMatrixFn {
         var matrix = ColorMatrix.identity
         matrix.a5 = offset

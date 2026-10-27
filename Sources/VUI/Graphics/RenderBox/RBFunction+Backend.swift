@@ -17,12 +17,12 @@ extension RBFunction {
         let entry: VVD.SPIRVModule.Function
 
         private let lock = NSLock()
-        private var renderStates: [RenderStateKey: RenderPipelineState] = [:]
         private var outputFunctions: [FragmentOutputKey: FragmentOutputFunction] = [:]
 
         private struct FragmentOutputKey: Hashable {
             var dithersColor: Bool
             var primitiveKind: UInt32?
+            var paintBlend: UInt32?
             var taskMasked: Bool?
             var accumulatorCoverage: RBShader.AccumulatorCoverageState?
             var colorOutput: Int
@@ -50,7 +50,7 @@ extension RBFunction {
             }!
         }
 
-        func renderState(
+        func makeRenderState(
             deviceResources: RenderDeviceResources,
             colorFormat: PixelFormat,
             depthFormat: PixelFormat,
@@ -58,32 +58,20 @@ extension RBFunction {
             sampleCount: Int,
             dithersColor: Bool = false,
             primitiveKind: UInt32? = nil,
+            paintBlend: UInt32? = nil,
             taskMasked: Bool? = nil,
             accumulatorCoverage: RBShader.AccumulatorCoverageState? = nil,
+            coverageFormat: PixelFormat = .rg16Float,
             layerFormat: PixelFormat = .invalid,
             colorOutput: Int = 0,
             effectFlags: UInt8 = 0
         ) throws -> RenderPipelineState? {
             precondition(colorOutput == 0 || (colorOutput == 2 || colorOutput == 1 && effectFlags != 0) && taskMasked != nil)
-            let key = RenderStateKey(
-                colorFormat: colorFormat,
-                depthFormat: depthFormat,
-                blendState: blendState,
-                sampleCount: sampleCount,
-                dithersColor: dithersColor,
-                primitiveKind: primitiveKind, taskMasked: taskMasked,
-                accumulatorCoverage: accumulatorCoverage, layerFormat: layerFormat, colorOutput: colorOutput, effectFlags: effectFlags
-            )
-            lock.lock()
-            if let state = renderStates[key] {
-                lock.unlock()
-                return state
-            }
-            lock.unlock()
-
-            guard let state = deviceResources.makeCustomRenderState(
+            precondition(paintBlend == nil || (primitiveKind != nil || accumulatorCoverage != nil) && taskMasked != nil &&
+                         (colorOutput == 0 || colorOutput == 2))
+            return deviceResources.makeCustomRenderState(
                 fragmentFunction: try fragmentOutputFunction(
-                    dithersColor: dithersColor, primitiveKind: primitiveKind, taskMasked: taskMasked,
+                    dithersColor: dithersColor, primitiveKind: primitiveKind, paintBlend: paintBlend, taskMasked: taskMasked,
                     accumulatorCoverage: accumulatorCoverage, colorOutput: colorOutput, effectFlags: effectFlags,
                     device: function.device),
                 colorFormat: colorFormat,
@@ -92,24 +80,16 @@ extension RBFunction {
                 sampleCount: sampleCount,
                 vertexPosition: usesVertexPosition,
                 primitiveCoverage: primitiveKind != nil, accumulatorCoverage: accumulatorCoverage != nil,
-                hasPassAttachments: taskMasked != nil, layerFormat: layerFormat, colorOutput: colorOutput,
+                hasPassAttachments: taskMasked != nil, coverageFormat: coverageFormat,
+                layerFormat: layerFormat, colorOutput: colorOutput,
                 effect: effectFlags != 0
-            ) else {
-                return nil
-            }
-            lock.lock()
-            if let cached = renderStates[key] {
-                lock.unlock()
-                return cached
-            }
-            renderStates[key] = state
-            lock.unlock()
-            return state
+            )
         }
 
         private func fragmentOutputFunction(
             dithersColor: Bool,
             primitiveKind: UInt32?,
+            paintBlend: UInt32?,
             taskMasked: Bool?,
             accumulatorCoverage: RBShader.AccumulatorCoverageState?,
             colorOutput: Int,
@@ -120,7 +100,7 @@ extension RBFunction {
             lock.lock()
             defer { lock.unlock() }
             let key = FragmentOutputKey(dithersColor: dithersColor, primitiveKind: primitiveKind,
-                taskMasked: taskMasked, accumulatorCoverage: accumulatorCoverage, colorOutput: colorOutput, effectFlags: effectFlags)
+                paintBlend: paintBlend, taskMasked: taskMasked, accumulatorCoverage: accumulatorCoverage, colorOutput: colorOutput, effectFlags: effectFlags)
             if let cached = outputFunctions[key] { return cached.function }
             var words = shader.spirvData
             if taskMasked != nil {
@@ -132,11 +112,16 @@ extension RBFunction {
                 words = try ShaderFragmentOutput.dithering(words, entryPoint: function.functionName)
             }
             if let primitiveKind {
-                words = try ShaderFragmentOutput.primitiveCoverage(words, entryPoint: function.functionName, kind: primitiveKind, masked: taskMasked == true)
+                // Task and command receivers qualify arithmetic independently.
+                // Their existing taskMasked keys keep both modules separate.
+                words = try ShaderFragmentOutput.primitiveCoverage(words, entryPoint: function.functionName,
+                    kind: primitiveKind, masked: taskMasked == true, preservesHalf: taskMasked != nil,
+                    blend: paintBlend, colorAttachment: UInt32(colorOutput))
             }
             if let accumulatorCoverage {
                 words = try ShaderFragmentOutput.accumulatorCoverage(words, entryPoint: function.functionName,
-                                                                     masked: taskMasked == true, evenOdd: accumulatorCoverage == .evenOdd)
+                    masked: taskMasked == true, evenOdd: accumulatorCoverage == .evenOdd,
+                    blend: paintBlend, colorAttachment: UInt32(colorOutput))
             }
             if colorOutput != 0 {
                 words = try ShaderFragmentOutput.attachment(words, entryPoint: function.functionName, location: UInt32(colorOutput))
@@ -161,15 +146,17 @@ extension RBFunction {
             }
         }
 
-        private struct RenderStateKey: Hashable {
+        struct RenderStateKey: Hashable {
             var colorFormat: PixelFormat
             var depthFormat: PixelFormat
             var blendState: BlendState
             var sampleCount: Int
             var dithersColor: Bool
             var primitiveKind: UInt32?
+            var paintBlend: UInt32?
             var taskMasked: Bool?
             var accumulatorCoverage: RBShader.AccumulatorCoverageState?
+            var coverageFormat: PixelFormat
             var layerFormat: PixelFormat
             var colorOutput: Int
             var effectFlags: UInt8
@@ -177,7 +164,7 @@ extension RBFunction {
 
         func makeBindingSets(
             sourceTexture: Texture?,
-            imageTextures: [Texture],
+            imageTextures: [Texture?],
             argumentBuffers: [Int: (slice: RBBufferRegion, length: Int)],
             usage: Shader.UsageType,
             device: GraphicsDevice,
@@ -220,6 +207,10 @@ extension RBFunction {
                                 usage: usage
                             )
                         }
+                        guard !textures.contains(where: { $0 == nil }) ||
+                              device.features.contains(.nullResourceBindings) else {
+                            throw ShaderLibrary.BackendError.bindingSetCreationFailed(set)
+                        }
                         bindingSet.setTextureArray(textures, binding: descriptor.binding)
                         if case .textureSampler = descriptor.type {
                             bindingSet.setSamplerStateArray(
@@ -251,9 +242,9 @@ extension RBFunction {
         private func texture(
             binding: Int,
             sourceTexture: Texture?,
-            imageTextures: [Texture],
+            imageTextures: [Texture?],
             usage: Shader.UsageType
-        ) throws -> Texture {
+        ) throws -> Texture? {
             let imageIndex: Int
             if usage == .shapeStyle {
                 imageIndex = binding

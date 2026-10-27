@@ -40,7 +40,7 @@ final class GraphicsContextColorMatrixSourceTests: XCTestCase {
                     context.finish()
                     let done = expectation(description: "bounded color-filter output")
                     commands.addCompletedHandler { _ in done.fulfill() }
-                    XCTAssertTrue(commands.commit())
+                    XCTAssertNoThrow(try commands.commit())
                     wait(for: [done], timeout: 10)
                     let texture = context.sourceTexture
                     let buffer = try XCTUnwrap(device.makeCPUAccessible(texture: texture))
@@ -113,7 +113,7 @@ final class GraphicsContextColorMatrixSourceTests: XCTestCase {
                     }
                     let done = expectation(description: "color matrix source readback")
                     commands.addCompletedHandler { _ in done.fulfill() }
-                    XCTAssertTrue(commands.commit())
+                    XCTAssertNoThrow(try commands.commit())
                     wait(for: [done], timeout: 10)
                     let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
                     if let output {

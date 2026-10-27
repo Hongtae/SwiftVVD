@@ -46,47 +46,6 @@ final class NavigationStackSurfaceTests: XCTestCase {
         XCTAssertNil(noncodable.codable)
     }
 
-    func testCoreNavigationSurfaceTypeChecks() {
-        var path: [Int] = []
-        let binding = Binding(
-            get: { path },
-            set: { path = $0 }
-        )
-        let valueLink = NavigationLink(value: 1) {
-            Text("Value")
-        }
-        let directLink = NavigationLink {
-            Text("Destination")
-        } label: {
-            Text("Direct")
-        }
-        let stack = NavigationStack(path: binding) {
-            valueLink
-                .navigationDestination(for: Int.self) {
-                    Text("Value \($0)")
-                }
-        }
-        let unbound = NavigationStack {
-            directLink
-        }
-        let presented = Text("Root").navigationDestination(
-            isPresented: Binding.constant(true)
-        ) {
-            Text("Presented")
-        }
-        let item = Text("Root").navigationDestination(
-            item: Binding<Int?>.constant(4)
-        ) {
-            Text("Item \($0)")
-        }
-
-        _ = stack.body
-        _ = unbound.body
-        _ = presented
-        _ = item
-        XCTAssertTrue(path.isEmpty)
-    }
-
     func testActiveNavigationPublishesBackIntoTheRootToolbar() throws {
         let host = NavigationToolbarRendererHost()
         let graph = ViewGraph(

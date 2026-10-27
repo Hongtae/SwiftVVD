@@ -247,15 +247,18 @@ extension RBCustomShader.Closure {
         return ArgumentStorage(values: values, pointers: pointers, pointerRanges: ranges)
     }
 
-    func prepare(in frame: RBRenderFrame) -> [Result<RBTexture, any Error>] {
-        dispatchPrecondition(condition: .onQueue(frame.device.queue))
+    func prepare(_ params: RBRenderParams) -> [Result<RBTexture.Owner, any Error>] {
+        dispatchPrecondition(condition: .onQueue(params.frame.device.queue))
         return arguments.compactMap(\.image).enumerated().map { index, image in
             Result {
-                guard let commandBuffer = frame.commandBuffer,
-                      let texture = image.texture(for: commandBuffer) else {
+                let graphics = GraphicsImage(contents: .texture(image), scale: 1,
+                                             unrotatedPixelSize: image.pixelSize)
+                let paint = RBFill.Image(image: graphics, transform: .identity,
+                                         tint: SIMD4(repeating: 1), usesImageAlpha: false)
+                guard let texture = paint.prepare(params, receiving: .identity, conversion: 3) else {
                     throw ShaderLibrary.BackendError.imageResolutionFailed(index)
                 }
-                return frame.device.textureCache(texture, create: true)!.resource!
+                return texture
             }
         }
     }

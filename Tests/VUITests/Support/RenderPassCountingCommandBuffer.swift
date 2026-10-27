@@ -7,10 +7,15 @@ final class RenderPassCountingCommandBuffer: CommandBuffer {
     let base: any CommandBuffer
     private(set) var descriptors: [RenderPassDescriptor] = []
     private(set) var encoders: [RenderPassCommandRecorder] = []
+    var rejectNextRenderEncoder = false
+    // Reports a controlled failure only after the real GPU submission finishes.
+    var completionError: CommandBufferError?
     var captureVertices = false
+    var captureIndexedVertices = false
     var deviceOverride: GraphicsDevice?
     var onCreateRenderEncoder: (() -> Void)?
     var onEndRenderEncoding: (() -> Void)?
+    var onDidEndRenderEncoding: ((Int, RenderPassDescriptor) -> Void)?
 
     init(_ base: any CommandBuffer) { self.base = base }
     var commandQueue: any CommandQueue { base.commandQueue }
@@ -19,10 +24,21 @@ final class RenderPassCountingCommandBuffer: CommandBuffer {
     func makeRenderCommandEncoder(descriptor: RenderPassDescriptor) -> (any RenderCommandEncoder)? {
         onCreateRenderEncoder?()
         descriptors.append(descriptor)
+        if rejectNextRenderEncoder {
+            rejectNextRenderEncoder = false
+            return nil
+        }
         guard let base = base.makeRenderCommandEncoder(descriptor: descriptor) else { return nil }
         let encoder = RenderPassCommandRecorder(base)
         encoder.captureVertices = captureVertices
+        encoder.captureIndexedVertices = captureIndexedVertices
+        encoder.indexedVertexStride = descriptor.depthStencilAttachment.renderTarget?.pixelFormat.isDepthFormat == true
+            ? MemoryLayout<_ProjectiveVertex>.stride : MemoryLayout<_Vertex>.stride
         encoder.onEndEncoding = onEndRenderEncoding
+        if let callback = onDidEndRenderEncoding {
+            let index = descriptors.count - 1
+            encoder.onDidEndEncoding = { callback(index, descriptor) }
+        }
         encoders.append(encoder)
         return encoder
     }
@@ -36,8 +52,12 @@ final class RenderPassCountingCommandBuffer: CommandBuffer {
     func encodeSignalSemaphore(_ semaphore: any GPUSemaphore, value: UInt64) {
         base.encodeSignalSemaphore(semaphore, value: value)
     }
-    func addCompletedHandler(_ handler: @escaping CommandBufferHandler) { base.addCompletedHandler(handler) }
-    @discardableResult func commit() -> Bool { base.commit() }
+    func addCompletedHandler(_ handler: @escaping @Sendable (CommandBuffer) -> Void) { base.addCompletedHandler(handler) }
+    func addCompletedHandler(_ handler: @escaping @Sendable (CommandBuffer, CommandBufferError?) -> Void) {
+        let injected = completionError
+        base.addCompletedHandler { commands, error in handler(commands, error ?? injected) }
+    }
+    func commit() throws(CommandBufferError) { try base.commit() }
 }
 
 /// Records draw-time scissors and optional vertex snapshots while forwarding real execution.
@@ -46,10 +66,17 @@ final class RenderPassCommandRecorder: RenderCommandEncoder {
     private(set) var scissors: [ScissorRect] = []
     private(set) var drawScissors: [ScissorRect] = []
     var captureVertices = false
+    var captureIndexedVertices = false
+    var indexedVertexStride = MemoryLayout<_Vertex>.stride
+    private(set) var indexedVertexDraws: [[UInt32]] = []
+    private(set) var viewports: [Viewport] = []
     var onEndEncoding: (() -> Void)?
+    var onDidEndEncoding: (() -> Void)?
     private var vertexBuffer: (buffer: GPUBuffer, offset: Int)?
     private(set) var vertexDraws: [[_Vertex]] = []
     private(set) var indexDraws: [[UInt16]] = []
+    private(set) var indexBaseVertices: [Int] = []
+    private(set) var indexBaseInstances: [Int] = []
     private var resourceBindings: [Int: ObjectIdentifier] = [:]
     private(set) var drawBindings: [[Int: ObjectIdentifier]] = []
     private var fragmentConstants: Data?
@@ -57,12 +84,48 @@ final class RenderPassCommandRecorder: RenderCommandEncoder {
     private(set) var indexBindings: [(buffer: ObjectIdentifier, offset: Int, instances: Int)] = []
     private var stencilReference: UInt32 = 0
     private(set) var drawStencilReferences: [UInt32] = []
+    private var depthStencilStateIdentifier: ObjectIdentifier?
+    private(set) var drawDepthStencilStates: [ObjectIdentifier?] = []
+
+    // Ordered accumulation submits one original triangle/quad per draw. Map
+    // only a contiguous, non-instanced edge sequence back to its logical batch;
+    // a missing, repeated or reordered base vertex remains visible to guards.
+    func pathIndexDrawCounts(orderedAccumulation: Bool) -> [Int] {
+        guard orderedAccumulation else { return indexDraws.map(\.count) }
+        var counts: [Int] = []
+        var cursor = 0
+        while cursor < indexDraws.count {
+            let indices = indexDraws[cursor]
+            let binding = indexBindings[cursor]
+            var end = cursor
+            if (indices == [1, 0, 2] || indices == [1, 0, 2, 3]) && indexBaseVertices[cursor] == 0 {
+                while end < indexDraws.count,
+                      indexDraws[end] == indices,
+                      indexBindings[end].buffer == binding.buffer,
+                      indexBindings[end].offset == binding.offset,
+                      indexBindings[end].instances == 1,
+                      indexBaseInstances[end] == 0,
+                      indexBaseVertices[end] == (end - cursor) * 4 {
+                    end += 1
+                }
+            }
+            if end - cursor > 1 {
+                counts.append(indices.count == 3 ? 63 : 64)
+                cursor = end
+            } else {
+                counts.append(indices.count)
+                cursor += 1
+            }
+        }
+        return counts
+    }
     init(_ base: any RenderCommandEncoder) { self.base = base }
     var commandBuffer: any CommandBuffer { base.commandBuffer }
     var isCompleted: Bool { base.isCompleted }
     func endEncoding() {
         onEndEncoding?()
         base.endEncoding()
+        onDidEndEncoding?()
     }
     func waitEvent(_ event: any GPUEvent) { base.waitEvent(event) }
     func signalEvent(_ event: any GPUEvent) { base.signalEvent(event) }
@@ -76,7 +139,10 @@ final class RenderPassCommandRecorder: RenderCommandEncoder {
         if captureVertices { resourceBindings[index] = ObjectIdentifier(resource as AnyObject) }
         base.setResource(resource, index: index)
     }
-    func setViewport(_ viewport: Viewport) { base.setViewport(viewport) }
+    func setViewport(_ viewport: Viewport) {
+        if captureIndexedVertices { viewports.append(viewport) }
+        base.setViewport(viewport)
+    }
     func setScissorRect(_ rect: ScissorRect) { scissors.append(rect); base.setScissorRect(rect) }
     func setRenderPipelineState(_ state: any RenderPipelineState) { base.setRenderPipelineState(state) }
     func setVertexBuffer(_ buffer: any GPUBuffer, offset: Int, index: Int) {
@@ -86,7 +152,10 @@ final class RenderPassCommandRecorder: RenderCommandEncoder {
     func setVertexBuffers(_ buffers: [any GPUBuffer], offsets: [Int], index: Int) {
         base.setVertexBuffers(buffers, offsets: offsets, index: index)
     }
-    func setDepthStencilState(_ state: (any DepthStencilState)?) { base.setDepthStencilState(state) }
+    func setDepthStencilState(_ state: (any DepthStencilState)?) {
+        depthStencilStateIdentifier = state.map { ObjectIdentifier($0 as AnyObject) }
+        base.setDepthStencilState(state)
+    }
     func setDepthClipMode(_ mode: DepthClipMode) { base.setDepthClipMode(mode) }
     func setCullMode(_ mode: CullMode) { base.setCullMode(mode) }
     func setFrontFacing(_ winding: Winding) { base.setFrontFacing(winding) }
@@ -123,6 +192,7 @@ final class RenderPassCommandRecorder: RenderCommandEncoder {
         if captureVertices {
             drawBindings.append(resourceBindings)
             drawStencilReferences.append(stencilReference)
+            drawDepthStencilStates.append(depthStencilStateIdentifier)
             drawFragmentConstantUpdates.append(fragmentConstants)
             fragmentConstants = nil
         }
@@ -142,6 +212,7 @@ final class RenderPassCommandRecorder: RenderCommandEncoder {
         if captureVertices {
             drawBindings.append(resourceBindings)
             drawStencilReferences.append(stencilReference)
+            drawDepthStencilStates.append(depthStencilStateIdentifier)
             drawFragmentConstantUpdates.append(fragmentConstants)
             fragmentConstants = nil
         }
@@ -149,9 +220,21 @@ final class RenderPassCommandRecorder: RenderCommandEncoder {
            indexBufferOffset >= 0,
            indexBufferOffset + indexCount * MemoryLayout<UInt16>.stride <= indexBuffer.length {
             indexBindings.append((ObjectIdentifier(indexBuffer), indexBufferOffset, instanceCount))
-            indexDraws.append(Array(UnsafeBufferPointer(
+            indexBaseVertices.append(baseVertex)
+            indexBaseInstances.append(baseInstance)
+            let indices = Array(UnsafeBufferPointer(
                 start: pointer.advanced(by: indexBufferOffset).assumingMemoryBound(to: UInt16.self),
-                count: indexCount)))
+                count: indexCount))
+            indexDraws.append(indices)
+            if captureIndexedVertices, let vertexBuffer,
+               let vertices = vertexBuffer.buffer.contents(), let last = indices.max(), baseVertex >= 0 {
+                let offset = vertexBuffer.offset + baseVertex * indexedVertexStride
+                let count = (Int(last) + 1) * indexedVertexStride / MemoryLayout<UInt32>.stride
+                if offset >= 0, offset + count * MemoryLayout<UInt32>.stride <= vertexBuffer.buffer.length {
+                    indexedVertexDraws.append(Array(UnsafeBufferPointer(
+                        start: vertices.advanced(by: offset).assumingMemoryBound(to: UInt32.self), count: count)))
+                }
+            }
         }
         base.drawIndexed(indexCount: indexCount, indexType: indexType, indexBuffer: indexBuffer,
             indexBufferOffset: indexBufferOffset, instanceCount: instanceCount,

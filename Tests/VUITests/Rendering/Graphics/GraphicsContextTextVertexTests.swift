@@ -8,6 +8,7 @@ final class GraphicsContextTextVertexTests: XCTestCase {
     private typealias Vertex = ResolvedTextSource.Drawing.Vertex
 
     private final class GeometryTexture: Texture {
+        let allocatedSize = 0
         let width = 8, height = 8, depth = 1, mipmapCount = 1, arrayLength = 1, sampleCount = 1
         let type = TextureType.type2D
         let pixelFormat = PixelFormat.r8Unorm
@@ -224,7 +225,7 @@ final class GraphicsContextTextVertexTests: XCTestCase {
             }
             let completed = expectation(description: "color image batch completion")
             commands.addCompletedHandler { _ in completed.fulfill() }
-            XCTAssertTrue(commands.commit())
+            XCTAssertNoThrow(try commands.commit())
             wait(for: [completed], timeout: 10)
             func read(_ texture: Texture) throws -> [UInt8] {
                 let buffer = try XCTUnwrap(device.makeCPUAccessible(texture: texture))

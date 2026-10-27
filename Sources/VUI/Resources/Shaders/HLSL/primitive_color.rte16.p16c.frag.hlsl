@@ -1,0 +1,133 @@
+//
+//  File: primitive_color.rte16.p16c.frag.hlsl
+//  Author: Hongtae Kim (tiff2766@gmail.com)
+//
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
+//
+
+#ifndef COLOR_OUTPUT
+#define COLOR_OUTPUT SV_Target0
+#endif
+
+#ifndef PRIMITIVE_OUTPUT_TYPE
+#define PRIMITIVE_OUTPUT_TYPE float4
+#endif
+
+struct FragmentInput
+{
+#ifdef RASTER_IMAGE_COORDINATES
+    [[vk::location(0)]] noperspective float2 position : TEXCOORD0;
+    [[vk::location(1)]] noperspective float4 color : COLOR0;
+#else
+    [[vk::location(0)]] float2 position : TEXCOORD0;
+    [[vk::location(1)]] float4 color : COLOR0;
+#endif
+#ifdef AFFINE_IMAGE_COORDINATES
+    float4 rasterPosition : SV_Position;
+#endif
+};
+
+struct Constants
+{
+    float2 edges;
+    float cornerRadius0;
+    float cornerRadius1;
+    float mixWeight0;
+    float mixWeight1;
+    float distanceScale;
+    uint kind;
+    uint mode;
+#if defined(HARD_COVERAGE) || defined(STROKE_COVERAGE)
+    float strokeRadius;
+#endif
+#ifdef COVERAGE_DEPTH
+    float depth;
+#endif
+#ifdef SEPARATE_COVERAGE_ALPHA
+    float shapeAlpha;
+#endif
+#ifdef COLOR_BLEND_FUNCTION
+    uint blendFunction;
+#endif
+#ifdef IMAGE_PAINT
+    float tintR;
+    float tintG;
+    float tintB;
+    float tintA;
+    uint imageFlags;
+    float shapeAlpha;
+    float imageDepth;
+    float windowX;
+    float windowY;
+    float windowWidth;
+    float windowHeight;
+#endif
+};
+[[vk::push_constant]] ConstantBuffer<Constants> constants;
+
+// Keep each coverage rounding point without requiring a 16-bit shader feature.
+float roundHalf(float x) { return f16tof32(f32tof16(x)); }
+float cubic(float t) { return roundHalf(roundHalf(t * t) * roundHalf(mad(t, -2.0, 3.0))); }
+
+#include "primitive_distance.hlsli"
+
+PRIMITIVE_OUTPUT_TYPE primitive_color(FragmentInput input) : COLOR_OUTPUT
+{
+    if (constants.kind == 1) return PRIMITIVE_OUTPUT_TYPE(input.color);
+    if (constants.kind == 11)
+    {
+        float2 footprint = fwidth(input.position);
+        float2 lower = max(mad(-footprint, 0.5, input.position), -constants.edges);
+        float2 upper = min(mad(footprint, 0.5, input.position), constants.edges);
+        float2 overlap = max(upper - lower, 0.0);
+        float coverage = roundHalf(saturate((overlap.x * overlap.y) /
+                                           (footprint.x * footprint.y)));
+        return PRIMITIVE_OUTPUT_TYPE(roundHalf(input.color.r * coverage), roundHalf(input.color.g * coverage),
+                                     roundHalf(input.color.b * coverage), roundHalf(input.color.a * coverage));
+    }
+    float d = primitiveDistance(constants.kind, input.position, constants.edges,
+        float4(constants.cornerRadius0, constants.cornerRadius1,
+               constants.mixWeight0, constants.mixWeight1));
+
+#if defined(HARD_COVERAGE) || defined(STROKE_COVERAGE)
+    if (constants.strokeRadius > 0.0) d = abs(d) - constants.strokeRadius;
+#endif
+
+#ifdef RASTER_IMAGE_COORDINATES
+    if (constants.kind == 2 && constants.mode == 0)
+    {
+        // The distance and subtraction stay widened through division. Only
+        // its result enters the Half cubic; narrowing either operand first
+        // changes coverage before low-alpha filtering.
+        float a = roundHalf(roundHalf(fwidth(d)) * 0.5);
+        float t = saturate(roundHalf((a - d) / roundHalf(a + a)));
+        float value = cubic(t);
+        return PRIMITIVE_OUTPUT_TYPE(value, value, value, value);
+    }
+#endif
+
+    float coverage;
+    if (constants.mode == 2)
+    {
+        float t = saturate(roundHalf(roundHalf(-d * constants.distanceScale) + 0.5));
+        coverage = cubic(cubic(t));
+    }
+#if defined(INVERTED_COVERAGE) || defined(HARD_COVERAGE)
+    else if (constants.mode == 1)
+    {
+        float a = roundHalf(roundHalf(fwidth(d)) * 0.5);
+        coverage = d < a ? 1.0 : 0.0;
+    }
+#endif
+    else
+    {
+        float a = roundHalf(roundHalf(fwidth(d)) * 0.5);
+        float t = saturate(roundHalf(roundHalf(a - roundHalf(d)) / roundHalf(a + a)));
+        coverage = cubic(t);
+    }
+#ifdef INVERTED_COVERAGE
+    coverage = roundHalf(1.0 - coverage);
+#endif
+    return PRIMITIVE_OUTPUT_TYPE(roundHalf(input.color.r * coverage), roundHalf(input.color.g * coverage),
+                                 roundHalf(input.color.b * coverage), roundHalf(input.color.a * coverage));
+}

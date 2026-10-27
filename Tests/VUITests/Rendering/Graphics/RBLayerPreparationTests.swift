@@ -17,6 +17,9 @@ final class RBLayerPreparationTests: XCTestCase {
         let visits: Visits
         var commutesWithClip: Bool { true }
         var commutesWithScale: Bool { true }
+        func canDiscardColor(_ remove: inout Bool) -> Bool {
+            preconditionFailure("Metadata preparation must not discard color.")
+        }
         func copy() -> Self { self }
         mutating func append(_ other: Self) -> Bool { false }
         mutating func applyTransform(_ transform: RBDisplayList.CachedTransform) {}
@@ -69,7 +72,7 @@ final class RBLayerPreparationTests: XCTestCase {
             defaultSampler: sampler, pixelSampler: sampler, nearestSampler: sampler,
             defaultMaskTexture: texture, gradientNoiseBuffer: buffer)
         defer { withExtendedLifetime(resources) {} }
-        let frame = RBRenderFrame(device: resources.renderDevice.rbDevice, commandBuffer: commands)
+        let frame = RBRenderFrame(device: resources.renderDevice, commandBuffer: commands)
         let state = RBDisplayList.RenderState(frame: frame)
         state.params = RBRenderParams(frame: frame, commandBuffer: commands,
             deviceResources: resources, uploadBufferArena: RenderUploadBufferArena(frame: frame),

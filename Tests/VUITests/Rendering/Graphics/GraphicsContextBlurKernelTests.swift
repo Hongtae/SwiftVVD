@@ -5,11 +5,11 @@ import XCTest
 final class GraphicsContextBlurKernelTests: XCTestCase {
     func testPassCountClampsBeforeConvertingLargeVariance() {
         let size = SIMD2<Int>(32, 32)
-        XCTAssertEqual(
-            RBFilter.BlurRenderer(
-                radii: SIMD2(repeating: Float.greatestFiniteMagnitude),
-                size: size
-            ).remaining, 32)
+        let overflowed = RBFilter.BlurRenderer(
+            radii: SIMD2(repeating: Float.greatestFiniteMagnitude), size: size)
+        XCTAssertEqual(overflowed.remaining, 32)
+        for _ in 0..<66 { XCTAssertNotNil(overflowed.nextPass()) }
+        XCTAssertNil(overflowed.nextPass(), "Nonfinite legacy input must finish its bounded schedule")
         XCTAssertEqual(
             RBFilter.BlurRenderer(radii: SIMD2(Float.nan, 6), size: size)
                 .remaining, 2)

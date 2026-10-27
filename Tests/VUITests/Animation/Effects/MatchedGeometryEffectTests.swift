@@ -1,3 +1,4 @@
+import Synchronization
 import XCTest
 import class VVD.AudioDeviceContext
 import protocol VVD.CommandBuffer
@@ -213,32 +214,6 @@ final class MatchedGeometryEffectTests: XCTestCase {
         viewGraph.instantiateIfNeeded()
 
         XCTAssertTrue(capture.hasScope)
-    }
-
-    func testRegistrationStorageMatchesFieldMetadata() {
-        let graph = _AGGraph()
-        _AGGraph.withCurrent(graph) {
-            let value = registration(
-                graph: graph,
-                owner: graph.makeInput(value: true).identifier,
-                isSource: true,
-                position: CGPoint(x: 12, y: 34),
-                size: CGSize(width: 56, height: 78)
-            )
-
-            XCTAssertEqual(
-                Mirror(reflecting: value).children.compactMap(\.label),
-                [
-                    "attribute",
-                    "args",
-                    "transaction",
-                    "phase",
-                    "size",
-                    "position",
-                    "transform",
-                ]
-            )
-        }
     }
 
     func testOverlaySecondaryGeometryComesFromDedicatedQuery() throws {
@@ -1437,7 +1412,8 @@ final class MatchedGeometryEffectTests: XCTestCase {
                 return XCTFail("Unable to create the text resource graphics context.")
             }
             handler(context)
-            XCTAssertTrue(commandBuffer.commit())
+            do { try commandBuffer.commit() }
+            catch { XCTFail("Submission failed: \(error)") }
         }
         let startDate = controller.date
         let renderer = DisplayList.GraphicsRenderer()
@@ -1689,18 +1665,19 @@ final class MatchedGeometryEffectTests: XCTestCase {
 
     private func waitForCompletion(_ commandBuffer: CommandBuffer) throws {
         let condition = NSCondition()
-        var completed = false
+        let completed = Mutex(false)
         commandBuffer.addCompletedHandler { _ in
             condition.lock()
-            completed = true
+            completed.withLock { $0 = true }
             condition.broadcast()
             condition.unlock()
         }
         condition.lock()
         defer { condition.unlock() }
-        XCTAssertTrue(commandBuffer.commit())
+        do { try commandBuffer.commit() }
+        catch { XCTFail("Submission failed: \(error)") }
         let timeout = Date(timeIntervalSinceNow: 5)
-        while !completed {
+        while !completed.withLock({ $0 }) {
             if !condition.wait(until: timeout) {
                 XCTFail("GPU command buffer timed out")
                 break

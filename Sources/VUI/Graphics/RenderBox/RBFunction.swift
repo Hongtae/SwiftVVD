@@ -70,7 +70,7 @@ final class RBFunction {
             }
 
             deinit {
-                withUnsafeMutablePointerToElements { $0.deinitialize(count: header) }
+                _ = withUnsafeMutablePointerToElements { $0.deinitialize(count: header) }
             }
         }
 
@@ -167,7 +167,7 @@ final class RBFunction {
                       param.hasCount == (value.flags & 3 == 3) else {
                     throw ShaderLibrary.BackendError.argumentTypeMismatch(index: index,
                         expected: "\(param.type)\(param.isPointer ? " pointer" : "")",
-                        actual: "\(value.type)\(value.flags & 1 != 0 ? " pointer" : "")")
+                        actual: "\(Param.type(of: value))\(value.flags & 1 != 0 ? " pointer" : "")")
                 }
             }
         }
@@ -237,17 +237,31 @@ final class RBFunction {
             if let backend = normalFunction { return backend }
             guard let library else { throw RBShaderError.unknownFunction(info.name) }
             precondition(library.device === device)
-            let source = try library.source(named: info.name, usage: info.usage)
-            try info.validateArguments(for: source.shader)
-            let entry = try ShaderLibrary.Storage.entryPoint(named: info.name, in: source.shader)
-            guard let module = source.module,
-                  let function = module.makeFunction(name: entry.name, stage: entry.stage) else {
-                throw ShaderLibrary.BackendError.functionCreationFailed(info.name)
+            do {
+                let source = try library.source(named: info.name, usage: info.usage)
+                try info.validateArguments(for: source.shader)
+                let entry = try ShaderLibrary.Storage.entryPoint(named: info.name, in: source.shader)
+                guard let module = source.module,
+                      let function = module.makeFunction(name: entry.name, stage: entry.stage) else {
+                    throw ShaderLibrary.BackendError.functionCreationFailed(info.name)
+                }
+                let backend = RBFunction.Backend(shader: source.shader, parameterInfo: info,
+                                                 module: module, function: function)
+                normalFunction = backend
+                return backend
+            } catch {
+                switch error as? ShaderLibrary.BackendError {
+                case .functionNotFound?:
+                    device.functionLibraryError(sourceIdentifier: library.sourceIdentifier,
+                                                error: RBShaderError.unknownFunction(info.name))
+                case .argumentTypeMismatch?, .argumentCountMismatch?:
+                    device.functionLibraryError(sourceIdentifier: library.sourceIdentifier,
+                                                error: RBShaderError.compilationFailed(info.name, underlying: error))
+                default:
+                    break
+                }
+                throw error
             }
-            let backend = RBFunction.Backend(shader: source.shader, parameterInfo: info,
-                                             module: module, function: function)
-            normalFunction = backend
-            return backend
         }
     }
 }
@@ -278,6 +292,18 @@ enum RBShaderError {
     static func tooManyTextures(_ name: String) -> NSError {
         NSError(domain: domain, code: 3,
                 userInfo: [NSLocalizedDescriptionKey: "Too many texture arguments: \(name)"])
+    }
+
+    static func invalidArgument(_ name: String, index: Int, expected: String, actual: String) -> NSError {
+        NSError(domain: domain, code: 3,
+                userInfo: [NSLocalizedDescriptionKey:
+                    "Invalid shader argument: \(name), #\(index): \(actual), expected \(expected)"])
+    }
+
+    static func invalidArgumentCount(_ name: String, expected: Int, actual: Int) -> NSError {
+        NSError(domain: domain, code: 4,
+                userInfo: [NSLocalizedDescriptionKey:
+                    "Invalid number of shader arguments: \(name): \(actual), expected \(expected)"])
     }
 
     static func missingType() -> NSError {

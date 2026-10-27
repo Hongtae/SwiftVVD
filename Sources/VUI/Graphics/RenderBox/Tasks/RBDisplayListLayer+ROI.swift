@@ -35,7 +35,7 @@ extension RBDisplayList.Layer {
             root = root.map(scaled)
             flags.insert(.outsetInput)
         }
-        let layerBounds = root.map { computeBounds(root: $0) } ?? RBRect(boundingRect)
+        let layerBounds = root.map { computeBounds(root: $0) } ?? computeBounds()
         input.intersect(RBBounds(layerBounds))
         guard input.size.x > 0, input.size.y > 0 else { return false }
         // An empty request must leave the caller's output storage untouched.

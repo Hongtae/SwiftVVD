@@ -38,7 +38,7 @@ final class GraphicsContextImageAlphaPaintTests: XCTestCase {
                     } else { draw(&context, image: images[input < 216 ? input / 54 : 2], scene: scene) }
                     let done = expectation(description: "image alpha paint readback")
                     commands.addCompletedHandler { _ in done.fulfill() }
-                    XCTAssertTrue(commands.commit())
+                    XCTAssertNoThrow(try commands.commit())
                     wait(for: [done], timeout: 10)
                     let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
                     if let output {

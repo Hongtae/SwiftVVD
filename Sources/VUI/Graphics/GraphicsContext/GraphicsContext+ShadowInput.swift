@@ -42,7 +42,7 @@ extension GraphicsContext {
             var foreground = self
             foreground.copyOnWrite()
             foreground.storage.state.pointee.style = nil
-            foreground.deviceClipBoundingRect = deviceClipBoundingRect.intersection(shadow.clipBoundingRect)
+            foreground.deviceClipBoundingRect = deviceClipBoundingRect.intersectionBounds(shadow.clipBoundingRect)
             if let foreground = foreground.resolvingClips(shadow.clipValues + recordedClipValues,
                 primitiveBounds: bounds.applying(transform), solidFillCoverage: true) {
                 content(foreground)
@@ -82,9 +82,9 @@ extension GraphicsContext {
         // Its requested output remains inside that allocation.
         let receiving = inverted && shadowOnly && drawingBackend.discardsColor
             ? viewport.insetBy(dx: 1, dy: 1) : viewport
-        let clip = shadow.clipBoundingRect.applying(worldToInput).intersection(
+        let clip = shadow.clipBoundingRect.applying(worldToInput).intersectionBounds(
             receiving.applying(CGAffineTransform(scaleX: CGFloat(scale), y: CGFloat(scale))))
-        let finiteOutput = outputBounds.integral.intersection(clip.integral)
+        let finiteOutput = outputBounds.integral.intersectionBounds(clip.integral)
         let output = inverted ? clip.integral : finiteOutput
         guard !output.isNull, !output.isEmpty else { return false }
         let outputWorld = output.applying(worldToInput.inverted())
@@ -94,10 +94,10 @@ extension GraphicsContext {
             [.clear, .sourceIn, .sourceAtop, .destinationIn, .destinationOut].contains(shadow.blendMode)
         let groupOutput = (boundedByForeground ? foregroundBounds : shadowOnly ? shadowOutput : shadowOutput
             .union(foregroundBounds)).integral
-            .intersection(shadow.clipBoundingRect.applying(worldToPixels).intersection(viewport).integral)
-        let requiredSource = source.intersection(
+            .intersectionBounds(shadow.clipBoundingRect.applying(worldToPixels).intersectionBounds(viewport).integral)
+        let requiredSource = source.intersectionBounds(
             output.insetBy(dx: -CGFloat(margin.x), dy: -CGFloat(margin.y)))
-        var extent = requiredSource.union(finiteOutput.intersection(outputBounds)
+        var extent = requiredSource.union(finiteOutput.intersectionBounds(outputBounds)
             .insetBy(dx: -1.5, dy: -1.5)).integral
         // Alpha inversion contributes outside the finite source. Preserve that
         // receiving domain without expanding its filter support a second time.
@@ -129,7 +129,7 @@ extension GraphicsContext {
             var foreground = self
             foreground.copyOnWrite()
             foreground.storage.state.pointee.style = nil
-            foreground.deviceClipBoundingRect = deviceClipBoundingRect.intersection(shadow.clipBoundingRect)
+            foreground.deviceClipBoundingRect = deviceClipBoundingRect.intersectionBounds(shadow.clipBoundingRect)
             if let foreground = foreground.resolvingClips(shadow.clipValues + recordedClipValues,
                 primitiveBounds: bounds.applying(transform), solidFillCoverage: true) {
                 content(foreground)
@@ -190,7 +190,7 @@ extension GraphicsContext {
                 CGAffineTransform(translationX: offset.x, y: offset.y))
                 .concatenating(worldToPixels)
             if let lowering = primitive.lowering(pixelTransform: pixels,
-                clipBounds: shadow.clipBoundingRect.applying(worldToPixels).intersection(viewport)) {
+                clipBounds: shadow.clipBoundingRect.applying(worldToPixels).intersectionBounds(viewport)) {
                 let draw = lowering.drawBounds
                 shadowPaintExtent = CGRect(x: CGFloat(draw.origin.x) - groupExtent.minX,
                     y: CGFloat(draw.origin.y) - groupExtent.minY,
@@ -300,7 +300,7 @@ extension GraphicsContext {
 
         var receiver = self
         receiver.transform = .identity
-        receiver.deviceClipBoundingRect = deviceClipBoundingRect.intersection(shadow.clipBoundingRect)
+        receiver.deviceClipBoundingRect = deviceClipBoundingRect.intersectionBounds(shadow.clipBoundingRect)
         guard let receiver = receiver.resolvingClips(shadow.clipValues,
             primitiveBounds: groupOutput.applying(worldToPixels.inverted()), solidFillCoverage: true)
         else { return true }

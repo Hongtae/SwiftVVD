@@ -10,18 +10,17 @@ import VVD
 
 extension RBFilter.BlurRenderer: RBFilter.MultipassRenderer {
     func render(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
-                index: Int, origin: SIMD2<Int32>, source: Texture,
+                index: Int, origin: SIMD2<Int32>, source: RBTexture,
                 sourceOrigin: SIMD2<Int32>, flags: UInt32) -> Bool? {
-        // Reduction and nondefault quality modes require separate sampling
-        // and attachment preparation. This executor admits ordinary axes only.
-        precondition(flags == 0 && scale == SIMD2(repeating: 1) && remaining == 1)
-        precondition(variance.x.isFinite && variance.y.isFinite &&
-                     variance.x >= 0 && variance.y >= 0 &&
-                     variance.x <= varianceLimit && variance.y <= varianceLimit)
+        precondition(flags == 0)
+        precondition(variance.x.isFinite && variance.y.isFinite)
+        // Reduction updates the renderer for the next operation. The current
+        // sampling pass still consumes the previous source's complete extent.
+        let minimum = sourceMinimum
+        let maximum = sourceMaximum
         guard let step = nextPass() else {
             preconditionFailure("A completed blur renderer cannot encode another pass.")
         }
-        precondition(step.resampling == 0 && step.size == size)
         struct Globals {
             var offsets0: SIMD4<Float>
             var offsets1: SIMD4<Float>
@@ -32,28 +31,67 @@ extension RBFilter.BlurRenderer: RBFilter.MultipassRenderer {
             var sourceMaximum: SIMD2<Float>
             var direction: SIMD2<Float>
             var pairCount: UInt32
+            var sourceOptions: UInt32
         }
         let sourceOffset = SIMD2(Float(sourceOrigin.x), Float(sourceOrigin.y))
-        let globals = Globals(offsets0: step.kernel.offsets.lowHalf,
-            offsets1: step.kernel.offsets.highHalf, weights0: step.kernel.weights.lowHalf,
-            weights1: step.kernel.weights.highHalf,
-            sampleOffset: sourceOffset - SIMD2(Float(origin.x), Float(origin.y)),
-            sourceMinimum: sourceOffset + SIMD2(repeating: 0.5) + sourceMinimum,
-            sourceMaximum: sourceOffset - SIMD2(repeating: 0.5) + sourceMaximum,
-            direction: step.axis == 0 ? SIMD2(1, 0) : SIMD2(0, 1),
-            pairCount: step.kernel.pairCount)
-        pass.bounds = RBBounds(origin: origin, size: SIMD2(Int32(size.x), Int32(size.y)))
-        guard let scissor = pass.scissor else { return step.completes }
-        let rectangle = CGRect(x: Int(origin.x), y: Int(origin.y), width: size.x, height: size.y)
-        guard let bindings = pass.imageBindings(source, pixelCoordinates: true) else { return nil }
-        let encoded = withUnsafeBytes(of: globals) { constants in
-            pass.append(shader: .taskBlur,
-                vertices: pass.planeVertices(rectangle, transform: pass.pixelToClip,
-                                              color: SIMD4(repeating: 1)),
-                blend: .opaque, constants: Data(constants),
-                state: SIMD2(30, pass.blendStateBits(opaque: true) | step.kernel.kind << 16),
-                bounds: rectangle, scissor: scissor, read: 0, write: 2, bindings: bindings)
+        let sourceOptions: UInt32 =
+            ([.rgba8Unorm, .bgra8Unorm].contains(source.texture.pixelFormat) ? 1 :
+                [.rgba8Unorm_srgb, .bgra8Unorm_srgb].contains(source.texture.pixelFormat) ? 2 : 0) |
+                ([.rgba8Unorm_srgb, .bgra8Unorm_srgb].contains(pass.colorFormat) ? 4 : 0) |
+                (pass.colorFormat == .r16Float ? 16 : 0)
+        let shader: _Shader
+        let constants: Data
+        let kind: UInt32
+        if step.resampling == 0 {
+            let globals = Globals(offsets0: step.kernel.offsets.lowHalf,
+                offsets1: step.kernel.offsets.highHalf, weights0: step.kernel.weights.lowHalf,
+                weights1: step.kernel.weights.highHalf,
+                sampleOffset: sourceOffset - SIMD2(Float(origin.x), Float(origin.y)),
+                sourceMinimum: sourceOffset + SIMD2(repeating: 0.5) + minimum,
+                sourceMaximum: sourceOffset - SIMD2(repeating: 0.5) + maximum,
+                direction: step.axis == 0 ? SIMD2(1, 0) : SIMD2(0, 1),
+                pairCount: step.kernel.pairCount,
+                // Opaque normalization belongs to the final Y operation,
+                // before a remaining upscale samples its result.
+                sourceOptions: sourceOptions | (opaque && remaining == 0 ? 8 : 0))
+            constants = withUnsafeBytes(of: globals) { Data($0) }
+            shader = .taskBlur
+            kind = step.kernel.kind
+        } else {
+            struct ResampleGlobals {
+                var sampleScale: Float
+                var sourceOptions: UInt32
+                var sampleOffset: SIMD2<Float>
+                var sourceMinimum: SIMD2<Float>
+                var sourceMaximum: SIMD2<Float>
+            }
+            let globals = ResampleGlobals(sampleScale: step.sampleScale,
+                sourceOptions: sourceOptions | (step.resampling == 2 ? 8 : 0),
+                sampleOffset: SIMD2(
+                    sourceOffset.x.addingProduct(-Float(origin.x), step.sampleScale),
+                    sourceOffset.y.addingProduct(-Float(origin.y), step.sampleScale)),
+                sourceMinimum: sourceOffset + SIMD2(repeating: 0.5) + minimum,
+                sourceMaximum: sourceOffset - SIMD2(repeating: 0.5) + maximum)
+            constants = withUnsafeBytes(of: globals) { Data($0) }
+            shader = .taskBlurResample
+            kind = step.resampling
         }
+        pass.bounds = RBBounds(origin: origin, size: SIMD2(Int32(step.size.x), Int32(step.size.y)))
+        guard let scissor = pass.scissor else { return step.completes }
+        let rectangle = CGRect(x: Int(origin.x), y: Int(origin.y), width: step.size.x, height: step.size.y)
+        let resources = pass.deviceResources
+        guard sourceOptions & 6 == 0 || resources.srgbTransportBuffer != nil else { return nil }
+        let transport = resources.srgbTransportBuffer ?? resources.colorTransferBuffer ?? resources.gradientNoiseBuffer
+        guard let bindings = pass.imageBindings(source.texture, pixelCoordinates: true,
+                                                transport: transport) else { return nil }
+        let sourceID = pass.device.withQueueContext { pass.frame.textureID(source) }
+        let encoded = pass.append(shader: shader,
+            vertices: pass.planeVertices(rectangle, transform: pass.pixelToClip,
+                                      color: SIMD4(repeating: 1)),
+            blend: .opaque, constants: constants,
+            state: SIMD2(30, pass.blendStateBits(opaque: true) | kind << 16),
+            bounds: rectangle, scissor: scissor, read: 0, write: 2, bindings: bindings,
+            textures: [.init(identifier: sourceID, state: 0)])
         return encoded ? step.completes : nil
     }
 }

@@ -12,6 +12,7 @@ import Foundation
 protocol RBRecordedGeometry {
     var executionFilter: GraphicsContext.Filter { get }
     func bounds(_ bounds: RBRect) -> RBRect
+    func roi(_ bounds: inout RBRect)
     func draw(_ item: RBDisplayList.Item, in layer: RBDisplayList.Layer,
               using builder: RBDisplayList.Builder, basis: CGAffineTransform,
               clip: RBDisplayList.ClipNode?, clipBounds: CGRect) -> Bool
@@ -29,6 +30,10 @@ enum RBGeometryStyle {
             if abs(bounds.size.x) >= .greatestFiniteMagnitude ||
                abs(bounds.size.y) >= .greatestFiniteMagnitude { return bounds }
             return bounds.applying(matrix)
+        }
+
+        func roi(_ bounds: inout RBRect) {
+            if !bounds.unapply(matrix) { bounds = .infinite }
         }
 
         func draw(_ item: RBDisplayList.Item, in layer: RBDisplayList.Layer,
@@ -53,6 +58,16 @@ extension RBDisplayList {
 
         override var executionFilter: GraphicsContext.Filter { geometry.executionFilter }
         override var supportsColorOperations: Bool { false }
+        override var supportsFiniteSourceSelection: Bool {
+            guard let projection = geometry as? RBGeometryStyle.Projection else { return false }
+            return Self.isFiniteInvertible(transform) && projection.matrix.projectionTransform.isInvertible
+        }
+        override func mapROI(_ bounds: inout RBRect, basis: inout RBAffineTransform) {
+            guard abs(bounds.size.x) < .greatestFiniteMagnitude,
+                  abs(bounds.size.y) < .greatestFiniteMagnitude else { return }
+            bounds.move(&basis, to: RBAffineTransform(transform))
+            geometry.roi(&bounds)
+        }
         override func bounds(_ operations: RBListNode<Style>?, item: Item, flags: BoundsFlags) -> RBRect {
             var bounds = nextBounds(operations, item: item, flags: flags)
             if abs(bounds.size.x) < .greatestFiniteMagnitude,

@@ -16,7 +16,7 @@ extension GraphicsContext {
             width: viewport.width / contentScaleFactor, height: viewport.height / contentScaleFactor)
         guard let pass = beginRenderPass(viewport: viewport, renderTarget: renderTargets.composited,
             loadAction: .clear, clearColor: .clear, useStencil: false, useMSAA: false) else { return false }
-        let bounds = effect.bounds(sourceBounds ?? frame).intersection(frame).intersection(deviceClipBoundingRect)
+        let bounds = effect.bounds(sourceBounds ?? frame).intersectionBounds(frame).intersectionBounds(deviceClipBoundingRect)
         if bounds.isNull || bounds.isEmpty {
             pass.end()
             renderTargets.switchSourceToComposited()
@@ -24,7 +24,7 @@ extension GraphicsContext {
         }
         let pixels = bounds.offsetBy(dx: contentOffset.x, dy: contentOffset.y)
             .applying(CGAffineTransform(scaleX: contentScaleFactor, y: contentScaleFactor)).integral
-            .intersection(viewport)
+            .intersectionBounds(viewport)
         pass.encoder.setScissorRect(ScissorRect(x: Int(pixels.minX), y: Int(pixels.minY),
             width: Int(pixels.width), height: Int(pixels.height)))
         let encoded = encodeAlphaThresholdFilter(renderPass: pass, frame: frame,
@@ -70,7 +70,7 @@ extension GraphicsContext {
         ]
 
         let shader: _Shader = .filterAlphaThreshold
-        guard let renderState = deviceResources.renderState(
+        guard let renderState = deviceResources.renderState(frame: drawingBackend.renderFrame,
             shader: shader,
             colorFormat: renderPass.colorFormat,
             depthFormat: renderPass.depthFormat,

@@ -375,7 +375,7 @@ extension RenderBackend {
             primitiveConstants = withUnsafeBytes(of: constants) { Data($0) }
         }
         guard
-            let state = deviceResources.renderState(
+            let state = deviceResources.renderState(frame: renderFrame,
                 shader: selectedShader,
                 colorFormat: renderPass.colorFormat,
                 depthFormat: renderPass.depthFormat,

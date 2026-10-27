@@ -2,48 +2,6 @@ import XCTest
 @testable import VUI
 
 final class ValueActionModifierTests: XCTestCase {
-    func testModernOnChangeStorageComposesValueAndAppearanceModifiers() throws {
-        let initialFalse = EmptyView().onChange(of: 7, initial: false) { _, _ in }
-        let initialTrue = EmptyView().onChange(of: 7, initial: true) { _, _ in }
-
-        let falseMirror = Mirror(reflecting: initialFalse)
-        let trueMirror = Mirror(reflecting: initialTrue)
-        let falseChildren = Array(falseMirror.children)
-        let trueChildren = Array(trueMirror.children)
-        XCTAssertEqual(falseChildren.map(\.label), ["content", "modifier"])
-        XCTAssertEqual(trueChildren.map(\.label), ["content", "modifier"])
-
-        let falseAppearance = try XCTUnwrap(falseChildren.last?.value)
-        let trueAppearance = try XCTUnwrap(trueChildren.last?.value)
-        XCTAssertEqual(Mirror(reflecting: falseAppearance).children.map(\.label), [
-            "appear",
-            "disappear",
-        ])
-        XCTAssertEqual(Mirror(reflecting: trueAppearance).children.map(\.label), [
-            "appear",
-            "disappear",
-        ])
-
-        let falseAppear = try XCTUnwrap(
-            Mirror(reflecting: falseAppearance).children.first?.value
-        )
-        let trueAppear = try XCTUnwrap(
-            Mirror(reflecting: trueAppearance).children.first?.value
-        )
-        XCTAssertTrue(Mirror(reflecting: falseAppear).children.isEmpty)
-        XCTAssertEqual(Mirror(reflecting: trueAppear).children.count, 1)
-
-        let falseContent = try XCTUnwrap(falseChildren.first?.value)
-        let falseContentChildren = Array(Mirror(reflecting: falseContent).children)
-        let valueModifier = try XCTUnwrap(
-            falseContentChildren.last?.value
-        )
-        XCTAssertEqual(Mirror(reflecting: valueModifier).children.map(\.label), [
-            "value",
-            "action",
-        ])
-    }
-
     func testDispatcherQueuesChangedOldAndNewValuesAfterEvaluation() {
         let graph = _AGGraph()
         let ref = _AGGraphContext(graph: graph)

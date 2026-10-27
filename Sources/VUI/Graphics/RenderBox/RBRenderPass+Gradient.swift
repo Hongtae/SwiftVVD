@@ -11,7 +11,7 @@ import VVD
 extension RBRenderPass {
     func renderPrimitive(_ coverage: RBCoverage.Primitive, gradient: RBFill.Gradient,
                          transform: CGAffineTransform, alpha: Float, masked: Bool = false,
-                         params: RBRenderParams) -> Bool {
+                         blend: RBBlendFunction = .normal, params: RBRenderParams) -> Bool {
         var primitive = RBShader.PrimitiveGlobals()
         guard let lowered = coverage.setGlobals(&primitive, transform: transform, in: self) else { return false }
         if lowered.drawBounds.isEmpty { return true }
@@ -38,24 +38,38 @@ extension RBRenderPass {
         let stops = bufferBindings[3]
         let buffers = commandBuffers, textures = commandTextures
         let resources = params.deviceResources
+        let semanticViewport = self.viewport
+        let rasterViewport = RBPrimitiveRaster.viewport(for: lowered, in: semanticViewport)
+        let rasterSize = rasterViewport.map { SIMD2(Float($0.width), Float($0.height)) } ?? .zero
+        let viewport = SIMD4(Float(self.viewport.minX), Float(self.viewport.minY),
+                             Float(self.viewport.width), Float(self.viewport.height))
         let read: UInt8 = outputAttachment == 2 ? 4 : 2
+        let depthRole: RBDepthState = depthFormat.isDepthFormat ? .read : .none
         for (index, mesh) in device.primitiveIndexDraws(hasInnerMesh: !lowered.extraIndices.isEmpty).enumerated() {
             let isOpaque = opaque && (index != 0 || lowered.kind == 1)
             if index != 0 { logicalState = (logicalState & ~UInt32(15 << 6)) | 1 << 6 }
-            guard let pipeline = resources.renderState(shader: .primitiveGradientTask,
-                colorFormat: colorFormat, depthFormat: depthFormat, blendState: isOpaque && !masked ? .opaque : colorBlend,
-                sampleCount: 1, hasPassAttachments: true, layerFormat: descriptor.layerFormat,
+            let partialCoverage = masked || index == 0 && lowered.mode != 1 && lowered.kind != 1
+            let factors = blend == .normal ? (isOpaque && !masked ? BlendState.opaque : colorBlend) :
+                blend.colorBlendState(partialCoverage: partialCoverage)
+            let shader: _Shader = factors == nil ? .primitiveBlendGradientTask : .primitiveGradientTask
+            guard let pipeline = resources.renderState(frame: frame, shader: shader,
+                colorFormat: colorFormat, depthFormat: depthFormat, blendState: factors ?? .opaque,
+                sampleCount: 1, hasPassAttachments: true,
+                coverageFormat: coverageFormat,
+                layerFormat: layerFormat,
                 colorOutput: outputAttachment),
-                let depth = resources.depthStencilState(depth: .read, stencil: .none) else { return false }
+                let depth = resources.depthStencilState(depth: depthRole, stencil: .none) else { return false }
             let indexID = frame.bufferID(mesh.region.resource), indexOffset = mesh.region.offset
             let count = mesh.count, stateWord = logicalState
-            let blendWord = blendStateBits(opaque: isOpaque) | (masked ? 16384 : 0)
-            if queue == nil { queue = frame.acquireQueue() }
-            queue!.operations.append(.init(bounds: bounds,
+            let functionBits = blend == .normal ? blendStateBits(opaque: isOpaque) :
+                (blend == .plusLighter ? 11 : blend.function) << 16
+            let blendWord = functionBits | (masked ? 16384 : 0)
+            let commandRead = read | (depthRole == .read ? 0x20 : 0) | (masked ? 0x10 : 0)
+            draw(.init(bounds: bounds,
                 state: SIMD2(stateWord, blendWord),
                 scissor: commandScissor(scissor), indexBufferID: indexID, buffers: buffers,
-                read: read | 0x20 | (masked ? 0x10 : 0), write: read,
-                flags: 0x40 | RBDepthState.read.rawValue, textures: textures, encode: { state in
+                read: commandRead, write: read,
+                flags: 0x40 | depthRole.rawValue, textures: textures, encode: { state in
                     guard let encoder = state.renderPass?.encoder else {
                         preconditionFailure("A Primitive paint requires its active pass.")
                     }
@@ -71,6 +85,8 @@ extension RBRenderPass {
                     bindings.setBuffer(stopBuffer.buffer, offset: stops.identifier == 0 ? offset : Int(stops.offset),
                         length: stops.identifier == 0 ? length : Int(stops.length), binding: 0)
                     bindings.setBuffer(resources.gradientNoiseBuffer, offset: 0, length: 4096, binding: 1)
+                    if let rasterViewport { RBPrimitiveRaster.setViewport(rasterViewport, on: encoder) }
+                    defer { if rasterViewport != nil { RBPrimitiveRaster.setViewport(semanticViewport, on: encoder) } }
                     encoder.setRenderPipelineState(pipeline)
                     encoder.setDepthStencilState(depth)
                     encoder.setCullMode(.none)
@@ -83,6 +99,12 @@ extension RBRenderPass {
                     withUnsafeBytes(of: SIMD2(stateWord, blendWord)) {
                         encoder.pushConstant(stages: [.vertex, .fragment], offset: 140, data: $0)
                     }
+                    withUnsafeBytes(of: viewport) {
+                        encoder.pushConstant(stages: [.vertex, .fragment], offset: 148, data: $0)
+                    }
+                    withUnsafeBytes(of: rasterSize) {
+                        encoder.pushConstant(stages: [.vertex, .fragment], offset: 164, data: $0)
+                    }
                     encoder.drawIndexed(indexCount: count, indexType: .uint16,
                         indexBuffer: state.buffer(at: indexID)!.buffer, indexBufferOffset: indexOffset,
                         instanceCount: 1, baseVertex: 0, baseInstance: 0)
@@ -94,7 +116,9 @@ extension RBRenderPass {
 
 extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fill == RBFill.Gradient {
     func canRenderGradient(options: RBDisplayList.RenderingOptions) -> Bool {
-        guard style == nil, blendMode == .normal,
+        guard style == nil,
+              blendMode == .normal || RBBlendFunction(blendMode: blendMode) != nil &&
+                (options.receiverClip == nil || options.receiverClip!.isRectangular),
               (1...8).contains(coverage.kind), coverage.flags == 0, coverage.mode <= 1,
               coverage.blurDistance == 0, coverage.strokeWidth.isFinite, coverage.strokeWidth >= 0,
               alpha.isFinite, (0...1).contains(alpha), fill.colorSpace == .sRGB,
@@ -106,14 +130,15 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         if coverage.kind == 1 {
             return coverage.strokeWidth == 0 && canRenderClips(options: options, allowsPath: true)
         }
-        guard clip == nil, options.receiverClip == nil else { return false }
+        guard canRenderClips(options: options) else { return false }
         return coverage.lowering(pixelTransform: CGAffineTransform(scaleX: CGFloat(coverage.aspect), y: 1)
             .concatenating(pixels), clipBounds: options.viewport) != nil
     }
 
     func renderGradient(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
                         offset: SIMD2<Int32>, masked: Bool, blend: RBBlendFunction) -> Bool {
-        precondition(blend == .normal)
+        precondition(blend == .normal || blend.isPublicColorBlend && pass.outputAttachment == 0 &&
+                     [.rgba8Unorm, .bgra8Unorm].contains(pass.colorFormat))
         guard let context = state.context, let params = state.params else {
             preconditionFailure("A Primitive item requires its active task and rendering parameters.")
         }
@@ -122,6 +147,6 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         pixels.tx += CGFloat(offset.x)
         pixels.ty += CGFloat(offset.y)
         return pass.renderPrimitive(coverage, gradient: fill, transform: pixels,
-            alpha: Float(alpha * Float16(options.opacity)), masked: masked, params: params)
+            alpha: Float(alpha * Float16(options.opacity)), masked: masked, blend: blend, params: params)
     }
 }

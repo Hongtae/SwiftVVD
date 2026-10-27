@@ -6,7 +6,7 @@
 //
 
 #define IMAGE_COVERAGE
-#include "task_image.frag.hlsl"
+#include "task_image.hlsli"
 
 float image_coverage_mask(FragmentInput input) : SV_Target0
 {

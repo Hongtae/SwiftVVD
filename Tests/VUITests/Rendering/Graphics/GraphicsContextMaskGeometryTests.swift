@@ -152,7 +152,7 @@ final class GraphicsContextMaskGeometryTests: XCTestCase {
     private func complete(_ commands: CommandBuffer) {
         let done = expectation(description: "Mask commands complete")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
     }
 

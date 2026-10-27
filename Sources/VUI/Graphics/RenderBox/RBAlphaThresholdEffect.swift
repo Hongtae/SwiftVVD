@@ -37,15 +37,17 @@ struct RBAlphaThresholdEffect {
             Float(Float16(Float(Float16(rgba.x)) * alpha)),
             Float(Float16(Float(Float16(rgba.y)) * alpha)),
             Float(Float16(Float(Float16(rgba.z)) * alpha)), alpha)
+        let sourceChannel: UInt32 = pass.usesScalarColor ? 0 : UInt32(channel)
         let constants = (tint, scale, bias,
-                         UInt32(maximum == .infinity ? 1 : 0), UInt32(1))
+                         UInt32(maximum == .infinity ? 1 : 0),
+                         sourceChannel | (pass.usesScalarColor ? 4 : 0))
         let data = withUnsafeBytes(of: constants) { Data($0) }
         return pass.append(
             shader: shader,
             vertices: pass.planeVertices(bounds, transform: pass.pixelToClip,
                                          color: SIMD4(repeating: 1)),
             blend: .opaque, constants: data,
-            state: SIMD2(maximum == .infinity ? 740 : 228,
+            state: SIMD2(36 | sourceChannel << 6 | (maximum == .infinity ? 512 : 0),
                          pass.blendStateBits(opaque: true)),
             bounds: bounds, scissor: scissor, read: pass.outputAttachment == 2 ? 4 : 2,
             write: pass.outputAttachment == 2 ? 4 : 2)
@@ -91,6 +93,7 @@ extension RBAlphaThresholdEffect: RBLayerEffectValue {
 }
 
 extension RBAlphaThresholdEffect: RBLayerFilterValue {
+    func canDiscardColor(_ remove: inout Bool) -> Bool { channel == 3 }
     var canRenderPrepared: Bool {
         minimum.isFinite && (maximum.isFinite || maximum == .infinity) && minimum < maximum &&
             scale.isFinite && bias.isFinite && color.colorSpace == .sRGB &&

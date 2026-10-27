@@ -104,7 +104,7 @@ extension RenderBackend {
             bottomRight, topLeft, topRight
         ]
 
-        guard let renderState = deviceResources.renderState(
+        guard let renderState = deviceResources.renderState(frame: renderFrame,
             shader: .filterProjectionTransform,
             colorFormat: renderPass.colorFormat,
             depthFormat: renderPass.depthFormat,
@@ -203,7 +203,7 @@ extension RenderBackend {
         let shader: _Shader = normalized
             ? (linearColor ? .filterColorMatrixLinearNormalized : .filterColorMatrixNormalized)
             : (linearColor ? .filterColorMatrixLinear : .filterColorMatrix)
-        guard let renderState = deviceResources.renderState(
+        guard let renderState = deviceResources.renderState(frame: renderFrame,
             shader: shader,
             colorFormat: renderPass.colorFormat,
             depthFormat: renderPass.depthFormat,

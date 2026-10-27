@@ -9,6 +9,53 @@ import Foundation
 import VVD
 
 extension RenderBackend {
+    func receivingPrimitiveClipMask(_ primitive: FilledPrimitive, bounds: CGRect,
+                                    inverse: Bool, coordinates: DrawingCoordinates,
+                                    receiver: StyleRasterReceiver) -> Texture? {
+        let original = receiver.coordinates
+        let raster = DrawingCoordinates(transform: coordinates.transform,
+            viewTransform: original.viewTransform, viewport: original.viewport,
+            contentOffset: original.contentOffset,
+            contentScaleFactor: original.contentScaleFactor,
+            userToDeviceScale: original.userToDeviceScale)
+        guard let mask = commandBuffer.device.makeTexture(descriptor: TextureDescriptor(
+            textureType: .type2D, pixelFormat: .r16Float,
+            width: receiver.size.x, height: receiver.size.y,
+            usage: [.renderTarget, .sampled])),
+              let pass = beginRenderPass(viewport: original.viewport, renderTarget: mask,
+                loadAction: .clear, clearColor: inverse ? .white : .clear,
+                useStencil: false, useMSAA: false) else { return nil }
+        let pixels = CGAffineTransform(translationX: original.contentOffset.x,
+                                      y: original.contentOffset.y)
+            .concatenating(CGAffineTransform(scaleX: original.contentScaleFactor,
+                                              y: original.contentScaleFactor))
+            .concatenating(CGAffineTransform(translationX: original.viewport.minX,
+                                              y: original.viewport.minY))
+        let region = bounds.applying(pixels).integral.intersectionBounds(original.viewport)
+        if !region.isNull, !region.isEmpty {
+            pass.encoder.setScissorRect(ScissorRect(x: Int(region.minX), y: Int(region.minY),
+                width: Int(region.width), height: Int(region.height)))
+        }
+        let encoded = encodePrimitive(renderPass: pass, primitive: primitive,
+            transform: coordinates.transform,
+            blendState: inverse ? Self.maskIntersectionBlendState(inverse: true) : .opaque,
+            clipBounds: bounds, mayDiscardAlpha: false, requiresClipCoverage: true,
+            coordinates: raster)
+        pass.end()
+        guard encoded,
+              let target = commandBuffer.device.makeTexture(descriptor: TextureDescriptor(
+                textureType: .type2D, pixelFormat: .r16Float,
+                width: renderTargets.width, height: renderTargets.height,
+                usage: [.renderTarget, .sampled])) else { return nil }
+        // Rasterize in the receiving pass first. Moving the distance shader
+        // into a padded allocation would change its derivative quad partners.
+        let frame = CGRect(origin: -original.contentOffset,
+            size: original.viewport.size / original.contentScaleFactor)
+        return copyTexture(mask, to: target, viewport: coordinates.viewport,
+            frame: frame, transform: coordinates.viewTransform,
+            textureFrame: original.viewport) ? target : nil
+    }
+
     func applyMask(to texture: Texture, mask: Texture, viewport: CGRect,
                    filteredClip: CGRect?) -> Bool {
         // Unfiltered sources already received the exact rectangular scissor.
@@ -62,7 +109,7 @@ extension RenderBackend {
             // Filtering can create pixels outside the source or the clip. Clear
             // only the rejected source pixels, never the composition backdrop.
             let extent = CGRect(x: 0, y: 0, width: width, height: height)
-            let clip = filteredClip.intersection(extent)
+            let clip = filteredClip.intersectionBounds(extent)
             let rejected: [CGRect]
             if clip.isNull || clip.isEmpty {
                 rejected = [extent]
@@ -121,7 +168,7 @@ extension RenderBackend {
                 loadAction: .clear, clearColor: inverse ? .white : .clear,
                 useStencil: false, useMSAA: false) else { return nil }
         let scissor = inverse ? viewport : item.bounds(flags: []).cgRect.applying(pixels)
-            .integral.intersection(viewport)
+            .integral.intersectionBounds(viewport)
         guard !scissor.isEmpty, !scissor.isNull else { pass.end(); return texture }
         pass.encoder.setScissorRect(ScissorRect(x: Int(scissor.minX), y: Int(scissor.minY),
             width: Int(scissor.width), height: Int(scissor.height)))
@@ -237,11 +284,12 @@ extension RenderBackend {
         sourceShader: _Shader,
         opacity: Double,
         inverse: Bool,
-        sourceFrame: CGRect? = nil
+        sourceFrame: CGRect? = nil,
+        destination: Texture? = nil
     ) -> Texture? {
         let width = self.renderTargets.width
         let height = self.renderTargets.height
-        guard let result = self.commandBuffer.device.makeTexture(
+        guard let result = destination ?? self.commandBuffer.device.makeTexture(
             descriptor: TextureDescriptor(
                 textureType: .type2D,
                 pixelFormat: texture1.pixelFormat == .r16Float ||

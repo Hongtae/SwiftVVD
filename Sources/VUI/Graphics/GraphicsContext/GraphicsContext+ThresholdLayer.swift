@@ -54,9 +54,10 @@ extension GraphicsContext {
             ].allSatisfy(\.isFinite)
         else { return false }
         let effect = style.effect
-        let outputBounds = effect.bounds(inputBounds).intersection(viewport)
+        let outputBounds = effect.bounds(inputBounds).intersectionBounds(viewport)
         if outputBounds.isNull || outputBounds.isEmpty { return true }
-        guard let frame = drawingBackend.queuedRenderPass(viewport: viewport) else {
+        guard let frame = drawingBackend.queuedRenderPass(viewport: viewport,
+                                                          extraAttachments: .layer) else {
             return false
         }
         guard frame.renderThresholdLayer(

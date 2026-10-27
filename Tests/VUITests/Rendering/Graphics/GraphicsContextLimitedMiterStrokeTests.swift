@@ -61,7 +61,7 @@ final class GraphicsContextLimitedMiterStrokeTests: XCTestCase {
         }
         let done = expectation(description: "limited miter stroke readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
         if let directory = ProcessInfo.processInfo.environment["VUI_LIMITED_MITER_STROKE_CAPTURE_DIRECTORY"] {

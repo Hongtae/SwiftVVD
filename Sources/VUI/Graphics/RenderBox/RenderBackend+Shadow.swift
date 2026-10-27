@@ -13,8 +13,7 @@ extension RenderBackend {
     enum ShadowSource {
         case primitive(FilledPrimitive, transform: CGAffineTransform,
                        clipBounds: CGRect?, mayDiscardAlpha: Bool)
-        case image(frame: CGRect, textureFrame: CGRect,
-                   colorMatrix: ColorMatrix, inverted: Bool)
+        case image(frame: CGRect, textureFrame: CGRect, inverted: Bool)
     }
 
     func makeShadowSource(_ source: ShadowSource, coordinates: DrawingCoordinates) -> Bool {
@@ -27,7 +26,7 @@ extension RenderBackend {
             encoded = encodePrimitive(renderPass: pass, primitive: primitive,
                 transform: transform, clipBounds: clipBounds,
                 mayDiscardAlpha: mayDiscardAlpha, coordinates: coordinates)
-        case let .image(frame, textureFrame, colorMatrix, inverted):
+        case let .image(frame, textureFrame, inverted):
             let sampler = inverted ? commandBuffer.device.makeSamplerState(descriptor:
                 SamplerDescriptor(addressModeU: .clampToZero, addressModeV: .clampToZero,
                     minFilter: .linear, magFilter: .linear)) : nil
@@ -35,11 +34,14 @@ extension RenderBackend {
                 pass.end()
                 return false
             }
-            encoded = encodeColorMatrixFilter(renderPass: pass,
-                frame: frame, viewTransform: coordinates.viewTransform,
-                texture: renderTargets.source, textureFrame: textureFrame,
-                colorMatrix: colorMatrix, blendState: .opaque, color: .white,
-                sampler: sampler)
+            if let sampler { bindingSet1.setSamplerState(sampler, binding: 0) }
+            defer {
+                if sampler != nil { bindingSet1.setSamplerState(deviceResources.defaultSampler, binding: 0) }
+            }
+            encoded = encodeTexture(renderPass: pass,
+                texture: renderTargets.source, frame: frame,
+                transform: coordinates.viewTransform, textureFrame: textureFrame,
+                blendState: .opaque, color: .white)
         }
         pass.end()
         guard encoded else { return false }
@@ -50,7 +52,13 @@ extension RenderBackend {
     }
 
     func composeShadowGroup(blendMode: GraphicsContext.BlendMode,
-                            shadowAbove: Bool, coordinates: DrawingCoordinates) {
+                            shadowAbove: Bool, coordinates: DrawingCoordinates,
+                            pathSource: PathSource? = nil,
+                            rasterReceiver: StyleRasterReceiver? = nil) {
+        if !shadowAbove, blendMode == .normal, let pathSource, let rasterReceiver,
+           composeShadowPathGroup(pathSource, coordinates: coordinates, receiver: rasterReceiver) {
+            return
+        }
         let viewport = coordinates.viewport
         // The first item of an isolated group blends against transparency.
         if !shadowAbove, blendMode != .normal {
@@ -76,6 +84,34 @@ extension RenderBackend {
         }
         renderTargets.switchTemporaryToBackdrop()
         finishShadowComposition()
+    }
+
+    private func composeShadowPathGroup(_ path: PathSource, coordinates: DrawingCoordinates,
+                                        receiver: StyleRasterReceiver) -> Bool {
+        let original = receiver.coordinates
+        guard let group = commandBuffer.device.makeTexture(descriptor: TextureDescriptor(
+            textureType: .type2D, pixelFormat: renderTargets.colorFormat,
+            width: receiver.size.x, height: receiver.size.y,
+            usage: [.renderTarget, .sampled])) else { return false }
+        let inputFrame = CGRect(origin: -coordinates.contentOffset,
+            size: coordinates.viewport.size / coordinates.contentScaleFactor)
+        guard copyTexture(renderTargets.source, to: group, viewport: original.viewport,
+            frame: inputFrame, transform: original.viewTransform, textureFrame: coordinates.viewport)
+        else { return false }
+        let raster = DrawingCoordinates(transform: coordinates.transform,
+            viewTransform: original.viewTransform, viewport: original.viewport,
+            contentOffset: original.contentOffset, contentScaleFactor: original.contentScaleFactor,
+            userToDeviceScale: original.userToDeviceScale)
+        // Foreground paint is evaluated in the receiving pass. Reusing its
+        // quantized filter-input pixels changes a later nonlinear group blend.
+        guard renderPathLayerPaint(path, coordinates: raster, target: group) else { return false }
+        let groupFrame = CGRect(origin: -original.contentOffset,
+            size: original.viewport.size / original.contentScaleFactor)
+        guard copyTexture(group, to: renderTargets.composited, viewport: coordinates.viewport,
+            frame: groupFrame, transform: coordinates.viewTransform, textureFrame: original.viewport)
+        else { return false }
+        renderTargets.switchSourceToComposited()
+        return true
     }
 
     func finishShadowComposition() {

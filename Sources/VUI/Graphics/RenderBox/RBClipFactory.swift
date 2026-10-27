@@ -8,7 +8,7 @@
 import Foundation
 
 extension RBDisplayList {
-    final class ClipFactory {
+    final class ClipFactory: RBShapeDataVisitor {
         unowned let heap: RBHeap.Storage
         let alpha: Float
         let mode: UInt8

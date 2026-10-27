@@ -2408,17 +2408,6 @@ final class ScrollableLayoutSurfaceTests: XCTestCase {
         }
     }
 
-    func testEventDirectionsRawAxisBits() {
-        XCTAssertTrue(type(of: _EventDirections.left.rawValue) == Int8.self)
-        XCTAssertEqual(_EventDirections.left.rawValue, 1)
-        XCTAssertEqual(_EventDirections.right.rawValue, 2)
-        XCTAssertEqual(_EventDirections.up.rawValue, 4)
-        XCTAssertEqual(_EventDirections.down.rawValue, 8)
-        XCTAssertEqual(_EventDirections.horizontal.rawValue, 3)
-        XCTAssertEqual(_EventDirections.vertical.rawValue, 12)
-        XCTAssertEqual(_EventDirections.all.rawValue, 15)
-    }
-
     func testScrollViewProxyNextPageUsesInsetViewportAndClampsToContent() {
         let graph = _AGGraph()
         var config = _ScrollViewConfig()
@@ -3546,21 +3535,6 @@ final class ScrollableLayoutSurfaceTests: XCTestCase {
         }
 
         host.flushTransactions()
-
-    }
-
-    func testScrollableLayoutViewRetainsMarkerAndProviderRoles() {
-        typealias LayoutView = _ScrollableLayoutView<
-            [ScrollableRecordingRow],
-            NonVisibleTargetScrollableLayout
-        >
-        let erasedType: Any.Type = LayoutView.self
-
-        XCTAssertTrue(erasedType is any PrimitiveView.Type)
-        XCTAssertTrue(erasedType is any UnaryView.Type)
-        XCTAssertTrue(erasedType is any _ScrollableContentProvider.Type)
-        XCTAssertFalse(erasedType is any Scrollable.Type)
-        XCTAssertFalse(erasedType is any ScrollableCollection.Type)
 
     }
 

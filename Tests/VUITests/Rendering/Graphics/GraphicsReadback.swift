@@ -4,6 +4,13 @@ import Foundation
 import XCTest
 
 func makeGraphicsTestDeviceContext() throws -> GraphicsDeviceContext {
+    func configured(_ context: GraphicsDeviceContext) -> GraphicsDeviceContext {
+        if ProcessInfo.processInfo.environment["VUI_GRAPHICS_TEST_DISABLE_HALF_IO"] == "1" {
+            return GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(context.device,
+                features: context.device.features.subtracting(.float16InputOutput)))
+        }
+        return context
+    }
     let api: GraphicsAPI
     switch ProcessInfo.processInfo.environment["VUI_GRAPHICS_TEST_API"] {
     case nil, "auto": api = .auto
@@ -20,7 +27,7 @@ func makeGraphicsTestDeviceContext() throws -> GraphicsDeviceContext {
                 VulkanGraphicsDevice(
                     instance: instance, physicalDevice: physical,
                     requiredExtensions: [], optionalExtensions: []))
-            return GraphicsDeviceContext(device: device)
+            return configured(GraphicsDeviceContext(device: device))
         #else
             api = .vulkan
         #endif
@@ -28,7 +35,47 @@ func makeGraphicsTestDeviceContext() throws -> GraphicsDeviceContext {
         XCTFail("Unknown VUI_GRAPHICS_TEST_API value")
         throw NSError(domain: "GraphicsTestDevice", code: 1)
     }
-    return try XCTUnwrap(makeGraphicsDeviceContext(api: api))
+    return configured(try XCTUnwrap(makeGraphicsDeviceContext(api: api)))
+}
+
+@MainActor
+final class GraphicsTestDeviceServiceScope {
+    private let existingTasks = Set(detachedServiceTasks.keys)
+    private var taskIDs: Set<UUID> = []
+
+    func register(_ context: GraphicsDeviceContext) async throws {
+        let expectsService: Bool
+        #if DEBUG
+            expectsService = true
+        #elseif os(Windows) || os(Linux) || os(Android)
+            expectsService = {
+                var backend = context.device
+                while let wrapper = backend as? GraphicsDeviceFeatureMask { backend = wrapper.base }
+                return backend is VulkanGraphicsDevice
+            }()
+        #else
+            expectsService = false
+        #endif
+        guard expectsService else { return }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while Set(detachedServiceTasks.keys).subtracting(existingTasks).isEmpty,
+              ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        taskIDs = Set(detachedServiceTasks.keys).subtracting(existingTasks)
+        XCTAssertFalse(taskIDs.isEmpty, "This test's device service must register before rendering")
+    }
+
+    func finish() async throws {
+        RBDevice.purgeSharedDevices()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !Set(detachedServiceTasks.keys).isDisjoint(with: taskIDs),
+              ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(Set(detachedServiceTasks.keys).isDisjoint(with: taskIDs),
+                      "This test's graphics device services must finish before returning")
+    }
 }
 
 @MainActor
@@ -38,8 +85,13 @@ func withGraphicsTestDeviceContext(_ body: (GraphicsDeviceContext) throws -> Voi
     let expectsService: Bool
     #if DEBUG
         expectsService = true
-    #elseif ENABLE_VULKAN
-        expectsService = context?.device is VulkanGraphicsDevice
+    #elseif os(Windows) || os(Linux) || os(Android)
+        // Test targets do not inherit VVD's ENABLE_VULKAN build setting.
+        expectsService = {
+            var backend = context?.device
+            while let wrapper = backend as? GraphicsDeviceFeatureMask { backend = wrapper.base }
+            return backend is VulkanGraphicsDevice
+        }()
     #else
         expectsService = false
     #endif

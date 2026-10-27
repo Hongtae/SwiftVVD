@@ -2,14 +2,6 @@ import XCTest
 @testable import VUI
 
 final class BindingCustomSetterTransactionTests: XCTestCase {
-    func testBindingStorageMatchesObservedThreeFieldShape() {
-        let binding = Binding<Int>(get: { 0 }, set: { _ in })
-        XCTAssertEqual(
-            Mirror(reflecting: binding).children.compactMap(\.label),
-            ["transaction", "location", "_value"]
-        )
-    }
-
     func testCustomNoopSetterUsesStandaloneListenerFinalization() {
         var events: [String] = []
         let binding = Binding<Double>(

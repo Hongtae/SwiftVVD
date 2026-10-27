@@ -1,3 +1,4 @@
+import Synchronization
 import Foundation
 import XCTest
 import VVD
@@ -93,7 +94,7 @@ final class GraphicsContextTextureGeometryTests: XCTestCase {
             encoder: encoder,
             descriptor: RenderPassDescriptor(colorAttachments: [
                 .init(renderTarget: context.sourceTexture)
-            ]), sampleCount: 1)
+            ]), viewport: context.viewport, sampleCount: 1)
         if reference {
             context.referenceDrawTextureCommand(
                 renderPass: pass, texture: texture, frame: frame, transform: transform,
@@ -221,18 +222,18 @@ final class GraphicsContextTextureGeometryTests: XCTestCase {
 
     private func waitForCompletion(_ commands: CommandBuffer) throws {
         let condition = NSCondition()
-        var completed = false
+        let completed = Mutex(false)
         commands.addCompletedHandler { _ in
             condition.lock()
-            completed = true
+            completed.withLock { $0 = true }
             condition.broadcast()
             condition.unlock()
         }
         condition.lock()
         defer { condition.unlock() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         let timeout = Date(timeIntervalSinceNow: 5)
-        while !completed {
+        while !completed.withLock({ $0 }) {
             if !condition.wait(until: timeout) {
                 XCTFail("GPU command buffer timed out")
                 break

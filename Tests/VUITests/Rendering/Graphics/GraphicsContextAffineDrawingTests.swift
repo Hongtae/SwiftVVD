@@ -9,7 +9,7 @@ final class GraphicsContextAffineDrawingTests: XCTestCase {
     private func finish(_ commands: any CommandBuffer) {
         let done = expectation(description: "Affine drawing GPU completion")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
     }
 

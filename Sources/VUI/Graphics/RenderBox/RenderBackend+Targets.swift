@@ -37,9 +37,11 @@ extension RenderBackend {
                          uploadBufferArena: RenderUploadBufferArena? = nil,
                          pathGeometryScratch: StencilPathGeometryScratch? = nil,
                          colorFormat: PixelFormat = .rgba8Unorm,
+                         colorSpace: RBColorSpace? = nil,
                          colorInfo: RenderColorInfo? = nil) -> RenderBackend? {
         guard let targets = RenderTargetSet(device: commandBuffer.device,
-                                            resolution: resolution, colorFormat: colorFormat) else {
+                                            resolution: resolution, colorFormat: colorFormat,
+                                            colorSpace: colorSpace) else {
             Log.error("Failed to make root render targets.")
             return nil
         }
@@ -50,7 +52,8 @@ extension RenderBackend {
 
     func makeChild(resolution: CGSize, colorFormat: PixelFormat) -> RenderBackend? {
         guard let targets = RenderTargetSet(device: commandBuffer.device,
-                                            resolution: resolution, colorFormat: colorFormat) else {
+            resolution: resolution, colorFormat: colorFormat,
+            colorSpace: renderTargets.colorSpace) else {
             Log.error("Failed to make child render targets.")
             return nil
         }

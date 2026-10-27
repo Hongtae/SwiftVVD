@@ -8,10 +8,13 @@
 import Foundation
 
 protocol RBLayerFilterValue {
+    var hasKnownColorInfo: Bool { get }
+    func colorInfo(_ info: inout RBColorInfo)
     var canRenderPrepared: Bool { get }
     var canRenderInline: Bool { get }
     var commutesWithClip: Bool { get }
     var commutesWithScale: Bool { get }
+    func canDiscardColor(_ remove: inout Bool) -> Bool
     func copy() -> Self
     func prepare(_ state: RBDisplayList.RenderState) -> Bool
     func render(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
@@ -25,14 +28,23 @@ protocol RBLayerFilterValue {
 }
 
 extension RBLayerFilterValue {
+    var hasKnownColorInfo: Bool { false }
+    func colorInfo(_ info: inout RBColorInfo) {
+        preconditionFailure("This filter has no metadata receiver.")
+    }
     var canRenderPrepared: Bool { false }
     var canRenderInline: Bool { false }
 }
 
 extension RBFilter.GaussianBlur: RBLayerFilterValue {
+    var hasKnownColorInfo: Bool { true }
+    func colorInfo(_ info: inout RBColorInfo) { info.flags &= ~1 }
+    func canDiscardColor(_ remove: inout Bool) -> Bool { true }
     var canRenderPrepared: Bool {
-        options.isEmpty && radii.x.isFinite && radii.y.isFinite &&
-            radii.x >= 0 && radii.y >= 0 && radii.x <= 5.25 && radii.y <= 5.25
+        options.subtracting([.opaque, .dithersResult]).isEmpty && flags & ~11 == 0 &&
+            radii.x.isFinite && radii.y.isFinite &&
+            radii.x >= 0 && radii.y >= 0 &&
+            (radii.x * radii.x).isFinite && (radii.y * radii.y).isFinite
     }
 
     func render(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
@@ -40,14 +52,21 @@ extension RBFilter.GaussianBlur: RBLayerFilterValue {
         precondition(canRenderPrepared)
         if radii.x < 0.25 && radii.y < 0.25 { return true }
         let size = pass.bounds.size
-        let renderer = RBFilter.BlurRenderer(radii: radii, size: SIMD2(Int(size.x), Int(size.y)))
+        let renderer = RBFilter.BlurRenderer(radii: radii, size: SIMD2(Int(size.x), Int(size.y)),
+                                             opaque: flags & 1 != 0)
+        let divisor = renderer.remaining >= 7 ? 4 : renderer.remaining >= 3 ? 2 : 1
+        // Group packing requests the first reduced destination. The renderer
+        // keeps the original extent for its final receiving operation.
+        let temporarySize = SIMD2<Int32>(
+            Int32((Int(size.x) + divisor - 1) / divisor),
+            Int32((Int(size.y) + divisor - 1) / divisor))
         group.addMultipassRenderer(state, in: pass, renderer: renderer,
-            origin: pass.bounds.origin, size: size, colorSpace: pass.colorSpace)
+            origin: pass.bounds.origin, size: temporarySize,
+            colorSpace: flags & 2 != 0 ? .linearSRGB : pass.colorSpace, flags: UInt8(flags & 1))
         return true
     }
     var commutesWithClip: Bool {
-        precondition(options.isEmpty)
-        return false
+        flags & 1 != 0
     }
     var commutesWithScale: Bool { true }
     func copy() -> Self { self }
@@ -76,13 +95,19 @@ extension RBFilter.GaussianBlur: RBLayerFilterValue {
 
     func executionStyle(bounds: CGRect, using builder: RBDisplayList.Builder) -> RBDisplayList.Style {
         let style = RBDisplayList.FilterStyle(builder: builder, filter: self,
-            transform: .identity, hasClip: false, filterOptions: [])
+            transform: .identity, hasClip: false, filterOptions: flags & 2 != 0 ? .linearColor : [])
         style.clipBoundingRect = bounds
         return style
     }
 }
 
 extension RBFilter.ColorMatrix: RBLayerFilterValue {
+    var hasKnownColorInfo: Bool { function.hasKnownColorInfo }
+    func colorInfo(_ info: inout RBColorInfo) { function.colorInfo(&info) }
+    func canDiscardColor(_ remove: inout Bool) -> Bool {
+        remove = function.test(.alphaIdentity, flags: colorFlags)
+        return remove || !function.test(.alphaColorDependent, flags: colorFlags)
+    }
     var canRenderInline: Bool { true }
     func prepare(_ state: RBDisplayList.RenderState) -> Bool { true }
     var commutesWithClip: Bool { true }
@@ -110,6 +135,10 @@ extension RBFilter.ColorMatrix: RBLayerFilterValue {
 
 extension RBDisplayList {
     class LayerFilter {
+        var hasKnownColorInfo: Bool { false }
+        func colorInfo(_ info: inout RBColorInfo) {
+            preconditionFailure("Abstract layer filter metadata")
+        }
         var next: LayerFilter?
         var inputBounds = RBRect(.zero)
 
@@ -117,6 +146,9 @@ extension RBDisplayList {
         var canRenderPrepared: Bool { false }
         var canRenderInline: Bool { false }
         var commutesWithScale: Bool { preconditionFailure("Abstract layer filter") }
+        func canDiscardColor(_ remove: inout Bool) -> Bool {
+            preconditionFailure("Abstract layer filter")
+        }
 
         func copy(using builder: Builder) -> LayerFilter {
             preconditionFailure("Abstract layer filter")
@@ -140,6 +172,8 @@ extension RBDisplayList {
     final class GenericFilter<Filter: RBLayerFilterValue>: LayerFilter {
         var filter: Filter
         init(_ filter: Filter) { self.filter = filter }
+        override var hasKnownColorInfo: Bool { filter.hasKnownColorInfo }
+        override func colorInfo(_ info: inout RBColorInfo) { filter.colorInfo(&info) }
         override func prepare(_ state: RenderState) -> Bool { filter.prepare(state) }
         override var canRenderPrepared: Bool { filter.canRenderPrepared }
         override var canRenderInline: Bool { filter.canRenderInline }
@@ -149,6 +183,7 @@ extension RBDisplayList {
         }
         override var commutesWithClip: Bool { filter.commutesWithClip }
         override var commutesWithScale: Bool { filter.commutesWithScale }
+        override func canDiscardColor(_ remove: inout Bool) -> Bool { filter.canDiscardColor(&remove) }
         override func copy(using builder: Builder) -> LayerFilter { GenericFilter(filter.copy()) }
         override func append(_ other: LayerFilter) -> Bool {
             guard let other = other as? GenericFilter<Filter> else { return false }

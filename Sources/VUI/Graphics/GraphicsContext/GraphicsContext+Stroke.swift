@@ -26,7 +26,7 @@ extension GraphicsContext {
         }
         guard viewport.origin == .zero, viewport.size == resolution,
               recordedClips.isEmpty, storage.state.pointee.maskTexture == nil,
-              filters.isEmpty, blendMode == .normal,
+              !hasFilters, blendMode == .normal,
               let points = analyticStrokePoints(path, style: style, smooth: true),
               let mask = drawingBackend.makeSmoothStrokeCoverage(points: points,
                   lineCap: style.lineCap, coordinates: drawingCoordinates)

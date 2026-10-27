@@ -134,7 +134,7 @@ final class GraphicsContextEffectCompositionTests: XCTestCase {
         } else { paint(&c) }
         let done = expectation(description: "Review readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         let bytes = try readGraphicsRGBA8(c.backdrop, device: device)
         return bytes
@@ -339,7 +339,7 @@ final class GraphicsContextEffectCompositionTests: XCTestCase {
                     } else { paint(&context) }
                     let done = expectation(description: "Scaled cropped effect readback")
                     commands.addCompletedHandler { _ in done.fulfill() }
-                    XCTAssertTrue(commands.commit())
+                    XCTAssertNoThrow(try commands.commit())
                     wait(for: [done], timeout: 10)
                     let staging = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
                     let pixels = UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()), count: 80 * 64 * 4)

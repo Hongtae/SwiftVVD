@@ -64,6 +64,17 @@ enum RBCustomShader {
 
         deinit { function.release() }
 
+        func colorInfo(_ info: inout RBColorInfo) {
+            // Arguments carry headroom independently of shader output values.
+            // Ordered comparisons preserve the retained Half metadata contract.
+            var maximum: Float = 0
+            for argument in arguments {
+                let headroom = Float(argument.headroom)
+                if headroom > maximum { maximum = headroom }
+            }
+            if maximum > Float(info.headroom) { info.headroom = Float16(maximum) }
+        }
+
         func copy() -> Closure {
             Closure(function: function, arguments: arguments)
         }

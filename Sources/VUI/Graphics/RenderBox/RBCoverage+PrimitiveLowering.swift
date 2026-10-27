@@ -72,8 +72,11 @@ extension RBCoverage.Primitive {
             if !mayDiscardAlpha || !expanded.applying(pixelTransform).integral.contains(clipBounds) {
                 // Clip and inverse coverage contribute beyond the shape. Keep a
                 // centered quad that covers the clip in primitive coordinates.
-                let bounds = rect.union(clipBounds.applying(pixelTransform.inverted()))
-                outset = max(Float(bounds.width), Float(bounds.height))
+                var inverse = RBAffineTransform(pixelTransform)
+                _ = inverse.invert()
+                var bounds = RBRect(clipBounds).applying(inverse.cgAffineTransform)
+                bounds.formUnion(self.rect)
+                outset = fmaxf(outset, fmaxf(bounds.size.x, bounds.size.y))
             }
         }
         guard outset.isFinite else { return nil }

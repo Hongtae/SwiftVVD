@@ -105,7 +105,7 @@ final class GraphicsContextClippedLinePaintTests: XCTestCase {
         context.finish()
         let done = expectation(description: "clipped gradient line readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         let bytes = try readGraphicsRGBA8(context.backdrop, device: device)
         if let directory = ProcessInfo.processInfo.environment["VUI_CLIPPED_LINE_PAINT_CAPTURE_DIRECTORY"] {

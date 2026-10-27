@@ -118,7 +118,7 @@ final class GraphicsContextZeroSourceCompositionTests: XCTestCase {
         context.bindingSet2.setTexture(context.sourceTexture, binding: 1)
         let done = expectation(description: "GPU completed")
         buffer.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(buffer.commit())
+        XCTAssertNoThrow(try buffer.commit())
         wait(for: [done], timeout: 10)
         let readback = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
         let bytes = Array(UnsafeRawBufferPointer(start: try XCTUnwrap(readback.contents()),

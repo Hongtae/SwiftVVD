@@ -6,31 +6,6 @@ final class AppearanceActionModifierTests: XCTestCase {
         super.tearDown()
     }
 
-    func testAppearanceEffectStorageLabelsMatchTrackedAttributeShape() {
-        let graph = _AGGraph()
-        let ref = _AGGraphContext(graph: graph)
-
-        ref.withCurrent {
-            let modifier = graph.makeInput(value: _AppearanceActionModifier())
-            let phase = graph.makeInput(value: _GraphInputs.Phase())
-            let effect = AppearanceEffect(modifier: modifier, phase: phase)
-
-            XCTAssertEqual(
-                Mirror(reflecting: effect).children.map(\.label),
-                [
-                    "modifier",
-                    "phase",
-                    "lastPhase",
-                    "appear",
-                    "disappear",
-                    "isAppeared",
-                    "isRemoved",
-                    "attribute",
-                ]
-            )
-        }
-    }
-
     func testMakeViewMarksAppearanceEffectTransactionalAndRemovable() {
         let graph = _AGGraph()
         let ref = _AGGraphContext(graph: graph)

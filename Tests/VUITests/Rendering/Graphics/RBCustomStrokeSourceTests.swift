@@ -26,6 +26,48 @@ final class RBCustomStrokeSourceTests: XCTestCase {
                arguments: [.float4(0.375, 0.375, 0.375, 0.75)])
     }
 
+    func testPrimitiveStorageKeepsTheSelectedStrokeAndRoundedPrimitiveOwners() throws {
+        for rounded in [false, true] {
+            let list = RBDisplayList(viewport: viewport)
+            var drawing = context(list)
+            drawing.clip(to: Path(viewport), style: .init(antialiased: false))
+            let rect = CGRect(x: 4, y: 5, width: 16, height: 14)
+            let path = rounded ? Path(roundedRect: rect, cornerRadius: 3) : Path(ellipseIn: rect)
+            drawing.stroke(path, with: .shader(shader()), style: .init(lineWidth: 3))
+            let contents = list.moveContents()
+            if rounded {
+                let source = try XCTUnwrap(contents.singleItem as?
+                    RBDisplayList.GenericItem<RBCoverage.Primitive, RBFill.Custom>)
+                XCTAssertEqual(source.coverage.kind, 4)
+                XCTAssertEqual(source.coverage.mode, 1)
+                XCTAssertEqual(source.coverage.rect, RBRect(rect))
+                XCTAssertEqual(source.coverage.cornerRadii, SIMD4(repeating: Float(Double(Float(1.275))*3)))
+                XCTAssertEqual(source.coverage.strokeWidth, 3)
+            } else {
+                let source = try XCTUnwrap(contents.singleItem as? StrokeItem)
+                weak var owner = source.coverage.path.path.context
+                XCTAssertTrue(owner is RBPath.SingleElementPath<RBPath.EllipseArgs>.Info)
+                XCTAssertEqual(source.coverage.path.width, 3)
+                XCTAssertEqual(source.coverage.mode, 1)
+                XCTAssertNil(source.coverage.path.transform)
+                let receiver = RBDisplayList.Builder()
+                receiver.setProfile(.init(rawValue: 2))
+                let copy = try XCTUnwrap(source.copy(using: receiver) as? StrokeItem)
+                XCTAssertTrue(copy.coverage.path.path.context === owner)
+                source.destroy()
+                XCTAssertNotNil(owner)
+                XCTAssertEqual(copy.bounds(flags: []), RBRect(rect.insetBy(dx: -1.5, dy: -1.5)))
+                copy.destroy()
+                // The live shared source is an independent context owner.
+                XCTAssertNotNil(owner)
+                drawing.fill(Path(rect), with: .color(.clear))
+                XCTAssertNil(owner)
+                withExtendedLifetime(receiver) {}
+            }
+            withExtendedLifetime(contents) {}
+        }
+    }
+
     func testPublicCurvesRecordStrokeAndCopyItsInitializedOwners() throws {
         for dashed in [false, true] {
             let list = RBDisplayList(viewport: viewport)

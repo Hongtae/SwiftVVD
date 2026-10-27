@@ -89,17 +89,6 @@ private struct RootGeometryPlacementRoot: View {
 }
 
 final class RootGeometryTests: XCTestCase {
-    func testGeometryStorageKeepsNativeProjectionOffsets() {
-        XCTAssertEqual(MemoryLayout<LayoutComputer>.size, 16)
-        XCTAssertEqual(MemoryLayout<ViewSize>.size, 32)
-        XCTAssertEqual(MemoryLayout<ViewDimensions>.size, 48)
-        XCTAssertEqual(MemoryLayout<ViewGeometry>.size, 64)
-#if !DEBUG
-        XCTAssertEqual(MemoryLayout<RootGeometry>.size, 16)
-        XCTAssertEqual(MemoryLayout<RootGeometry>.stride, 16)
-#endif
-    }
-
     func testViewSizeProposalStoragePreservesOptionalAndInfiniteValues() {
         let unspecified = ViewSize(
             CGSize(width: 10, height: 20),

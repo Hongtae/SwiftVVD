@@ -95,7 +95,7 @@ final class GraphicsContextLinePaintTests: XCTestCase {
         context.finish()
         let done = expectation(description: "gradient line cap readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         let bytes = try readGraphicsRGBA8(context.backdrop, device: device)
         if let directory = ProcessInfo.processInfo.environment["VUI_LINE_PAINT_CAPTURE_DIRECTORY"] {

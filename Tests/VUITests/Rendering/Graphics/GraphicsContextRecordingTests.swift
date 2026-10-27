@@ -289,7 +289,7 @@ final class GraphicsContextRecordingTests: XCTestCase {
         contents.draw(in: context)
         let done = expectation(description: "independent recording replay")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         return try pixels(context.backdrop, device: device)
     }
@@ -592,7 +592,7 @@ final class GraphicsContextRecordingTests: XCTestCase {
         blocker.encodeWaitSemaphore(gate, value: 1)
         let encoder = try XCTUnwrap(blocker.makeCopyCommandEncoder())
         encoder.endEncoding()
-        XCTAssertTrue(blocker.commit())
+        XCTAssertNoThrow(try blocker.commit())
 
         let returned = expectation(description: "image resolution returns before GPU completion")
         let resource = Mutex<Texture?>(nil)
@@ -612,7 +612,7 @@ final class GraphicsContextRecordingTests: XCTestCase {
         wait(for: [returned], timeout: 2)
         XCTAssertEqual(blocker.status, .committed)
         // Release the GPU even when the nonblocking assertion fails.
-        XCTAssertTrue(unblock.commit())
+        XCTAssertNoThrow(try unblock.commit())
         if let texture = resource.withLock({ $0 }) {
             XCTAssertEqual(Array(try pixels(texture, device: device).prefix(4)), [255, 0, 0, 255])
         } else {

@@ -209,7 +209,7 @@ extension RBDisplayList {
             for source in layer.items {
                 guard source.canRenderPrepared(options: options) else { return nil }
                 if let child = source as? LayerItem, child.layer?.scale == 0 {
-                    guard [.rgba8Unorm, .bgra8Unorm].contains(format) ||
+                    guard [.rgba8Unorm, .bgra8Unorm, .rgba16Float].contains(format) ||
                             format == .r16Float && child.effect.layerEffect is GenericEffect<RBCustomEffect>,
                           (colorSpace ?? RBRenderParams.defaultColorSpace(for: format)) == .sRGB else { return nil }
                 }
@@ -480,7 +480,8 @@ extension RBDisplayList {
                         }
                     }
                     pass.bounds = RBBounds(origin: bounds.origin &+ offset, size: bounds.size)
-                    guard item.render(state, in: pass, offset: offset, masked: masked, blend: .normal)
+                    let blend = item.blend
+                    guard item.render(state, in: pass, offset: offset, masked: masked, blend: blend)
                     else { return false }
                     countdown -= 1
                     if countdown == 0 {

@@ -241,7 +241,7 @@ final class RBRenderTaskTests: XCTestCase {
     private func complete(_ commands: CommandBuffer) {
         let done = expectation(description: "task texture execution after scoped ownership")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
     }
 
@@ -404,15 +404,20 @@ final class RBRenderTaskTests: XCTestCase {
             RBRenderTask.schedule([first], maximum: SIMD2(4, 4), state: state)
             XCTAssertTrue(packed.render(in: state))
             let target = try XCTUnwrap(packed.texture)
+            let resource = try XCTUnwrap(packed.resource)
+            XCTAssertEqual(resource.colorSpace, .sRGB)
+            XCTAssertTrue(resource.texture === target)
             let second = Task(1, heap: state.heap, size: SIMD2(1, 1))
             second.color = SIMD4(0, 1, 0, 1)
             second.assign(to: packed, origin: SIMD2(2, 2))
             RBRenderTask.schedule([second], maximum: SIMD2(4, 4), state: state)
             XCTAssertTrue(packed.render(in: state))
             XCTAssertTrue(packed.texture === target)
+            XCTAssertTrue(packed.resource === resource)
             XCTAssertTrue(packed.render(in: state))
             XCTAssertEqual(commands.descriptors.count - count, 2)
             XCTAssertEqual(commands.descriptors[count].colorAttachments[0].loadAction, .clear)
+            XCTAssertEqual(commands.descriptors[count].colorAttachments[0].clearColor, .clear)
             XCTAssertEqual(commands.descriptors[count + 1].colorAttachments[0].loadAction, .load)
             state.params = nil
             XCTAssertTrue(state.finish())

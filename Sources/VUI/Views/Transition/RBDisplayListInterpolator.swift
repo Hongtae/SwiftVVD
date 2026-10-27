@@ -2836,7 +2836,7 @@ final class RBDisplayListInterpolator: NSObject, NSCopying {
                     }
                     effectBounds = sourceOptions.contains(.inverse)
                         ? contentBounds
-                        : contentBounds.intersection(maskBounds)
+                        : contentBounds.intersectionBounds(maskBounds)
                 } else {
                     guard canPreserveDifferentModeMaskBranches(
                         from: sourceMask,
@@ -2901,7 +2901,7 @@ final class RBDisplayListInterpolator: NSObject, NSCopying {
         guard let maskBounds = mask.interpolationBounds else {
             return .null
         }
-        return contentBounds.intersection(maskBounds)
+        return contentBounds.intersectionBounds(maskBounds)
     }
 
     private static func canMaterializeInterpolatedContents(
@@ -3476,7 +3476,7 @@ final class RBDisplayListInterpolator: NSObject, NSCopying {
             atomText.command = command
             var atomContent = content
             atomContent.clipBounds = atomContent.clipBounds.map {
-                $0.intersection(atom.bounds)
+                $0.intersectionBounds(atom.bounds)
             } ?? atom.bounds
             atomContent.recordBoundsOverride = atom.bounds
             atomContent.value = .text(atomText)
@@ -3504,7 +3504,7 @@ final class RBDisplayListInterpolator: NSObject, NSCopying {
             return item
         }
         content.clipBounds = content.clipBounds.map {
-            $0.intersection(clipBounds)
+            $0.intersectionBounds(clipBounds)
         } ?? clipBounds
         content.recordBoundsOverride = recordBounds
         var item = item

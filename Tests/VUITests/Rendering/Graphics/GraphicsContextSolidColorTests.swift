@@ -17,7 +17,8 @@ final class GraphicsContextSolidColorTests: XCTestCase {
     private func device() throws -> GraphicsDeviceContext {
         let context = try makeGraphicsTestDeviceContext()
         if ProcessInfo.processInfo.environment["VUI_PRIMITIVE_FORCE_FLOAT_OUTPUT"] == "1" {
-            return GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(context.device, features: []))
+            return GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(context.device,
+                features: context.device.features.subtracting([.float16Arithmetic, .float16InputOutput])))
         }
         return context
     }
@@ -75,7 +76,7 @@ final class GraphicsContextSolidColorTests: XCTestCase {
         try draw(context)
         let done = expectation(description: "solid color readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         let buffer = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
         return Array(UnsafeRawBufferPointer(start: try XCTUnwrap(buffer.contents()),

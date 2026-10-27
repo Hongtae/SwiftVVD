@@ -100,17 +100,22 @@ struct ShaderFragmentOutput {
     }
 
     static func primitiveCoverage(_ words: [UInt32], entryPoint: String, kind: UInt32,
-                                  masked: Bool = false) throws -> [UInt32] {
+                                  masked: Bool = false, preservesHalf: Bool = false, blend: UInt32? = nil,
+                                  colorAttachment: UInt32 = 0) throws -> [UInt32] {
         guard (1...11).contains(kind) else {
             throw Failure.unsupportedInterface("unsupported primitive kind")
         }
         var output = try Self(words: words)
-        return try output.wrap(entryPoint: entryPoint, primitiveKind: kind, masked: masked)
+        return try output.wrap(entryPoint: entryPoint, primitiveKind: kind, preservesPrimitiveHalf: preservesHalf,
+                               masked: masked, paintBlend: blend, primitiveColorAttachment: colorAttachment)
     }
 
-    static func accumulatorCoverage(_ words: [UInt32], entryPoint: String, masked: Bool, evenOdd: Bool = false) throws -> [UInt32] {
+    static func accumulatorCoverage(_ words: [UInt32], entryPoint: String, masked: Bool,
+                                    evenOdd: Bool = false, blend: UInt32? = nil,
+                                    colorAttachment: UInt32 = 0) throws -> [UInt32] {
         var output = try Self(words: words)
-        return try output.wrap(entryPoint: entryPoint, masked: masked, accumulator: true, evenOdd: evenOdd)
+        return try output.wrap(entryPoint: entryPoint, masked: masked, accumulator: true, evenOdd: evenOdd,
+                               paintBlend: blend, primitiveColorAttachment: colorAttachment)
     }
 
     static func opacity(_ words: [UInt32], entryPoint: String, effectFlags: UInt8 = 0) throws -> [UInt32] {
@@ -214,9 +219,10 @@ struct ShaderFragmentOutput {
         }
     }
 
-    private mutating func wrap(entryPoint: String, primitiveKind: UInt32? = nil,
+    private mutating func wrap(entryPoint: String, primitiveKind: UInt32? = nil, preservesPrimitiveHalf: Bool = false,
                                masked: Bool = false, opacity: Bool = false, accumulator: Bool = false,
-                               evenOdd: Bool = false, attachment: UInt32? = nil, effectFlags: UInt8 = 0) throws -> [UInt32] {
+                               evenOdd: Bool = false, attachment: UInt32? = nil, effectFlags: UInt8 = 0,
+                               paintBlend: UInt32? = nil, primitiveColorAttachment: UInt32 = 0) throws -> [UInt32] {
         func entryName(_ operands: [UInt32]) -> (name: String, end: Int)? {
             guard operands.count >= 3 else { return nil }
             var bytes: [UInt8] = []
@@ -278,11 +284,14 @@ struct ShaderFragmentOutput {
             guard interface(storage: 3, decoration: 30, value: 1, ids: interfaces) == nil else {
                 throw Failure.unsupportedInterface("location 1 is reserved for coverage")
             }
-            return try wrapAccumulator(entryIndex: entryIndex, function: function, color: color, masked: masked, evenOdd: evenOdd)
+            return try wrapAccumulator(entryIndex: entryIndex, function: function, color: color,
+                masked: masked, evenOdd: evenOdd, blend: paintBlend, colorAttachment: primitiveColorAttachment)
         }
         if let primitiveKind {
             return try wrapPrimitive(entryIndex: entryIndex, function: function,
-                                  interfaces: interfaces, color: color, kind: primitiveKind, masked: masked)
+                                  interfaces: interfaces, color: color, kind: primitiveKind, masked: masked,
+                                  preservesHalf: preservesPrimitiveHalf, blend: paintBlend,
+                                  colorAttachment: primitiveColorAttachment)
         }
         if opacity {
             return try wrapOpacity(entryIndex: entryIndex, function: function, color: color, effectFlags: effectFlags)
@@ -548,7 +557,12 @@ struct ShaderFragmentOutput {
         return try finish(wrapped)
     }
 
-    private mutating func wrapAccumulator(entryIndex: Int, function: UInt32, color: Interface, masked: Bool, evenOdd: Bool) throws -> [UInt32] {
+    private mutating func wrapAccumulator(entryIndex: Int, function: UInt32, color: Interface,
+                                         masked: Bool, evenOdd: Bool, blend: UInt32?,
+                                         colorAttachment: UInt32) throws -> [UInt32] {
+        guard blend == nil || blend == 25 && (colorAttachment == 0 || colorAttachment == 2) else {
+            throw Failure.unsupportedInterface("unsupported accumulator blend")
+        }
         let float = type(Op.typeFloat, [32])
         let uint = type(Op.typeInt, [32, 0])
         let float2 = type(Op.typeVector, [float, 2])
@@ -578,6 +592,20 @@ struct ShaderFragmentOutput {
         let coordinate = allocateID()
         declarations.append(Instruction(opcode: Op.constantComposite,
             operands: [int2, coordinate, origin, origin]))
+        let destination: UInt32?
+        if blend != nil {
+            let variable = allocateID()
+            declarations.append(Instruction(opcode: Op.variable, operands: [imagePointer, variable, 0]))
+            annotations += [
+                Instruction(opcode: Op.decorate, operands: [variable, 34, 3]),
+                Instruction(opcode: Op.decorate, operands: [variable, 33, 4]),
+                Instruction(opcode: Op.decorate, operands: [variable, 43, colorAttachment]),
+            ]
+            if header[1] >= 0x00010400 { instructions[entryIndex].operands.append(variable) }
+            destination = variable
+        } else {
+            destination = nil
+        }
         let importID: UInt32
         if let existing = instructions.first(where: {
             $0.opcode == Op.extInstImport && String(decoding: $0.operands.dropFirst().flatMap { word in
@@ -632,14 +660,38 @@ struct ShaderFragmentOutput {
                     alpha = emit(Op.extInst, float, [importID, 43, magnitude, zeroFloat, oneFloat])
                 }
                 if masked {
-                    alpha = half(emit(Op.fMul, float, [alpha,
-                        half(emit(Op.compositeExtract, float, [input, 0]))]))
+                    let clip = half(emit(Op.compositeExtract, float, [input, 0]))
+                    alpha = half(emit(Op.fMul, float, [alpha, clip]))
                 }
                 let address = member.map { emit(Op.accessChain, outputPointer, [color.variable, $0]) }
                     ?? color.variable
                 let result = emit(Op.load, float4, [address])
-                let channels = (0..<4).map { index in
-                    half(emit(Op.fMul, float, [half(emit(Op.compositeExtract, float, [result, UInt32(index)])), alpha]))
+                let channels: [UInt32]
+                if let destination {
+                    // Accumulator shape stays in the final mix coverage.
+                    // Clip scales that coverage without changing the paint.
+                    let target = emit(Op.imageRead, float4, [emit(Op.load, image, [destination]), coordinate])
+                    func source(_ index: UInt32) -> UInt32 {
+                        half(emit(Op.compositeExtract, float, [result, index]))
+                    }
+                    let inverseSourceAlpha = half(emit(Op.fSub, float, [oneFloat, source(3)]))
+                    let inverseTargetAlpha = half(emit(Op.fSub, float,
+                        [oneFloat, half(emit(Op.compositeExtract, float, [target, 3]))]))
+                    channels = (0..<4).map { index in
+                        let destination = half(emit(Op.compositeExtract, float, [target, UInt32(index)]))
+                        let paint = source(UInt32(index))
+                        let outside = half(emit(Op.fMul, float, [paint, inverseTargetAlpha]))
+                        let combined = half(emit(Op.extInst, float,
+                            [importID, 50, destination, inverseSourceAlpha, outside]))
+                        let composed = half(emit(Op.extInst, float,
+                            [importID, 50, destination, paint, combined]))
+                        return half(emit(Op.extInst, float, [importID, 46, destination, composed, alpha]))
+                    }
+                } else {
+                    channels = (0..<4).map { index in
+                        half(emit(Op.fMul, float,
+                            [half(emit(Op.compositeExtract, float, [result, UInt32(index)])), alpha]))
+                    }
                 }
                 let scaled = emit(Op.compositeConstruct, float4, channels)
                 body.append(Instruction(opcode: Op.store, operands: [address, scaled]))
@@ -656,7 +708,12 @@ struct ShaderFragmentOutput {
 
     private mutating func wrapPrimitive(entryIndex: Int, function: UInt32,
                                      interfaces: Set<UInt32>, color: Interface, kind: UInt32,
-                                     masked: Bool) throws -> [UInt32] {
+                                     masked: Bool, preservesHalf: Bool, blend: UInt32?,
+                                     colorAttachment: UInt32) throws -> [UInt32] {
+        guard blend == nil || (colorAttachment == 0 || colorAttachment == 2) &&
+                (blend == 25 || kind == 2 && !masked && blend! <= 1 || kind == 3 && blend == 0) else {
+            throw Failure.unsupportedInterface("unsupported primitive blend")
+        }
         guard interface(storage: 1, decoration: 30, value: 3, ids: interfaces) == nil else {
             throw Failure.unsupportedInterface("location 3 is reserved for primitive coverage")
         }
@@ -687,6 +744,30 @@ struct ShaderFragmentOutput {
             }
             instructions.insert(Instruction(opcode: Op.extInstImport,
                 operands: [importID, 0x4c534c47, 0x6474732e, 0x3035342e, 0]), at: memoryModel)
+        }
+        // Prepared task coverage retains explicit binary16 conversion
+        // boundaries, including the hard distance threshold. The separate
+        // command receiver keeps its preceding compiler policy.
+        if preservesHalf {
+            if !instructions.contains(where: { $0.opcode == 17 && $0.operands == [4467] }) {
+                instructions.insert(Instruction(opcode: 17, operands: [4467]), at: 0)
+            }
+            if header[1] < 0x00010400 {
+                var bytes = Array("SPV_KHR_float_controls".utf8) + [0]
+                while bytes.count % 4 != 0 { bytes.append(0) }
+                let words = stride(from: 0, to: bytes.count, by: 4).map { offset in
+                    (0..<4).reduce(UInt32(0)) { $0 | UInt32(bytes[offset + $1]) << ($1 * 8) }
+                }
+                if !instructions.contains(where: { $0.opcode == 10 && $0.operands == words }),
+                   let index = instructions.firstIndex(where: { $0.opcode != 17 }) {
+                    instructions.insert(Instruction(opcode: 10, operands: words), at: index)
+                }
+            }
+            let rounding = Instruction(opcode: 16, operands: [function, 4462, 16])
+            if !instructions.contains(where: { $0.opcode == rounding.opcode && $0.operands == rounding.operands }),
+               let index = instructions.lastIndex(where: { $0.opcode == Op.entryPoint || $0.opcode == 16 }) {
+                instructions.insert(rounding, at: index + 1)
+            }
         }
         let storage: UInt32 = header[1] >= 0x00010300 ? 12 : 2
         let block = declare(Op.typeStruct, [float4, float4, float4])
@@ -745,6 +826,34 @@ struct ShaderFragmentOutput {
         } else {
             clip = nil
         }
+        let destination: (image: UInt32, variable: UInt32, coordinate: UInt32)?
+        if blend != nil {
+            let image = type(Op.typeImage, [float, 6, 0, 0, 0, 2, 0])
+            let pointer = type(Op.typePointer, [0, image])
+            let variable = allocateID()
+            declarations.append(Instruction(opcode: Op.variable, operands: [pointer, variable, 0]))
+            annotations += [
+                Instruction(opcode: Op.decorate, operands: [variable, 34, 3]),
+                Instruction(opcode: Op.decorate, operands: [variable, 33, 4]),
+                Instruction(opcode: Op.decorate, operands: [variable, 43, colorAttachment]),
+            ]
+            let int = type(Op.typeInt, [32, 1])
+            let int2 = type(Op.typeVector, [int, 2])
+            let origin = constant(int, 0)
+            let coordinate = allocateID()
+            declarations.append(Instruction(opcode: Op.constantComposite,
+                operands: [int2, coordinate, origin, origin]))
+            if !instructions.contains(where: { $0.opcode == 17 && $0.operands == [40] }) {
+                instructions.insert(Instruction(opcode: 17, operands: [40]), at: 0)
+            }
+            if header[1] >= 0x00010400,
+               let entry = instructions.firstIndex(where: {
+                   $0.opcode == Op.entryPoint && $0.operands[1] == function
+               }) { instructions[entry].operands.append(variable) }
+            destination = (image, variable, coordinate)
+        } else {
+            destination = nil
+        }
         var functionID: UInt32?
         var wrapped: [Instruction] = []
         var returns = 0
@@ -763,6 +872,9 @@ struct ShaderFragmentOutput {
                     let packed = emit(Op.extInst, uint, [importID, 58, pair])
                     let low = emit(Op.bitwiseAnd, uint, [packed, mask])
                     let unpacked = emit(Op.extInst, float2, [importID, 62, low])
+                    if preservesHalf {
+                        annotations.append(Instruction(opcode: Op.decorate, operands: [unpacked, 42]))
+                    }
                     return emit(Op.compositeExtract, float, [unpacked, 0])
                 }
                 func component(_ value: UInt32, _ index: UInt32) -> UInt32 {
@@ -898,17 +1010,49 @@ struct ShaderFragmentOutput {
                     let distanceCoverage = emit(Op.select, float, [isHard, hard, smooth])
                     factor = distanceCoverage
                 }
-                var alpha = half(emit(Op.fMul, float, [half(component(shape, 3)), factor]))
+                let shapeAlpha = half(emit(Op.fMul, float, [half(component(shape, 3)), factor]))
+                var alpha = shapeAlpha
                 if let clip {
                     let image = emit(Op.load, clip.image, [clip.variable])
                     let input = emit(Op.imageRead, float4, [image, clip.coordinate])
-                    alpha = half(emit(Op.fMul, float, [half(component(input, 0)), alpha]))
+                    let coverage = half(component(input, 0))
+                    alpha = blend == 25 ? coverage : half(emit(Op.fMul, float, [coverage, alpha]))
                 }
                 let address = member.map { emit(Op.accessChain, outputPointer, [color.variable, $0]) }
                     ?? color.variable
                 let result = emit(Op.load, float4, [address])
-                let channels = (0..<4).map { index in
-                    half(emit(Op.fMul, float, [half(component(result, UInt32(index))), alpha]))
+                let channels: [UInt32]
+                if let destination {
+                    // A masked multiply applies geometry to paint, then mixes
+                    // the composed result using independent clip coverage.
+                    func paintComponent(_ index: UInt32) -> UInt32 {
+                        let value = half(component(result, index))
+                        return blend == 25 && masked ? half(emit(Op.fMul, float, [value, shapeAlpha])) : value
+                    }
+                    let image = emit(Op.load, destination.image, [destination.variable])
+                    let input = emit(Op.imageRead, float4, [image, destination.coordinate])
+                    let inverseSourceAlpha = blend == 25 ? half(emit(Op.fSub, float,
+                        [oneFloat, paintComponent(3)])) : zeroFloat
+                    let inverseTargetAlpha = blend == 25 ? half(emit(Op.fSub, float,
+                        [oneFloat, half(component(input, 3))])) : zeroFloat
+                    channels = (0..<4).map { index in
+                        let target = half(component(input, UInt32(index)))
+                        let source = blend == 1 ? zeroFloat : paintComponent(UInt32(index))
+                        let composed: UInt32
+                        if blend == 25 {
+                            let sourceOutside = half(emit(Op.fMul, float, [source, inverseTargetAlpha]))
+                            let outside = half(emit(Op.extInst, float,
+                                [importID, 50, target, inverseSourceAlpha, sourceOutside]))
+                            composed = half(emit(Op.extInst, float, [importID, 50, target, source, outside]))
+                        } else {
+                            composed = source
+                        }
+                        return half(emit(Op.extInst, float, [importID, 46, target, composed, alpha]))
+                    }
+                } else {
+                    channels = (0..<4).map { index in
+                        half(emit(Op.fMul, float, [half(component(result, UInt32(index))), alpha]))
+                    }
                 }
                 let covered = emit(Op.compositeConstruct, float4, channels)
                 body.append(Instruction(opcode: Op.store, operands: [address, covered]))

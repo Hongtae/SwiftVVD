@@ -1,0 +1,74 @@
+[
+  {
+    "scene": 0,
+    "coverage": 0,
+    "basis": 0,
+    "timing": 0
+  },
+  {
+    "scene": 1,
+    "coverage": 0,
+    "basis": 0,
+    "timing": 1
+  },
+  {
+    "scene": 2,
+    "coverage": 0,
+    "basis": 1,
+    "timing": 0
+  },
+  {
+    "scene": 3,
+    "coverage": 0,
+    "basis": 1,
+    "timing": 1
+  },
+  {
+    "scene": 4,
+    "coverage": 1,
+    "basis": 0,
+    "timing": 0
+  },
+  {
+    "scene": 5,
+    "coverage": 1,
+    "basis": 0,
+    "timing": 1
+  },
+  {
+    "scene": 6,
+    "coverage": 1,
+    "basis": 1,
+    "timing": 0
+  },
+  {
+    "scene": 7,
+    "coverage": 1,
+    "basis": 1,
+    "timing": 1
+  },
+  {
+    "scene": 8,
+    "coverage": 2,
+    "basis": 0,
+    "timing": 0
+  },
+  {
+    "scene": 9,
+    "coverage": 2,
+    "basis": 0,
+    "timing": 1
+  },
+  {
+    "scene": 10,
+    "coverage": 2,
+    "basis": 1,
+    "timing": 0
+  },
+  {
+    "scene": 11,
+    "coverage": 2,
+    "basis": 1,
+    "timing": 1
+  }
+]

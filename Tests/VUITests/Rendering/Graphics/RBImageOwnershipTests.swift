@@ -5,6 +5,7 @@ import VVD
 
 final class RBImageOwnershipTests: XCTestCase {
     private final class TestTexture: Texture {
+        let allocatedSize = 0
         let width = 4
         let height = 4
         let depth = 1

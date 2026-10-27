@@ -1,0 +1,29 @@
+//
+//  File: primitive_masked_color.rte16.p16c.frag.hlsl
+//  Author: Hongtae Kim (tiff2766@gmail.com)
+//
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
+//
+
+#ifndef COLOR_OUTPUT
+#define COLOR_OUTPUT SV_Target0
+#endif
+
+#define HARD_COVERAGE
+#define primitive_color primitive_masked_shape
+#include "primitive_color.rte16.p16c.frag.hlsl"
+
+[[vk::input_attachment_index(1)]] [[vk::binding(7, 0)]] SubpassInput<float2> clipInput;
+
+#ifndef MASKED_OUTPUT_TYPE
+#define MASKED_OUTPUT_TYPE float4
+#endif
+
+MASKED_OUTPUT_TYPE primitive_masked_color(FragmentInput input) : COLOR_OUTPUT
+{
+    FragmentInput shape = input;
+    shape.color = float4(1.0, 1.0, 1.0, 1.0);
+    float2 mask = clipInput.SubpassLoad();
+    float coverage = roundHalf(primitive_masked_shape(shape).r * roundHalf(mask.r));
+    return MASKED_OUTPUT_TYPE(f16tof32(f32tof16(input.color * coverage)));
+}

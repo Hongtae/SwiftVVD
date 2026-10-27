@@ -61,7 +61,7 @@ final class GraphicsContextNonlinearDashPaintTests: XCTestCase {
         }
         let done = expectation(description: "nonlinear dash paint readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
         if let directory = ProcessInfo.processInfo.environment["VUI_NONLINEAR_DASH_PAINT_CAPTURE_DIRECTORY"] {

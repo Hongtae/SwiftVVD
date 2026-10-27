@@ -72,7 +72,7 @@ final class GraphicsContextStrokePrimitiveTests: XCTestCase {
         context.finish()
         let completed = expectation(description: "stroke primitive readback")
         commands.addCompletedHandler { _ in completed.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [completed], timeout: 10)
         let result = try readGraphicsRGBA8(context.backdrop, device: device)
         if let folder = ProcessInfo.processInfo.environment["VUI_STROKE_PRIMITIVE_CAPTURE_DIRECTORY"] {

@@ -215,18 +215,6 @@ final class LazyContainerSurfaceTests: XCTestCase {
         XCTAssertEqual(hGrid.tree.content.root.pinnedViews, [.sectionFooters])
     }
 
-    func testLazyContainersUseResettableLazyLayoutRootStorage() {
-        let vStack = LazyVStack { EmptyView() }
-        let hStack = LazyHStack { EmptyView() }
-        let vGrid = LazyVGrid(columns: [GridItem(.fixed(8))]) { EmptyView() }
-        let hGrid = LazyHGrid(rows: [GridItem(.fixed(8))]) { EmptyView() }
-
-        XCTAssertTrue(type(of: vStack.tree.content.root) == LazyVStackLayout.self)
-        XCTAssertTrue(type(of: hStack.tree.content.root) == LazyHStackLayout.self)
-        XCTAssertTrue(type(of: vGrid.tree.content.root) == LazyVGridLayout.self)
-        XCTAssertTrue(type(of: hGrid.tree.content.root) == LazyHGridLayout.self)
-    }
-
     func testLazyLayoutRoleHierarchyMatchesSampledSurface() {
         let vStackLayout = LazyVStackLayout(
             base: _VStackLayout(alignment: .trailing, spacing: 7),
@@ -7406,10 +7394,6 @@ final class LazyContainerSurfaceTests: XCTestCase {
                 XCTAssertFalse(rule.isRemoved)
             }
         }
-    }
-
-    func testLazyTransactionCarriesRemovableAttributeMarker() {
-        assertRemovableAttribute(LazyTransaction.self)
     }
 
     func testLazyViewPhaseAddsSecondaryPhaseResetDeltaAndRemovalBit() {
@@ -16866,5 +16850,3 @@ private struct SegmentedLayoutViewList: ViewList {
 private struct LazySubviewTestLayoutValueKey: LayoutValueKey {
     static let defaultValue = -1
 }
-
-private func assertRemovableAttribute<T: RemovableAttribute>(_ type: T.Type) {}

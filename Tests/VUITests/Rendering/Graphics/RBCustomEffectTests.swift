@@ -188,7 +188,7 @@ final class RBCustomEffectTests: XCTestCase {
                 context.finish()
                 let done = expectation(description: "Custom effect GPU completion")
                 commands.addCompletedHandler { _ in done.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 wait(for: [done], timeout: 15)
                 let pixels = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
                 let nativeScene = scene + (transport == 0 ? 0 : 1)
@@ -204,6 +204,1358 @@ final class RBCustomEffectTests: XCTestCase {
                 }
             }
             for output in outputs.dropFirst() { XCTAssertTrue(outputs[0] == output, "transport scene \(scene)") }
+        }
+    }
+
+    func testSurfaceCallbacksKeepTheCompleteCustomMaskDomain() throws {
+        let device = try makeGraphicsTestDeviceContext()
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "custom_effect_task", withExtension: "zst"))
+        let stream = OutputStream.toMemory()
+        guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
+            return XCTFail("Invalid reference")
+        }
+        let reference = try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
+        XCTAssertEqual(reference.count, 24 * 2304)
+        for scene in stride(from: 0, to: 16, by: 2) {
+            let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+            let receiver = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+                viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
+                resolution: viewport.size, commandBuffer: commands))
+            retainedResources = receiver.deviceResources
+            receiver.clear(with: .clear)
+            var callbackError: Error?
+            let surface = RenderBackend.Surface(inputs: receiver.storage.inputs, environment: .init()) { context in
+                XCTAssertNil(context.storage.backend)
+                var context = context
+                do { try self.draw(scene, in: &context) }
+                catch { callbackError = error }
+            }
+            if let callbackError { throw callbackError }
+            surface.draw(in: receiver)
+            receiver.finish()
+            let done = expectation(description: "Custom surface GPU completion")
+            commands.addCompletedHandler { _ in done.fulfill() }
+            XCTAssertNoThrow(try commands.commit())
+            wait(for: [done], timeout: 15)
+            let pixels = try readGraphicsRGBA8(receiver.backdrop, device: device, clampsRGBToAlpha: false)
+            let expected = reference[scene * 2304..<(scene + 1) * 2304]
+            let maximum = zip(pixels, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
+            XCTAssertEqual(pixels.count, expected.count)
+            XCTAssertLessThanOrEqual(maximum, 2, "surface scene \(scene)")
+            if let folder = ProcessInfo.processInfo.environment["VUI_CUSTOM_SURFACE_CAPTURE_DIRECTORY"] {
+                let directory = URL(fileURLWithPath: folder)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try Data(pixels).write(to: directory.appendingPathComponent("\(scene).rgba"))
+            }
+            withExtendedLifetime(surface) {}
+        }
+    }
+
+    func testFramedLayerCallbacksKeepTheCompleteCustomMaskDomain() throws {
+        let device = try makeGraphicsTestDeviceContext()
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "custom_effect_task", withExtension: "zst"))
+        let stream = OutputStream.toMemory()
+        guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
+            return XCTFail("Invalid reference")
+        }
+        let reference = try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
+        for scene in stride(from: 0, to: 16, by: 2) {
+            var outputs: [[UInt8]] = []
+            for recorded in [false, true] {
+                let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+                let receiver = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+                    viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
+                    resolution: viewport.size, commandBuffer: commands))
+                retainedResources = receiver.deviceResources
+                receiver.clear(with: .clear)
+                let context = recorded ? receiver.recordingContext(size: viewport.size) : receiver
+                weak var callbackStorage: GraphicsContext.Storage?
+                try context.drawLayer(in: viewport) { child, size in
+                    callbackStorage = child.storage
+                    XCTAssertEqual(size, self.viewport.size)
+                    XCTAssertNil(child.storage.backend)
+                    XCTAssertNotNil(child.recording)
+                    try self.draw(scene, in: &child)
+                    XCTAssertEqual(child.recording?.items.count, 2)
+                }
+                XCTAssertNil(callbackStorage)
+                if recorded { context.recording!.moveContents().draw(in: receiver) }
+                let texture = receiver.backdrop
+                let done = expectation(description: "Framed Custom effect completion")
+                commands.addCompletedHandler { _ in done.fulfill() }
+                XCTAssertNoThrow(try commands.commit())
+                wait(for: [done], timeout: 15)
+                let pixels = try readGraphicsRGBA8(texture, device: device, clampsRGBToAlpha: false)
+                let expected = reference[scene * 2304..<(scene + 1) * 2304]
+                let maximum = zip(pixels, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                XCTAssertLessThanOrEqual(maximum, 2, "framed scene \(scene), recorded \(recorded)")
+                print("CUSTOM_FRAMED scene=\(scene) recorded=\(recorded) max=\(maximum)")
+                outputs.append(pixels)
+                if let folder = ProcessInfo.processInfo.environment["VUI_CUSTOM_EFFECT_CAPTURE_DIRECTORY"] {
+                    let directory = URL(fileURLWithPath: folder)
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    try Data(pixels).write(to: directory.appendingPathComponent("framed-\(scene)-\(recorded).rgba"))
+                }
+            }
+            XCTAssertTrue(outputs[0] == outputs[1], "framed transport scene \(scene)")
+        }
+    }
+
+    func testMixedBlendSiblingsKeepTheCompleteCustomMaskDomain() throws {
+        try checkMixedBlendRoot(.plusLighter, reference: "custom_effect_mixed_root", prefix: "mixed")
+    }
+
+    func testMultiplySiblingsKeepTheCompleteCustomMaskDomain() throws {
+        try checkMixedBlendRoot(.multiply, reference: "custom_effect_multiply_root", prefix: "multiply")
+    }
+
+    func testAllBlendSiblingsKeepCompleteCustomMaskDomains() throws {
+        let originalDevice = try makeGraphicsTestDeviceContext()
+        let device: GraphicsDeviceContext
+        if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
+            device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
+                features: originalDevice.device.features.subtracting([.float16Arithmetic, .float16InputOutput])))
+        } else {
+            device = originalDevice
+        }
+        let blends: [GraphicsContext.BlendMode] = [
+            .normal, .multiply, .screen, .overlay, .darken, .lighten,
+            .colorDodge, .colorBurn, .softLight, .hardLight, .difference, .exclusion,
+            .hue, .saturation, .color, .luminosity, .clear, .copy,
+            .sourceIn, .sourceOut, .sourceAtop, .destinationOver, .destinationIn,
+            .destinationOut, .destinationAtop, .xor, .plusDarker, .plusLighter
+        ]
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "custom_effect_blends_root", withExtension: "zst"))
+        let stream = OutputStream.toMemory()
+        guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
+            return XCTFail("Invalid blend-root reference")
+        }
+        let reference = try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
+        XCTAssertEqual(reference.count, 912 * 2304)
+        for group in 1...56 {
+            let blend = blends[(group - 1) / 2]
+            let overlap = group % 2 == 0
+            for scene in stride(from: 0, to: 16, by: 2) {
+                var outputs: [[UInt8]] = []
+                for framed in [false, true] {
+                    let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+                    let receiver = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+                        viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
+                        resolution: viewport.size, commandBuffer: commands))
+                    retainedResources = receiver.deviceResources
+                    receiver.clear(with: .clear)
+                    func drawRoot(_ child: inout GraphicsContext) throws {
+                        var sibling = child
+                        try self.draw(scene, in: &child)
+                        sibling.blendMode = blend
+                        sibling.opacity = overlap ? 0.6 : 1
+                        let rect = overlap ? CGRect(x: 4.25, y: 5.5, width: 14.5, height: 10.25) :
+                            CGRect(x: 22, y: 22, width: 1, height: 1)
+                        sibling.fill(Path(rect), with: .color(.green), style: .init(antialiased: overlap))
+                        let items = try XCTUnwrap(child.recording?.items)
+                        XCTAssertEqual(items.count, 3)
+                        XCTAssertTrue(items[0].clip === items[1].clip)
+                        XCTAssertNotNil(items[0].clip)
+                        XCTAssertNil(items[2].clip)
+                    }
+                    if framed {
+                        try receiver.drawLayer(in: viewport) { child, _ in try drawRoot(&child) }
+                    } else {
+                        var recorder = receiver.recordingContext(size: viewport.size)
+                        try drawRoot(&recorder)
+                        recorder.recording!.moveContents().draw(in: receiver)
+                    }
+                    receiver.finish()
+                    let done = expectation(description: "Blend root completion")
+                    commands.addCompletedHandler { _ in done.fulfill() }
+                    XCTAssertNoThrow(try commands.commit())
+                    wait(for: [done], timeout: 15)
+                    let pixels = try readGraphicsRGBA8(receiver.backdrop, device: device, clampsRGBToAlpha: false)
+                    let index = group * 16 + scene
+                    let expected = reference[index * 2304..<(index + 1) * 2304]
+                    let maximum = zip(pixels, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                    XCTAssertLessThanOrEqual(maximum, 2, "blend group \(group), scene \(scene), framed \(framed)")
+                    print("CUSTOM_BLEND group=\(group) scene=\(scene) framed=\(framed) max=\(maximum)")
+                    outputs.append(pixels)
+                    if let folder = ProcessInfo.processInfo.environment["VUI_CUSTOM_EFFECT_CAPTURE_DIRECTORY"] {
+                        let directory = URL(fileURLWithPath: folder)
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                        try Data(pixels).write(to: directory.appendingPathComponent("all-\(group)-\(scene)-\(framed).rgba"))
+                    }
+                }
+                XCTAssertTrue(outputs[0] == outputs[1], "blend framed pairing group \(group), scene \(scene)")
+            }
+        }
+    }
+
+    func testMaskedBlendSiblingsKeepCompleteCustomMaskDomains() throws {
+        let originalDevice = try makeGraphicsTestDeviceContext()
+        let device: GraphicsDeviceContext
+        if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
+            device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
+                features: originalDevice.device.features.subtracting([.float16Arithmetic, .float16InputOutput])))
+        } else {
+            device = originalDevice
+        }
+        let blends: [GraphicsContext.BlendMode] = [
+            .normal, .multiply, .screen, .overlay, .darken, .lighten,
+            .colorDodge, .colorBurn, .softLight, .hardLight, .difference, .exclusion,
+            .hue, .saturation, .color, .luminosity, .clear, .copy,
+            .sourceIn, .sourceOut, .sourceAtop, .destinationOver, .destinationIn,
+            .destinationOut, .destinationAtop, .xor, .plusDarker, .plusLighter
+        ]
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "custom_effect_masked_blends", withExtension: "zst"))
+        let stream = OutputStream.toMemory()
+        guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
+            return XCTFail("Invalid blend-root reference")
+        }
+        let reference = try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
+        XCTAssertEqual(reference.count, 928 * 2304)
+        for group in 0..<58 {
+            for scene in stride(from: 0, to: 16, by: 2) {
+                var outputs: [[UInt8]] = []
+                for framed in [false, true] {
+                    let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+                    let receiver = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+                        viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
+                        resolution: viewport.size, commandBuffer: commands))
+                    retainedResources = receiver.deviceResources
+                    receiver.clear(with: .clear)
+                    func drawRoot(_ child: inout GraphicsContext) throws {
+                        child.opacity = group % 2 == 0 ? 1 : 0.375
+                        try self.draw(scene, in: &child)
+                        if group >= 2 {
+                            var sibling = child
+                            sibling.blendMode = blends[(group - 2) / 2]
+                            sibling.opacity = 0.6
+                            sibling.fill(Path(CGRect(x: 4.25, y: 5.5, width: 14.5, height: 10.25)),
+                                         with: .color(.green))
+                        }
+                        let items = try XCTUnwrap(child.recording?.items)
+                        XCTAssertEqual(items.count, group < 2 ? 2 : 3)
+                        XCTAssertTrue(items[0].clip === items[1].clip)
+                        XCTAssertNotNil(items[0].clip)
+                        if group >= 2 { XCTAssertTrue(items[1].clip === items[2].clip) }
+                    }
+                    if framed {
+                        try receiver.drawLayer(in: viewport) { child, _ in try drawRoot(&child) }
+                    } else {
+                        var recorder = receiver.recordingContext(size: viewport.size)
+                        try drawRoot(&recorder)
+                        recorder.recording!.moveContents().draw(in: receiver)
+                    }
+                    receiver.finish()
+                    let done = expectation(description: "Blend root completion")
+                    commands.addCompletedHandler { _ in done.fulfill() }
+                    XCTAssertNoThrow(try commands.commit())
+                    wait(for: [done], timeout: 15)
+                    let pixels = try readGraphicsRGBA8(receiver.backdrop, device: device, clampsRGBToAlpha: false)
+                    let index = group * 16 + scene
+                    let expected = reference[index * 2304..<(index + 1) * 2304]
+                    let maximum = zip(pixels, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                    XCTAssertLessThanOrEqual(maximum, 2, "blend group \(group), scene \(scene), framed \(framed)")
+                    print("CUSTOM_MASKED_BLEND group=\(group) scene=\(scene) framed=\(framed) max=\(maximum)")
+                    outputs.append(pixels)
+                    if let folder = ProcessInfo.processInfo.environment["VUI_CUSTOM_EFFECT_CAPTURE_DIRECTORY"] {
+                        let directory = URL(fileURLWithPath: folder)
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                        try Data(pixels).write(to: directory.appendingPathComponent("masked-\(group)-\(scene)-\(framed).rgba"))
+                    }
+                }
+                XCTAssertTrue(outputs[0] == outputs[1], "blend framed pairing group \(group), scene \(scene)")
+            }
+        }
+    }
+
+    func testPathSiblingsKeepCompleteCustomMaskDomains() throws {
+        let originalDevice = try makeGraphicsTestDeviceContext()
+        let device: GraphicsDeviceContext
+        if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
+            device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
+                features: originalDevice.device.features.subtracting([.float16Arithmetic, .float16InputOutput])))
+        } else {
+            device = originalDevice
+        }
+        let blends: [GraphicsContext.BlendMode] = [
+            .normal, .multiply, .screen, .overlay, .darken, .lighten,
+            .colorDodge, .colorBurn, .softLight, .hardLight, .difference, .exclusion,
+            .hue, .saturation, .color, .luminosity, .clear, .copy,
+            .sourceIn, .sourceOut, .sourceAtop, .destinationOver, .destinationIn,
+            .destinationOut, .destinationAtop, .xor, .plusDarker, .plusLighter
+        ]
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "custom_effect_path_sibling", withExtension: "zst"))
+        let stream = OutputStream.toMemory()
+        guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
+            return XCTFail("Invalid blend-root reference")
+        }
+        let reference = try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
+        XCTAssertEqual(reference.count, 912 * 2304)
+        for group in 0..<57 {
+            for scene in stride(from: 0, to: 16, by: 2) {
+                var outputs: [[UInt8]] = []
+                for framed in [false, true] {
+                    let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+                    let receiver = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+                        viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
+                        resolution: viewport.size, commandBuffer: commands))
+                    retainedResources = receiver.deviceResources
+                    receiver.clear(with: .clear)
+                    func drawRoot(_ child: inout GraphicsContext) throws {
+                        var sibling = child
+                        try self.draw(scene, in: &child)
+                        if group != 0 {
+                            if group % 2 == 0 { sibling = child }
+                            sibling.blendMode = blends[(group - 1) / 2]
+                            sibling.opacity = 0.6
+                            var path = Path()
+                            path.move(to: CGPoint(x: 4.25, y: 5.5))
+                            path.addCurve(to: CGPoint(x: 18.75, y: 15.75),
+                                          control1: CGPoint(x: 20.25, y: 3.5),
+                                          control2: CGPoint(x: 3.75, y: 18.5))
+                            path.addLine(to: CGPoint(x: 6.5, y: 13.25))
+                            path.closeSubpath()
+                            sibling.fill(path, with: .color(.green))
+                        }
+                        let items = try XCTUnwrap(child.recording?.items)
+                        XCTAssertEqual(items.count, group == 0 ? 2 : 3)
+                        XCTAssertTrue(items[0].clip === items[1].clip)
+                        XCTAssertNotNil(items[0].clip)
+                        if group != 0 {
+                            XCTAssertTrue(items[2] is RBDisplayList.GenericItem<RBCoverage.Path, RBFill.Color>)
+                            if group % 2 == 0 { XCTAssertTrue(items[1].clip === items[2].clip) }
+                            else { XCTAssertNil(items[2].clip) }
+                        }
+                    }
+                    if framed {
+                        try receiver.drawLayer(in: viewport) { child, _ in try drawRoot(&child) }
+                    } else {
+                        var recorder = receiver.recordingContext(size: viewport.size)
+                        try drawRoot(&recorder)
+                        recorder.recording!.moveContents().draw(in: receiver)
+                    }
+                    receiver.finish()
+                    let done = expectation(description: "Blend root completion")
+                    commands.addCompletedHandler { _ in done.fulfill() }
+                    XCTAssertNoThrow(try commands.commit())
+                    wait(for: [done], timeout: 15)
+                    let pixels = try readGraphicsRGBA8(receiver.backdrop, device: device, clampsRGBToAlpha: false)
+                    let index = group * 16 + scene
+                    let expected = reference[index * 2304..<(index + 1) * 2304]
+                    let maximum = zip(pixels, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                    XCTAssertLessThanOrEqual(maximum, 2, "blend group \(group), scene \(scene), framed \(framed)")
+                    print("CUSTOM_PATH_SIBLING group=\(group) scene=\(scene) framed=\(framed) max=\(maximum)")
+                    outputs.append(pixels)
+                    if let folder = ProcessInfo.processInfo.environment["VUI_CUSTOM_EFFECT_CAPTURE_DIRECTORY"] {
+                        let directory = URL(fileURLWithPath: folder)
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                        try Data(pixels).write(to: directory.appendingPathComponent("path-\(group)-\(scene)-\(framed).rgba"))
+                    }
+                }
+                XCTAssertTrue(outputs[0] == outputs[1], "blend framed pairing group \(group), scene \(scene)")
+            }
+        }
+    }
+
+    private final class EffectBitmapProvider: AnyImageProviderBox, @unchecked Sendable {
+        let image: GraphicsImage
+        init(_ image: GraphicsImage) { self.image = image }
+        override func resolveImage(in context: GraphicsContext) -> VUI.Image.Resolved {
+            VUI.Image.Resolved(image: image, decorative: true)
+        }
+    }
+
+    private func effectBitmap(device: GraphicsDeviceContext, interpolation: VUI.Image.Interpolation) throws -> VUI.Image {
+        var bytes: [UInt8] = []
+        for i in 0..<16 {
+            let alpha = 64 + (i % 4) * 48
+            let rgb = [32 + (i % 4) * 60, 24 + (i / 4) * 64, 224 - (i % 4) * 32 - (i / 4) * 16]
+            bytes += rgb.map { UInt8($0 * alpha / 255) } + [UInt8(alpha)]
+        }
+        let bitmap = try XCTUnwrap(VVD.Image(width: 4, height: 4, pixelFormat: .rgba8, data: Data(bytes)))
+        let texture = try XCTUnwrap(bitmap.makeTexture(commandQueue: XCTUnwrap(device.renderQueue())))
+        XCTAssertTrue(texture.device as AnyObject === device.device as AnyObject)
+        var graphics = GraphicsImage(texture: texture, scale: 1)
+        graphics.interpolation = interpolation
+        return VUI.Image(provider: EffectBitmapProvider(graphics))
+    }
+
+    func testImageSiblingsKeepCompleteCustomMaskDomains() throws {
+        let originalDevice = try makeGraphicsTestDeviceContext()
+        let device: GraphicsDeviceContext
+        if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
+            device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
+                features: originalDevice.device.features.subtracting([.float16Arithmetic, .float16InputOutput])))
+        } else {
+            device = originalDevice
+        }
+        let image = try effectBitmap(device: device, interpolation: .none)
+        let lowImage = try effectBitmap(device: device, interpolation: .low)
+        let blends: [GraphicsContext.BlendMode] = [
+            .normal, .multiply, .screen, .overlay, .darken, .lighten,
+            .colorDodge, .colorBurn, .softLight, .hardLight, .difference, .exclusion,
+            .hue, .saturation, .color, .luminosity, .clear, .copy,
+            .sourceIn, .sourceOut, .sourceAtop, .destinationOver, .destinationIn,
+            .destinationOut, .destinationAtop, .xor, .plusDarker, .plusLighter
+        ]
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "custom_effect_image_sibling", withExtension: "zst"))
+        let stream = OutputStream.toMemory()
+        guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
+            return XCTFail("Invalid blend-root reference")
+        }
+        let reference = try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
+        XCTAssertEqual(reference.count, 3600 * 2304)
+        for group in 0..<225 {
+            for scene in stride(from: 0, to: 16, by: 2) {
+                var outputs: [[UInt8]] = []
+                for framed in [false, true] {
+                    let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+                    let receiver = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+                        viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
+                        resolution: viewport.size, commandBuffer: commands))
+                    retainedResources = receiver.deviceResources
+                    receiver.clear(with: .clear)
+                    func drawRoot(_ child: inout GraphicsContext) throws {
+                        var sibling = child
+                        try self.draw(scene, in: &child)
+                        if group != 0 {
+                            if group % 2 == 0 { sibling = child }
+                            sibling.blendMode = blends[(group - 1) % 56 / 2]
+                            sibling.opacity = 0.6
+                            var path = Path()
+                            path.move(to: CGPoint(x: 4.25, y: 5.5))
+                            path.addCurve(to: CGPoint(x: 18.75, y: 15.75),
+                                          control1: CGPoint(x: 20.25, y: 3.5),
+                                          control2: CGPoint(x: 3.75, y: 18.5))
+                            path.addLine(to: CGPoint(x: 6.5, y: 13.25))
+                            path.closeSubpath()
+                            let variant = (group - 1) / 56
+                            let source = variant & 1 == 0 ? CGRect(x: 0, y: 0, width: 1, height: 1)
+                                : CGRect(x: 0.25, y: 0.125, width: 0.5, height: 0.75)
+                            let shading = GraphicsContext.Shading.tiledImage(variant & 2 == 0 ? image : lowImage,
+                                origin: CGPoint(x: 1.25, y: 2.5), sourceRect: source, scale: 2)
+                            sibling.fill(path, with: shading)
+                        }
+                        let items = try XCTUnwrap(child.recording?.items)
+                        XCTAssertEqual(items.count, group == 0 ? 2 : 3)
+                        XCTAssertTrue(items[0].clip === items[1].clip)
+                        XCTAssertNotNil(items[0].clip)
+                        if group != 0 {
+                            XCTAssertTrue(items[2] is RBDisplayList.GenericItem<RBCoverage.Path, RBFill.Image>)
+                            if group % 2 == 0 { XCTAssertTrue(items[1].clip === items[2].clip) }
+                            else { XCTAssertNil(items[2].clip) }
+                        }
+                    }
+                    if framed {
+                        try receiver.drawLayer(in: viewport) { child, _ in try drawRoot(&child) }
+                    } else {
+                        var recorder = receiver.recordingContext(size: viewport.size)
+                        try drawRoot(&recorder)
+                        recorder.recording!.moveContents().draw(in: receiver)
+                    }
+                    receiver.finish()
+                    let done = expectation(description: "Blend root completion")
+                    commands.addCompletedHandler { _ in done.fulfill() }
+                    XCTAssertNoThrow(try commands.commit())
+                    wait(for: [done], timeout: 15)
+                    let pixels = try readGraphicsRGBA8(receiver.backdrop, device: device, clampsRGBToAlpha: false)
+                    let index = group * 16 + scene
+                    let expected = reference[index * 2304..<(index + 1) * 2304]
+                    let maximum = zip(pixels, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                    XCTAssertLessThanOrEqual(maximum, 2, "blend group \(group), scene \(scene), framed \(framed)")
+                    print("CUSTOM_IMAGE_SIBLING group=\(group) scene=\(scene) framed=\(framed) max=\(maximum)")
+                    outputs.append(pixels)
+                    if let folder = ProcessInfo.processInfo.environment["VUI_CUSTOM_EFFECT_CAPTURE_DIRECTORY"] {
+                        let directory = URL(fileURLWithPath: folder)
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                        try Data(pixels).write(to: directory.appendingPathComponent("image-\(group)-\(scene)-\(framed).rgba"))
+                    }
+                }
+                XCTAssertTrue(outputs[0] == outputs[1], "blend framed pairing group \(group), scene \(scene)")
+            }
+        }
+    }
+
+    func testPrimitiveImageSiblingsKeepCompleteCustomMaskDomains() throws {
+        let originalDevice = try makeGraphicsTestDeviceContext()
+        let device: GraphicsDeviceContext
+        if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
+            device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
+                features: originalDevice.device.features.subtracting([.float16Arithmetic, .float16InputOutput])))
+        } else {
+            device = originalDevice
+        }
+        let image = try effectBitmap(device: device, interpolation: .none)
+        let lowImage = try effectBitmap(device: device, interpolation: .low)
+        let blends: [GraphicsContext.BlendMode] = [
+            .normal, .multiply, .screen, .overlay, .darken, .lighten,
+            .colorDodge, .colorBurn, .softLight, .hardLight, .difference, .exclusion,
+            .hue, .saturation, .color, .luminosity, .clear, .copy,
+            .sourceIn, .sourceOut, .sourceAtop, .destinationOver, .destinationIn,
+            .destinationOut, .destinationAtop, .xor, .plusDarker, .plusLighter
+        ]
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "custom_effect_primitive_image", withExtension: "zst"))
+        let stream = OutputStream.toMemory()
+        guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
+            return XCTFail("Invalid blend-root reference")
+        }
+        let reference = try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
+        XCTAssertEqual(reference.count, 3600 * 2304)
+        for group in 0..<225 {
+            for scene in stride(from: 0, to: 16, by: 2) {
+                var outputs: [[UInt8]] = []
+                for framed in [false, true] {
+                    let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+                    let receiver = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+                        viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
+                        resolution: viewport.size, commandBuffer: commands))
+                    retainedResources = receiver.deviceResources
+                    receiver.clear(with: .clear)
+                    func drawRoot(_ child: inout GraphicsContext) throws {
+                        var sibling = child
+                        try self.draw(scene, in: &child)
+                        if group != 0 {
+                            if group % 2 == 0 { sibling = child }
+                            sibling.blendMode = blends[(group - 1) % 56 / 2]
+                            sibling.opacity = 0.6
+                            let path = Path(CGRect(x: 4.25, y: 5.5, width: 14.5, height: 10.25))
+                            let variant = (group - 1) / 56
+                            let source = variant & 1 == 0 ? CGRect(x: 0, y: 0, width: 1, height: 1)
+                                : CGRect(x: 0.25, y: 0.125, width: 0.5, height: 0.75)
+                            let shading = GraphicsContext.Shading.tiledImage(variant & 2 == 0 ? image : lowImage,
+                                origin: CGPoint(x: 1.25, y: 2.5), sourceRect: source, scale: 2)
+                            sibling.fill(path, with: shading)
+                        }
+                        let items = try XCTUnwrap(child.recording?.items)
+                        XCTAssertEqual(items.count, group == 0 ? 2 : 3)
+                        XCTAssertTrue(items[0].clip === items[1].clip)
+                        XCTAssertNotNil(items[0].clip)
+                        if group != 0 {
+                            XCTAssertTrue(items[2] is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Image>)
+                            if group % 2 == 0 { XCTAssertTrue(items[1].clip === items[2].clip) }
+                            else { XCTAssertNil(items[2].clip) }
+                        }
+                    }
+                    if framed {
+                        try receiver.drawLayer(in: viewport) { child, _ in try drawRoot(&child) }
+                    } else {
+                        var recorder = receiver.recordingContext(size: viewport.size)
+                        try drawRoot(&recorder)
+                        recorder.recording!.moveContents().draw(in: receiver)
+                    }
+                    receiver.finish()
+                    let done = expectation(description: "Blend root completion")
+                    commands.addCompletedHandler { _ in done.fulfill() }
+                    XCTAssertNoThrow(try commands.commit())
+                    wait(for: [done], timeout: 15)
+                    let pixels = try readGraphicsRGBA8(receiver.backdrop, device: device, clampsRGBToAlpha: false)
+                    let index = group * 16 + scene
+                    let expected = reference[index * 2304..<(index + 1) * 2304]
+                    let maximum = zip(pixels, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                    XCTAssertLessThanOrEqual(maximum, 2, "blend group \(group), scene \(scene), framed \(framed)")
+                    print("CUSTOM_PRIMITIVE_IMAGE group=\(group) scene=\(scene) framed=\(framed) max=\(maximum)")
+                    outputs.append(pixels)
+                    if let folder = ProcessInfo.processInfo.environment["VUI_CUSTOM_EFFECT_CAPTURE_DIRECTORY"] {
+                        let directory = URL(fileURLWithPath: folder)
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                        try Data(pixels).write(to: directory.appendingPathComponent("primitive-image-\(group)-\(scene)-\(framed).rgba"))
+                    }
+                }
+                XCTAssertTrue(outputs[0] == outputs[1], "blend framed pairing group \(group), scene \(scene)")
+            }
+        }
+    }
+
+    func testStrokeGradientSiblingsKeepCompleteCustomMaskDomains() throws {
+        let originalDevice = try makeGraphicsTestDeviceContext()
+        let device: GraphicsDeviceContext
+        if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
+            device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
+                features: originalDevice.device.features.subtracting([.float16Arithmetic, .float16InputOutput])))
+        } else {
+            device = originalDevice
+        }
+        let blends: [GraphicsContext.BlendMode] = [.normal, .multiply, .screen, .overlay, .darken, .lighten,
+        .colorDodge, .colorBurn, .softLight, .hardLight, .difference, .exclusion,
+        .hue, .saturation, .color, .luminosity, .clear, .copy,
+        .sourceIn, .sourceOut, .sourceAtop, .destinationOver, .destinationIn,
+        .destinationOut, .destinationAtop, .xor, .plusDarker, .plusLighter]
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "custom_effect_stroke_gradient", withExtension: "zst"))
+        let stream = OutputStream.toMemory()
+        guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
+            return XCTFail("Invalid blend-root reference")
+        }
+        let reference = try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
+        XCTAssertEqual(reference.count, 2704 * 2304)
+        for group in 0..<169 {
+            for scene in stride(from: 0, to: 16, by: 2) {
+                var outputs: [[UInt8]] = []
+                for framed in [false, true] {
+                    let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+                    let receiver = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+                        viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
+                        resolution: viewport.size, commandBuffer: commands))
+                    retainedResources = receiver.deviceResources
+                    receiver.clear(with: .clear)
+                    func drawRoot(_ child: inout GraphicsContext) throws {
+                        var sibling = child
+                        try self.draw(scene, in: &child)
+                        if group != 0 {
+                            if group % 2 == 0 { sibling = child }
+                            let blendIndex: Int
+                            if group < 57 { blendIndex = (group - 1) / 2 }
+                            else if group < 65 { blendIndex = ((group - 57) % 4) / 2 }
+                            else if group < 117 { blendIndex = 2 + (group - 65) / 2 }
+                            else { blendIndex = 2 + (group - 117) / 2 }
+                            sibling.blendMode = blends[blendIndex]
+                            sibling.opacity = 0.6
+                            let path = Path { value in
+                                value.move(to: CGPoint(x: 4.25, y: 5.5))
+                                value.addCurve(to: CGPoint(x: 18.75, y: 15.75),
+                                               control1: CGPoint(x: 20.25, y: 3.5),
+                                               control2: CGPoint(x: 3.75, y: 18.5))
+                                value.addLine(to: CGPoint(x: 6.5, y: 13.25))
+                            }
+                            let gradient = Gradient(colors: [
+                                Color(.sRGB, red: 0.25, green: 0.5, blue: 0.75, opacity: 0.75),
+                                Color(.sRGB, red: 0.75, green: 0.25, blue: 0.5, opacity: 0.5)
+                            ])
+                            let shading: GraphicsContext.Shading
+                            if group < 57 {
+                                shading = .linearGradient(gradient, startPoint: CGPoint(x: 4, y: 5),
+                                                          endPoint: CGPoint(x: 19, y: 16))
+                            } else if group < 61 || (65..<117).contains(group) {
+                                shading = .radialGradient(gradient, center: CGPoint(x: 11, y: 10),
+                                                          startRadius: 2, endRadius: 11)
+                            } else {
+                                shading = .conicGradient(gradient, center: CGPoint(x: 11, y: 10),
+                                                         angle: .radians(0.35))
+                            }
+                            sibling.stroke(path, with: shading,
+                                style: StrokeStyle(lineWidth: 2.25, lineCap: .round, lineJoin: .round))
+                        }
+                        let items = try XCTUnwrap(child.recording?.items)
+                        XCTAssertEqual(items.count, group == 0 ? 2 : 3)
+                        XCTAssertTrue(items[0].clip === items[1].clip)
+                        XCTAssertNotNil(items[0].clip)
+                        if group != 0 {
+                            XCTAssertTrue(items[2] is RBDisplayList.GenericItem<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Gradient>)
+                            if group % 2 == 0 { XCTAssertTrue(items[1].clip === items[2].clip) }
+                            else { XCTAssertNil(items[2].clip) }
+                        }
+                    }
+                    if framed {
+                        try receiver.drawLayer(in: viewport) { child, _ in try drawRoot(&child) }
+                    } else {
+                        var recorder = receiver.recordingContext(size: viewport.size)
+                        try drawRoot(&recorder)
+                        recorder.recording!.moveContents().draw(in: receiver)
+                    }
+                    receiver.finish()
+                    let done = expectation(description: "Blend root completion")
+                    commands.addCompletedHandler { _ in done.fulfill() }
+                    XCTAssertNoThrow(try commands.commit())
+                    wait(for: [done], timeout: 15)
+                    let pixels = try readGraphicsRGBA8(receiver.backdrop, device: device, clampsRGBToAlpha: false)
+                    let index = group * 16 + scene
+                    let expected = reference[index * 2304..<(index + 1) * 2304]
+                    let maximum = zip(pixels, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                    XCTAssertLessThanOrEqual(maximum, 2, "blend group \(group), scene \(scene), framed \(framed)")
+                    print("CUSTOM_STROKE_GRADIENT group=\(group) scene=\(scene) framed=\(framed) max=\(maximum)")
+                    outputs.append(pixels)
+                    if let folder = ProcessInfo.processInfo.environment["VUI_CUSTOM_EFFECT_CAPTURE_DIRECTORY"] {
+                        let directory = URL(fileURLWithPath: folder)
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                        try Data(pixels).write(to: directory.appendingPathComponent("stroke-gradient-\(group)-\(scene)-\(framed).rgba"))
+                    }
+                }
+                XCTAssertTrue(outputs[0] == outputs[1], "blend framed pairing group \(group), scene \(scene)")
+            }
+        }
+    }
+
+    func testStrokeGradientPalettesAndOptionsKeepCompleteCustomMaskDomains() throws {
+        let originalDevice = try makeGraphicsTestDeviceContext()
+        let device: GraphicsDeviceContext
+        if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
+            device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
+                features: originalDevice.device.features.subtracting([.float16Arithmetic, .float16InputOutput])))
+        } else {
+            device = originalDevice
+        }
+        let blends: [GraphicsContext.BlendMode] = [.normal, .multiply]
+        let options: [GraphicsContext.GradientOptions] = [[], .linearColor, .repeat, .mirror]
+        func parameters(_ group: Int) -> (kind: Int, palette: Int, option: Int, blend: Int) {
+            if group < 13 { return ((group - 1) / 4, 0, 0, ((group - 1) % 4) / 2) }
+            let index = (group - 13) / 4
+            let paletteOption = index % 19 + 1
+            return (index / 19, paletteOption / 4, paletteOption % 4, ((group - 13) % 4) / 2)
+        }
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "custom_effect_stroke_gradient_palette", withExtension: "zst"))
+        let stream = OutputStream.toMemory()
+        guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
+            return XCTFail("Invalid blend-root reference")
+        }
+        let reference = try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
+        XCTAssertEqual(reference.count, 3856 * 2304)
+        for group in 0..<241 {
+            for scene in stride(from: 0, to: 16, by: 2) {
+                var outputs: [[UInt8]] = []
+                for framed in [false, true] {
+                    let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+                    let receiver = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+                        viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
+                        resolution: viewport.size, commandBuffer: commands))
+                    retainedResources = receiver.deviceResources
+                    receiver.clear(with: .clear)
+                    func drawRoot(_ child: inout GraphicsContext) throws {
+                        var sibling = child
+                        try self.draw(scene, in: &child)
+                        if group != 0 {
+                            if group % 2 == 0 { sibling = child }
+                            let input = parameters(group)
+                            sibling.blendMode = blends[input.blend]
+                            sibling.opacity = 0.6
+                            let path = Path { value in
+                                value.move(to: CGPoint(x: 4.25, y: 5.5))
+                                value.addCurve(to: CGPoint(x: 18.75, y: 15.75),
+                                               control1: CGPoint(x: 20.25, y: 3.5),
+                                               control2: CGPoint(x: 3.75, y: 18.5))
+                                value.addLine(to: CGPoint(x: 6.5, y: 13.25))
+                            }
+                            let count = [2, 3, 3, 7, 7][input.palette]
+                            let gradient = Gradient(stops: (0..<count).map { i in
+                                let t = Double(i) / Double(count - 1)
+                                let location = input.palette == 2 ? [0.15, 0.4, 0.85][i]
+                                    : input.palette == 4 ? [0.05, 0.1, 0.3, 0.4, 0.6, 0.85, 0.95][i] : t
+                                return .init(color: Color(.sRGB, red: 0.25 + 0.5 * t,
+                                    green: 0.5 - 0.25 * t, blue: 0.75 - 0.25 * t,
+                                    opacity: 0.75 - 0.25 * t), location: location)
+                            })
+                            let flags = options[input.option]
+                            let shading: GraphicsContext.Shading
+                            if input.kind == 0 {
+                                shading = .linearGradient(gradient, startPoint: CGPoint(x: 4, y: 5),
+                                                          endPoint: CGPoint(x: 19, y: 16), options: flags)
+                            } else if input.kind == 1 {
+                                shading = .radialGradient(gradient, center: CGPoint(x: 11, y: 10),
+                                                          startRadius: 2, endRadius: 11, options: flags)
+                            } else {
+                                shading = .conicGradient(gradient, center: CGPoint(x: 11, y: 10),
+                                                         angle: .radians(0.35), options: flags)
+                            }
+                            sibling.stroke(path, with: shading,
+                                style: StrokeStyle(lineWidth: 2.25, lineCap: .round, lineJoin: .round))
+                        }
+                        let items = try XCTUnwrap(child.recording?.items)
+                        XCTAssertEqual(items.count, group == 0 ? 2 : 3)
+                        XCTAssertTrue(items[0].clip === items[1].clip)
+                        XCTAssertNotNil(items[0].clip)
+                        if group != 0 {
+                            XCTAssertTrue(items[2] is RBDisplayList.GenericItem<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Gradient>)
+                            if group % 2 == 0 { XCTAssertTrue(items[1].clip === items[2].clip) }
+                            else { XCTAssertNil(items[2].clip) }
+                        }
+                    }
+                    if framed {
+                        try receiver.drawLayer(in: viewport) { child, _ in try drawRoot(&child) }
+                    } else {
+                        var recorder = receiver.recordingContext(size: viewport.size)
+                        try drawRoot(&recorder)
+                        recorder.recording!.moveContents().draw(in: receiver)
+                    }
+                    receiver.finish()
+                    let done = expectation(description: "Blend root completion")
+                    commands.addCompletedHandler { _ in done.fulfill() }
+                    XCTAssertNoThrow(try commands.commit())
+                    wait(for: [done], timeout: 15)
+                    let pixels = try readGraphicsRGBA8(receiver.backdrop, device: device, clampsRGBToAlpha: false)
+                    let index = group * 16 + scene
+                    let expected = reference[index * 2304..<(index + 1) * 2304]
+                    let maximum = zip(pixels, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                    XCTAssertLessThanOrEqual(maximum, 2, "palette group \(group), scene \(scene), framed \(framed)")
+                    print("CUSTOM_STROKE_PALETTE group=\(group) scene=\(scene) framed=\(framed) max=\(maximum)")
+                    outputs.append(pixels)
+                    if let folder = ProcessInfo.processInfo.environment["VUI_CUSTOM_EFFECT_CAPTURE_DIRECTORY"] {
+                        let directory = URL(fileURLWithPath: folder)
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                        try Data(pixels).write(to: directory.appendingPathComponent("stroke-palette-\(group)-\(scene)-\(framed).rgba"))
+                    }
+                }
+                XCTAssertTrue(outputs[0] == outputs[1], "palette framed pairing group \(group), scene \(scene)")
+            }
+        }
+    }
+
+    func testStrokeGradientTransformsKeepCompleteCustomMaskDomains() throws {
+        let originalDevice = try makeGraphicsTestDeviceContext()
+        let device: GraphicsDeviceContext
+        if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
+            device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
+                features: originalDevice.device.features.subtracting([.float16Arithmetic, .float16InputOutput])))
+        } else {
+            device = originalDevice
+        }
+        let blends: [GraphicsContext.BlendMode] = [.normal, .multiply]
+        let options: [GraphicsContext.GradientOptions] = [[], .linearColor, .repeat, .mirror]
+        func parameters(_ group: Int) -> (mode: Int, kind: Int, palette: Int, option: Int, blend: Int) {
+            let index = (group - 1) / 4
+            return (index / 6, (index % 6) / 2, index % 2 == 0 ? 0 : 4,
+                    index % 2, ((group - 1) % 4) / 2)
+        }
+        func receiving(_ mode: Int) -> CGAffineTransform {
+            if mode == 0 { return .identity }
+            if mode == 2 { return CGAffineTransform(a: -0.875, b: 0.125, c: 0.125, d: 1, tx: 21, ty: -1.25) }
+            return CGAffineTransform(a: 0.875, b: 0.125, c: -0.125, d: 1, tx: 2.5, ty: -1.25)
+        }
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "custom_effect_stroke_gradient_transform", withExtension: "zst"))
+        let stream = OutputStream.toMemory()
+        guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
+            return XCTFail("Invalid blend-root reference")
+        }
+        let reference = try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
+        XCTAssertEqual(reference.count, 1552 * 2304)
+        for group in 0..<97 {
+            for scene in stride(from: 0, to: 16, by: 2) {
+                var outputs: [[UInt8]] = []
+                for framed in [false, true] {
+                    let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+                    let receiver = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+                        viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
+                        resolution: viewport.size, commandBuffer: commands))
+                    retainedResources = receiver.deviceResources
+                    receiver.clear(with: .clear)
+                    func drawRoot(_ child: inout GraphicsContext) throws {
+                        var sibling = child
+                        try self.draw(scene, in: &child)
+                        if group != 0 {
+                            if group % 2 == 0 { sibling = child }
+                            let input = parameters(group)
+                            sibling.transform = receiving(input.mode)
+                            sibling.blendMode = blends[input.blend]
+                            sibling.opacity = 0.6
+                            let path = Path { value in
+                                value.move(to: CGPoint(x: 4.25, y: 5.5))
+                                value.addCurve(to: CGPoint(x: 18.75, y: 15.75),
+                                               control1: CGPoint(x: 20.25, y: 3.5),
+                                               control2: CGPoint(x: 3.75, y: 18.5))
+                                value.addLine(to: CGPoint(x: 6.5, y: 13.25))
+                            }
+                            let count = [2, 3, 3, 7, 7][input.palette]
+                            let gradient = Gradient(stops: (0..<count).map { i in
+                                let t = Double(i) / Double(count - 1)
+                                let location = input.palette == 2 ? [0.15, 0.4, 0.85][i]
+                                    : input.palette == 4 ? [0.05, 0.1, 0.3, 0.4, 0.6, 0.85, 0.95][i] : t
+                                return .init(color: Color(.sRGB, red: 0.25 + 0.5 * t,
+                                    green: 0.5 - 0.25 * t, blue: 0.75 - 0.25 * t,
+                                    opacity: 0.75 - 0.25 * t), location: location)
+                            })
+                            let flags = options[input.option]
+                            let shading: GraphicsContext.Shading
+                            if input.kind == 0 {
+                                shading = .linearGradient(gradient, startPoint: CGPoint(x: 4, y: 5),
+                                                          endPoint: CGPoint(x: 19, y: 16), options: flags)
+                            } else if input.kind == 1 {
+                                shading = .radialGradient(gradient, center: CGPoint(x: 11, y: 10),
+                                                          startRadius: 2, endRadius: 11, options: flags)
+                            } else {
+                                shading = .conicGradient(gradient, center: CGPoint(x: 11, y: 10),
+                                                         angle: .radians(0.35), options: flags)
+                            }
+                            let style = StrokeStyle(lineWidth: 2.25, lineCap: .round, lineJoin: .round)
+                            if input.mode == 3 {
+                                let coverage = CGAffineTransform(a: 0.75, b: -0.125, c: 0.125, d: 0.875, tx: 2, ty: 2)
+                                sibling.fill(path.strokedPath(style).applying(coverage), with: shading)
+                            } else {
+                                sibling.stroke(path, with: shading, style: style)
+                            }
+                        }
+                        let items = try XCTUnwrap(child.recording?.items)
+                        XCTAssertEqual(items.count, group == 0 ? 2 : 3)
+                        XCTAssertTrue(items[0].clip === items[1].clip)
+                        XCTAssertNotNil(items[0].clip)
+                        if group != 0 {
+                            if parameters(group).mode == 3 {
+                                XCTAssertTrue(items[2] is RBDisplayList.GenericItem<RBCoverage.Path, RBFill.Gradient>)
+                            } else {
+                                XCTAssertTrue(items[2] is RBDisplayList.GenericItem<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Gradient>)
+                            }
+                            if group % 2 == 0 { XCTAssertTrue(items[1].clip === items[2].clip) }
+                            else { XCTAssertNil(items[2].clip) }
+                        }
+                    }
+                    if framed {
+                        try receiver.drawLayer(in: viewport) { child, _ in try drawRoot(&child) }
+                    } else {
+                        var recorder = receiver.recordingContext(size: viewport.size)
+                        try drawRoot(&recorder)
+                        recorder.recording!.moveContents().draw(in: receiver)
+                    }
+                    receiver.finish()
+                    let done = expectation(description: "Blend root completion")
+                    commands.addCompletedHandler { _ in done.fulfill() }
+                    XCTAssertNoThrow(try commands.commit())
+                    wait(for: [done], timeout: 15)
+                    let pixels = try readGraphicsRGBA8(receiver.backdrop, device: device, clampsRGBToAlpha: false)
+                    let index = group * 16 + scene
+                    let expected = reference[index * 2304..<(index + 1) * 2304]
+                    let maximum = zip(pixels, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                    XCTAssertLessThanOrEqual(maximum, 2, "transform group \(group), scene \(scene), framed \(framed)")
+                    print("CUSTOM_STROKE_TRANSFORM group=\(group) scene=\(scene) framed=\(framed) max=\(maximum)")
+                    outputs.append(pixels)
+                    if let folder = ProcessInfo.processInfo.environment["VUI_CUSTOM_EFFECT_CAPTURE_DIRECTORY"] {
+                        let directory = URL(fileURLWithPath: folder)
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                        try Data(pixels).write(to: directory.appendingPathComponent("stroke-transform-\(group)-\(scene)-\(framed).rgba"))
+                    }
+                }
+                XCTAssertTrue(outputs[0] == outputs[1], "transform framed pairing group \(group), scene \(scene)")
+            }
+        }
+    }
+
+    func testStrokeColorSiblingsKeepCompleteCustomMaskDomains() throws {
+        let originalDevice = try makeGraphicsTestDeviceContext()
+        let device: GraphicsDeviceContext
+        if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
+            device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
+                features: originalDevice.device.features.subtracting([.float16Arithmetic, .float16InputOutput])))
+        } else {
+            device = originalDevice
+        }
+        let blends: [GraphicsContext.BlendMode] = [
+            .normal, .multiply, .screen, .overlay, .darken, .lighten,
+            .colorDodge, .colorBurn, .softLight, .hardLight, .difference, .exclusion,
+            .hue, .saturation, .color, .luminosity, .clear, .copy,
+            .sourceIn, .sourceOut, .sourceAtop, .destinationOver, .destinationIn,
+            .destinationOut, .destinationAtop, .xor, .plusDarker, .plusLighter
+        ]
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "custom_effect_stroke_color", withExtension: "zst"))
+        let stream = OutputStream.toMemory()
+        guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
+            return XCTFail("Invalid blend-root reference")
+        }
+        let reference = try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
+        XCTAssertEqual(reference.count, 912 * 2304)
+        for group in 0..<57 {
+            for scene in stride(from: 0, to: 16, by: 2) {
+                var outputs: [[UInt8]] = []
+                for framed in [false, true] {
+                    let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+                    let receiver = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+                        viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
+                        resolution: viewport.size, commandBuffer: commands))
+                    retainedResources = receiver.deviceResources
+                    receiver.clear(with: .clear)
+                    func drawRoot(_ child: inout GraphicsContext) throws {
+                        var sibling = child
+                        try self.draw(scene, in: &child)
+                        if group != 0 {
+                            if group % 2 == 0 { sibling = child }
+                            sibling.blendMode = blends[(group - 1) / 2]
+                            sibling.opacity = 0.6
+                            let path = Path { value in
+                                value.move(to: CGPoint(x: 4.25, y: 5.5))
+                                value.addCurve(to: CGPoint(x: 18.75, y: 15.75),
+                                               control1: CGPoint(x: 20.25, y: 3.5),
+                                               control2: CGPoint(x: 3.75, y: 18.5))
+                                value.addLine(to: CGPoint(x: 6.5, y: 13.25))
+                            }
+                            sibling.stroke(path,
+                                with: .color(Color(.sRGB, red: 0.25, green: 0.5, blue: 0.75, opacity: 0.75)),
+                                style: StrokeStyle(lineWidth: 2.25, lineCap: .round, lineJoin: .round))
+                        }
+                        let items = try XCTUnwrap(child.recording?.items)
+                        XCTAssertEqual(items.count, group == 0 ? 2 : 3)
+                        XCTAssertTrue(items[0].clip === items[1].clip)
+                        XCTAssertNotNil(items[0].clip)
+                        if group != 0 {
+                            XCTAssertTrue(items[2] is RBDisplayList.GenericItem<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color>)
+                            if group % 2 == 0 { XCTAssertTrue(items[1].clip === items[2].clip) }
+                            else { XCTAssertNil(items[2].clip) }
+                        }
+                    }
+                    if framed {
+                        try receiver.drawLayer(in: viewport) { child, _ in try drawRoot(&child) }
+                    } else {
+                        var recorder = receiver.recordingContext(size: viewport.size)
+                        try drawRoot(&recorder)
+                        recorder.recording!.moveContents().draw(in: receiver)
+                    }
+                    receiver.finish()
+                    let done = expectation(description: "Blend root completion")
+                    commands.addCompletedHandler { _ in done.fulfill() }
+                    XCTAssertNoThrow(try commands.commit())
+                    wait(for: [done], timeout: 15)
+                    let pixels = try readGraphicsRGBA8(receiver.backdrop, device: device, clampsRGBToAlpha: false)
+                    let index = group * 16 + scene
+                    let expected = reference[index * 2304..<(index + 1) * 2304]
+                    let maximum = zip(pixels, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                    XCTAssertLessThanOrEqual(maximum, 2, "blend group \(group), scene \(scene), framed \(framed)")
+                    print("CUSTOM_STROKE_COLOR group=\(group) scene=\(scene) framed=\(framed) max=\(maximum)")
+                    outputs.append(pixels)
+                    if let folder = ProcessInfo.processInfo.environment["VUI_CUSTOM_EFFECT_CAPTURE_DIRECTORY"] {
+                        let directory = URL(fileURLWithPath: folder)
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                        try Data(pixels).write(to: directory.appendingPathComponent("stroke-color-\(group)-\(scene)-\(framed).rgba"))
+                    }
+                }
+                XCTAssertTrue(outputs[0] == outputs[1], "blend framed pairing group \(group), scene \(scene)")
+            }
+        }
+    }
+
+    func testPrimitiveGradientSiblingsKeepCompleteCustomMaskDomains() throws {
+        let originalDevice = try makeGraphicsTestDeviceContext()
+        let device: GraphicsDeviceContext
+        if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
+            device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
+                features: originalDevice.device.features.subtracting([.float16Arithmetic, .float16InputOutput])))
+        } else {
+            device = originalDevice
+        }
+        let blends: [GraphicsContext.BlendMode] = [
+            .normal, .multiply, .screen, .overlay, .darken, .lighten,
+            .colorDodge, .colorBurn, .softLight, .hardLight, .difference, .exclusion,
+            .hue, .saturation, .color, .luminosity, .clear, .copy,
+            .sourceIn, .sourceOut, .sourceAtop, .destinationOver, .destinationIn,
+            .destinationOut, .destinationAtop, .xor, .plusDarker, .plusLighter
+        ]
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "custom_effect_primitive_gradient", withExtension: "zst"))
+        let stream = OutputStream.toMemory()
+        guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
+            return XCTFail("Invalid blend-root reference")
+        }
+        let reference = try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
+        XCTAssertEqual(reference.count, 2704 * 2304)
+        for group in 0..<169 {
+            for scene in stride(from: 0, to: 16, by: 2) {
+                var outputs: [[UInt8]] = []
+                for framed in [false, true] {
+                    let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+                    let receiver = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+                        viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
+                        resolution: viewport.size, commandBuffer: commands))
+                    retainedResources = receiver.deviceResources
+                    receiver.clear(with: .clear)
+                    func drawRoot(_ child: inout GraphicsContext) throws {
+                        var sibling = child
+                        try self.draw(scene, in: &child)
+                        if group != 0 {
+                            if group % 2 == 0 { sibling = child }
+                            sibling.blendMode = blends[(group - 1) % 56 / 2]
+                            sibling.opacity = 0.6
+                            let path = Path(CGRect(x: 4.25, y: 5.5, width: 14.5, height: 10.25))
+                            let gradient = Gradient(colors: [
+                                Color(.sRGB, red: 0.25, green: 0.5, blue: 0.75, opacity: 0.75),
+                                Color(.sRGB, red: 0.75, green: 0.25, blue: 0.5, opacity: 0.5)
+                            ])
+                            let shading: GraphicsContext.Shading
+                            switch (group - 1) / 56 {
+                            case 0: shading = .linearGradient(gradient, startPoint: CGPoint(x: 4, y: 5),
+                                                              endPoint: CGPoint(x: 19, y: 16))
+                            case 1: shading = .radialGradient(gradient, center: CGPoint(x: 11, y: 10),
+                                                              startRadius: 1, endRadius: 10)
+                            default: shading = .conicGradient(gradient, center: CGPoint(x: 11, y: 10),
+                                                              angle: .degrees(-43))
+                            }
+                            sibling.fill(path, with: shading)
+                        }
+                        let items = try XCTUnwrap(child.recording?.items)
+                        XCTAssertEqual(items.count, group == 0 ? 2 : 3)
+                        XCTAssertTrue(items[0].clip === items[1].clip)
+                        XCTAssertNotNil(items[0].clip)
+                        if group != 0 {
+                            XCTAssertTrue(items[2] is RBDisplayList.GenericItem<RBCoverage.Primitive, RBFill.Gradient>)
+                            if group % 2 == 0 { XCTAssertTrue(items[1].clip === items[2].clip) }
+                            else { XCTAssertNil(items[2].clip) }
+                        }
+                    }
+                    if framed {
+                        try receiver.drawLayer(in: viewport) { child, _ in try drawRoot(&child) }
+                    } else {
+                        var recorder = receiver.recordingContext(size: viewport.size)
+                        try drawRoot(&recorder)
+                        recorder.recording!.moveContents().draw(in: receiver)
+                    }
+                    receiver.finish()
+                    let done = expectation(description: "Blend root completion")
+                    commands.addCompletedHandler { _ in done.fulfill() }
+                    XCTAssertNoThrow(try commands.commit())
+                    wait(for: [done], timeout: 15)
+                    let pixels = try readGraphicsRGBA8(receiver.backdrop, device: device, clampsRGBToAlpha: false)
+                    let index = group * 16 + scene
+                    let expected = reference[index * 2304..<(index + 1) * 2304]
+                    let maximum = zip(pixels, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                    XCTAssertLessThanOrEqual(maximum, 2, "blend group \(group), scene \(scene), framed \(framed)")
+                    print("CUSTOM_PRIMITIVE_GRADIENT group=\(group) scene=\(scene) framed=\(framed) max=\(maximum)")
+                    outputs.append(pixels)
+                    if let folder = ProcessInfo.processInfo.environment["VUI_CUSTOM_EFFECT_CAPTURE_DIRECTORY"] {
+                        let directory = URL(fileURLWithPath: folder)
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                        try Data(pixels).write(to: directory.appendingPathComponent("primitive-gradient-\(group)-\(scene)-\(framed).rgba"))
+                    }
+                }
+                XCTAssertTrue(outputs[0] == outputs[1], "blend framed pairing group \(group), scene \(scene)")
+            }
+        }
+    }
+
+    func testGradientSiblingsKeepCompleteCustomMaskDomains() throws {
+        let originalDevice = try makeGraphicsTestDeviceContext()
+        let device: GraphicsDeviceContext
+        if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
+            device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
+                features: originalDevice.device.features.subtracting([.float16Arithmetic, .float16InputOutput])))
+        } else {
+            device = originalDevice
+        }
+        let blends: [GraphicsContext.BlendMode] = [
+            .normal, .multiply, .screen, .overlay, .darken, .lighten,
+            .colorDodge, .colorBurn, .softLight, .hardLight, .difference, .exclusion,
+            .hue, .saturation, .color, .luminosity, .clear, .copy,
+            .sourceIn, .sourceOut, .sourceAtop, .destinationOver, .destinationIn,
+            .destinationOut, .destinationAtop, .xor, .plusDarker, .plusLighter
+        ]
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "custom_effect_gradient_sibling", withExtension: "zst"))
+        let stream = OutputStream.toMemory()
+        guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
+            return XCTFail("Invalid blend-root reference")
+        }
+        let reference = try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
+        XCTAssertEqual(reference.count, 2704 * 2304)
+        for group in 0..<169 {
+            for scene in stride(from: 0, to: 16, by: 2) {
+                var outputs: [[UInt8]] = []
+                for framed in [false, true] {
+                    let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+                    let receiver = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+                        viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
+                        resolution: viewport.size, commandBuffer: commands))
+                    retainedResources = receiver.deviceResources
+                    receiver.clear(with: .clear)
+                    func drawRoot(_ child: inout GraphicsContext) throws {
+                        var sibling = child
+                        try self.draw(scene, in: &child)
+                        if group != 0 {
+                            if group % 2 == 0 { sibling = child }
+                            sibling.blendMode = blends[(group - 1) % 56 / 2]
+                            sibling.opacity = 0.6
+                            var path = Path()
+                            path.move(to: CGPoint(x: 4.25, y: 5.5))
+                            path.addCurve(to: CGPoint(x: 18.75, y: 15.75),
+                                          control1: CGPoint(x: 20.25, y: 3.5),
+                                          control2: CGPoint(x: 3.75, y: 18.5))
+                            path.addLine(to: CGPoint(x: 6.5, y: 13.25))
+                            path.closeSubpath()
+                            let gradient = Gradient(colors: [
+                                Color(.sRGB, red: 0.25, green: 0.5, blue: 0.75, opacity: 0.75),
+                                Color(.sRGB, red: 0.75, green: 0.25, blue: 0.5, opacity: 0.5)
+                            ])
+                            let shading: GraphicsContext.Shading
+                            switch (group - 1) / 56 {
+                            case 0: shading = .linearGradient(gradient, startPoint: CGPoint(x: 4, y: 5),
+                                                              endPoint: CGPoint(x: 19, y: 16))
+                            case 1: shading = .radialGradient(gradient, center: CGPoint(x: 11, y: 10),
+                                                              startRadius: 1, endRadius: 10)
+                            default: shading = .conicGradient(gradient, center: CGPoint(x: 11, y: 10),
+                                                              angle: .degrees(-43))
+                            }
+                            sibling.fill(path, with: shading)
+                        }
+                        let items = try XCTUnwrap(child.recording?.items)
+                        XCTAssertEqual(items.count, group == 0 ? 2 : 3)
+                        XCTAssertTrue(items[0].clip === items[1].clip)
+                        XCTAssertNotNil(items[0].clip)
+                        if group != 0 {
+                            XCTAssertTrue(items[2] is RBDisplayList.GenericItem<RBCoverage.Path, RBFill.Gradient>)
+                            if group % 2 == 0 { XCTAssertTrue(items[1].clip === items[2].clip) }
+                            else { XCTAssertNil(items[2].clip) }
+                        }
+                    }
+                    if framed {
+                        try receiver.drawLayer(in: viewport) { child, _ in try drawRoot(&child) }
+                    } else {
+                        var recorder = receiver.recordingContext(size: viewport.size)
+                        try drawRoot(&recorder)
+                        recorder.recording!.moveContents().draw(in: receiver)
+                    }
+                    receiver.finish()
+                    let done = expectation(description: "Blend root completion")
+                    commands.addCompletedHandler { _ in done.fulfill() }
+                    XCTAssertNoThrow(try commands.commit())
+                    wait(for: [done], timeout: 15)
+                    let pixels = try readGraphicsRGBA8(receiver.backdrop, device: device, clampsRGBToAlpha: false)
+                    let index = group * 16 + scene
+                    let expected = reference[index * 2304..<(index + 1) * 2304]
+                    let maximum = zip(pixels, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                    XCTAssertLessThanOrEqual(maximum, 2, "blend group \(group), scene \(scene), framed \(framed)")
+                    print("CUSTOM_GRADIENT_SIBLING group=\(group) scene=\(scene) framed=\(framed) max=\(maximum)")
+                    outputs.append(pixels)
+                    if let folder = ProcessInfo.processInfo.environment["VUI_CUSTOM_EFFECT_CAPTURE_DIRECTORY"] {
+                        let directory = URL(fileURLWithPath: folder)
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                        try Data(pixels).write(to: directory.appendingPathComponent("gradient-\(group)-\(scene)-\(framed).rgba"))
+                    }
+                }
+                XCTAssertTrue(outputs[0] == outputs[1], "blend framed pairing group \(group), scene \(scene)")
+            }
+        }
+    }
+
+    func testColorBurnWithIdenticalDestinationBytes() throws {
+        let originalDevice = try makeGraphicsTestDeviceContext()
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "custom_effect_blend_precision", withExtension: "zst"))
+        let stream = OutputStream.toMemory()
+        guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
+            return XCTFail("Invalid blend precision reference")
+        }
+        let reference = try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
+        XCTAssertEqual(reference.count, 6 * 2 * 2304)
+        var paired: [String: [UInt8]] = [:]
+        for disableHalf in [false, true] {
+            let device: GraphicsDeviceContext
+            if disableHalf {
+                let mask = GraphicsDeviceFeatureMask(originalDevice.device,
+                    features: originalDevice.device.features.subtracting([.float16Arithmetic, .float16InputOutput]))
+                device = GraphicsDeviceContext(device: mask)
+                device.cachedQueues = originalDevice.cachedQueues.map(mask.wrapping)
+            } else {
+                device = originalDevice
+            }
+            for sample in 0..<6 {
+                let input = Array(reference[sample * 4608..<sample * 4608 + 2304])
+                let expected = Array(reference[sample * 4608 + 2304..<(sample + 1) * 4608])
+                for route in 0..<2 {
+                    let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+                    let receiver = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+                        viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
+                        resolution: viewport.size, commandBuffer: commands))
+                    retainedResources = receiver.deviceResources
+                    let buffer = try XCTUnwrap(device.device.makeBuffer(length: input.count,
+                        storageMode: .shared, cpuCacheMode: .writeCombined))
+                    let pointer = try XCTUnwrap(buffer.contents())
+                    input.withUnsafeBytes { pointer.copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
+                    buffer.flush()
+                    let uploaded = try XCTUnwrap(device.device.makeTexture(descriptor: .init(
+                        textureType: .type2D, pixelFormat: .rgba8Unorm, width: 24, height: 24,
+                        usage: [.copyDestination, .sampled])))
+                    let copy = try XCTUnwrap(commands.makeCopyCommandEncoder())
+                    copy.copy(from: buffer, sourceOffset: .init(offset: 0, imageWidth: 24, imageHeight: 24),
+                        to: uploaded, destinationOffset: .init(layer: 0, level: 0, x: 0, y: 0, z: 0),
+                        size: .init(width: 24, height: 24, depth: 1))
+                    copy.endEncoding()
+                    XCTAssertTrue(receiver.drawingBackend.copyTexture(uploaded, to: receiver.backdrop,
+                        viewport: viewport, frame: viewport, transform: receiver.viewTransform,
+                        textureFrame: viewport))
+                    func draw(_ child: inout GraphicsContext) {
+                        child.blendMode = .colorBurn
+                        child.opacity = 0.6
+                        child.fill(Path(CGRect(x: 4.25, y: 5.5, width: 14.5, height: 10.25)),
+                            with: .color(.green))
+                    }
+                    if route == 1 {
+                        var recorder = receiver.recordingContext(size: viewport.size)
+                        draw(&recorder)
+                        recorder.recording!.moveContents().draw(in: receiver)
+                    }
+                    receiver.finish()
+                    let done = expectation(description: "Fixed destination blend completion")
+                    commands.addCompletedHandler { _ in done.fulfill() }
+                    XCTAssertNoThrow(try commands.commit())
+                    wait(for: [done], timeout: 15)
+                    let pixels = try readGraphicsRGBA8(receiver.backdrop, device: device, clampsRGBToAlpha: false)
+                    let maximum = zip(pixels, route == 0 ? input : expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                    XCTAssertLessThanOrEqual(maximum, route == 0 ? 0 : 2,
+                        "fixed destination sample \(sample), route \(route), Float \(disableHalf)")
+                    let key = "\(sample)-\(route)"
+                    if disableHalf { XCTAssertTrue(paired[key] == pixels, "Half/Float fixed destination \(key)") }
+                    else { paired[key] = pixels }
+                    print("CUSTOM_BLEND_FIXED sample=\(sample) route=\(route) float=\(disableHalf) max=\(maximum)")
+                    if let folder = ProcessInfo.processInfo.environment["VUI_CUSTOM_EFFECT_CAPTURE_DIRECTORY"] {
+                        let directory = URL(fileURLWithPath: folder)
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                        try Data(pixels).write(to: directory.appendingPathComponent("fixed-\(sample)-\(route)-\(disableHalf).rgba"))
+                    }
+                }
+            }
+        }
+    }
+
+    private func checkMixedBlendRoot(_ blend: GraphicsContext.BlendMode, reference resource: String,
+                                    prefix: String) throws {
+        let originalDevice = try makeGraphicsTestDeviceContext()
+        let device: GraphicsDeviceContext
+        if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
+            device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
+                features: originalDevice.device.features.subtracting([.float16Arithmetic, .float16InputOutput])))
+        } else {
+            device = originalDevice
+        }
+        let url = try XCTUnwrap(Bundle.module.url(forResource: resource, withExtension: "zst"))
+        let stream = OutputStream.toMemory()
+        guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
+            return XCTFail("Invalid mixed-root reference")
+        }
+        let reference = try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
+        XCTAssertEqual(reference.count, 48 * 2304)
+        for scene in stride(from: 0, to: 16, by: 2) {
+            var normal: [[UInt8]] = []
+            for variant in 0..<3 {
+                var outputs: [[UInt8]] = []
+                for framed in [false, true] {
+                    let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+                    let receiver = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+                        viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
+                        resolution: viewport.size, commandBuffer: commands))
+                    retainedResources = receiver.deviceResources
+                    receiver.clear(with: .clear)
+                    func drawMixed(_ child: inout GraphicsContext) throws {
+                        var sibling = child
+                        try self.draw(scene, in: &child)
+                        sibling.blendMode = variant == 0 ? .normal : blend
+                        sibling.opacity = variant == 2 ? 0.6 : 1
+                        let rect = variant == 2 ? CGRect(x: 4.25, y: 5.5, width: 14.5, height: 10.25) :
+                            CGRect(x: 22, y: 22, width: 1, height: 1)
+                        sibling.fill(Path(rect), with: .color(.green), style: .init(antialiased: variant == 2))
+                        let items = try XCTUnwrap(child.recording?.items)
+                        XCTAssertEqual(items.count, 3)
+                        XCTAssertTrue(items[0].clip === items[1].clip)
+                        XCTAssertNotNil(items[0].clip)
+                        XCTAssertNil(items[2].clip)
+                    }
+                    if framed {
+                        try receiver.drawLayer(in: viewport) { child, _ in try drawMixed(&child) }
+                    } else {
+                        var recorder = receiver.recordingContext(size: viewport.size)
+                        try drawMixed(&recorder)
+                        recorder.recording!.moveContents().draw(in: receiver)
+                    }
+                    receiver.finish()
+                    let done = expectation(description: "Mixed Custom root completion")
+                    commands.addCompletedHandler { _ in done.fulfill() }
+                    XCTAssertNoThrow(try commands.commit())
+                    wait(for: [done], timeout: 15)
+                    let pixels = try readGraphicsRGBA8(receiver.backdrop, device: device, clampsRGBToAlpha: false)
+                    let index = scene + (variant == 2 ? 24 : 0)
+                    let expected = reference[index * 2304..<(index + 1) * 2304]
+                    let maximum = zip(pixels, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                    XCTAssertLessThanOrEqual(maximum, 2, "\(prefix) scene \(scene), variant \(variant), framed \(framed)")
+                    print("CUSTOM_\(prefix.uppercased()) scene=\(scene) variant=\(variant) framed=\(framed) max=\(maximum)")
+                    outputs.append(pixels)
+                    if let folder = ProcessInfo.processInfo.environment["VUI_CUSTOM_EFFECT_CAPTURE_DIRECTORY"] {
+                        let directory = URL(fileURLWithPath: folder)
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                        try Data(pixels).write(to: directory.appendingPathComponent("\(prefix)-\(scene)-\(variant)-\(framed).rgba"))
+                    }
+                }
+                XCTAssertEqual(outputs[0], outputs[1], "mixed framed pairing scene \(scene), variant \(variant)")
+                if variant == 0 { normal = outputs }
+                if variant == 1 {
+                    for (expected, actual) in zip(normal, outputs) {
+                        XCTAssertTrue(expected == actual, "unrelated sibling changed mask scene \(scene)")
+                    }
+                }
+            }
         }
     }
 
@@ -241,7 +1593,7 @@ final class RBCustomEffectTests: XCTestCase {
                 let completion = try XCTUnwrap(queue.makeCommandBuffer())
                 let done = expectation(description: "Recorded image production")
                 completion.addCompletedHandler { _ in done.fulfill() }
-                XCTAssertTrue(completion.commit())
+                XCTAssertNoThrow(try completion.commit())
                 wait(for: [done], timeout: 15)
                 let pixels = try readGraphicsRGBA8(try XCTUnwrap(image.texture), device: device, clampsRGBToAlpha: false)
                 let expected = reference[scene * 2304..<(scene + 1) * 2304]

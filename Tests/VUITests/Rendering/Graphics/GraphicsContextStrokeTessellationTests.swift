@@ -74,7 +74,7 @@ final class GraphicsContextStrokeTessellationTests: XCTestCase {
         } else { paint(&context) }
         let done = expectation(description: "stroke tessellation readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
         if let directory = ProcessInfo.processInfo.environment["VUI_STROKE_TESSELLATION_CAPTURE_DIRECTORY"] {

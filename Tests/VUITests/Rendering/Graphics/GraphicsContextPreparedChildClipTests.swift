@@ -77,7 +77,7 @@ final class GraphicsContextPreparedChildClipTests: XCTestCase {
         context.finish()
         let done = expectation(description: "prepared child readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         let pixels = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
         if let output = ProcessInfo.processInfo.environment["VUI_PREPARED_CHILD_CAPTURE_DIRECTORY"] {

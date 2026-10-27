@@ -115,7 +115,7 @@ final class GraphicsContextShadingGeometryTests: XCTestCase {
             descriptor: RenderPassDescriptor(colorAttachments: [
                 .init(renderTarget: context.renderTargets.source)
             ]),
-            sampleCount: 1
+            viewport: context.viewport, sampleCount: 1
         )
         context.encodeShadingBoxCommand(
             renderPass: pass, shading: shading, stencil: .ignore, blendState: .opaque,
@@ -257,7 +257,7 @@ final class GraphicsContextShadingGeometryTests: XCTestCase {
                     } else { draw(&context, scene: scene) }
                     let done = expectation(description: "P3 ellipse readback")
                     commands.addCompletedHandler { _ in done.fulfill() }
-                    XCTAssertTrue(commands.commit())
+                    XCTAssertNoThrow(try commands.commit())
                     wait(for: [done], timeout: 10)
                     let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
                     if let output {

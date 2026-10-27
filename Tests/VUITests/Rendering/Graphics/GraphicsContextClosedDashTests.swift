@@ -61,7 +61,7 @@ final class GraphicsContextClosedDashTests: XCTestCase {
         }
         let done = expectation(description: "closed dash readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
         if let directory = ProcessInfo.processInfo.environment["VUI_CLOSED_DASH_CAPTURE_DIRECTORY"] {

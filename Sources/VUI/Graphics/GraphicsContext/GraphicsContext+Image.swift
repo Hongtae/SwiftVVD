@@ -22,7 +22,8 @@ extension GraphicsContext {
         let inputs = DrawingInputs(sceneResources: sceneResources,
                                    viewport: viewport,
                                    contentScaleFactor: 1,
-                                   resourceCommandQueue: queue)
+                                   resourceCommandQueue: queue,
+                                   renderDevice: storage.inputs.renderDevice)
         var drawing = GraphicsContext(recording: RBDisplayList(viewport: viewport),
                                       environment: environment,
                                       inputs: inputs)
@@ -48,14 +49,23 @@ extension GraphicsContext {
         let inputs = DrawingInputs(sceneResources: sceneResources,
                                    viewport: viewport,
                                    contentScaleFactor: scale,
-                                   resourceCommandQueue: queue)
-        var recording = GraphicsContext(recording: RBDisplayList(viewport: viewport),
+                                   resourceCommandQueue: queue,
+                                   renderDevice: storage.inputs.renderDevice)
+        let displayList = RBDisplayList(viewport: viewport)
+        displayList.builder.setProfile(.init(rawValue: 1))
+        var recording = GraphicsContext(recording: displayList,
                                         environment: environment,
                                         inputs: inputs)
+        recording.scaleBy(x: scale, y: scale)
         recording.clipBoundingRect = CGRect(origin: .zero, size: size)
         renderer(&recording)
+        let renderingInputs = DrawingInputs(sceneResources: sceneResources,
+                                            viewport: viewport,
+                                            contentScaleFactor: 1,
+                                            resourceCommandQueue: queue,
+                                            renderDevice: storage.inputs.renderDevice)
         return RenderBackend.rasterizeImage(recording.recording!.moveContents(),
-                                            inputs: inputs,
+                                            inputs: renderingInputs,
                                             environment: environment,
                                             commandQueue: queue,
                                             prefersMask: false)
@@ -94,7 +104,7 @@ extension GraphicsContext {
 
     func draw(_ image: ImageDrawing, in rect: CGRect, style: FillStyle = FillStyle(),
               preparedPaint: RBFill.Image? = nil) {
-        if image.texture != nil {
+        if case .texture = image.image.contents {
             let colorOnly: Bool
             if let shading = image.shading {
                 if case .color = shading.storage { colorOnly = true }
@@ -122,7 +132,7 @@ extension GraphicsContext {
         }
         if recording == nil, storage.state.pointee.style != nil,
            isSourceBoundsOutsideDestination(rect) { return }
-        if image.texture != nil, rect.width > 0, rect.height > 0, let shading = image.shading {
+        if image.hasRasterSource, rect.width > 0, rect.height > 0, let shading = image.shading {
             switch shading.storage {
             case .color:
                 break
@@ -161,14 +171,15 @@ extension GraphicsContext {
             if record(bounds: rect, .image(image, rect, style)) { return }
         }
         if recording == nil, preparedPaint == nil, rect.width > 0, rect.height > 0,
+           case .texture = image.image.contents,
            case let .fillImage(paint)? = storage.shared.fill.contents,
            drawImageRoot(Path(rect), paint: paint, style: style, imageRect: rect) { return }
-        if image.texture != nil, image.image.interpolation == .low,
+        if image.hasRasterSource, image.image.interpolation == .low,
            drawWithSampledShadowInput(bounds: rect,
                minimumScale: style.isAntialiased ? 0.5 : 1,
                imageStyle: style,
                content: { $0.draw(image, in: rect, style: style) }) { return }
-        if recording == nil, preparedPaint == nil, image.texture != nil,
+        if recording == nil, preparedPaint == nil, image.hasRasterSource,
            blendMode.mayDiscardAlpha,
            Float16(opacity) == 1 || canCompositeImagePrimitive(blendMode: blendMode),
            recordedClips.isEmpty,
@@ -186,7 +197,7 @@ extension GraphicsContext {
                 output.copyOnWrite()
                 output.storage.state.pointee.style = nil
                 output.deviceClipBoundingRect = deviceClipBoundingRect
-                    .intersection(colorStyle.clipBoundingRect)
+                    .intersectionBounds(colorStyle.clipBoundingRect)
                 output.draw(image, in: rect, style: style, preparedPaint: paint)
                 return
             }
@@ -194,7 +205,7 @@ extension GraphicsContext {
         if drawCompositedImage(image, rect: rect, style: style, paint: preparedPaint) { return }
         if storage.state.pointee.style != nil, drawWithExtendedFilterInput(
             bounds: rect,
-            minimumScale: image.texture != nil && image.image.interpolation == .low
+            minimumScale: image.hasRasterSource && image.image.interpolation == .low
                 ? max(style.isAntialiased ? 0 : 1, 0.5) : nil,
             content: { $0.draw(image, in: rect, style: style) }) {
             return
@@ -218,35 +229,32 @@ extension GraphicsContext {
                  stretchesToFill: image.resizingMode == .stretch)
             return
         }
-        if let texture = image.texture, (rect.width > 0 && rect.height > 0) {
-            if texture.pixelFormat == .rgba16Float && !preserveExtendedColor() { return }
+        if image.hasRasterSource, let format = image.pixelFormat, (rect.width > 0 && rect.height > 0) {
+            if format == .rgba16Float && !preserveExtendedColor() { return }
             let drawing: GraphicsContext
             if recordedClips.isEmpty {
                 drawing = self
             } else {
-                guard let receiving = resolvingClips(recordedClipValues,
-                    primitiveBounds: rect.applying(transform), solidFillCoverage: true)
+                guard let receiving = resolvingClips(storage.state.pointee.clip,
+                    primitiveBounds: rect.applying(transform))
                 else { return }
                 drawing = receiving
             }
 
+            guard let prepared = drawing.prepareImage(image, rect: rect, paint: preparedPaint) else { return }
             if let renderPass = drawing.beginRenderPass(enableStencil: false) {
-                guard case let .texture(resource) = image.image.contents,
-                      let texture = resource.texture(for: renderPass.encoder) else {
-                    renderPass.end()
-                    return
-                }
                 // Hard and smooth images share the prepared paint coordinates.
                 guard drawing.encodeImagePrimitive(
                     renderPass: renderPass,
                     image: image,
-                    source: texture,
+                    source: prepared,
                     rect: rect,
                     style: style,
                     color: preparedPaint.map {
-                        let tint = $0.prepareTint(in: .sRGB)
+                        let tint = $0.prepareTint(in: drawing.renderTargets.colorSpace)
                         return BackendColor(tint.x, tint.y, tint.z, tint.w)
-                    } ?? image.premultipliedTintColor(in: environment),
+                    } ?? image.premultipliedTintColor(in: environment,
+                        colorSpace: drawing.renderTargets.colorSpace),
                     usesImageAlpha: preparedPaint?.usesImageAlpha)
                 else {
                     renderPass.end()
@@ -264,7 +272,7 @@ extension GraphicsContext {
                     coverage = .rectangles([rect], .identity)
                 }
                 drawing.drawSource(coverage: coverage,
-                                   extendedColor: texture.pixelFormat == .rgba16Float)
+                                   extendedColor: format == .rgba16Float)
                 self.recordContentBounds(rect)
             }
         }
@@ -634,7 +642,8 @@ extension GraphicsContext {
                 blendState: blendState, imagePaint: image)
         }
         guard case let .texture(resource) = image.image.contents,
-              let texture = resource.texture(for: renderPass.encoder) else { return false }
+              let prepared = drawingBackend.prepareImageTexture(resource) else { return false }
+        let texture = prepared.gpuTexture
         let mapping = image.destinationRect.map {
             ImageTextureMapping(image: image.image,
                 destinationSize: SIMD2(Float($0.size.width), Float($0.size.height)),
@@ -657,12 +666,12 @@ extension GraphicsContext {
             return withUnsafeBytes(of: mapping) {
                 encodeDrawCommand(renderPass: renderPass, shader: .resizableImage,
                     stencil: stencil, vertices: vertices, texture: texture,
-                    blendState: blendState, fragmentConstants: $0)
+                    blendState: blendState, fragmentConstants: $0, bindsTexture: true)
             }
         }
         return encodeDrawCommand(renderPass: renderPass,
             shader: image.usesImageAlpha ? .imageAlpha : .image,
-            stencil: stencil, vertices: vertices, texture: texture, blendState: blendState)
+            stencil: stencil, vertices: vertices, texture: texture, blendState: blendState, bindsTexture: true)
     }
 
     @discardableResult
@@ -671,18 +680,22 @@ extension GraphicsContext {
                              stencil: _Stencil, blendState: BlendState,
                              primitive: FilledPrimitive? = nil,
                              imagePaint: RBFill.Image? = nil) -> Bool {
-        let texture: Texture?
+        let prepared: RBTexture?
         if case let .texture(bitmap) = image.contents {
-            texture = bitmap.texture(for: renderPass.encoder)
+            prepared = drawingBackend.prepareImageTexture(bitmap)
         } else if image.contents != nil {
-            texture = renderImage(size: image.size) { context in
+            let bitmap = renderImage(size: image.size) { context in
                 context.draw(ResolvedImage(resolved: image, baseline: 0),
                              in: CGRect(origin: .zero, size: image.size))
-            }?.texture(for: renderPass.encoder)
+            }
+            guard let bitmap else { return false }
+            prepared = drawingBackend.prepareImageTexture(bitmap)
         } else {
             return false
         }
-        guard let texture else { return false }
+        guard let prepared else { return false }
+        let texture = prepared.gpuTexture
+        guard texture != nil || deviceResources.device.features.contains(.nullResourceBindings) else { return false }
 
         // Keep the source rectangle in image coordinates. Its origin also
         // changes the image-to-user translation before periodic sampling.
@@ -769,7 +782,7 @@ extension GraphicsContext {
                              lowering.alpha, lowering.kind)
             primitiveConstants = withUnsafeBytes(of: constants) { Data($0) }
         }
-        guard let renderState = deviceResources.renderState(shader: primitive == nil ? .tiledImage : .tiledImagePrimitive,
+        guard let renderState = deviceResources.renderState(frame: drawingBackend.renderFrame, shader: primitive == nil ? .tiledImage : .tiledImagePrimitive,
                   colorFormat: renderPass.colorFormat, depthFormat: renderPass.depthFormat,
                   blendState: blendState, sampleCount: renderPass.sampleCount),
               let depth = deviceResources.depthStencilState(stencil),
@@ -869,8 +882,16 @@ extension ImageDrawing {
         return color.backendColor(in: environment)
     }
 
-    func premultipliedTintColor(in environment: EnvironmentValues) -> BackendColor {
+    func premultipliedTintColor(in environment: EnvironmentValues,
+                               colorSpace: RBColorSpace = .sRGB) -> BackendColor {
         let backendColor = tintColor(in: environment)
+        if colorSpace == .linearSRGB {
+            let color = RBFill.Color(value: RecordedColor(
+                SIMD4(Float(backendColor.r), Float(backendColor.g),
+                      Float(backendColor.b), Float(backendColor.a)), colorSpace: .sRGB))
+            let prepared = color.prepare(in: colorSpace)
+            return BackendColor(Float(prepared.x), Float(prepared.y), Float(prepared.z), Float(prepared.w))
+        }
         return BackendColor(
             backendColor.r * backendColor.a,
             backendColor.g * backendColor.a,

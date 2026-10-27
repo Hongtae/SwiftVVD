@@ -18,7 +18,7 @@ final class GraphicsDeviceFeatureMaskTests: XCTestCase {
             copy.endEncoding()
             let completed = expectation(description: "masked buffer completion")
             commands.addCompletedHandler { _ in completed.fulfill() }
-            XCTAssertTrue(commands.commit())
+            XCTAssertNoThrow(try commands.commit())
             wait(for: [completed], timeout: 10)
             let bytes = try XCTUnwrap(buffer.contents())
             XCTAssertEqual(Array(UnsafeRawBufferPointer(start: bytes, count: 16)),

@@ -113,6 +113,9 @@ final class RBPathClipOwnershipTests: XCTestCase {
             weak var sourceHeap = source.builder.heap
             var drawing = context(source)
             drawing.clip(to: shape(8), style: .init(eoFill: true, antialiased: false))
+            // Replace source scratch as in the original owner input. Only the
+            // receiving Clip and State should retain the Path after this fill.
+            drawing.fill(Path(viewport), with: .color(.clear))
             let original = try XCTUnwrap(drawing.storage.state.pointee.clip?.clip as? PathClip)
             weak var path = original.coverage.path.context
             let destination = RBDisplayList.Builder()

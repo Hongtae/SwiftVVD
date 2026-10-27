@@ -25,7 +25,7 @@ final class GraphicsContextLinearGradientTests: XCTestCase {
         } else { drawLinearGradient(&context, scene: index) }
         let done = expectation(description: "linear gradient readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         return try readGraphicsRGBA8(context.backdrop, device: device)
     }

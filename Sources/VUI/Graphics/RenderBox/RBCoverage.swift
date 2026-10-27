@@ -18,7 +18,7 @@ enum RBCoverage {
         let transform: CGAffineTransform?
         let scalar: Float
         let rule: UInt8
-        let mode: UInt8
+        var mode: UInt8
 
         init(path: VUI.Path, style: FillStyle) {
             guard case .path(let box) = path.storage else {
@@ -70,6 +70,34 @@ enum RBCoverage {
             if flags & 4 != 0 { expand(blurDistance * Float(2.8)) }
             else if mode >= 3 { expand(blurDistance) }
             return bounds.applying(transform)
+        }
+
+        func makeShadow(relative: CGAffineTransform, radius: Float,
+                        alpha: inout Float) -> Self? {
+            // The connected receiver currently covers ordinary hard rectangles.
+            // Other shapes and inner shadows retain their command execution.
+            guard kind == 2, mode == 1, flags == 0, aspect == 1,
+                  strokeWidth == 0, blurDistance == 0,
+                  [relative.a, relative.b, relative.c, relative.d,
+                   relative.tx, relative.ty].allSatisfy(\.isFinite),
+                  radius.isFinite, radius > 0, rect.size.x > 0, rect.size.y > 0,
+                  [rect.origin.x, rect.origin.y, rect.size.x, rect.size.y].allSatisfy(\.isFinite)
+            else { return nil }
+            let radius = radius * RBAffineTransform(relative).scale()
+            guard radius.isFinite, radius > 0 else { return nil }
+            var result = self
+            let minimum = min(rect.size.x, rect.size.y)
+            result.cornerRadii = SIMD4(repeating: min(Float(1.8) * radius, minimum * 0.5))
+            result.blurDistance = radius
+            result.kind = 3
+            result.flags |= 6
+            let diameter = Float(2.8) * radius
+            if minimum < diameter {
+                let fraction = minimum / diameter
+                alpha *= fraction / Float(0.41422712802886963)
+                    .addingProduct(0.5857728719711304, fraction)
+            }
+            return result
         }
 
         func rectangular(transform: CGAffineTransform) -> Bool {

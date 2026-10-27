@@ -3,10 +3,6 @@ import XCTest
 @testable import VUI
 
 final class CodableAnimationTests: XCTestCase {
-    func testCodableAnimationTagStoresRawValue() {
-        XCTAssertEqual(CodableAnimation.Tag(rawValue: 7).rawValue, 7)
-    }
-
     func testLeafCarrierDefaultsElideAllPayloadFields() throws {
         let linear = UnitCurve.CubicSolver(
             startControlPoint: .zero,

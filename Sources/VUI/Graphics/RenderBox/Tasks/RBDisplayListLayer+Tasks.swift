@@ -149,11 +149,12 @@ extension RBDisplayList.LayerTask {
         // dependencies retain their distinct Layer/clip-serial lookup keys.
         var input = context.pointee.bounds
         var output = RBBounds(origin: .zero, size: .zero)
-        var flags: RBDisplayList.Layer.TaskFlag = item.blendMode.mayDiscardAlpha ? [] : .preserveInput
+        var flags: RBDisplayList.Layer.TaskFlag = item.blendMode.mayDiscardAlpha ? [] : .outsetInput
         guard layer.computeROI(effect: item.effect, input: &input, output: &output,
             flags: &flags, root: context.pointee.rootBounds) else { return .init(item) }
         let childOptions = RBDisplayList.RenderingOptions(transform: .identity, pixels: .identity,
-            opacity: 1, viewport: options.viewport)
+            opacity: 1, viewport: options.viewport,
+            permitsExtendedPrimitiveColor: options.permitsExtendedPrimitiveColor)
         guard let child = layer.makeTask(state, input: input, output: output,
             flags: flags, scale: scale, options: childOptions) else { return nil }
         // The admitted domain has no continuation, explicit color override or
@@ -175,11 +176,15 @@ extension RBDisplayList.LayerTask {
            child.scale == scale, (layer.flags ^ self.layer.flags) & 2 == 0,
            child.format == format, layer.flags & 0x2000 == 0,
            item.effect.isEmpty, layer.scale == 0, contained, canInlineFilters() {
-            let bounds = RBBounds(origin: child.inputOrigin, size: child.size)
+            var bounds = RBBounds(origin: child.inputOrigin, size: child.size)
+            if child.outsetsInput {
+                bounds = context.pointee.bounds
+                if let clip = item.clip { bounds.intersect(RBBounds(clip.bounds)) }
+            }
             let begin = state.heap.emplace(RBDisplayList.SpillItem(starts: true, flags: layer.flags,
                 alpha: 1, blend: .layerStart(flags: layer.flags), bounds: bounds, clip: nil, filter: nil))
             let end = state.heap.emplace(RBDisplayList.SpillItem(starts: false, flags: layer.flags,
-                alpha: item.alpha, blend: .normal, bounds: bounds,
+                alpha: item.alpha, blend: RBBlendFunction(blendMode: item.blendMode)!, bounds: bounds,
                 clip: item.clip.map { .passUnretained($0) },
                 filter: layer.firstFilter.map { .passUnretained($0) }))
             appendItem(.spill(begin), tail: &tail)
@@ -190,6 +195,9 @@ extension RBDisplayList.LayerTask {
             // retires before the ending item's common clip/prepare/append tail.
             return .spill(end)
         }
+        // Copy has an inline Spill consumer, but no separate texture-task
+        // receiver. Reject before encoding if this child cannot be inlined.
+        guard item.blendMode != .copy else { return nil }
         addTask(state, key: UInt(bitPattern: Unmanaged.passUnretained(item).toOpaque()),
             serial: 0, task: child)
         return .init(item)
@@ -201,10 +209,36 @@ extension RBDisplayList.LayerClip {
         guard effect.isEmpty || effect.layerEffect is RBDisplayList.GenericEffect<RBCustomEffect> && effect.layerEffect!.canRenderPrepared,
               mode <= 1, opacity.isFinite,
               opacity > 0 && opacity <= 1, command.transform == .identity,
-              let layer = contents.rootLayer, layer.flags & 2 != 0 || effect.layerEffect?.permitsAlphaOnlyInput == false,
-              layer.firstFilter == nil else { return false }
+              let layer = contents.rootLayer, layer.flags & 2 != 0 || effect.layerEffect?.permitsAlphaOnlyInput == false
+        else { return false }
+        let hasGaussian: Bool
+        if let blur = layer.firstFilter as? RBDisplayList.GenericFilter<RBFilter.GaussianBlur>,
+           blur.next == nil, blur.canRenderPrepared, layer.scale.isFinite,
+           layer.scale >= 0, layer.scale <= 1,
+           layer.singleItem is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color> ||
+            layer.singleItem is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Image> ||
+            layer.singleItem is RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Image> {
+            hasGaussian = true
+        } else {
+            hasGaussian = false
+        }
+        let hasPrimitiveThreshold: Bool
+        if let threshold = layer.firstFilter as? RBDisplayList.GenericFilter<RBAlphaThresholdEffect>,
+           threshold.next == nil, threshold.canRenderPrepared,
+           mode == 0, effect.isEmpty, layer.flags & 2 != 0, layer.scale == 0,
+           layer.singleItem is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color> {
+            hasPrimitiveThreshold = true
+        } else {
+            hasPrimitiveThreshold = false
+        }
+        guard layer.firstFilter == nil || hasGaussian || hasPrimitiveThreshold else { return false }
         let options = RBDisplayList.RenderingOptions(transform: .identity, pixels: .identity,
             opacity: 1, viewport: options.viewport)
+        if effect.isEmpty, layer.canPrepareImageGaussianMaskGroup {
+            return layer.items.allSatisfy {
+                ($0 as? RBDisplayList.LayerItem)?.canPrepareChild(options: options) == true
+            }
+        }
         return layer.items.allSatisfy { source in
             if let item = source as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color> {
                 return item.canRenderPrimitive(options: options)
@@ -212,9 +246,36 @@ extension RBDisplayList.LayerClip {
             if let item = source as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Image> {
                 return item.canRenderImage(options: options)
             }
-            if let item = source as? RBDisplayList.LayerItem,
-               item.effect.layerEffect is RBDisplayList.GenericEffect<RBCustomEffect> {
-                return item.canPrepareChild(options: options)
+            if hasGaussian, let item = source as? RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Image> {
+                return item.canRenderImage(options: options)
+            }
+            if let item = source as? RBDisplayList.LayerItem {
+                if item.effect.layerEffect is RBDisplayList.GenericEffect<RBCustomEffect> {
+                    return item.canPrepareChild(options: options)
+                }
+                // An inverse filtered clip keeps the unfiltered outer mask;
+                // its blurred child receives the captured clip first.
+                if mode == 1, layer.singleItem === item, layer.firstFilter == nil,
+                   layer.flags == 2, layer.scale == 0, item.effect.isEmpty,
+                   let child = item.layer, child.flags & 2 != 0,
+                   let blur = child.firstFilter as? RBDisplayList.GenericFilter<RBFilter.GaussianBlur>,
+                   blur.next == nil, blur.canRenderPrepared,
+                   child.singleItem is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color> ||
+                    child.singleItem is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Image> ||
+                    child.singleItem is RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Image>,
+                   let clips = item.clip,
+                   (clips.containsOnlyCoverageClips(allowingInverse:
+                    child.singleItem is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Image> ||
+                    child.singleItem is RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Image>,
+                    allowingPaths:
+                    child.singleItem is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Image> ||
+                    child.singleItem is RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Image>) &&
+                   (clips.next == nil ||
+                    child.singleItem is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Image> ||
+                    child.singleItem is RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Image>)) ||
+                    child.canPreparePrimitiveColorGaussian && clips.containsOnlyColorGaussianClips() {
+                    return item.canPrepareChild(options: options)
+                }
             }
             return false
         }

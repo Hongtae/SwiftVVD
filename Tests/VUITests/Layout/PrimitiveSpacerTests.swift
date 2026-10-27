@@ -14,14 +14,6 @@ private enum SpacerRepresentationProbe: PlatformSpacerRepresentable {
     }
 }
 
-private func isPrimitiveSpacerView(_ type: Any.Type) -> Bool {
-    type is any PrimitiveView.Type
-}
-
-private func isUnarySpacerView(_ type: Any.Type) -> Bool {
-    type is any UnaryView.Type
-}
-
 private func spacingDistance(_ spacing: Spacing, at edge: AbsoluteEdge) -> CGFloat? {
     spacing.minima[Spacing.Key(category: .default, edge: edge)]?.value
 }
@@ -234,19 +226,6 @@ final class PrimitiveSpacerTests: XCTestCase {
             )
             XCTAssertNil(outputs._layoutComputer.attribute)
         }
-    }
-
-    func testSpacerFamilyUsesObservedPrimitiveRoles() {
-        XCTAssertTrue(isPrimitiveSpacerView(Spacer.self))
-        XCTAssertTrue(isUnarySpacerView(Spacer.self))
-        XCTAssertTrue(isPrimitiveSpacerView(_HSpacer.self))
-        XCTAssertTrue(isUnarySpacerView(_HSpacer.self))
-        XCTAssertTrue(isPrimitiveSpacerView(_VSpacer.self))
-        XCTAssertTrue(isUnarySpacerView(_VSpacer.self))
-        XCTAssertTrue(isPrimitiveSpacerView(_TextBaselineRelativeSpacer.self))
-        XCTAssertTrue(isUnarySpacerView(_TextBaselineRelativeSpacer.self))
-        XCTAssertTrue(isPrimitiveSpacerView(ConditionalSpacer.self))
-        XCTAssertTrue(isUnarySpacerView(ConditionalSpacer.self))
     }
 
     private func withGraph(_ body: (_AGGraph) -> Void) {

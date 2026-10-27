@@ -49,7 +49,7 @@ final class GraphicsContextFilterAlphaTests: XCTestCase {
         } else { paint(&context) }
         let done = expectation(description: "low alpha filter readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         return try readGraphicsRGBA8(context.backdrop, device: device)
     }
@@ -95,6 +95,69 @@ final class GraphicsContextFilterAlphaTests: XCTestCase {
                                 "alpha bits \(bits), extended \(extended), linear \(linear), constant \(constant)")
                         }
                     }
+                }
+            }
+        }
+    }
+
+    func testRecordedEmptyColorMatrixUsesPreparedLayer() throws {
+        let queue = try XCTUnwrap(device.renderQueue())
+        for kind in 0..<3 {
+            for scale in [1, 2] {
+                for _ in 0..<2 {
+                    let commands = try XCTUnwrap(queue.makeCommandBuffer())
+                    let size = CGSize(width: 8 * scale, height: 8 * scale)
+                    var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
+                        environment: .init(), viewport: CGRect(origin: .zero, size: size),
+                        contentOffset: .zero, contentScaleFactor: 1, resolution: size,
+                        commandBuffer: commands))
+                    retainedDeviceResources = context.deviceResources
+                    context.clear(with: .clear)
+                    var recorder = context.recordingContext(size: size)
+                    recorder.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+                    var matrix = ColorMatrix()
+                    matrix.a4 = 0
+                    matrix.a5 = 1
+                    recorder.addFilter(.colorMatrix(matrix))
+                    recorder.drawLayer { child in
+                        if kind != 0 {
+                            child.fill(Path(CGRect(x: 2, y: 2, width: 4, height: 4)),
+                                with: .color(Color(.sRGB, red: 0, green: 0, blue: 1,
+                                                   opacity: kind == 1 ? 0 : 0.25)),
+                                style: FillStyle(antialiased: false))
+                        }
+                    }
+                    let contents = recorder.recording!.moveContents()
+                    let root = try XCTUnwrap(contents.rootLayer)
+                    let items = root.items
+                    let source = try XCTUnwrap(items.first as? RBDisplayList.LayerItem)
+                    let child = try XCTUnwrap(source.layer)
+                    let childItems = child.items
+                    let style = source.style
+                    XCTAssertEqual(child.isEmpty, kind == 0)
+                    // Complete recorded Contents enter their logical receiving
+                    // copy. The source remains available for another replay.
+                    XCTAssertTrue(context.drawPreparedRoot(root, sourceProfile: contents.profile))
+                    XCTAssertEqual(root.items.map(ObjectIdentifier.init), items.map(ObjectIdentifier.init))
+                    XCTAssertTrue(source.layer === child)
+                    XCTAssertTrue(source.style === style)
+                    XCTAssertEqual(child.items.map(ObjectIdentifier.init), childItems.map(ObjectIdentifier.init))
+                    XCTAssertNil(child.firstFilter)
+                    context.finish()
+                    let done = expectation(description: "prepared empty color matrix")
+                    commands.addCompletedHandler { _ in done.fulfill() }
+                    XCTAssertNoThrow(try commands.commit())
+                    wait(for: [done], timeout: 20)
+                    let width = 8 * scale
+                    let expected: [UInt8] = (0..<(width * width)).flatMap { index -> [UInt8] in
+                        let x = index % width, y = index / width
+                        let blue = kind == 2 && (2 * scale..<6 * scale).contains(x)
+                            && (2 * scale..<6 * scale).contains(y)
+                        return [0, 0, blue ? 255 : 0, 255]
+                    }
+                    XCTAssertEqual(try readGraphicsRGBA8(context.backdrop, device: device,
+                                                         clampsRGBToAlpha: false), expected)
+                    withExtendedLifetime((contents, items, childItems, style)) {}
                 }
             }
         }

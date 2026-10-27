@@ -11,18 +11,40 @@ import VVD
 extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fill == RBFill.Color {
     // Mapping options bridge resolved receiving state to the backend's pixels.
     func canRenderPrimitive(options: RBDisplayList.RenderingOptions) -> Bool {
-        guard style == nil, blendMode == .normal,
-              (1...8).contains(coverage.kind), coverage.flags == 0, coverage.mode <= 1,
-              coverage.strokeWidth.isFinite, coverage.strokeWidth >= 0, coverage.blurDistance == 0,
-              alpha.isFinite, (0...1).contains(alpha), fill.value.colorSpace == .sRGB,
+        var shadow = coverage.kind == 3 && coverage.flags == 6 &&
+            coverage.strokeWidth == 0 && coverage.blurDistance.isFinite && coverage.blurDistance > 0 &&
+            options.receiverClip == nil
+        if shadow, let clip, !clip.isRectangular {
+            if let primitive = clip.clip as? RBDisplayList.GenericClip<RBCoverage.Primitive> {
+                shadow = clip.next == nil && primitive.mode == 0 && primitive.alpha == 1 &&
+                    primitive.coverage.kind == 2 && primitive.coverage.mode == 1 &&
+                    primitive.coverage.flags == 0 && primitive.coverage.aspect == 1 &&
+                    primitive.coverage.strokeWidth == 0 && primitive.coverage.blurDistance == 0 &&
+                    RBDisplayList.Style.isFiniteInvertible(primitive.transform)
+            } else {
+                shadow = false
+            }
+        }
+        guard style == nil,
+              blendMode == .normal || RBBlendFunction(blendMode: blendMode) != nil &&
+                (options.receiverClip == nil || options.receiverClip!.isRectangular),
+              (1...8).contains(coverage.kind), (coverage.flags == 0 || shadow), coverage.mode <= 1,
+              coverage.strokeWidth.isFinite, coverage.strokeWidth >= 0, (coverage.blurDistance == 0 || shadow),
+              alpha.isFinite, (0...1).contains(alpha),
+              fill.value.colorSpace == .sRGB ||
+                options.permitsExtendedPrimitiveColor && fill.value.colorSpace == .linearSRGB,
               fill.value.components.indices.allSatisfy({
                   let value = fill.value.components[$0]
-                  return value.isFinite && (0...1).contains(value)
+                  return value.isFinite && ((0...1).contains(value) ||
+                      $0 < 3 && options.permitsExtendedPrimitiveColor && value >= 0 && Float16(value).isFinite)
               }) else { return false }
         guard canRenderClips(options: options) else { return false }
         // Mask/scalar variants have separate stroke-radius payload contracts.
         // Keep those receivers on their existing executor until connected.
-        if coverage.strokeWidth > 0, clip != nil || options.receiverClip != nil { return false }
+        if coverage.strokeWidth > 0,
+           clip.map({ !$0.isRectangular }) == true || options.receiverClip.map({ !$0.isRectangular }) == true {
+            return false
+        }
         if coverage.kind == 1 { return true }
         let pixels = primitiveTransform(options: options)
         guard RBDisplayList.Style.isFiniteInvertible(pixels) else { return false }
@@ -34,7 +56,9 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
 
     func renderPrimitive(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
                          offset: SIMD2<Int32>, masked: Bool, blend: RBBlendFunction) -> Bool {
-        precondition(blend == .normal)
+        precondition(blend == .normal || blend.isPublicColorBlend &&
+                     pass.outputAttachment == 0 &&
+                     [.rgba8Unorm, .bgra8Unorm].contains(pass.colorFormat))
         guard let context = state.context else {
             preconditionFailure("A prepared item requires its active task context.")
         }
@@ -61,31 +85,50 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         }
         let bounds = geometry.rect.applying(pixels).cgRect
         let aligned = (pixels.b == 0 && pixels.c == 0) || (pixels.a == 0 && pixels.d == 0)
-        if !masked, geometry.kind == 2, geometry.strokeWidth == 0, geometry.mode == 1 || aligned &&
-            (RBCoverage.Primitive.hasIntegralBounds(bounds) || bounds.contains(region)) {
+        if !masked, blend.function <= 24, geometry.kind == 2, geometry.strokeWidth == 0,
+            geometry.mode == 1 || aligned &&
+                (RBCoverage.Primitive.hasIntegralBounds(bounds) || bounds.contains(region)) {
             return pass.renderPlane(rect: geometry.rect.cgRect, transform: pixels.concatenating(pass.pixelToClip),
-                                    color: color, bounds: bounds, scissor: scissor)
+                                    color: color, bounds: bounds, scissor: scissor, blend: blend)
         }
-        guard let lowering = geometry.lowering(pixelTransform: pixels, clipBounds: region) else { return false }
+        guard var lowering = geometry.lowering(pixelTransform: pixels, clipBounds: region) else { return false }
+        if lowering.pixelTransform == nil { lowering.pixelTransform = pixels }
         if lowering.drawBounds.isEmpty { return true }
+        // An opaque Color reduces source-over to copy before coverage is mixed
+        // with the destination. Keep this mix in the shader so mask coverage
+        // and target storage round at their own boundaries.
+        let maskedCopy = masked && blend == .normal && color.w == 1 &&
+            pass.outputAttachment == 0 && [.rgba8Unorm, .bgra8Unorm].contains(pass.colorFormat)
+        let factors = maskedCopy ? nil : blend == .normal ? pass.colorBlend :
+            blend.colorBlendState(partialCoverage: masked || lowering.mode != 1 && lowering.kind != 1)
+        let shaderBlend = factors == nil
         let draw = RBPrimitiveColorDraw(lowering: lowering, color: color,
-                                       transform: pixels.concatenating(pass.pixelToClip), viewport: pass.viewport)
+                                       transform: pixels.concatenating(pass.pixelToClip), viewport: pass.viewport,
+                                       separateCoverageAlpha: shaderBlend,
+                                       rasterViewport: RBPrimitiveRaster.viewport(for: lowering, in: pass.viewport))
         var constants = draw.constants
         if masked { constants.append(Data(count: max(0, 40 - constants.count))) }
         let shader: _Shader
-        if pass.usesScalarColor {
+        if shaderBlend {
+            var function = maskedCopy ? 0 : blend.function
+            withUnsafeBytes(of: &function) { constants.append(contentsOf: $0) }
+            shader = masked ? .primitiveMaskedBlendColor : .primitiveBlendColor
+        } else if pass.usesScalarColor {
             shader = masked ? .primitiveMaskedScalarColor :
                 draw.shader == .primitiveColorHard ? .primitiveScalarColorHard : .primitiveScalarColor
         } else {
             shader = masked ? .primitiveMaskedColor : draw.shader
         }
+        let blendBits = maskedCopy ? 0 : blend == .normal ? pass.blendStateBits(opaque: false) :
+            (blend == .plusLighter ? 11 : blend.function) << 16
         return pass.append(shader: shader, vertices: draw.vertices,
-            blend: pass.colorBlend, constants: constants,
-            state: SIMD2(5, pass.blendStateBits(opaque: false) | (masked ? 16384 : 0)),
+            blend: factors ?? .opaque, constants: constants,
+            state: SIMD2(5, blendBits | (masked ? 16384 : 0)),
             bounds: draw.bounds, scissor: scissor,
             read: (pass.outputAttachment == 2 ? 4 : 2) | (masked ? 1 : 0),
             write: pass.outputAttachment == 2 ? 4 : 2,
-            indexDraws: pass.device.primitiveIndexDraws(hasInnerMesh: draw.hasInnerMesh))
+            indexDraws: pass.device.primitiveIndexDraws(hasInnerMesh: draw.hasInnerMesh),
+            rasterViewport: draw.rasterViewport)
     }
 
     private func primitiveTransform(options: RBDisplayList.RenderingOptions) -> CGAffineTransform {
@@ -123,6 +166,9 @@ extension RBDisplayList.Item {
         if let color = self as? RBDisplayList.GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color> {
             return color.canRenderStroke(options: options)
         }
+        if let gradient = self as? RBDisplayList.GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Gradient> {
+            return gradient.canRenderStroke(options: options)
+        }
         if let color = self as? RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Color> {
             return color.canRenderPath(options: options)
         }
@@ -155,6 +201,20 @@ extension RBDisplayList.Item {
             // Task clip bounds and geometry must already share pixel space.
             guard options.transform == .identity, options.pixels == .identity
             else { return false }
+            // A normal filtered clip factors captured geometry into the tail;
+            // its scalar mask stays at the head of the receiving list.
+            let filteredPathTail: Bool = {
+                guard let mask = clip.clip as? RBDisplayList.LayerClip, mask.mode == 0,
+                      mask.effect.isEmpty, let layer = mask.contents.rootLayer,
+                      let blur = layer.firstFilter as? RBDisplayList.GenericFilter<RBFilter.GaussianBlur>,
+                      blur.next == nil, blur.canRenderPrepared,
+                      let tail = clip.next
+                else { return false }
+                if layer.canPreparePrimitiveColorGaussian { return tail.containsOnlyColorGaussianClips() }
+                return (layer.singleItem is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Image> ||
+                    layer.singleItem is RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Image>) &&
+                    tail.containsOnlyCoverageClips(allowingInverse: true, allowingPaths: true)
+            }()
             var node: RBDisplayList.ClipNode? = clip
             var count = 0
             while let current = node {
@@ -162,7 +222,7 @@ extension RBDisplayList.Item {
                 if let primitive = current.clip as? RBDisplayList.GenericClip<RBCoverage.Primitive> {
                     guard primitive.canRenderCoverage(viewport: options.viewport) else { return false }
                 } else if let path = current.clip as? RBDisplayList.GenericClip<RBCoverage.Path> {
-                    guard allowsPath, path.canRenderCoverage(viewport: options.viewport) else { return false }
+                    guard allowsPath || filteredPathTail, path.canRenderCoverage(viewport: options.viewport) else { return false }
                 } else if let glyphs = current.clip as? RBDisplayList.GenericClip<RBCoverage.Glyphs> {
                     guard glyphs.canRenderCoverage() else { return false }
                 } else if let mask = current.clip as? RBDisplayList.LayerClip {
@@ -185,21 +245,165 @@ extension RBDisplayList.LayerItem {
     // paint families with a connected layer-output consumer before selecting
     // that path; unsupported families must not silently become separate targets.
     func canPrepareChild(options: RBDisplayList.RenderingOptions) -> Bool {
-        guard let layer, style == nil, alpha.isFinite, (0...1).contains(alpha), blendMode == .normal,
+        guard let layer, style == nil, alpha.isFinite, (0...1).contains(alpha),
+              blendMode == .normal || blendMode == .copy,
               (effect.isEmpty || effect.layerEffect?.canRenderPrepared == true), layer.scale.isFinite, layer.scale >= 0,
-              layer.scale == 0 || layer.scale == 1 || alpha == 1,
-              layer.flags & 0x20c == 0,
+              layer.scale == 0 || layer.scale == 1 || alpha == 1 ||
+                effect.isEmpty && layer.firstFilter is RBDisplayList.GenericFilter<RBFilter.GaussianBlur> &&
+                layer.firstFilter?.next == nil &&
+                (layer.singleItem is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color> ||
+                 layer.singleItem is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Image> ||
+                 layer.singleItem is RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Image>),
+              layer.flags & 0xc == 0,
               options.transform == .identity, options.pixels == .identity,
               options.opacity == 1 else { return false }
+        if blendMode == .copy {
+            // Copy replaces the complete receiving window, including the
+            // transparent pixels outside the child paints.
+            guard effect.isEmpty, layer.scale == 0, layer.flags & 0x2803 == 0,
+                  clip == nil || clip!.isRectangular else { return false }
+            if let filter = layer.firstFilter {
+                guard filter is RBDisplayList.GenericFilter<RBAlphaThresholdEffect>,
+                      filter.next == nil, layer.items.count > 1,
+                      layer.items.allSatisfy({
+                          $0 is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color> && $0.clip == nil
+                      }) else { return false }
+            } else {
+                // Flat paints use the same attachment-two and ending-Spill
+                // consumers as a normal child. Keep nested scopes separate.
+                guard !layer.isEmpty, layer.items.allSatisfy({
+                    !($0 is RBDisplayList.LayerItem) && $0.style == nil &&
+                        $0.clip == nil && $0.blendMode == .normal
+                }) else { return false }
+            }
+        }
         if let clip, !clip.isRectangular {
             // Inline children consume the mask at their ending Spill. Retained
             // child textures forward it to their final Image receiver instead.
-            guard layer.scale == 0 || layer.scale == 1, clip.next == nil,
-                  clip.clip is RBDisplayList.GenericClip<RBCoverage.Primitive>,
-                  clip.clip.mode == 0, canRenderClips(options: options) else { return false }
-            if effect.isEmpty {
-                guard layer.flags & 0x2803 == 0, layer.firstFilter == nil,
-                      layer.items.count > 1 else { return false }
+            let hasImageBlur: Bool
+            if effect.isEmpty, layer.flags & 0x2801 == 0,
+               let blur = layer.firstFilter as? RBDisplayList.GenericFilter<RBFilter.GaussianBlur>,
+               blur.next == nil, blur.canRenderPrepared, layer.singleItem?.clip == nil,
+               layer.singleItem is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Image> ||
+                layer.singleItem is RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Image> {
+                hasImageBlur = true
+            } else {
+                hasImageBlur = false
+            }
+            let hasColorBlur = effect.isEmpty && layer.canPreparePrimitiveColorGaussian
+            let hasCustomBlur = effect.isEmpty && layer.flags & 0x2801 == 0 && layer.canPrepareCustomGaussian
+            let hasCustomClipPair = hasCustomBlur && clip.next != nil && clip.next?.next == nil &&
+                clip.containsOnlyColorGaussianClips() && clip.containsOnlyCoverageClips()
+            let clipsSupported = hasColorBlur ? clip.containsOnlyColorGaussianClips() :
+                clip.containsOnlyCoverageClips(allowingInverse: hasImageBlur, allowingPaths: hasImageBlur)
+            guard clipsSupported, hasImageBlur || hasColorBlur || hasCustomClipPair || clip.next == nil,
+                  canRenderClips(options: options, allowsPath: hasImageBlur || hasColorBlur) else { return false }
+            let hasPrimitiveBlur: Bool
+            if effect.isEmpty, layer.flags & 0x2801 == 0,
+               let blur = layer.firstFilter as? RBDisplayList.GenericFilter<RBFilter.GaussianBlur>,
+               blur.canRenderPrepared,
+               !layer.isEmpty,
+               let primitive = clip.clip as? RBDisplayList.GenericClip<RBCoverage.Primitive> {
+                let matrix = blur.next as? RBDisplayList.GenericFilter<RBFilter.ColorMatrix>
+                let following = matrix?.next as? RBDisplayList.GenericFilter<RBFilter.GaussianBlur>
+                let followingGaussian = layer.flags == 0x400 && layer.items.count > 1 &&
+                    matrix?.filter.function.hasAlphaOffset == false &&
+                    following?.next == nil && following?.canRenderPrepared == true
+                let filteredShadow = layer.scale == 1 && matrix != nil &&
+                    (matrix?.next == nil || followingGaussian)
+                hasPrimitiveBlur = (blur.next == nil || filteredShadow) &&
+                    (layer.singleItem != nil || layer.flags & 2 == 0) &&
+                    primitive.alpha == 1 && primitive.coverage.kind == 2 &&
+                    primitive.coverage.mode == 1 && primitive.coverage.flags == 0 &&
+                    primitive.coverage.aspect == 1 && primitive.coverage.cornerRadii == .zero &&
+                    primitive.coverage.strokeWidth == 0 && primitive.coverage.blurDistance == 0 &&
+                    layer.items.allSatisfy { source in
+                        guard let paint = source as?
+                            RBDisplayList.GenericItem<RBCoverage.Primitive, RBFill.Color> else { return false }
+                        let coverage = paint.coverage
+                        let hardRectangle = coverage.kind == 2 && coverage.flags == 0 &&
+                            coverage.blurDistance == 0 && coverage.cornerRadii == .zero
+                        // A grouped filtered shadow keeps hard source paints;
+                        // only the enclosing Layer consumes the captured mask.
+                        return (layer.singleItem != nil && blur.next == nil || hardRectangle) &&
+                            (layer.singleItem != nil || paint.blendMode == .normal) &&
+                            paint.clip == nil && paint.alpha == 1 &&
+                            // Reduced paint carries the internal scale while
+                            // the captured clip keeps its parent-space basis.
+                            (layer.scale != 0 && layer.scale != 1 ||
+                             primitive.transform.a == paint.transform.a && primitive.transform.b == paint.transform.b &&
+                             primitive.transform.c == paint.transform.c && primitive.transform.d == paint.transform.d) &&
+                            coverage.mode == 1 && coverage.aspect == 1 && coverage.strokeWidth == 0 &&
+                            (coverage.kind == 2 && coverage.flags == 0 && coverage.blurDistance == 0 ||
+                             coverage.kind == 3 && coverage.flags == 6 && coverage.blurDistance.isFinite &&
+                                coverage.blurDistance > 0)
+                    }
+            } else {
+                hasPrimitiveBlur = false
+            }
+            guard layer.scale == 0 || layer.scale == 1 ||
+                (hasImageBlur || hasColorBlur || hasPrimitiveBlur) && layer.scale <= 1 else { return false }
+            if effect.isEmpty && !hasImageBlur && !hasColorBlur && !hasPrimitiveBlur && !hasCustomBlur {
+                let singleThreshold: Bool
+                if layer.firstFilter is RBDisplayList.GenericFilter<RBAlphaThresholdEffect>,
+                   let paint = layer.singleItem as?
+                    RBDisplayList.GenericItem<RBCoverage.Primitive, RBFill.Color>,
+                   let primitive = clip.clip as? RBDisplayList.GenericClip<RBCoverage.Primitive>,
+                   paint.style == nil, paint.clip == nil, paint.alpha == 1,
+                   paint.blendMode == .normal, primitive.alpha == 1,
+                   primitive.transform.a == paint.transform.a, primitive.transform.b == paint.transform.b,
+                   primitive.transform.c == paint.transform.c, primitive.transform.d == paint.transform.d,
+                   paint.fill.value.colorSpace == .sRGB, paint.fill.value.components.w == 1 {
+                    // The ending Spill consumes the mask after the retained
+                    // paint and its Threshold, including a single hard source.
+                    let hardShapes = [paint.coverage, primitive.coverage].allSatisfy {
+                        (coverage: RBCoverage.Primitive) in
+                        guard coverage.kind == 2, coverage.mode == 1,
+                              coverage.flags == 0, coverage.aspect == 1 else { return false }
+                        return coverage.cornerRadii == .zero &&
+                            coverage.strokeWidth == 0 && coverage.blurDistance == 0
+                    }
+                    let components = paint.fill.value.components
+                    let boundedColor = components.indices.allSatisfy {
+                        components[$0].isFinite && (0...1).contains(components[$0])
+                    }
+                    singleThreshold = hardShapes && boundedColor
+                } else { singleThreshold = false }
+                let singleCustomColorFilter: Bool
+                if layer.scale == 0,
+                   let filter = layer.firstFilter as? RBDisplayList.GenericFilter<RBFilter.ColorMatrix>,
+                   filter.next == nil,
+                   filter.filter.options.isEmpty || filter.filter.options == .linearColor,
+                   !filter.filter.isPremultiplied ||
+                    filter.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Matrix>,
+                   filter.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Matrix> ||
+                    filter.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Brightness> ||
+                    filter.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Saturation> ||
+                    filter.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Contrast> ||
+                    filter.filter.function is RBColorStyle.MatrixFn<RBColorStyle.HueRotation> ||
+                    filter.filter.function is RBColorStyle.MatrixFn<RBColorStyle.AlphaMultiply> ||
+                    filter.filter.function is RBColorStyle.MatrixFn<RBColorStyle.ColorMultiply>,
+                   filter.filter.function.next == nil, filter.canRenderPrepared,
+                   let paint = layer.singleItem, paint.style == nil, paint.clip == nil,
+                   paint.blendMode == .normal,
+                   paint is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Custom> ||
+                    paint is RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Custom> {
+                    singleCustomColorFilter = true
+                } else {
+                    singleCustomColorFilter = false
+                }
+                guard layer.flags & 0x2803 == 0, layer.items.count > 1 || singleThreshold || singleCustomColorFilter
+                else { return false }
+                if let filter = layer.firstFilter {
+                    // Threshold consumes the unmasked child attachment. The
+                    // ending Spill applies the wrapper's coverage afterward.
+                    guard layer.scale == 0,
+                          singleCustomColorFilter || filter is RBDisplayList.GenericFilter<RBAlphaThresholdEffect>,
+                          filter.next == nil,
+                          singleCustomColorFilter || layer.items.allSatisfy({
+                              $0 is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color>
+                          }) else { return false }
+                }
                 func hasConnectedPaint(_ source: RBDisplayList.Item) -> Bool {
                     guard source.clip == nil else { return false }
                     if let group = source as? RBDisplayList.LayerItem, let child = group.layer {
@@ -208,10 +412,12 @@ extension RBDisplayList.LayerItem {
                         return child.items.allSatisfy(hasConnectedPaint)
                     }
                     return source is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color> ||
-                        source is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Image>
+                        source is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Image> ||
+                        source is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Custom> ||
+                        source is RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Custom>
                 }
                 guard layer.items.allSatisfy(hasConnectedPaint) else { return false }
-            } else {
+            } else if !effect.isEmpty {
                 // The scalar Effect consumes a retained alpha-only input. Its
                 // inner filtered child stays separate from the receiving mask.
                 if effect.layerEffect is RBDisplayList.GenericEffect<RBCustomEffect> {
@@ -232,7 +438,8 @@ extension RBDisplayList.LayerItem {
             filter = current.next
         }
         let childOptions = RBDisplayList.RenderingOptions(transform: .identity, pixels: .identity,
-            opacity: 1, viewport: options.viewport)
+            opacity: 1, viewport: options.viewport,
+            permitsExtendedPrimitiveColor: options.permitsExtendedPrimitiveColor)
         if layer.scale == 0 {
             guard layer.flags & 1 == 0 else { return false }
             return layer.items.allSatisfy { source in
@@ -255,12 +462,14 @@ extension RBDisplayList.LayerItem {
 
 extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == RBFill.Color {
     func canRenderPath(options: RBDisplayList.RenderingOptions) -> Bool {
-        guard style == nil, clip == nil, blendMode == .normal, coverage.rule <= 1, coverage.mode <= 1,
+        guard style == nil,
+              blendMode == .normal || RBBlendFunction(blendMode: blendMode) != nil && options.receiverClip == nil,
+              coverage.rule <= 1, coverage.mode <= 1,
               alpha.isFinite, (0...1).contains(alpha), fill.value.colorSpace == .sRGB,
               fill.value.components.indices.allSatisfy({
                   let value = fill.value.components[$0]
                   return value.isFinite && (0...1).contains(value)
-              }) else { return false }
+              }), canRenderClips(options: options) else { return false }
         let pixels = transform.concatenating(options.transform).concatenating(options.pixels)
         let basis = coverage.transform.map { $0.concatenating(pixels) } ?? pixels
         return RBPathAccumulator.buffer(for: coverage.path, transform: basis, clip: options.viewport) != nil
@@ -268,7 +477,8 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == 
 
     func renderPath(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
                     offset: SIMD2<Int32>, masked: Bool, blend: RBBlendFunction) -> Bool {
-        precondition(!masked && blend == .normal)
+        precondition(blend == .normal || blend.isPublicColorBlend && pass.outputAttachment == 0 &&
+                     [.rgba8Unorm, .bgra8Unorm].contains(pass.colorFormat))
         guard let context = state.context, let params = state.params else {
             preconditionFailure("A Path item requires its active task and rendering parameters.")
         }
@@ -281,15 +491,17 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == 
         var color = fill
         let opacity = alpha * Float16(options.opacity)
         color.value.components.w = Float(Float16(color.value.components.w) * opacity)
-        return immediate.render(color, params: params)
+        return immediate.render(color, masked: masked, blend: blend, params: params)
     }
 }
 
 extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == RBFill.Gradient {
     func canRenderGradient(options: RBDisplayList.RenderingOptions) -> Bool {
-        guard style == nil, clip == nil, blendMode == .normal, coverage.rule <= 1, coverage.mode <= 1,
+        guard style == nil,
+              blendMode == .normal || RBBlendFunction(blendMode: blendMode) != nil && options.receiverClip == nil,
+              coverage.rule <= 1, coverage.mode <= 1,
               alpha.isFinite, (0...1).contains(alpha), fill.transform == nil, fill.colorSpace == .sRGB,
-              options.viewport.origin == .zero else { return false }
+              options.viewport.origin == .zero, canRenderClips(options: options) else { return false }
         guard fill.canPrepareGeometry else { return false }
         let pixels = transform.concatenating(options.transform).concatenating(options.pixels)
         let basis = coverage.transform.map { $0.concatenating(pixels) } ?? pixels
@@ -299,7 +511,8 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == 
 
     func renderGradient(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
                         offset: SIMD2<Int32>, masked: Bool, blend: RBBlendFunction) -> Bool {
-        precondition(!masked && blend == .normal)
+        precondition(blend == .normal || blend.isPublicColorBlend && pass.outputAttachment == 0 &&
+                     [.rgba8Unorm, .bgra8Unorm].contains(pass.colorFormat))
         guard let context = state.context, let params = state.params else {
             preconditionFailure("A Path item requires its active task and rendering parameters.")
         }
@@ -310,20 +523,21 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == 
         guard let immediate = RBPathImmediateRenderer(coverage: coverage, transform: pixels,
             pass: pass, arena: params.uploadBufferArena) else { return false }
         return immediate.render(fill, transform: RBAffineTransform(pixels),
-            alpha: Float(alpha * Float16(options.opacity)), params: params)
+            masked: masked, alpha: Float(alpha * Float16(options.opacity)), blend: blend, params: params)
     }
 }
 
 extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Stroke<RBCoverage.StrokeablePath>, Fill == RBFill.Color {
     func canRenderStroke(options: RBDisplayList.RenderingOptions) -> Bool {
-        guard style == nil, blendMode == .normal, coverage.kind == 0, coverage.flags == 15,
+        guard style == nil,
+              blendMode == .normal || RBBlendFunction(blendMode: blendMode) != nil && options.receiverClip == nil,
+              coverage.kind == 0, coverage.flags == 15,
               coverage.mode <= 1, alpha.isFinite, (0...1).contains(alpha),
               fill.value.colorSpace == .sRGB,
               fill.value.components.indices.allSatisfy({
                   let value = fill.value.components[$0]
                   return value.isFinite && (0...1).contains(value)
-              }), canRenderClips(options: options),
-              clip == nil || clip!.isRectangular else { return false }
+              }), canRenderClips(options: options) else { return false }
         let pixels = transform.concatenating(options.transform).concatenating(options.pixels)
         guard RBDisplayList.Style.isFiniteInvertible(pixels) else { return false }
         return coverage.lines(transform: pixels, clip: RBRect(options.viewport)) != nil
@@ -331,7 +545,8 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Stroke<RBCover
 
     func renderStroke(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
                       offset: SIMD2<Int32>, masked: Bool, blend: RBBlendFunction) -> Bool {
-        precondition(!masked && blend == .normal)
+        precondition(blend == .normal || blend.isPublicColorBlend && pass.outputAttachment == 0 &&
+                     [.rgba8Unorm, .bgra8Unorm].contains(pass.colorFormat))
         guard let context = state.context, let params = state.params else {
             preconditionFailure("A Stroke item requires its active task and rendering parameters.")
         }
@@ -341,6 +556,38 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Stroke<RBCover
         pixels.ty += CGFloat(offset.y)
         var color = fill
         color.value.components.w = Float(Float16(color.value.components.w) * (alpha * Float16(options.opacity)))
-        return RBStroke.render(coverage: coverage, transform: pixels, color: color, in: pass, params: params)
+        return RBStroke.render(coverage: coverage, transform: pixels, color: color,
+                               masked: masked, blend: blend, in: pass, params: params)
+    }
+}
+
+extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Stroke<RBCoverage.StrokeablePath>, Fill == RBFill.Gradient {
+    func canRenderStroke(options: RBDisplayList.RenderingOptions) -> Bool {
+        guard style == nil,
+              blendMode == .normal || RBBlendFunction(blendMode: blendMode) != nil && options.receiverClip == nil,
+              coverage.kind == 0, coverage.flags == 15, coverage.mode <= 1,
+              alpha.isFinite, (0...1).contains(alpha), fill.transform == nil,
+              fill.colorSpace == .sRGB, fill.stopStorage.count >= 2,
+              fill.canPrepareGeometry,
+              options.viewport.origin == .zero, canRenderClips(options: options) else { return false }
+        let pixels = transform.concatenating(options.transform).concatenating(options.pixels)
+        guard RBDisplayList.Style.isFiniteInvertible(pixels) else { return false }
+        return coverage.lines(transform: pixels, clip: RBRect(options.viewport)) != nil
+    }
+
+    func renderStroke(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
+                      offset: SIMD2<Int32>, masked: Bool, blend: RBBlendFunction) -> Bool {
+        precondition(blend == .normal || blend.isPublicColorBlend && pass.outputAttachment == 0 &&
+                     [.rgba8Unorm, .bgra8Unorm].contains(pass.colorFormat))
+        guard let context = state.context, let params = state.params else {
+            preconditionFailure("A Stroke item requires its active task and rendering parameters.")
+        }
+        let options = context.pointee.task.options
+        var pixels = transform.concatenating(options.transform).concatenating(options.pixels)
+        pixels.tx += CGFloat(offset.x)
+        pixels.ty += CGFloat(offset.y)
+        return RBStroke.render(coverage: coverage, transform: pixels, gradient: fill,
+            alpha: Float(alpha * Float16(options.opacity)), masked: masked, blend: blend,
+            in: pass, params: params)
     }
 }

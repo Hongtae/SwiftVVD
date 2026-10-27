@@ -21,6 +21,8 @@ struct PrimitiveGradient {
     uint color0; uint color1; uint color2; uint color3; uint palette;
     uint state;
     uint blendState;
+    float viewportX; float viewportY; float viewportWidth; float viewportHeight;
+    float rasterWidth; float rasterHeight;
 };
 [[vk::push_constant]] ConstantBuffer<PrimitiveGradient> paint;
 struct GradientInput {

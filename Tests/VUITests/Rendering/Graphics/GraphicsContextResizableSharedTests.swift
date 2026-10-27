@@ -4,64 +4,66 @@ import XCTest
 @testable import VUI
 
 final class GraphicsContextResizableSharedTests: XCTestCase {
-    func testResizableImageAndInheritedPaint() throws {
-        let device = try XCTUnwrap(makeGraphicsTestDeviceContext())
-        let queue = try XCTUnwrap(device.renderQueue())
-        let images: [VUI.Image] = try (0..<4).map { profile in
-            let texture = try XCTUnwrap(VVD.Image(width: 4, height: 4, pixelFormat: .rgba8,
-                data: Data(imageAlphaBytes(profile))).makeTexture(commandQueue: queue))
-            return VUI.Image(decorative: texture, scale: 1)
-        }
-        var retainedDeviceResources: AnyObject?
-        let output = ProcessInfo.processInfo.environment["VUI_RESIZABLE_SHARED_CAPTURE_DIRECTORY"]
-        let selected = ProcessInfo.processInfo.environment["VUI_RESIZABLE_SHARED_SCENE"].flatMap(Int.init)
-        for scene in selected.map({ [$0] }) ?? Array(0..<816) {
-            let input: Int
-            if scene < 192 { input = scene }
-            else if scene < 624 {
-                let extra = (scene - 192) % 144
-                input = (extra / 3) * 4 + extra % 3 + 1
-            } else if scene < 672 { input = (scene - 624) * 4 }
-            else if scene < 720 { input = scene - 672 + 192 }
-            else {
-                let extra = scene - 720
-                input = (extra / 12 % 2 == 0 ? 48 : 144) + (extra / 4 % 3) * 8 + extra % 4
+    @MainActor
+    func testResizableImageAndInheritedPaint() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            let images: [VUI.Image] = try (0..<4).map { profile in
+                let texture = try XCTUnwrap(VVD.Image(width: 4, height: 4, pixelFormat: .rgba8,
+                    data: Data(imageAlphaBytes(profile))).makeTexture(commandQueue: queue))
+                return VUI.Image(decorative: texture, scale: 1)
             }
-            let native = try decode(try XCTUnwrap(references[scene]))
-            let size = CGSize(width: 32, height: 32)
-            var first: [UInt8]?
-            for msaa in [false, true] {
-                for recorded in [false, true] {
-                    let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
-                    var environment = EnvironmentValues()
-                    environment.disableMSAA = !msaa
-                    var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
-                        environment: environment, viewport: CGRect(origin: .zero, size: size),
-                        contentOffset: .zero, contentScaleFactor: 1, resolution: size,
-                        commandBuffer: commands))
-                    retainedDeviceResources = context.deviceResources
-                    context.clear(with: .clear)
-                    if recorded {
-                        var recorder = context.recordingContext(size: size)
-                        draw(&recorder, image: images[input / 24 % 2 == 0 ? 0 : 2], scene: scene)
-                        recorder.recording!.moveContents().draw(in: context)
-                    } else { draw(&context, image: images[input / 24 % 2 == 0 ? 0 : 2], scene: scene) }
-                    let done = expectation(description: "resizable shared paint readback")
-                    commands.addCompletedHandler { _ in done.fulfill() }
-                    XCTAssertTrue(commands.commit())
-                    wait(for: [done], timeout: 10)
-                    let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
-                    if let output {
-                        try Data(pixels).write(to: URL(fileURLWithPath: output)
-                            .appendingPathComponent("vui-\(scene)-\(msaa)-\(recorded).rgba"))
+            var retainedDeviceResources: AnyObject?
+            let output = ProcessInfo.processInfo.environment["VUI_RESIZABLE_SHARED_CAPTURE_DIRECTORY"]
+            let selected = ProcessInfo.processInfo.environment["VUI_RESIZABLE_SHARED_SCENE"].flatMap(Int.init)
+            for scene in selected.map({ [$0] }) ?? Array(0..<816) {
+                let input: Int
+                if scene < 192 { input = scene }
+                else if scene < 624 {
+                    let extra = (scene - 192) % 144
+                    input = (extra / 3) * 4 + extra % 3 + 1
+                } else if scene < 672 { input = (scene - 624) * 4 }
+                else if scene < 720 { input = scene - 672 + 192 }
+                else {
+                    let extra = scene - 720
+                    input = (extra / 12 % 2 == 0 ? 48 : 144) + (extra / 4 % 3) * 8 + extra % 4
+                }
+                let native = try decode(try XCTUnwrap(references[scene]))
+                let size = CGSize(width: 32, height: 32)
+                var first: [UInt8]?
+                for msaa in [false, true] {
+                    for recorded in [false, true] {
+                        let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+                        var environment = EnvironmentValues()
+                        environment.disableMSAA = !msaa
+                        var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
+                            environment: environment, viewport: CGRect(origin: .zero, size: size),
+                            contentOffset: .zero, contentScaleFactor: 1, resolution: size,
+                            commandBuffer: commands))
+                        retainedDeviceResources = context.deviceResources
+                        context.clear(with: .clear)
+                        if recorded {
+                            var recorder = context.recordingContext(size: size)
+                            draw(&recorder, image: images[input / 24 % 2 == 0 ? 0 : 2], scene: scene)
+                            recorder.recording!.moveContents().draw(in: context)
+                        } else { draw(&context, image: images[input / 24 % 2 == 0 ? 0 : 2], scene: scene) }
+                        let done = expectation(description: "resizable shared paint readback")
+                        commands.addCompletedHandler { _ in done.fulfill() }
+                        XCTAssertNoThrow(try commands.commit())
+                        wait(for: [done], timeout: 10)
+                        let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
+                        if let output {
+                            try Data(pixels).write(to: URL(fileURLWithPath: output)
+                                .appendingPathComponent("vui-\(scene)-\(msaa)-\(recorded).rgba"))
+                        }
+                        XCTAssertEqual(pixels.count, native.count)
+                        let maximum = zip(pixels, native).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                        XCTAssertLessThanOrEqual(maximum, 2,
+                            "scene \(scene), MSAA \(msaa), recorded \(recorded), max \(maximum)")
+                        if let first { XCTAssertTrue(first == pixels, "scene \(scene), replay/MSAA row") }
+                        else { first = pixels }
+                        withExtendedLifetime(retainedDeviceResources) {}
                     }
-                    XCTAssertEqual(pixels.count, native.count)
-                    let maximum = zip(pixels, native).map { abs(Int($0) - Int($1)) }.max() ?? 0
-                    XCTAssertLessThanOrEqual(maximum, 2,
-                        "scene \(scene), MSAA \(msaa), recorded \(recorded), max \(maximum)")
-                    if let first { XCTAssertTrue(first == pixels, "scene \(scene), replay/MSAA row") }
-                    else { first = pixels }
-                    withExtendedLifetime(retainedDeviceResources) {}
                 }
             }
         }

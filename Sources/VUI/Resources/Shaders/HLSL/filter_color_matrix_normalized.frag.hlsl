@@ -6,7 +6,7 @@
 //
 
 #define NORMALIZED_COLOR
-#include "filter_color_matrix.frag.hlsl"
+#include "filter_color_matrix.wout.frag.hlsl"
 
 float4 filter_color_matrix_normalized(FragmentInput input) : SV_Target0
 {

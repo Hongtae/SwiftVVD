@@ -46,11 +46,14 @@ extension RBDisplayList.GenericClip where Coverage == RBCoverage.Primitive {
         let region = CGRect(x: Int(scissor.x), y: Int(scissor.y),
                             width: Int(scissor.z), height: Int(scissor.w))
         let preservesOutside = mode == 1 && !first
-        guard let lowering = coverage.lowering(pixelTransform: pixels, clipBounds: region,
+        guard var lowering = coverage.lowering(pixelTransform: pixels, clipBounds: region,
             mayDiscardAlpha: preservesOutside, requiresClipCoverage: !preservesOutside) else { return false }
+        // Round the transformed rectangle point to Float before viewport projection.
+        if lowering.pixelTransform == nil { lowering.pixelTransform = pixels }
         let draw = RBPrimitiveColorDraw(lowering: lowering,
             color: SIMD4(repeating: Float(Float16(alpha))),
-            transform: pixels.concatenating(pass.pixelToClip), viewport: pass.viewport)
+            transform: pixels.concatenating(pass.pixelToClip), viewport: pass.viewport,
+            rasterViewport: RBPrimitiveRaster.viewport(for: lowering, in: pass.viewport))
         var constants = draw.constants
         constants.append(Data(count: max(0, 40 - constants.count)))
         if pass.clipDepthState == .write {
@@ -66,7 +69,7 @@ extension RBDisplayList.GenericClip where Coverage == RBCoverage.Primitive {
             state: SIMD2(4, UInt32(mode == 1 ? (first ? 21 : 22) : (first ? 19 : 20)) << 16),
             bounds: draw.bounds, scissor: scissor, read: first ? 0 : 1, write: 1,
             indexDraws: pass.device.primitiveIndexDraws(hasInnerMesh: draw.hasInnerMesh),
-            depthState: pass.clipDepthState)
+            depthState: pass.clipDepthState, rasterViewport: draw.rasterViewport)
     }
 
     private var pixelTransform: CGAffineTransform {

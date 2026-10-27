@@ -16,7 +16,8 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
         #if canImport(Metal)
         let context = try XCTUnwrap(makeGraphicsDeviceContext(api: .metal))
         if ProcessInfo.processInfo.environment["VUI_PRIMITIVE_FORCE_FLOAT_OUTPUT"] == "1" {
-            return GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(context.device, features: []))
+            return GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(context.device,
+                features: context.device.features.subtracting([.float16Arithmetic, .float16InputOutput])))
         }
         return context
         #else
@@ -26,12 +27,14 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
 
     func testPrimitiveShaderVariantsRequireBothDeviceFeatures() throws {
         #if canImport(Metal)
+        defer { RBDevice.purgeSharedDevices() }
         let base = try XCTUnwrap(makeGraphicsDeviceContext(api: .metal))
         let required: GraphicsDeviceFeatures = [.float16Arithmetic, .float16InputOutput]
         XCTAssertTrue(base.device.features.isSuperset(of: required))
         var retained: [RenderDeviceResources] = []
         for features: GraphicsDeviceFeatures in [[], [.float16Arithmetic], [.float16InputOutput], required] {
-            let device = GraphicsDeviceFeatureMask(base.device, features: features)
+            let device = GraphicsDeviceFeatureMask(base.device,
+                features: base.device.features.subtracting(required).union(features))
             let queue = try XCTUnwrap(device.makeCommandQueue(flags: .render))
             let deviceResources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
             let half = features == required
@@ -43,14 +46,48 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
             XCTAssertTrue(deviceResources === RenderDeviceResources.sharedInstance(commandQueue: otherQueue))
             let deviceContext = GraphicsDeviceContext(device: device)
             XCTAssertTrue(RenderDeviceResources.cache(in: deviceContext))
-            XCTAssertTrue(deviceContext.cachedDeviceResources["VUI.RenderDeviceResources"] === deviceResources)
+            let cached = try XCTUnwrap(deviceContext.cachedDeviceResources["VUI.RenderDeviceResources"]
+                as? RenderDeviceResources)
+            XCTAssertTrue(cached.renderDevice === RBDevice.sharedDevice(device).rbDevice)
+            XCTAssertFalse(cached === deviceResources)
+            XCTAssertEqual(cached.primitiveOutputUsesFloat16, half)
             let outputs = device.loadedShaderOutputs.filter {
                 ($0.key.hasPrefix("primitive_") && $0.key.hasSuffix(".frag") &&
-                 !["primitive_image.frag", "primitive_image_blend.frag",
+                 !["primitive_image.rte16.wout.frag", "primitive_image_blend.rte16.wout.frag",
                    "primitive_image_line.frag"].contains($0.key))
                     || $0.key.hasPrefix("plane_color")
             }
-            let suffix = half ? "_half.frag" : ".frag"
+            func shaderName(_ base: String, halfArithmetic: Bool = false) -> String {
+                let name = base + (halfArithmetic && half ? "_half" : "")
+                let halfOutput = half && !halfArithmetic
+                let matches = device.loadedShaderOutputs.keys.filter { resource in
+                    let components = resource.split(separator: ".")
+                    return components.first == Substring(name) && components.last == "frag" &&
+                        components.contains("16") == halfOutput
+                }
+                XCTAssertEqual(matches.count, 1, "Unique output variant for \(name)")
+                return matches.first ?? ""
+            }
+            XCTAssertEqual(device.loadedShaderOutputs[shaderName("path_blend_color_task", halfArithmetic: true)], [.float4, .float4])
+            XCTAssertNotNil(deviceResources.renderState(shader: .pathBlendColorTask,
+                colorFormat: .rgba8Unorm, depthFormat: .invalid, blendState: .opaque,
+                sampleCount: 1, hasPassAttachments: true))
+            XCTAssertEqual(device.loadedShaderOutputs[shaderName("path_blend_gradient_task", halfArithmetic: true)], [.float4, .float4])
+            XCTAssertNotNil(deviceResources.renderState(shader: .pathBlendGradientTask,
+                colorFormat: .rgba8Unorm, depthFormat: .invalid, blendState: .opaque,
+                sampleCount: 1, hasPassAttachments: true))
+            XCTAssertEqual(device.loadedShaderOutputs[shaderName("path_blend_image_task", halfArithmetic: true)], [.float4, .float4])
+            XCTAssertNotNil(deviceResources.renderState(shader: .pathBlendImageTask,
+                colorFormat: .rgba8Unorm, depthFormat: .invalid, blendState: .opaque,
+                sampleCount: 1, hasPassAttachments: true))
+            XCTAssertEqual(device.loadedShaderOutputs[shaderName("task_blend_image", halfArithmetic: true)], [.float4])
+            XCTAssertNotNil(deviceResources.renderState(shader: .taskBlendImage,
+                colorFormat: .rgba8Unorm, depthFormat: .invalid, blendState: .opaque,
+                sampleCount: 1, hasPassAttachments: true))
+            XCTAssertEqual(device.loadedShaderOutputs[shaderName("primitive_blend_gradient_task", halfArithmetic: true)], [.float4])
+            XCTAssertNotNil(deviceResources.renderState(shader: .primitiveBlendGradientTask,
+                colorFormat: .rgba8Unorm, depthFormat: .invalid, blendState: .opaque,
+                sampleCount: 1, hasPassAttachments: true))
             let colorShaders = ["plane_color", "primitive_color", "primitive_color_hard",
                 "primitive_color_stroke", "primitive_color_inverse", "primitive_group",
                 "primitive_linear_gradient", "primitive_radial_gradient",
@@ -61,19 +98,32 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
                 "primitive_color_inverse_layer", "primitive_masked_color_layer"]
             let coverageShaders = ["primitive_coverage", "primitive_coverage_inverse",
                 "primitive_coverage_depth", "primitive_coverage_inverse_depth"]
-            XCTAssertEqual(Set(outputs.keys), Set((colorShaders + coverageShaders).map { $0 + suffix }))
+            let attachmentShaders = ["primitive_blend_color", "primitive_masked_blend_color",
+                "primitive_blend_gradient_task"]
+            let fixedFloatShaders = ["primitive_gradient_task.rte16.p16c.frag", "primitive_gradient_task_layer.rte16.p16c.frag"]
+            XCTAssertEqual(Set(outputs.keys), Set(colorShaders.map { shaderName($0) } + coverageShaders.map { shaderName($0) } +
+                attachmentShaders.map { shaderName($0, halfArithmetic: true) } + fixedFloatShaders))
+            // Framebuffer fetch requires matching Float input/output types,
+            // independently of the blend's intermediate arithmetic precision.
+            for name in attachmentShaders {
+                XCTAssertEqual(outputs[shaderName(name, halfArithmetic: true)], [.float4], name)
+            }
+            for name in fixedFloatShaders {
+                XCTAssertEqual(outputs[name], [.float4], name)
+            }
             for name in colorShaders {
-                XCTAssertEqual(outputs[name + suffix], [half ? .half4 : .float4], name)
+                XCTAssertEqual(outputs[shaderName(name)], [half ? .half4 : .float4], name)
             }
             // Coverage writes the two-channel mask attachment, including its
             // depth-output variants; color shaders keep four-channel outputs.
             for name in coverageShaders {
-                XCTAssertEqual(outputs[name + suffix], [half ? .half2 : .float2], name)
+                XCTAssertEqual(outputs[shaderName(name)], [half ? .half2 : .float2], name)
             }
             XCTAssertEqual(device.loadedShaderOutputs["primitive_gradient.vert"], [.float2, .float2])
             // Image modules retain their own output precision contract.
-            XCTAssertEqual(device.loadedShaderOutputs["primitive_image.frag"], [.half4])
-            XCTAssertEqual(device.loadedShaderOutputs["primitive_image_blend.frag"], [.half4])
+            // Fragment interfaces are widened independently of Half arithmetic.
+            XCTAssertEqual(device.loadedShaderOutputs["primitive_image.rte16.wout.frag"], [.float4])
+            XCTAssertEqual(device.loadedShaderOutputs["primitive_image_blend.rte16.wout.frag"], [.float4])
             XCTAssertEqual(device.loadedShaderOutputs["primitive_image_line.frag"], [.float4])
             XCTAssertEqual(device.loadedShaderOutputs["primitive_image_line.vert"], [.float2, .float2])
             for shader: _Shader in [.planeColor, .primitiveColor, .primitiveColorHard, .primitiveColorStroke,
@@ -137,7 +187,7 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
         try draw(&context)
         let done = expectation(description: "primitive readback")
         commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertTrue(commands.commit())
+        XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 10)
         let data = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
         return Array(UnsafeRawBufferPointer(start: try XCTUnwrap(data.contents()),

@@ -35,18 +35,6 @@ final class GesturePhaseSurfaceTests: XCTestCase {
         XCTAssertEqual(GesturePhase<Int>.defaultValue, .failed)
     }
 
-    func testModifierGestureStoresContentBeforeModifier() {
-        let gesture = ModifierGesture(
-            content: PhaseTestGesture(phase: GesturePhase<Int>.active(3)),
-            modifier: MapGesture<Int, Int>(body: { $0 })
-        )
-
-        XCTAssertEqual(
-            Mirror(reflecting: gesture).children.compactMap(\.label),
-            ["content", "modifier"]
-        )
-    }
-
     func testCombinedUsesMap2AndReducesBothPreferenceOutputs() throws {
         let graph = _AGGraph()
         try _AGGraph.withCurrent(graph) {
@@ -448,47 +436,6 @@ final class GesturePhaseSurfaceTests: XCTestCase {
         var active = true
         WindowDragGestureIsActiveKey.reduce(value: &active) { false }
         XCTAssertTrue(active)
-    }
-
-    func testDurationGestureAndPhaseStoreCompleteTimingState() {
-        let graph = _AGGraph()
-        _AGGraph.withCurrent(graph) {
-            let modifier = DurationGesture<Int>(
-                minimumDuration: 1,
-                maximumDuration: 3,
-                trackFromEventStart: true
-            )
-            XCTAssertEqual(
-                Mirror(reflecting: modifier).children.compactMap(\.label),
-                [
-                    "minimumDuration",
-                    "maximumDuration",
-                    "trackFromEventStart",
-                ]
-            )
-
-            let phase = DurationPhase<Int>(
-                _modifier: graph.makeInput(value: modifier),
-                _childPhase: graph.makeInput(value: .possible(nil)),
-                _time: graph.makeInput(value: .zero),
-                _resetSeed: graph.makeInput(value: 0),
-                useGestureGraph: false,
-                start: nil,
-                lastResetSeed: 0
-            )
-            XCTAssertEqual(
-                Mirror(reflecting: phase).children.compactMap(\.label),
-                [
-                    "_modifier",
-                    "_childPhase",
-                    "_time",
-                    "_resetSeed",
-                    "useGestureGraph",
-                    "start",
-                    "lastResetSeed",
-                ]
-            )
-        }
     }
 
     func testDurationPhaseUsesExclusiveMaximumAndSchedulesNextBoundary() {

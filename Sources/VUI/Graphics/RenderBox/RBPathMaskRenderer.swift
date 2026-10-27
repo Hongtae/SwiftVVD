@@ -17,7 +17,7 @@ struct RBPathMaskRenderer {
         let width = context.renderTargets.width
         let height = context.renderTargets.height
         let viewport = CGRect(x: 0, y: 0, width: width, height: height)
-        let clip = buffer.clipBounds.intersection(viewport)
+        let clip = buffer.clipBounds.intersectionBounds(viewport)
         guard !clip.isNull, !clip.isEmpty else { return nil }
         let scissor = ScissorRect(x: Int(clip.minX), y: Int(clip.minY),
                                   width: Int(clip.width), height: Int(clip.height))
@@ -27,11 +27,11 @@ struct RBPathMaskRenderer {
             let mask = device.makeTexture(descriptor: TextureDescriptor(
                 textureType: .type2D, pixelFormat: .r16Float, width: width, height: height,
                 usage: [.renderTarget, .sampled])),
-            let state = context.deviceResources.renderState(shader: .pathExterior,
+            let state = context.deviceResources.renderState(frame: context.drawingBackend.renderFrame, shader: .pathExterior,
                 colorFormat: .rg16Float, depthFormat: .invalid,
                 blendState: BlendState(sourceBlendFactor: .one, destinationBlendFactor: .one,
                                        blendOperation: .add, writeMask: .green), sampleCount: 1),
-            let resolveState = context.deviceResources.renderState(shader: .pathResolve,
+            let resolveState = context.deviceResources.renderState(frame: context.drawingBackend.renderFrame, shader: .pathResolve,
                 colorFormat: .r16Float, depthFormat: .invalid, blendState: .opaque, sampleCount: 1),
             let data = buffer.data.withUnsafeBytes({ context.makeBuffer($0) }),
             let inputs = device.makeShaderBindingSet(layout: ShaderBindingSetLayout(bindings: [
@@ -60,9 +60,17 @@ struct RBPathMaskRenderer {
         encoder.setCullMode(.none)
         encoder.setResource(inputs, index: 0)
         withUnsafeBytes(of: globals) { encoder.pushConstant(stages: .vertex, offset: 0, data: $0) }
-        encoder.drawIndexed(indexCount: 64, indexType: .uint16,
-            indexBuffer: indexBuffer.buffer, indexBufferOffset: indexBuffer.offset,
-            instanceCount: (buffer.edges + 12) / 13, baseVertex: 0, baseInstance: 0)
+        if context.deviceResources.usesOrderedPathAccumulation {
+            for edge in 0..<buffer.edges {
+                encoder.drawIndexed(indexCount: 4, indexType: .uint16,
+                    indexBuffer: indexBuffer.buffer, indexBufferOffset: indexBuffer.offset,
+                    instanceCount: 1, baseVertex: edge * 4, baseInstance: 0)
+            }
+        } else {
+            encoder.drawIndexed(indexCount: 64, indexType: .uint16,
+                indexBuffer: indexBuffer.buffer, indexBufferOffset: indexBuffer.offset,
+                instanceCount: (buffer.edges + 12) / 13, baseVertex: 0, baseInstance: 0)
+        }
         pass.end()
 
         guard let resolve = context.beginRenderPass(viewport: viewport, renderTarget: mask,

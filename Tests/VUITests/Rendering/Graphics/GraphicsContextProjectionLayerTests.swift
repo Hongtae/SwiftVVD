@@ -55,7 +55,7 @@ final class GraphicsContextProjectionLayerTests: XCTestCase {
                     context.finish()
                     let done = expectation(description: "projection layer readback")
                     commands.addCompletedHandler { _ in done.fulfill() }
-                    XCTAssertTrue(commands.commit())
+                    XCTAssertNoThrow(try commands.commit())
                     wait(for: [done], timeout: 10)
                     let actual = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
                     if let folder = ProcessInfo.processInfo.environment["VUI_PROJECTION_LAYER_CAPTURE_DIRECTORY"] {

@@ -77,7 +77,7 @@ final class RBMaskedEffectTests: XCTestCase {
                 context.finish()
                 let done = expectation(description: "Outer clip child GPU completion")
                 commands.addCompletedHandler { _ in done.fulfill() }
-                XCTAssertTrue(commands.commit())
+                XCTAssertNoThrow(try commands.commit())
                 wait(for: [done], timeout: 15)
                 let pixels = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
                 let expected = reference[scene * 2304..<(scene + 1) * 2304]

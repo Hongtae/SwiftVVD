@@ -1,3 +1,4 @@
+import Synchronization
 import XCTest
 import VVD
 @testable import VUI
@@ -91,7 +92,7 @@ final class GraphicsContextPathStrokeGeometryTests: XCTestCase {
             descriptor: RenderPassDescriptor(
                 colorAttachments: [.init(renderTarget: context.renderTargets.source)],
                 depthStencilAttachment: .init(renderTarget: context.stencilBuffer)
-            ), sampleCount: 1
+            ), viewport: context.viewport, sampleCount: 1
         )
         // This fixture retains the tessellated fallback's vertex and upload
         // contract. Analytic point/instance and raster guards are independent.
@@ -488,22 +489,22 @@ final class GraphicsContextPathStrokeGeometryTests: XCTestCase {
             pass.end()
             context.drawSource()
             let condition = NSCondition()
-            var completed = false
+            let completed = Mutex(false)
             commands.addCompletedHandler { _ in
                 condition.lock()
-                completed = true
+                completed.withLock { $0 = true }
                 condition.broadcast()
                 condition.unlock()
             }
             condition.lock()
-            XCTAssertTrue(commands.commit())
+            XCTAssertNoThrow(try commands.commit())
             let timeout = Date(timeIntervalSinceNow: 5)
-            while !completed {
+            while !completed.withLock({ $0 }) {
                 if !condition.wait(until: timeout) { break }
             }
             condition.unlock()
-            XCTAssertTrue(completed, "GPU command buffer timed out")
-            guard completed else { return [] }
+            XCTAssertTrue(completed.withLock({ $0 }), "GPU command buffer timed out")
+            guard completed.withLock({ $0 }) else { return [] }
             let staging = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
             let contents = try XCTUnwrap(staging.contents())
             return Array(UnsafeRawBufferPointer(start: contents, count: 32 * 32 * 4))

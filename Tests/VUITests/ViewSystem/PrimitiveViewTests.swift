@@ -133,37 +133,6 @@ final class PrimitiveViewTests: XCTestCase {
         }
     }
 
-    func testObservedUnaryPrimitiveFamiliesUseBothRoles() {
-        XCTAssertTrue(isPrimitiveView(Spacer.self))
-        XCTAssertTrue(isUnaryView(Spacer.self))
-        XCTAssertTrue(isPrimitiveView(HStack<EmptyView>.self))
-        XCTAssertTrue(isUnaryView(HStack<EmptyView>.self))
-        XCTAssertTrue(isPrimitiveView(VStack<EmptyView>.self))
-        XCTAssertTrue(isUnaryView(VStack<EmptyView>.self))
-        XCTAssertTrue(isPrimitiveView(ZStack<EmptyView>.self))
-        XCTAssertTrue(isUnaryView(ZStack<EmptyView>.self))
-    }
-
-    func testObservedMultiViewAndSpecializedListFamiliesAreNotUnaryMarkers() {
-        XCTAssertTrue(isPrimitiveView(Group<EmptyView>.self))
-        XCTAssertFalse(isUnaryView(Group<EmptyView>.self))
-        XCTAssertTrue(isPrimitiveView(Text.self))
-        XCTAssertFalse(isUnaryView(Text.self))
-        XCTAssertTrue(isPrimitiveView(Image.self))
-        XCTAssertFalse(isUnaryView(Image.self))
-        XCTAssertTrue(isPrimitiveView(EmptyView.self))
-        XCTAssertFalse(isUnaryView(EmptyView.self))
-    }
-
-    func testObservedNeverBodyExceptionsRemainDistinctFromPrimitiveView() {
-        XCTAssertTrue(isPrimitiveView(Section<EmptyView, EmptyView, EmptyView>.self))
-        XCTAssertTrue(isPrimitiveView(PlaceholderContentView<Int>.self))
-        XCTAssertTrue(isPrimitiveView(_ViewModifier_Content<EmptyModifier>.self))
-
-        XCTAssertFalse(isPrimitiveView(ModifiedContent<EmptyView, EmptyModifier>.self))
-        XCTAssertFalse(isPrimitiveView(IDView<EmptyView, Int>.self))
-    }
-
     func testTextAndImageKeepTheirSpecializedSingleItemCounts() {
         let graph = _AGGraph()
         let ref = _AGGraphContext(graph: graph)

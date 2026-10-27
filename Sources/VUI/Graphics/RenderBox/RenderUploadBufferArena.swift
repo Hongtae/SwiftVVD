@@ -9,15 +9,10 @@ import Foundation
 import VVD
 
 final class RenderUploadBufferArena {
-    // Contexts encoding into one command buffer share this arena. Slices are
-    // monotonic so deferred backend encoders never observe overwritten data.
-    private static let defaultCapacity = 256 * 1024
-    private static let capacityAlignment = 4096
+    // Typed copying and portable flush stay here; Frame owns region allocation.
     static let allocationAlignment = 16
 
     unowned let frame: RBRenderFrame
-    private unowned var current: RBBuffer?
-    private var endOffset: Int = 0
 
     init(frame: RBRenderFrame) {
         self.frame = frame
@@ -30,52 +25,38 @@ final class RenderUploadBufferArena {
         }
     }
 
+    func copyTransport<T>(_ values: [T]) -> RBBufferRegion? {
+        values.withUnsafeBytes { copyTransport($0, alignment: MemoryLayout<T>.alignment) }
+    }
+
+    func copyTransport(_ bytes: UnsafeRawBufferPointer, alignment: Int) -> RBBufferRegion? {
+        copy(bytes, alignment: alignment, transport: true)
+    }
+
     func copy(
         _ bytes: UnsafeRawBufferPointer,
         alignment requestedAlignment: Int
     ) -> RBBufferRegion? {
+        copy(bytes, alignment: requestedAlignment, transport: false)
+    }
+
+    private func copy(_ bytes: UnsafeRawBufferPointer, alignment requestedAlignment: Int,
+                      transport: Bool) -> RBBufferRegion? {
         guard bytes.count > 0, let source = bytes.baseAddress else {
             return nil
         }
 
-        guard let region = allocate(length: bytes.count,
-                                    alignment: max(Self.allocationAlignment, requestedAlignment)) else { return nil }
+        let alignment = max(Self.allocationAlignment, requestedAlignment)
+        let allocation = transport
+            ? frame.allocateTransportBufferRegion(length: bytes.count, alignment: alignment)
+            : allocate(length: bytes.count, alignment: alignment)
+        guard let region = allocation else { return nil }
         region.resource.contents.advanced(by: region.offset).copyMemory(from: source, byteCount: bytes.count)
         region.buffer.flush()
         return region
     }
 
     func allocate(length: Int, alignment: Int) -> RBBufferRegion? {
-        precondition(length > 0 && alignment.isPowerOfTwo)
-        if let chunk = current {
-            let offset = endOffset.alignedUp(
-                toMultipleOf: alignment
-            )
-            if length <= chunk.length,
-               offset <= chunk.length - length {
-                endOffset = offset + length
-                return RBBufferRegion(resource: chunk, offset: offset, size: length)
-            }
-        }
-
-        let minimumCapacity = max(
-            Self.defaultCapacity,
-            length
-        )
-        let capacity = minimumCapacity.alignedUp(
-            toMultipleOf: Self.capacityAlignment
-        )
-        guard let buffer = frame.device.graphicsDevice?.makeBuffer(
-            length: capacity,
-            storageMode: .shared,
-            cpuCacheMode: .writeCombined
-        ), let resource = RBBuffer(buffer: buffer) else {
-            return nil
-        }
-
-        _ = frame.bufferID(resource)
-        current = resource
-        endOffset = length
-        return RBBufferRegion(resource: resource, offset: 0, size: length)
+        frame.allocateBufferRegion(length: length, alignment: alignment)
     }
 }

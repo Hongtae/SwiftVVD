@@ -9,8 +9,25 @@ import Foundation
 import VVD
 
 extension RBRenderPass {
+    func resolveSRGBAlpha() -> Bool {
+        precondition(outputAttachment == 0)
+        guard let bindings = deviceResources.alphaTransferBindings else { return false }
+        guard let scissor else { return true }
+        var firstBank: UInt32 = [.rgba8Unorm_srgb, .bgra8Unorm_srgb].contains(colorFormat) ? 0 : 1
+        if colorFormat == .rgba16Float { firstBank = colorSpace == .sRGB ? 2 : 3 }
+        let rectangle = CGRect(x: Int(bounds.origin.x), y: Int(bounds.origin.y),
+                               width: Int(bounds.size.x), height: Int(bounds.size.y))
+        guard append(shader: .taskResolveAlpha,
+            vertices: planeVertices(rectangle, transform: pixelToClip, color: SIMD4(repeating: 1)),
+            blend: .opaque, constants: withUnsafeBytes(of: &firstBank) { Data($0) },
+            state: SIMD2(0x62, 0), bounds: rectangle, scissor: scissor,
+            read: 2, write: 2, bindings: bindings) else { return false }
+        depth += 1
+        return true
+    }
+
     func renderPlane(rect: CGRect, transform: CGAffineTransform, color: SIMD4<Float>,
-                     bounds: CGRect, scissor: SIMD4<UInt32>) -> Bool {
+                     bounds: CGRect, scissor: SIMD4<UInt32>, blend: RBBlendFunction = .normal) -> Bool {
         let origin = Vector2(CGFloat(Float(rect.minX)), CGFloat(Float(rect.minY))).applying(transform).float2
         let width = CGFloat(Float(rect.width)), height = CGFloat(Float(rect.height))
         let axisX = SIMD2(Float(width * transform.a), Float(width * transform.b))
@@ -20,12 +37,17 @@ extension RBRenderPass {
                                origin.1.addingProduct(y, axisY.y).addingProduct(x, axisX.y)),
                     texcoord: (0, 0), color: (color.x, color.y, color.z, color.w))
         }
-        let opaque = color.w == 1
+        let opaque = blend == .normal && color.w == 1
+        let factors = blend == .normal ? (opaque ? .opaque : colorBlend) :
+            blend.colorBlendState(partialCoverage: false)!
+        let blendBits = blend == .normal ? blendStateBits(opaque: opaque) : blend.function << 16
         let output: UInt8 = outputAttachment == 2 ? 4 : 2
+        let constants = outputAttachment == 0 && !usesScalarColor
+            ? withUnsafeBytes(of: color) { Data($0) } : nil
         return append(shader: outputAttachment == 2 ? .layerPlane : usesScalarColor ? .planeScalarColor : .passPlane,
             vertices: [vertex(0, 0), vertex(1, 0), vertex(1, 1), vertex(0, 1)],
-            blend: opaque ? .opaque : colorBlend,
-            state: SIMD2(2, blendStateBits(opaque: opaque)), bounds: bounds, scissor: scissor,
+            blend: factors, constants: constants,
+            state: SIMD2(2, blendBits), bounds: bounds, scissor: scissor,
             read: opaque ? 0 : output, write: output, depthState: opaque ? .write : .read)
     }
 }
