@@ -2,7 +2,7 @@
 //  File: MetalCommandBuffer.swift
 //  Author: Hongtae Kim (tiff2766@gmail.com)
 //
-//  Copyright (c) 2022-2025 Hongtae Kim. All rights reserved.
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
 #if ENABLE_METAL
@@ -29,7 +29,7 @@ final class MetalCommandBuffer: CommandBuffer, @unchecked Sendable {
         case signalSemaphore(MetalSemaphore, UInt64)
     }
     private var encodings: [Encoding] = []
-    private var completedHandlers: [CommandBufferHandler] = []
+    private var completedHandlers: [@Sendable (CommandBuffer, CommandBufferError?) -> Void] = []
 
     private let lock = NSLock()
     private var _status: CommandBufferStatus
@@ -147,7 +147,9 @@ final class MetalCommandBuffer: CommandBuffer, @unchecked Sendable {
                 let attachment = MTLRenderPassDepthAttachmentDescriptor()
                 attachment.texture = rt.texture
                 attachment.clearDepth = descriptor.depthStencilAttachment.clearDepth
-                attachment.loadAction = mtlLoadAction(descriptor.depthStencilAttachment.loadAction)
+                attachment.loadAction = mtlLoadAction(
+                    descriptor.depthStencilAttachment.depthLoadAction ??
+                    descriptor.depthStencilAttachment.loadAction)
                 attachment.storeAction = mtlStoreAction(descriptor.depthStencilAttachment.storeAction)
                 if let resolveTarget = descriptor.depthStencilAttachment.resolveTarget {
                     assert(resolveTarget is MetalTexture)
@@ -179,7 +181,9 @@ final class MetalCommandBuffer: CommandBuffer, @unchecked Sendable {
                 let attachment = MTLRenderPassStencilAttachmentDescriptor()
                 attachment.texture = rt.texture
                 attachment.clearStencil = descriptor.depthStencilAttachment.clearStencil
-                attachment.loadAction = mtlLoadAction(descriptor.depthStencilAttachment.loadAction)
+                attachment.loadAction = mtlLoadAction(
+                    descriptor.depthStencilAttachment.stencilLoadAction ??
+                    descriptor.depthStencilAttachment.loadAction)
                 attachment.storeAction = mtlStoreAction(descriptor.depthStencilAttachment.storeAction)
                 if let resolveTarget = descriptor.depthStencilAttachment.resolveTarget {
                     assert(resolveTarget is MetalTexture)
@@ -275,18 +279,23 @@ final class MetalCommandBuffer: CommandBuffer, @unchecked Sendable {
         }
     }
 
-    func addCompletedHandler(_ handler: @escaping CommandBufferHandler) {
+    func addCompletedHandler(_ handler: @escaping @Sendable (CommandBuffer) -> Void) {
+        self.lock.withLock {
+            self.completedHandlers.append { buffer, _ in handler(buffer) }
+        }
+    }
+
+    func addCompletedHandler(_ handler: @escaping @Sendable (CommandBuffer, CommandBufferError?) -> Void) {
         self.lock.withLock {
             self.completedHandlers.append(handler)
         }
     }
 
-    func commit() -> Bool {
+    func commit() throws(CommandBufferError) {
         self.lock.lock()
         defer { self.lock.unlock() }
         if self._status != .ready {
-            Log.err("CommandBuffer.commit failed: CommandBuffer is not in ready state.")
-            return false
+            throw .invalidState(message: "CommandBuffer is not in ready state.")
         }
 
         if let queue = (self.commandQueue as? MetalCommandQueue)?.queue {
@@ -306,26 +315,61 @@ final class MetalCommandBuffer: CommandBuffer, @unchecked Sendable {
                         buffer.encodeSignalEvent(semaphore.event, value: value)
                     case .encoder(let encoder):
                         if encoder.encode(buffer) == false {
-                            return false
+                            throw .submissionFailed(message: "Metal command encoding failed.")
                         }
                     }
                 }
 
-                buffer.addCompletedHandler { _ in
+                buffer.addCompletedHandler { completed in
+                    let error = Self.completionError(status: completed.status, error: completed.error)
                     let handlers = self.lock.withLock {
                         assert(self._status == .committed)
                         self._status = .ready
                         return self.completedHandlers
                     }
-                    handlers.forEach { $0(self) }
+                    handlers.forEach { $0(self, error) }
                 }
 
                 buffer.commit()
                 self._status = .committed
-                return true
+                return
             }
         }
-        return false
+        throw .submissionFailed(message: "Unable to create a Metal command buffer.")
+    }
+
+    static func completionError(status: MTLCommandBufferStatus,
+                                error: (any Error)?) -> CommandBufferError? {
+        guard status != .completed else { return nil }
+        let message = error.map { String(describing: $0) }
+            ?? "Metal command buffer failed with status \(status.rawValue) without an error description."
+        guard let error = error as? MTLCommandBufferError else {
+            return .executionFailed(message: message)
+        }
+        switch error.code {
+        case .internal:
+            return .internalError(message: message)
+        case .deviceRemoved:
+            return .deviceLost(message: message)
+        case .outOfMemory:
+            return .outOfMemory(message: message)
+        case .timeout:
+            return .timeout(message: message)
+        case .pageFault:
+            return .pageFault(message: message)
+        case .invalidResource:
+            return .invalidResource(message: message)
+        case .notPermitted:
+            return .accessDenied(message: message)
+        case .accessRevoked:
+            return .accessRevoked(message: message)
+        case .memoryless:
+            return .memorylessLimitExceeded(message: message)
+        case .stackOverflow:
+            return .stackOverflow(message: message)
+        default:
+            return .executionFailed(message: message)
+        }
     }
 
     func endEncoder(_ encoder: MetalCommandEncoder) {

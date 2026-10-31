@@ -2,7 +2,7 @@
 //  File: VulkanImage.swift
 //  Author: Hongtae Kim (tiff2766@gmail.com)
 //
-//  Copyright (c) 2022-2025 Hongtae Kim. All rights reserved.
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
 #if ENABLE_VULKAN
@@ -13,6 +13,7 @@ final class VulkanImage {
 
     var image: VkImage?
     var imageType: VkImageType
+    let createFlags: VkImageCreateFlags
     var format: VkFormat
     var extent: VkExtent3D
     var mipLevels: UInt32
@@ -20,11 +21,12 @@ final class VulkanImage {
     var samples: Int32
     var usage: VkImageUsageFlags
  
-    let memory: VulkanMemoryBlock?
+    let allocation: VulkanMemoryAllocation?
+    let heapAllocation: VulkanTextureHeapAllocation?
     let device: GraphicsDevice
 
     var isTransient: Bool {
-        if let flags = memory?.propertyFlags, flags & UInt32(VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT.rawValue) != 0 {
+        if let flags = allocation?.block.propertyFlags, flags & UInt32(VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT.rawValue) != 0 {
             return true
         }
         return usage & UInt32(VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT.rawValue) != 0
@@ -60,12 +62,17 @@ final class VulkanImage {
             self.previous = previous
         }
 
-        func submit(image: VulkanImage) -> Bool {
+        func submit(image: VulkanImage) throws(CommandBufferError) {
             guard let commands = source.makeCommandBuffer(),
                   let semaphore = source.device.makeSemaphore() as? VulkanTimelineSemaphore,
-                  let encoder = commands.makeCopyCommandEncoder() as? VulkanCopyCommandEncoder else { return false }
+                  let encoder = commands.makeCopyCommandEncoder() as? VulkanCopyCommandEncoder else {
+                throw .submissionFailed(message: "Unable to prepare an image ownership release.")
+            }
+            encoder.callback { image.accessHeap(in: $0) }
             if let previous {
-                guard let ready = previous.ready else { return false }
+                guard let ready = previous.ready else {
+                    throw .submissionFailed(message: "Previous image ownership release has no completion signal.")
+                }
                 encoder.waitSemaphore(ready.semaphore, value: 1, flags: VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT)
                 var acquire = previous.barrier
                 acquire.srcAccessMask = VK_ACCESS_2_NONE
@@ -80,12 +87,14 @@ final class VulkanImage {
             encoder.callback { VulkanImage.encodeBarrier(release, in: $0) }
             encoder.endEncoding()
             commands.encodeSignalSemaphore(semaphore, value: 1)
-            commands.addCompletedHandler { [image, previous] _ in
-                withExtendedLifetime((image, previous)) {}
+            // Completion only keeps these submitted-resource leases alive;
+            // it does not access their mutable ownership state.
+            let leases = UnsafeSendableBox((image, previous))
+            commands.addCompletedHandler { _ in
+                withExtendedLifetime(leases) {}
             }
-            guard commands.commit() else { return false }
+            try commands.commit()
             ready = semaphore
-            return true
         }
     }
 
@@ -96,6 +105,15 @@ final class VulkanImage {
             dependency.imageMemoryBarrierCount = 1
             dependency.pImageMemoryBarriers = pointer
             vkCmdPipelineBarrier2(commandBuffer, &dependency)
+        }
+    }
+
+    private func accessHeap(in commandBuffer: VkCommandBuffer) {
+        if let heapAllocation {
+            guard let accesses = VulkanCommandBuffer.heapAccesses else {
+                preconditionFailure("Heap image accesses require their command submission context.")
+            }
+            accesses.access(heapAllocation, in: commandBuffer)
         }
     }
 
@@ -113,12 +131,22 @@ final class VulkanImage {
         }
     }
 
-    init(device: VulkanGraphicsDevice, memory: VulkanMemoryBlock, image: VkImage, imageCreateInfo: VkImageCreateInfo) {
-        self.device = device
-        self.memory = memory
+    convenience init(device: VulkanGraphicsDevice, memory: VulkanMemoryBlock,
+                     image: VkImage, imageCreateInfo: VkImageCreateInfo) {
+        self.init(allocation: VulkanMemoryAllocation(device: device, taking: memory),
+                  image: image, imageCreateInfo: imageCreateInfo)
+    }
+
+    init(allocation: VulkanMemoryAllocation, image: VkImage,
+         imageCreateInfo: VkImageCreateInfo,
+         heapAllocation: VulkanTextureHeapAllocation? = nil) {
+        self.device = allocation.device
+        self.allocation = allocation
+        self.heapAllocation = heapAllocation
 
         self.image = image
         self.imageType = imageCreateInfo.imageType
+        self.createFlags = imageCreateInfo.flags
         self.format = imageCreateInfo.format
         self.extent = imageCreateInfo.extent
         self.mipLevels = imageCreateInfo.mipLevels
@@ -148,11 +176,13 @@ final class VulkanImage {
 
     init(device: VulkanGraphicsDevice, image: VkImage) {
         self.device = device
-        self.memory = nil
+        self.allocation = nil
+        self.heapAllocation = nil
         
         self.image = image
 
         self.imageType = VK_IMAGE_TYPE_1D
+        self.createFlags = 0
         self.format = VK_FORMAT_UNDEFINED
         self.extent = VkExtent3D(width: 0, height: 0, depth: 0)
         self.mipLevels = 1
@@ -173,12 +203,19 @@ final class VulkanImage {
             let device = self.device as! VulkanGraphicsDevice
             vkDestroyImage(device.device, image, device.allocationCallbacks)
         }
-        if var memory = self.memory {
-            memory.chunk!.pool.dealloc(&memory)
-        }
+        // Stored owners are released after the image handle is destroyed.
+        // Other images or explicit leases can keep the allocation alive.
     }
 
-    func makeImageView(format: PixelFormat, parent: VulkanImageView? = nil)-> VulkanImageView? {
+    func makeImageView(format: PixelFormat, descriptor: TextureDescriptor? = nil) -> VulkanImageView? {
+        guard let backing = makeViewBacking(format: format) else { return nil }
+        return VulkanImageView(backing: backing, descriptor: descriptor)
+    }
+
+    func makeViewBacking(format: PixelFormat, baseMip: UInt32 = 0, levelCount: UInt32? = nil,
+                         viewType: VkImageViewType? = nil, usage: VkImageUsageFlags? = nil,
+                         swizzle: TextureSwizzle = .identity, sampledOnly: Bool = false,
+                         samplingPreparation: (any VulkanSamplingPreparation)? = nil) -> VulkanImageViewBacking? {
         if self.usage & (UInt32(VK_IMAGE_USAGE_SAMPLED_BIT.rawValue) |
                          UInt32(VK_IMAGE_USAGE_STORAGE_BIT.rawValue) |
                          UInt32(VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT.rawValue) |
@@ -205,7 +242,7 @@ final class VulkanImage {
             case .type3D:
                 imageViewCreateInfo.viewType = VK_IMAGE_VIEW_TYPE_3D
             case .typeCube:
-                if self.arrayLayers > 1 {
+                if self.arrayLayers > 6 {
                     imageViewCreateInfo.viewType = VK_IMAGE_VIEW_TYPE_CUBE_ARRAY
                 } else {
                     imageViewCreateInfo.viewType = VK_IMAGE_VIEW_TYPE_CUBE
@@ -216,11 +253,12 @@ final class VulkanImage {
             }
 
             imageViewCreateInfo.format = format.vkFormat()
+            if let viewType { imageViewCreateInfo.viewType = viewType }
             imageViewCreateInfo.components = VkComponentMapping(
-                r: VK_COMPONENT_SWIZZLE_IDENTITY,
-                g: VK_COMPONENT_SWIZZLE_IDENTITY,
-                b: VK_COMPONENT_SWIZZLE_IDENTITY,
-                a: VK_COMPONENT_SWIZZLE_IDENTITY)
+                r: swizzle.red.vkComponent,
+                g: swizzle.green.vkComponent,
+                b: swizzle.blue.vkComponent,
+                a: swizzle.alpha.vkComponent)
 
             let pixelFormat = self.pixelFormat
             if pixelFormat.isColorFormat {
@@ -233,19 +271,27 @@ final class VulkanImage {
                 imageViewCreateInfo.subresourceRange.aspectMask |= UInt32(VK_IMAGE_ASPECT_STENCIL_BIT.rawValue)
             }
 
-            imageViewCreateInfo.subresourceRange.baseMipLevel = 0
+            imageViewCreateInfo.subresourceRange.baseMipLevel = baseMip
             imageViewCreateInfo.subresourceRange.baseArrayLayer = 0
             imageViewCreateInfo.subresourceRange.layerCount = self.arrayLayers
-            imageViewCreateInfo.subresourceRange.levelCount = self.mipLevels
+            imageViewCreateInfo.subresourceRange.levelCount = levelCount ?? self.mipLevels
 
             var imageView: VkImageView? = nil
             let device = self.device as! VulkanGraphicsDevice
-            let result = vkCreateImageView(device.device, &imageViewCreateInfo, device.allocationCallbacks, &imageView)
+            var viewUsage = VkImageViewUsageCreateInfo()
+            viewUsage.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO
+            viewUsage.usage = usage ?? self.usage
+            let result = withUnsafePointer(to: &viewUsage) {
+                imageViewCreateInfo.pNext = usage == nil ? nil : UnsafeRawPointer($0)
+                return vkCreateImageView(device.device, &imageViewCreateInfo, device.allocationCallbacks, &imageView)
+            }
             if result != VK_SUCCESS {
                Log.err("vkCreateImageView failed: \(result)")
                return nil
             }
-            return VulkanImageView(image: self, imageView: imageView!, parent: parent)
+            return VulkanImageViewBacking(image: self, imageView: imageView!, pixelFormat: format,
+                                          swizzle: swizzle, sampledOnly: sampledOnly,
+                                          samplingPreparation: samplingPreparation)
         }
         return nil
     }
@@ -268,6 +314,7 @@ final class VulkanImage {
         }
         let queue = ownership.queue
         precondition(queueFamilyIndex == queue.family.familyIndex)
+        accessHeap(in: commandBuffer)
 
         var barrier = VkImageMemoryBarrier2()
         barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2
@@ -299,6 +346,13 @@ final class VulkanImage {
 
         if barrier.srcStageMask == VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT  {
             barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT
+        }
+        if heapAllocation != nil {
+            // A layout transition can itself access aliased memory. Join the
+            // preceding whole-memory dependency, not just this image's most
+            // recent stage; another image can have read the same backing.
+            barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT
+            barrier.srcAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT
         }
         barrier.dstStageMask = stageBegin
 
@@ -376,11 +430,12 @@ final class VulkanImage {
     var height: Int      { Int(self.extent.height) }
     var depth: Int       { Int(self.extent.depth) }
     var mipmapCount: Int { Int(self.mipLevels) }
-    var arrayLength: Int { Int(self.arrayLayers) }
+    var arrayLength: Int { type == .typeCube ? Int(arrayLayers / 6) : Int(arrayLayers) }
     var sampleCount: Int { Int(self.samples) }
 
     var type: TextureType {
-        switch self.imageType {
+        if createFlags & UInt32(VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT.rawValue) != 0 { return .typeCube }
+        return switch self.imageType {
         case VK_IMAGE_TYPE_1D:  .type1D
         case VK_IMAGE_TYPE_2D:  .type2D
         case VK_IMAGE_TYPE_3D:  .type3D
@@ -418,4 +473,17 @@ final class VulkanImage {
         }
     }
 }
+private extension TextureSwizzle.Component {
+    var vkComponent: VkComponentSwizzle {
+        switch self {
+        case .zero: VK_COMPONENT_SWIZZLE_ZERO
+        case .one: VK_COMPONENT_SWIZZLE_ONE
+        case .red: VK_COMPONENT_SWIZZLE_R
+        case .green: VK_COMPONENT_SWIZZLE_G
+        case .blue: VK_COMPONENT_SWIZZLE_B
+        case .alpha: VK_COMPONENT_SWIZZLE_A
+        }
+    }
+}
+
 #endif //if ENABLE_VULKAN

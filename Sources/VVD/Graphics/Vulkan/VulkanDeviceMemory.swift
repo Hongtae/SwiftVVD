@@ -19,6 +19,26 @@ struct VulkanMemoryBlock {
     }
 }
 
+// Owns one pool allocation independently of the resources bound to it.
+// The block is transferred to this owner and must not be returned separately.
+final class VulkanMemoryAllocation {
+    let device: VulkanGraphicsDevice
+    let block: VulkanMemoryBlock
+
+    init(device: VulkanGraphicsDevice, taking block: VulkanMemoryBlock) {
+        precondition(block.chunk != nil)
+        self.device = device
+        self.block = block
+    }
+
+    deinit {
+        // Keep the device and its pools alive through the final block return.
+        var block = self.block
+        block.chunk!.pool.dealloc(&block)
+        withExtendedLifetime(device) {}
+    }
+}
+
 struct VulkanMemoryAllocationContext {
     let device: VkDevice
     let atomSize: VkDeviceSize

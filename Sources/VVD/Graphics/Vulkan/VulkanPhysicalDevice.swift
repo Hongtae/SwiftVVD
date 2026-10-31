@@ -20,6 +20,8 @@ final class VulkanPhysicalDeviceDescription: CustomStringConvertible {
     }
 
     let device: VkPhysicalDevice
+    /// The core API version available on this device under the instance's target.
+    let effectiveAPIVersion: UInt32
     private(set) lazy var name: String = {
         withUnsafeBytes(of: self.properties.deviceName) {
             String(cString: $0.baseAddress!.assumingMemoryBound(to: CChar.self))
@@ -41,12 +43,16 @@ final class VulkanPhysicalDeviceDescription: CustomStringConvertible {
     private(set) var deviceIDProperties: VkPhysicalDeviceIDProperties
     private(set) var deviceDriverProperties: VkPhysicalDeviceDriverProperties
     private(set) var extendedDynamicState3Properties: VkPhysicalDeviceExtendedDynamicState3PropertiesEXT 
+    private(set) var floatControlsProperties: VkPhysicalDeviceFloatControlsProperties
 
     private(set) var features: VkPhysicalDeviceFeatures
     private(set) var v11Features: VkPhysicalDeviceVulkan11Features 
     private(set) var v12Features: VkPhysicalDeviceVulkan12Features 
     private(set) var v13Features: VkPhysicalDeviceVulkan13Features
     private(set) var dynamicRenderingLocalReadFeatures: VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR
+    private(set) var rasterizationOrderAttachmentAccessFeatures: VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT
+    private(set) var shaderFmaFeatures: VkPhysicalDeviceShaderFmaFeaturesKHR
+    private(set) var robustness2Features: VkPhysicalDeviceRobustness2FeaturesEXT
     private(set) var extendedDynamicStateFeatures: VkPhysicalDeviceExtendedDynamicStateFeaturesEXT
     private(set) var extendedDynamicState2Features: VkPhysicalDeviceExtendedDynamicState2FeaturesEXT
     private(set) var extendedDynamicState3Features: VkPhysicalDeviceExtendedDynamicState3FeaturesEXT
@@ -88,8 +94,9 @@ final class VulkanPhysicalDeviceDescription: CustomStringConvertible {
         }
     }
 
-    init(device: VkPhysicalDevice) {
+    init(device: VkPhysicalDevice, effectiveAPIVersion: UInt32) {
         self.device = device
+        self.effectiveAPIVersion = effectiveAPIVersion
         self.numGCQueues = 0 // graphics | compute queue
         self.maxQueues = 0
         self.deviceMemory = 0
@@ -102,8 +109,12 @@ final class VulkanPhysicalDeviceDescription: CustomStringConvertible {
         self.deviceDriverProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES
         self.extendedDynamicState3Properties = VkPhysicalDeviceExtendedDynamicState3PropertiesEXT()
         self.extendedDynamicState3Properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_PROPERTIES_EXT
+        self.floatControlsProperties = VkPhysicalDeviceFloatControlsProperties()
+        self.floatControlsProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES
 
         self.features = VkPhysicalDeviceFeatures()
+        self.shaderFmaFeatures = VkPhysicalDeviceShaderFmaFeaturesKHR()
+        self.shaderFmaFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FMA_FEATURES_KHR
         self.v11Features = VkPhysicalDeviceVulkan11Features()
         self.v11Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES
         self.v12Features = VkPhysicalDeviceVulkan12Features()
@@ -112,6 +123,10 @@ final class VulkanPhysicalDeviceDescription: CustomStringConvertible {
         self.v13Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES
         self.dynamicRenderingLocalReadFeatures = VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR()
         self.dynamicRenderingLocalReadFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR
+        self.rasterizationOrderAttachmentAccessFeatures = VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT()
+        self.rasterizationOrderAttachmentAccessFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_FEATURES_EXT
+        self.robustness2Features = VkPhysicalDeviceRobustness2FeaturesEXT()
+        self.robustness2Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT
 
         self.extendedDynamicStateFeatures = VkPhysicalDeviceExtendedDynamicStateFeaturesEXT()
         self.extendedDynamicStateFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT
@@ -148,11 +163,16 @@ final class VulkanPhysicalDeviceDescription: CustomStringConvertible {
         appendNextChain(&properties, unsafePointerCopy(from: self.extendedDynamicState3Properties, holder: tempHolder))
         appendNextChain(&properties, unsafePointerCopy(from: self.deviceIDProperties, holder: tempHolder))
         appendNextChain(&properties, unsafePointerCopy(from: self.deviceDriverProperties, holder: tempHolder))
+        appendNextChain(&properties, unsafePointerCopy(from: self.floatControlsProperties, holder: tempHolder))
 
         vkGetPhysicalDeviceProperties2(device, &properties)
         self.properties = properties.properties
 
         enumerateNextChain(properties.pNext) { sType, ptr in
+            if sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES {
+                self.floatControlsProperties = ptr.bindMemory(to: VkPhysicalDeviceFloatControlsProperties.self, capacity: 1).pointee
+                self.floatControlsProperties.pNext = nil
+            }
             if sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_PROPERTIES_EXT {
                 self.extendedDynamicState3Properties =
                     ptr.bindMemory(to: VkPhysicalDeviceExtendedDynamicState3PropertiesEXT.self, capacity: 1).pointee
@@ -199,8 +219,18 @@ final class VulkanPhysicalDeviceDescription: CustomStringConvertible {
         appendNextChain(&features, unsafePointerCopy(from: self.v11Features, holder: tempHolder))
         appendNextChain(&features, unsafePointerCopy(from: self.v12Features, holder: tempHolder))
         appendNextChain(&features, unsafePointerCopy(from: self.v13Features, holder: tempHolder))
-        if self.hasExtension(VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME) {
+        if self.effectiveAPIVersion >= VK_MAKE_VERSION(1, 4, 0) ||
+           self.hasExtension(VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME) {
             appendNextChain(&features, unsafePointerCopy(from: self.dynamicRenderingLocalReadFeatures, holder: tempHolder))
+        }
+        if self.hasExtension(VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME) {
+            appendNextChain(&features, unsafePointerCopy(from: self.rasterizationOrderAttachmentAccessFeatures, holder: tempHolder))
+        }
+        if self.hasExtension(VK_KHR_SHADER_FMA_EXTENSION_NAME) {
+            appendNextChain(&features, unsafePointerCopy(from: self.shaderFmaFeatures, holder: tempHolder))
+        }
+        if self.hasExtension(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME) || self.hasExtension(VK_KHR_ROBUSTNESS_2_EXTENSION_NAME) {
+            appendNextChain(&features, unsafePointerCopy(from: self.robustness2Features, holder: tempHolder))
         }
         appendNextChain(&features, unsafePointerCopy(from: self.extendedDynamicStateFeatures, holder: tempHolder))
         appendNextChain(&features, unsafePointerCopy(from: self.extendedDynamicState2Features, holder: tempHolder))
@@ -212,6 +242,9 @@ final class VulkanPhysicalDeviceDescription: CustomStringConvertible {
 
         enumerateNextChain(features.pNext) { sType, ptr in
             switch sType {
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FMA_FEATURES_KHR:
+                self.shaderFmaFeatures = ptr.bindMemory(to: VkPhysicalDeviceShaderFmaFeaturesKHR.self, capacity: 1).pointee
+                self.shaderFmaFeatures.pNext = nil
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES:
                 self.v11Features = ptr.bindMemory(to: VkPhysicalDeviceVulkan11Features.self, capacity: 1).pointee
                 self.v11Features.pNext = nil
@@ -224,6 +257,12 @@ final class VulkanPhysicalDeviceDescription: CustomStringConvertible {
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR:
                 self.dynamicRenderingLocalReadFeatures = ptr.bindMemory(to: VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR.self, capacity: 1).pointee
                 self.dynamicRenderingLocalReadFeatures.pNext = nil
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_FEATURES_EXT:
+                self.rasterizationOrderAttachmentAccessFeatures = ptr.bindMemory(to: VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT.self, capacity: 1).pointee
+                self.rasterizationOrderAttachmentAccessFeatures.pNext = nil
+            case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT:
+                self.robustness2Features = ptr.bindMemory(to: VkPhysicalDeviceRobustness2FeaturesEXT.self, capacity: 1).pointee
+                self.robustness2Features.pNext = nil
             case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT:
                 self.extendedDynamicStateFeatures = ptr.bindMemory(to: VkPhysicalDeviceExtendedDynamicStateFeaturesEXT.self, capacity: 1).pointee
                 self.extendedDynamicStateFeatures.pNext = nil

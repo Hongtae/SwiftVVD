@@ -5,8 +5,6 @@
 //  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
-public typealias CommandBufferHandler = (CommandBuffer) -> Void
-
 public protocol CommandBuffer {
     func makeRenderCommandEncoder(descriptor: RenderPassDescriptor) -> RenderCommandEncoder?
     func makeComputeCommandEncoder() -> ComputeCommandEncoder?
@@ -22,9 +20,23 @@ public protocol CommandBuffer {
     func encodeWaitSemaphore(_ semaphore: GPUSemaphore, value: UInt64)
     func encodeSignalSemaphore(_ semaphore: GPUSemaphore, value: UInt64)
 
-    func addCompletedHandler(_ handler: @escaping CommandBufferHandler)
+    func addCompletedHandler(_ handler: @escaping @Sendable (CommandBuffer) -> Void)
+
+    /// Registers a handler for each completed submission of this recording.
+    /// A nil error indicates successful execution. The error belongs to that
+    /// submission even if a handler commits the recording again. Registrations
+    /// remain active across submissions; a rejected commit calls no handlers.
+    /// Handlers run on an unspecified execution context.
+    func addCompletedHandler(
+        _ handler: @escaping @Sendable (CommandBuffer, CommandBufferError?) -> Void
+    )
     
-    @discardableResult func commit() -> Bool
+    /// Submits this recording, throwing any error detected during preparation
+    /// or submission. A normal return does not imply successful GPU execution;
+    /// the completed handlers receive that submission's final execution result.
+    /// A thrown submission error produces no additional completion callback.
+    /// A thrown error does not guarantee that no GPU work executed.
+    func commit() throws(CommandBufferError)
 
     var status: CommandBufferStatus { get }
     var commandQueue: CommandQueue { get }
@@ -35,4 +47,43 @@ public enum CommandBufferStatus: Sendable {
     case ready
     case encoding
     case committed
+}
+
+/// A failure detected while submitting or executing a command buffer recording.
+/// Messages preserve diagnostic details and should not be parsed for control
+/// flow. Backends report only the distinctions their execution APIs provide.
+public enum CommandBufferError: Error, Sendable, Equatable, CustomStringConvertible {
+    /// The recording is encoding or already has a submission in flight.
+    case invalidState(message: String)
+    /// Submission failed without a more specific backend error classification.
+    case submissionFailed(message: String)
+    /// The backend identified an internal failure.
+    case internalError(message: String)
+    case deviceLost(message: String)
+    case outOfMemory(message: String)
+    /// Execution was terminated, rather than a host wait expiring.
+    case timeout(message: String)
+    case pageFault(message: String)
+    case invalidResource(message: String)
+    case accessDenied(message: String)
+    /// Previously granted access to the device was withdrawn.
+    case accessRevoked(message: String)
+    /// Internal resources for memoryless attachments were exhausted.
+    case memorylessLimitExceeded(message: String)
+    case stackOverflow(message: String)
+    /// Execution failed without a recognized backend error classification.
+    case executionFailed(message: String)
+
+    public var description: String {
+        switch self {
+        case let .invalidState(message), let .submissionFailed(message),
+             let .internalError(message),
+             let .deviceLost(message), let .outOfMemory(message),
+             let .timeout(message), let .pageFault(message),
+             let .invalidResource(message), let .accessDenied(message),
+             let .accessRevoked(message), let .memorylessLimitExceeded(message),
+             let .stackOverflow(message), let .executionFailed(message):
+            return message
+        }
+    }
 }

@@ -32,17 +32,18 @@ final class MetalCopyCommandEncoder: CopyCommandEncoder {
         }
 
         override func encode(_ buffer: MTLCommandBuffer) -> Bool {
-            if let encoder = buffer.makeBlitCommandEncoder() {
-                self.waitEvents.forEach {
-                    let event: MetalEvent = $0.object
-                    buffer.encodeWaitForEvent(event.event,
-                                              value: event.nextWaitValue())
-                }
-                self.waitSemaphores.forEach { (key, value) in
-                    let event: MetalSemaphore = key.object
-                    buffer.encodeWaitForEvent(event.event, value: value)
-                }
+            // Command-buffer waits must precede opening a native encoder.
+            self.waitEvents.forEach {
+                let event: MetalEvent = $0.object
+                buffer.encodeWaitForEvent(event.event,
+                                          value: event.nextWaitValue())
+            }
+            self.waitSemaphores.forEach { (key, value) in
+                let event: MetalSemaphore = key.object
+                buffer.encodeWaitForEvent(event.event, value: value)
+            }
 
+            if let encoder = buffer.makeBlitCommandEncoder() {
                 var state = EncodingState(encoder: self)
                 self.commands.forEach { $0(encoder, &state) }
                 encoder.endEncoding()

@@ -44,7 +44,7 @@ final class VulkanDescriptorSet {
         writeBindings(bindings)
     }
 
-    private func imageLayout(for view: VulkanImageView, type: VkDescriptorType) -> VkImageLayout {
+    private func imageLayout(for view: VulkanImageViewBacking, type: VkDescriptorType) -> VkImageLayout {
         if let layout = resolvedImageLayouts[view.imageView] { return layout }
         switch type {
         case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
@@ -68,7 +68,11 @@ final class VulkanDescriptorSet {
             write.descriptorType = binding.descriptorType
             write.descriptorCount = UInt32(binding.count)
 
-            let makeImageInfo = { (view: VulkanImageView, sampler: VulkanSampler?) in
+            let makeImageInfo = { (view: VulkanImageViewBacking?, sampler: VulkanSampler?) in
+                guard let view else {
+                    return VkDescriptorImageInfo(sampler: sampler?.sampler, imageView: nil,
+                                                 imageLayout: VK_IMAGE_LAYOUT_GENERAL)
+                }
                 if binding.descriptorType == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT,
                    let image = view.image,
                    image.usage & UInt32(VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT.rawValue) == 0 {
@@ -82,17 +86,21 @@ final class VulkanDescriptorSet {
             case .buffers(let buffers):
                 switch binding.descriptorType {
                 case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
-                    let views: [VkBufferView?] = buffers.map { $0.view.bufferView! }
+                    // Only an explicitly empty slot may omit its typed view.
+                    let views: [VkBufferView?] = buffers.map { $0.map { $0.view.bufferView! } }
                     write.pTexelBufferView = unsafePointerCopy(collection: views, holder: tempHolder)
                 default:
-                    let infos = buffers.map {
-                        VkDescriptorBufferInfo(buffer: $0.view.buffer!.buffer,
-                                               offset: VkDeviceSize($0.offset), range: VkDeviceSize($0.length))
+                    let infos = buffers.map { info in
+                        guard let info else {
+                            return VkDescriptorBufferInfo(buffer: nil, offset: 0, range: VK_WHOLE_SIZE)
+                        }
+                        return VkDescriptorBufferInfo(buffer: info.view.buffer!.buffer,
+                                                      offset: VkDeviceSize(info.offset), range: VkDeviceSize(info.length))
                     }
                     write.pBufferInfo = unsafePointerCopy(collection: infos, holder: tempHolder)
                 }
             case .textures(let textures):
-                let infos = textures.map { makeImageInfo($0, nil) }
+                let infos = textures.map { makeImageInfo($0?.view, nil) }
                 write.pImageInfo = unsafePointerCopy(collection: infos, holder: tempHolder)
             case .samplers(let samplers):
                 let infos = samplers.map {
@@ -100,7 +108,7 @@ final class VulkanDescriptorSet {
                 }
                 write.pImageInfo = unsafePointerCopy(collection: infos, holder: tempHolder)
             case .textureSamplers(let textures, let samplers):
-                let infos = zip(textures, samplers).map { makeImageInfo($0.0, $0.1) }
+                let infos = zip(textures, samplers).map { makeImageInfo($0.0?.view, $0.1) }
                 write.pImageInfo = unsafePointerCopy(collection: infos, holder: tempHolder)
             }
             descriptorWrites.append(write)
@@ -116,11 +124,32 @@ final class VulkanDescriptorSet {
         var layout: VkImageLayout
     }
     struct ImageViewLayoutInfo {
-        let imageView: VulkanImageView
+        let imageView: VulkanImageViewBacking
         var layout: VkImageLayout
     }
     typealias ImageLayoutMap = [VkImage: ImageLayoutInfo]
     typealias ImageViewLayoutMap = [VkImageView: ImageViewLayoutInfo]
+
+    var samplingPreparationStages: VkPipelineStageFlags2 {
+        bindings.reduce(0) { stages, binding in
+            binding.imageViews.reduce(stages) { $0 | ($1.samplingPreparation?.pipelineStages ?? 0) }
+        }
+    }
+
+    func refreshSampledViews(commandBuffer: VkCommandBuffer, queue: VulkanCommandQueue) -> Bool {
+        for binding in bindings {
+            for view in binding.imageViews {
+                if let preparation = view.samplingPreparation {
+                    guard queue.flags.contains(preparation.requiredQueueFlags) else {
+                        Log.err("The queue does not support this sampled-view preparation.")
+                        return false
+                    }
+                    preparation.encode(commandBuffer: commandBuffer, queueFamily: queue.family.familyIndex)
+                }
+            }
+        }
+        return true
+    }
 
     func collectImageViewLayouts(_ imageLayouts: inout ImageLayoutMap,
                                  _ imageViewLayouts: inout ImageViewLayoutMap) {

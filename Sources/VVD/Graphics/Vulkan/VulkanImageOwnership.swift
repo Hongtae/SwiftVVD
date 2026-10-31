@@ -33,13 +33,15 @@ final class VulkanImageOwnership: @unchecked Sendable {
         transfers.append((image, transfer, submissionIndex))
     }
 
-    func prepare() -> Bool {
+    func prepare() throws(CommandBufferError) {
         for (image, transfer, index) in transfers {
-            guard transfer.submit(image: image), let ready = transfer.ready else { return false }
+            try transfer.submit(image: image)
+            guard let ready = transfer.ready else {
+                throw .submissionFailed(message: "Image ownership release has no completion signal.")
+            }
             image.didReleaseOwnership(transfer)
             waits.append((ready, index))
         }
-        return true
     }
 
     func addWaits(to submits: inout [VkSubmitInfo2], holder: TemporaryBufferHolder)

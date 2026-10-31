@@ -2,7 +2,7 @@
 //  File: VulkanCommandQueue.swift
 //  Author: Hongtae Kim (tiff2766@gmail.com)
 //
-//  Copyright (c) 2022-2024 Hongtae Kim. All rights reserved.
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
 #if ENABLE_VULKAN
@@ -79,12 +79,15 @@ final class VulkanCommandQueue: CommandQueue, @unchecked Sendable {
         return nil 
     }
 
-    func submit(_ submits: [VkSubmitInfo2], callback: (@Sendable ()->Void)?) -> Bool {
+    func submit(_ submits: [VkSubmitInfo2],
+                callback: (@Sendable (CommandBufferError?) -> Void)?) throws(CommandBufferError) {
         let device = self.device as! VulkanGraphicsDevice
         var result: VkResult = VK_SUCCESS
+        var submissionFence: VkFence?
 
         if let callback = callback {
-            let fence: VkFence = device.fence()
+            let fence = try device.fence()
+            submissionFence = fence
             result = self.lock.withLock {
                 vkQueueSubmit2(self.queue, UInt32(submits.count), submits, fence)
             }
@@ -97,9 +100,17 @@ final class VulkanCommandQueue: CommandQueue, @unchecked Sendable {
             }
         }
         if result != VK_SUCCESS {
-            Log.error("vkQueueSubmit2 failed: \(result)")
+            if result == VK_ERROR_DEVICE_LOST {
+                device.noteDeviceLost()
+                // A lost-device submit can have partially executed. Establish
+                // queue retirement before the caller releases command storage.
+                let idle = self.lock.withLock { vkQueueWaitIdle(self.queue) }
+                precondition(idle == VK_SUCCESS || idle == VK_ERROR_DEVICE_LOST,
+                             "Unable to retire a lost queue after submission failure: \(idle)")
+            }
+            if let fence = submissionFence { device.discardFence(fence) }
+            throw result.toSubmissionError("vkQueueSubmit2")
         }        
-        return result == VK_SUCCESS 
     }
 
     @discardableResult

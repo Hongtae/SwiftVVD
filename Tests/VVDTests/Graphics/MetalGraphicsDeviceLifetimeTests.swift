@@ -7,6 +7,16 @@ import XCTest
 private var retainedMetalBuffer: GPUBuffer?
 
 final class MetalGraphicsDeviceLifetimeTests: XCTestCase {
+    func testSelectorSkipsDevicesMissingRequiredFeatures() throws {
+        guard !MTLCopyAllDevices().isEmpty else { throw XCTSkip("Metal is unavailable") }
+        let unavailable = GraphicsDeviceFeatures(rawValue: 1 << (UInt.bitWidth - 1))
+        let device = MetalGraphicsDevice(requiredFeatures: unavailable) { name in
+            XCTFail("Selector received an ineligible device: \(name)")
+            return true
+        }
+        XCTAssertNil(device)
+    }
+
     @MainActor
     func testSuccessfulInitializersRegisterUntilDeviceDestruction() async throws {
         guard let nativeDevice = MTLCreateSystemDefaultDevice() else {

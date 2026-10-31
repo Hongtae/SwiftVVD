@@ -13,7 +13,23 @@ final class MetalGraphicsDevice: GraphicsDevice, @unchecked Sendable {
 
     var name: String { device.name }
     // Half arithmetic and stage I/O are core MSL features on every GPU family.
-    var features: GraphicsDeviceFeatures { [.float16Arithmetic, .float16InputOutput] }
+    var features: GraphicsDeviceFeatures { Self.features(of: device) }
+
+    private static func features(of device: MTLDevice) -> GraphicsDeviceFeatures {
+        var supported: GraphicsDeviceFeatures = [
+            .float16Arithmetic, .float16InputOutput, .nullResourceBindings,
+            .float32FusedMultiplyAdd
+        ]
+        if device.supportsFamily(.apple1) {
+            supported.insert(.transientAttachmentMemory)
+        }
+        // Framebuffer-fetch color arguments preserve primitive order without
+        // explicit raster order groups on the supported programmable-blend path.
+        if device.supportsFamily(.apple2) {
+            supported.formUnion([.colorAttachmentInput, .rasterOrderColorAttachmentAccess])
+        }
+        return supported
+    }
     let device: MTLDevice
 
 #if DEBUG
@@ -45,21 +61,22 @@ final class MetalGraphicsDevice: GraphicsDevice, @unchecked Sendable {
 #endif
     }
 
-    convenience init?() {
-        if let device = MTLCreateSystemDefaultDevice() {
+    convenience init?(requiredFeatures: GraphicsDeviceFeatures = []) {
+        if let device = MTLCreateSystemDefaultDevice(),
+           Self.features(of: device).isSuperset(of: requiredFeatures) {
             self.init(device: device)
-        } else {
-            return nil
+            return
         }
+        self.init(requiredFeatures: requiredFeatures) { _ in true }
     }
 
-    convenience init?(_ selector: (String) -> Bool) {
+    convenience init?(requiredFeatures: GraphicsDeviceFeatures = [], _ selector: (String) -> Bool) {
         var device: MTLDevice? = nil
 
 #if os(macOS) || targetEnvironment(macCatalyst)
         let devices = MTLCopyAllDevices()
         for dev in devices {
-            if selector(dev.name) {
+            if Self.features(of: dev).isSuperset(of: requiredFeatures), selector(dev.name) {
                 device = dev
                 break
             }
@@ -196,7 +213,7 @@ final class MetalGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         compileOptions.languageVersion = .version3_2
         // Fast math may promote Half exports and remove their rounding.
         // Honor the entry point's explicit round-to-nearest-even contract.
-        compileOptions.mathMode = translation.roundingModeRTE ? .safe : .fast
+        compileOptions.mathMode = translation.requiresSafeMath ? .safe : .fast
         let library: MTLLibrary
         do {
             library = try self.device.makeLibrary(source: translation.source, options: compileOptions)
@@ -704,68 +721,10 @@ final class MetalGraphicsDevice: GraphicsDevice, @unchecked Sendable {
     }
 
     func makeTexture(descriptor: TextureDescriptor) -> Texture? {
-        let pixelFormat = descriptor.pixelFormat.mtlPixelFormat()
-        let arrayLength = descriptor.arrayLength
-
-        if arrayLength == 0 {
-            Log.err("MetalGraphicsDevice.makeTexture error: Invalid array length!")
-            return nil
-        }
-        if pixelFormat == .invalid {
-            Log.err("MetalGraphicsDevice.makeTexture error: Invalid pixel format!")
-            return nil
-        }
-        if descriptor.width < 1 || descriptor.height < 1 || descriptor.depth < 1 {
-            Log.error("Texture dimensions (width, height, depth) value must be greater than or equal to 1.")
-            return nil
-        }
-
-        let desc = MTLTextureDescriptor()
-        switch descriptor.textureType {
-        case .type1D:
-            desc.textureType = (arrayLength > 1) ? .type1DArray : .type1D
-        case .type2D:
-            if descriptor.sampleCount > 1 {
-                desc.textureType = (arrayLength > 1) ? .type2DMultisampleArray : .type2DMultisample
-            } else {
-                desc.textureType = (arrayLength > 1) ? .type2DArray : .type2D
-            }
-        case .typeCube:
-            desc.textureType = (arrayLength > 1) ? .typeCubeArray : .typeCube
-        case .type3D:
-            desc.textureType = .type3D
-        case .unknown:
-            Log.err("MetalGraphicsDevice.makeTexture error: Unknown texture type!")
-            return nil
-        }
-        desc.pixelFormat = pixelFormat
-        desc.width = descriptor.width
-        desc.height = descriptor.height
-        desc.depth = descriptor.depth
-        desc.mipmapLevelCount = descriptor.mipmapLevels
-        desc.sampleCount = descriptor.sampleCount
-        desc.arrayLength = arrayLength
-        //desc.resourceOptions = .storageModePrivate
-        desc.cpuCacheMode = .defaultCache
-        desc.storageMode = .private
-        desc.allowGPUOptimizedContents = true
-
-        desc.usage = [] // MTLTextureUsageUnknown
-        if descriptor.usage.intersection([.sampled, .shaderRead]).isEmpty == false {
-            desc.usage.insert(.shaderRead)
-        }
-        if descriptor.usage.intersection([.storage, .shaderWrite]).isEmpty == false {
-            desc.usage.insert(.shaderWrite)
-        }
-        if descriptor.usage.contains(.renderTarget) {
-            desc.usage.insert(.renderTarget)
-        }
-        if descriptor.usage.contains(.pixelFormatView) {
-            desc.usage.insert(.pixelFormatView) // view with a different pixel format.
-        }
+        guard let desc = makeTextureDescriptor(descriptor) else { return nil }
 
         if let texture = device.makeTexture(descriptor: desc) {
-            return MetalTexture(device: self, texture: texture)
+            return MetalTexture(device: self, texture: texture, allowsPurgeability: true)
         } else {
             Log.err("MTLDevice.makeTexture failed!")
         }

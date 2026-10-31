@@ -108,7 +108,13 @@ private func debugUtilsMessengerCallback(messageSeverity: VkDebugUtilsMessageSev
     return VkBool32(VK_FALSE)
 }
 
+private let supportedCoreVersions = VK_MAKE_VERSION(1, 3, 0)...VK_MAKE_VERSION(1, 4, 0)
+
 final class VulkanInstance {
+    /// Physical devices below this core version are skipped.
+    let minimumRequiredAPIVersion: UInt32
+    /// Highest core version this instance declares in VkApplicationInfo.
+    let targetAPIVersion: UInt32
 
     private(set) var layers: [String: VulkanLayerProperties]
     private(set) var extensions: [String: UInt32] // key: extension-name, value: spec-version
@@ -126,7 +132,9 @@ final class VulkanInstance {
 
     private let tempBufferHolder = TemporaryBufferHolder(label: "VulkanInstance") // for allocated unsafe buffers
 
-    init?(requiredLayers: [String] = [],
+    init?(minimumRequiredAPIVersion: UInt32 = supportedCoreVersions.lowerBound,
+          targetAPIVersion: UInt32 = supportedCoreVersions.upperBound,
+          requiredLayers: [String] = [],
           optionalLayers: [String] = [],
           requiredExtensions: [String] = [],
           optionalExtensions: [String] = [],
@@ -137,6 +145,15 @@ final class VulkanInstance {
           validationFeatures: VulkanValidationFeatures = [.coreValidation,
                                                           .synchronizationValidation],
           allocationCallbacks: VkAllocationCallbacks? = nil) {
+        // Core API targets are major/minor versions; Vulkan ignores the patch.
+        self.minimumRequiredAPIVersion = minimumRequiredAPIVersion - VK_VERSION_PATCH(minimumRequiredAPIVersion)
+        self.targetAPIVersion = targetAPIVersion - VK_VERSION_PATCH(targetAPIVersion)
+        guard supportedCoreVersions.contains(self.minimumRequiredAPIVersion),
+              supportedCoreVersions.contains(self.targetAPIVersion),
+              self.minimumRequiredAPIVersion <= self.targetAPIVersion else {
+            Log.err("Unsupported Vulkan API version range.")
+            return nil
+        }
         var requiredLayers = requiredLayers
         var optionalLayers = optionalLayers
         var requiredExtensions = requiredExtensions
@@ -157,7 +174,7 @@ final class VulkanInstance {
         appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0)
         appInfo.pEngineName = engineName
         appInfo.engineVersion = VK_MAKE_VERSION(2, 0, 0)
-        appInfo.apiVersion = VK_MAKE_VERSION(1, 3, 0) // Vulkan-1.3
+        appInfo.apiVersion = self.targetAPIVersion
 
         var instanceVersion : UInt32 = 0
         var err: VkResult = VK_SUCCESS
@@ -478,11 +495,27 @@ final class VulkanInstance {
                 Log.err("ERROR: vkEnumeratePhysicalDevices failed: \(err)")
                 return nil
             }
-            var maxQueueSize: UInt = 0
+            let minimum = self.minimumRequiredAPIVersion
+            let minimumVersion = "\(VK_VERSION_MAJOR(minimum)).\(VK_VERSION_MINOR(minimum))"
             for device in physicalDevices {
-                let pd = VulkanPhysicalDeviceDescription(device: device!)
-                maxQueueSize = max(maxQueueSize, pd.maxQueues)
-                self.physicalDevices.append(pd)
+                guard let device else { continue }
+                var properties = VkPhysicalDeviceProperties()
+                vkGetPhysicalDeviceProperties(device, &properties)
+                guard properties.apiVersion >= minimum else {
+                    let name = withUnsafeBytes(of: properties.deviceName) {
+                        String(cString: $0.baseAddress!.assumingMemoryBound(to: CChar.self))
+                    }
+                    let version = properties.apiVersion
+                    Log.warn("Skipping \(name): Vulkan \(VK_VERSION_MAJOR(version)).\(VK_VERSION_MINOR(version)); requires Vulkan \(minimumVersion).")
+                    continue
+                }
+                let description = VulkanPhysicalDeviceDescription(
+                    device: device, effectiveAPIVersion: min(self.targetAPIVersion, properties.apiVersion))
+                self.physicalDevices.append(description)
+            }
+            guard !self.physicalDevices.isEmpty else {
+                Log.err("No physical device supports Vulkan \(minimumVersion) or later.")
+                return nil
             }
         } else {
             Log.err("No Vulkan GPU found")
@@ -512,27 +545,19 @@ final class VulkanInstance {
         vkDestroyInstance(self.instance, self.allocationCallbacks)
     }
 
-    func makeDevice(identifier: String,
+    func makeDevice(identifier: String? = nil,
+                    requiredFeatures: GraphicsDeviceFeatures = [],
+                    optionalFeatures: GraphicsDeviceFeatures = [],
                     requiredExtensions: [String] = [],
                     optionalExtensions: [String] = []) -> VulkanGraphicsDevice? {
         for device in self.physicalDevices {
-            if device.registryID == identifier {
-                return VulkanGraphicsDevice(instance: self,
-                                            physicalDevice: device,
-                                            requiredExtensions: requiredExtensions,
-                                            optionalExtensions: optionalExtensions)
-            }
-        }
-        return nil
-    }
-
-    func makeDevice(requiredExtensions: [String] = [],
-                    optionalExtensions: [String] = []) -> VulkanGraphicsDevice? {
-        for device in self.physicalDevices {
+            if let identifier, device.registryID != identifier { continue }
             if let vgd = VulkanGraphicsDevice(instance: self,
                                               physicalDevice: device,
                                               requiredExtensions: requiredExtensions,
-                                              optionalExtensions: optionalExtensions) {
+                                              optionalExtensions: optionalExtensions,
+                                              requiredFeatures: requiredFeatures,
+                                              optionalFeatures: optionalFeatures) {
                 return vgd
             }
         }

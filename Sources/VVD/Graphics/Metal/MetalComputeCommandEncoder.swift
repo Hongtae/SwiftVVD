@@ -35,17 +35,18 @@ final class MetalComputeCommandEncoder: ComputeCommandEncoder {
         }
 
         override func encode(_ buffer: MTLCommandBuffer) -> Bool {
-            if let encoder = buffer.makeComputeCommandEncoder() {
-                self.waitEvents.forEach {
-                    let event: MetalEvent = $0.object
-                    buffer.encodeWaitForEvent(event.event,
-                                              value: event.nextWaitValue())
-                }
-                self.waitSemaphores.forEach { (key, value) in
-                    let event: MetalSemaphore = key.object
-                    buffer.encodeWaitForEvent(event.event, value: value)
-                }
+            // Command-buffer waits must precede opening a native encoder.
+            self.waitEvents.forEach {
+                let event: MetalEvent = $0.object
+                buffer.encodeWaitForEvent(event.event,
+                                          value: event.nextWaitValue())
+            }
+            self.waitSemaphores.forEach { (key, value) in
+                let event: MetalSemaphore = key.object
+                buffer.encodeWaitForEvent(event.event, value: value)
+            }
 
+            if let encoder = buffer.makeComputeCommandEncoder() {
                 var state = EncodingState(encoder: self)
                 self.commands.forEach { $0(encoder, &state) }
                 encoder.endEncoding()
@@ -96,7 +97,7 @@ final class MetalComputeCommandEncoder: ComputeCommandEncoder {
                         if binding.type == .buffer {
                             if let bufferOffsets = buffers[binding.binding] {
                                 if bufferOffsets.count > 0 {
-                                    let buffers: [MTLBuffer] = bufferOffsets.map { $0.buffer.buffer }
+                                    let buffers: [MTLBuffer?] = bufferOffsets.map { $0.buffer?.buffer }
                                     let offsets: [Int] = bufferOffsets.map { $0.offset }
                                     let index = binding.bufferIndex
                                     encoder.setBuffers(buffers,
@@ -108,7 +109,7 @@ final class MetalComputeCommandEncoder: ComputeCommandEncoder {
                         if binding.type == .texture || binding.type == .textureSampler {
                             if let textures = textures[binding.binding] {
                                 if textures.count > 0 {
-                                    let textures: [MTLTexture] = textures.map { $0.texture }
+                                    let textures: [MTLTexture?] = textures.map { $0?.texture }
                                     let index = binding.textureIndex
                                     encoder.setTextures(textures,
                                                         range: index..<(index + textures.count))

@@ -46,13 +46,21 @@ public struct BufferBindingInfo: Sendable {
 }
 
 public protocol ShaderBindingSet: Sendable {
-    // bind buffers
-    func setBuffer(_: GPUBuffer, offset: Int, length: Int, binding: Int)
-    func setBufferArray(_ : [BufferBindingInfo], binding: Int)
+    /// Binds a buffer, or explicitly clears its slot when nil. A nil buffer
+    /// ignores offset and length and requires the nullResourceBindings feature.
+    /// The executing shader must permit an empty slot; access is not defined here.
+    func setBuffer(_: GPUBuffer?, offset: Int, length: Int, binding: Int)
+    /// Nil elements clear their respective slots without shifting other elements.
+    /// Empty arrays leave the binding unchanged. Supply every element used by
+    /// the pipeline; elements beyond the layout's array length are ignored.
+    func setBufferArray(_: [BufferBindingInfo?], binding: Int)
 
-    // bind textures
-    func setTexture(_: Texture, binding: Int)
-    func setTextureArray(_: [Texture], binding: Int)
+    /// Binds a texture, or explicitly clears its slot when nil. Nil requires
+    /// the nullResourceBindings feature. A combined binding still requires
+    /// a valid sampler. Clearing a binding does not define shader access to it.
+    func setTexture(_: Texture?, binding: Int)
+    /// Preserves nil slots. Array length and empty-array behavior match buffers.
+    func setTextureArray(_: [Texture?], binding: Int)
 
     // bind samplers
     func setSamplerState(_: SamplerState, binding: Int)

@@ -31,10 +31,10 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
         var renderingInfo: VkRenderingInfo
         var viewport: VkViewport
         var scissorRect: VkRect2D
-        var colorAttachments: [(VulkanImageView, VkAttachmentLoadOp)]
-        var colorResolveTargets: [VulkanImageView]
-        var depthStencilAttachment: (VulkanImageView, VkAttachmentLoadOp)?
-        var depthStencilResolveTarget: VulkanImageView?
+        var colorAttachments: [(VulkanImageViewBacking, VkAttachmentLoadOp)]
+        var colorResolveTargets: [VulkanImageViewBacking]
+        var depthStencilAttachment: (image: VulkanImageViewBacking, preservesContents: Bool)?
+        var depthStencilResolveTarget: VulkanImageViewBacking?
         var _bufferHolder: TemporaryBufferHolder
     }
 
@@ -46,7 +46,9 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
         var pipelineStateObjects: [VulkanRenderPipelineState] = []
         var descriptorSets: [VulkanDescriptorSet] = []
         var resolvedDescriptorSets: [VulkanDescriptorSet] = []
+        // Retain public identities as well as the storage captured by each use.
         var buffers: [GPUBuffer] = []
+        var bufferBackings: [VulkanBufferViewBacking] = []
         var events: [GPUEvent] = []
         var semaphores: [GPUSemaphore] = []
 
@@ -59,6 +61,7 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
         var cleanupCommands: [Command] = []
 
         var drawCount = 0
+        var resourcesValid = true
         var setDynamicStates: Set<VkDynamicState> = []
 
         init(commandBuffer: VulkanCommandBuffer, context: RenderContext) {   
@@ -106,6 +109,7 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
         }
 
         override func encode(commandBuffer: VkCommandBuffer) -> Bool {
+            guard resourcesValid else { return false }
             // Re-encoding occurs only after completion or failed submission.
             // Resolved sets reuse captured image layouts and must not enter layout collection.
             resolvedDescriptorSets.removeAll(keepingCapacity: true)
@@ -125,6 +129,8 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
 
             // collect image layout transition
             for ds in self.descriptorSets {
+                guard ds.refreshSampledViews(commandBuffer: commandBuffer,
+                    queue: self.commandBuffer.commandQueue as! VulkanCommandQueue) else { return false }
                 ds.collectImageViewLayouts(&state.imageLayouts, &state.imageViewLayouts)
             }
             for cmd in self.setupCommands {
@@ -187,11 +193,11 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
                         commandBuffer: commandBuffer)
                 }
             }
-            if let (attachment, loadOp) = context.depthStencilAttachment {
+            if let (attachment, preservesContents) = context.depthStencilAttachment {
                 if let image = attachment.image {
                     image.setLayout(
                         VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-                        discardOldLayout: discardOldLayoutFromLoadOp(loadOp),
+                        discardOldLayout: !preservesContents,
                         accessMask: VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                         stageBegin: VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT,
                         stageEnd: VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
@@ -200,12 +206,14 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
                 }
             }
             if let image = context.depthStencilResolveTarget?.image {
+                // Render-pass resolves, including depth/stencil resolves, write
+                // in the color attachment output stage.
                 image.setLayout(
                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                     discardOldLayout: true,
-                    accessMask: VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                    stageBegin: VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT,
-                    stageEnd: VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                    accessMask: VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                    stageBegin: VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    stageEnd: VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                     queueFamilyIndex: self.commandBuffer.queueFamily.familyIndex,
                     commandBuffer: commandBuffer)
             }
@@ -288,7 +296,7 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
             return state.isValid
         }
 
-        private func colorAttachment(at index: Int) -> VulkanImageView? {
+        private func colorAttachment(at index: Int) -> VulkanImageViewBacking? {
             guard index >= 0, index < context.renderingInfo.colorAttachmentCount else { return nil }
             let view = context.renderingInfo.pColorAttachments[index].imageView
             return context.colorAttachments.first { $0.0.imageView == view }?.0
@@ -349,7 +357,7 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
                     if binding.descriptorType == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT {
                         guard let attachmentIndex = definition.colorAttachmentIndices[binding.binding],
                               let view = colorAttachment(at: attachmentIndex) else { return nil }
-                        binding.value = .textures([view])
+                        binding.value = .textures([.init(view: view)])
                     } else if let captured = capturedBindings.first(where: {
                         $0.binding == binding.binding && $0.count > 0 &&
                         $0.descriptorType == binding.descriptorType
@@ -408,8 +416,21 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
     }
 
     func endEncoding() {
+        // Sampled-view preparation precedes the render pass. Encoder-level
+        // synchronization must cover its compute or copy accesses too,
+        // regardless of whether the caller set resources before or after waits.
+        let encoder = self.encoder!
+        let preparationStages = encoder.descriptorSets.reduce(0) { $0 | $1.samplingPreparationStages }
+        if preparationStages != 0 {
+            for key in encoder.waitSemaphores.keys {
+                encoder.waitSemaphores[key]!.stages |= preparationStages
+            }
+            for key in encoder.signalSemaphores.keys {
+                encoder.signalSemaphores[key]!.stages |= preparationStages
+            }
+        }
         let commandBuffer = self.commandBuffer as! VulkanCommandBuffer
-        commandBuffer.endEncoder(self.encoder!)
+        commandBuffer.endEncoder(encoder)
         self.encoder = nil
     }
 
@@ -455,8 +476,13 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
         assert(set is VulkanShaderBindingSet)
         var descriptorSet: VulkanDescriptorSet? = nil
         if let bindingSet = set as? VulkanShaderBindingSet {
-            descriptorSet = bindingSet.makeDescriptorSet()
-            self.encoder!.descriptorSets.append(descriptorSet!)
+            guard let captured = bindingSet.makeDescriptorSet() else {
+                self.encoder!.resourcesValid = false
+                Log.err("Unable to capture render shader resources.")
+                return
+            }
+            descriptorSet = captured
+            self.encoder!.descriptorSets.append(captured)
         }
         if let descriptorSet = descriptorSet {
             let preCommand = { (commandBuffer: VkCommandBuffer, state: inout EncodingState) in
@@ -535,11 +561,12 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
             for (buffer, offset) in zip(buffers, offsets) {
                 assert(buffer is VulkanBufferView)
                 if let bufferView = buffer as? VulkanBufferView {
-                    assert(bufferView.buffer != nil)
-                    bufferArray.append(bufferView.buffer!.buffer)
+                    let backing = bufferView.captureBacking()
+                    bufferArray.append(backing.buffer!.buffer)
                     offsetArray.append(VkDeviceSize(offset))
 
                     self.encoder!.buffers.append(buffer)
+                    self.encoder!.bufferBackings.append(backing)
                 } else {
                     bufferArray.append(nil)
                     offsetArray.append(0)
@@ -709,17 +736,43 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
     func pushConstant<D: DataProtocol>(stages: ShaderStageFlags, offset: Int, data: D) {
         let stageFlags = stages.vkFlags()
         if stageFlags != 0 && data.count > 0 {
-            var buffer: [UInt8] = .init(data)
+            let buffer: [UInt8] = .init(data)
             assert(buffer.count == data.count)
 
             let command = { (commandBuffer: VkCommandBuffer, state: inout EncodingState) in
                 if let pipelineState = state.pipelineState {
-                    vkCmdPushConstants(commandBuffer,
-                                       pipelineState.layout,
-                                       stageFlags,
-                                       UInt32(offset),
-                                       UInt32(buffer.count),
-                                       &buffer)
+                    let begin = UInt32(offset)
+                    let end = begin + UInt32(buffer.count)
+                    var boundaries: Set<UInt32> = [begin, end]
+                    for range in pipelineState.pushConstantRanges {
+                        let lower = max(begin, range.offset)
+                        let upper = min(end, range.offset + range.size)
+                        if lower < upper {
+                            boundaries.insert(lower)
+                            boundaries.insert(upper)
+                        }
+                    }
+                    let ordered = boundaries.sorted()
+                    // A shared payload can extend beyond one stage's declared
+                    // block. Each recorded interval retains only requested
+                    // stages that consume every byte in that interval.
+                    buffer.withUnsafeBytes { bytes in
+                        for (lower, upper) in zip(ordered, ordered.dropFirst()) {
+                            var selectedStages: VkShaderStageFlags = 0
+                            for range in pipelineState.pushConstantRanges
+                                where range.offset <= lower && range.offset + range.size >= upper {
+                                selectedStages |= range.stageFlags
+                            }
+                            selectedStages &= stageFlags
+                            if selectedStages == 0 { continue }
+                            vkCmdPushConstants(commandBuffer,
+                                               pipelineState.layout,
+                                               selectedStages,
+                                               lower,
+                                               upper - lower,
+                                               bytes.baseAddress!.advanced(by: Int(lower - begin)))
+                        }
+                    }
                 }
             }
             self.encoder!.commands.append(command)
@@ -795,8 +848,8 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
 
             assert(indexBuffer is VulkanBufferView)
             guard let bufferView = indexBuffer as? VulkanBufferView else { return }
-            assert(bufferView.buffer != nil)
-            guard let buffer = bufferView.buffer else { return }
+            let backing = bufferView.captureBacking()
+            guard let buffer = backing.buffer else { return }
 
             let type = switch indexType {
             case .uint16:   VK_INDEX_TYPE_UINT16
@@ -817,6 +870,7 @@ final class VulkanRenderCommandEncoder: RenderCommandEncoder {
                                  UInt32(baseInstance))
             }
             self.encoder!.buffers.append(bufferView)
+            self.encoder!.bufferBackings.append(backing)
             self.encoder!.commands.append(command)
             self.encoder!.drawCount += 1
         }

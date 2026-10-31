@@ -29,6 +29,16 @@ public enum ImagePixelFormat: Sendable {
 }
 
 private extension ImagePixelFormat {
+    var componentCount: Int {
+        switch self {
+        case .r8, .r16, .r32, .r32f: 1
+        case .rg8, .rg16, .rg32, .rg32f: 2
+        case .rgb8, .rgb16, .rgb32, .rgb32f: 3
+        case .rgba8, .rgba16, .rgba32, .rgba32f: 4
+        case .invalid: 0
+        }
+    }
+
     static func from(foreignFormat pf: VVDImagePixelFormat) -> ImagePixelFormat {
         switch pf {
         case VVDImagePixelFormat_R8:         return .r8
@@ -270,15 +280,85 @@ private typealias WriteFunction = (_: UnsafeMutableRawBufferPointer, _: Int, _: 
 
 
 public struct Image: Sendable {
+    public enum ColorModel: Sendable, Equatable {
+        case monochrome
+        case rgb
+    }
+
+    public enum AlphaInfo: Sendable, Equatable {
+        case none
+        case straight
+    }
+
+    public struct Chromaticities: Sendable, Equatable {
+        public let white: SIMD2<Double>
+        public let red: SIMD2<Double>
+        public let green: SIMD2<Double>
+        public let blue: SIMD2<Double>
+    }
+
+    /// Declared PNG color metadata; absence does not imply an sRGB encoding.
+    /// No transfer function or profile is applied while decoding. Encoded file
+    /// data and declarations outside these properties are not retained.
+    public struct ColorInformation: Sendable, Equatable {
+        public let model: ColorModel
+        public let alpha: AlphaInfo
+        public let iccProfile: Data?
+        public let sRGBRenderingIntent: UInt8?
+        public let gamma: Double?
+        public let chromaticities: Chromaticities?
+    }
+
     public let width: Int
     public let height: Int
 
     public let pixelFormat: ImagePixelFormat
     public var bytesPerPixel: Int { pixelFormat.bytesPerPixel }
+    public var bytesPerRow: Int { width * bytesPerPixel }
+
+    /// Interpretation of the current stored components, when known.
+    /// Raw component access does not apply a transfer function or alpha conversion.
+    public private(set) var colorInformation: ColorInformation? = nil
 
     internal var data: Data
 
-    public init?(data: UnsafeRawBufferPointer) {
+    /// Decodes an image. Source-preserving decoding currently supports PNG.
+    /// It retains original 8/16-bit components and straight alpha, expanding
+    /// palette/packed gray losslessly. Sixteen-bit words use native byte order.
+    /// Other formats return nil when source preservation is requested.
+    /// The default keeps the existing decoder's representation and has no
+    /// declared color information. Encoded file data is not retained.
+    public init?(data: UnsafeRawBufferPointer, preservingSource: Bool = false) {
+        if preservingSource {
+            var context = VVDImageDecodeSourceFromMemory(data.baseAddress, data.count)
+            defer { VVDImageReleaseSourceContext(&context) }
+            guard context.image.error == VVDImageDecodeError_Success,
+                  let pixels = context.image.decodedData else { return nil }
+            self.width = Int(context.image.width)
+            self.height = Int(context.image.height)
+            self.pixelFormat = .from(foreignFormat: context.image.pixelFormat)
+            guard pixelFormat != .invalid,
+                  context.bytesPerRow == width * pixelFormat.bytesPerPixel,
+                  context.image.decodedDataLength == context.bytesPerRow * height else { return nil }
+            self.data = Data(bytes: pixels, count: context.image.decodedDataLength)
+            let chromaticities: Chromaticities?
+            if context.hasChromaticities != 0 {
+                let value = context.chromaticities
+                chromaticities = Chromaticities(white: SIMD2(value.whiteX, value.whiteY),
+                    red: SIMD2(value.redX, value.redY), green: SIMD2(value.greenX, value.greenY),
+                    blue: SIMD2(value.blueX, value.blueY))
+            } else {
+                chromaticities = nil
+            }
+            self.colorInformation = ColorInformation(
+                model: context.colorModel == VVDImageSourceColorModel_Gray ? .monochrome : .rgb,
+                alpha: context.hasAlpha == 0 ? .none : .straight,
+                iccProfile: context.iccProfile.map { Data(bytes: $0, count: context.iccProfileLength) },
+                sRGBRenderingIntent: context.hasSRGB == 0 ? nil : UInt8(context.renderingIntent),
+                gamma: context.hasGamma == 0 ? nil : context.gamma,
+                chromaticities: chromaticities)
+            return
+        }
         var result = VVDImageDecodeFromMemory(data.baseAddress, data.count)
         defer { VVDImageReleaseDecodeContext(&result) }
         if result.error == VVDImageDecodeError_Success {
@@ -310,7 +390,7 @@ public struct Image: Sendable {
         let copyBytes = MemoryLayout<T>.size.clamp(min: 0, max: length)
         if copyBytes > 0 {
             _=self.data.withUnsafeMutableBytes { buffer in
-                withUnsafeBytes(of: content) {
+                Swift.withUnsafeBytes(of: content) {
                     $0.copyBytes(to: buffer, count: copyBytes)
                 }
             }
@@ -338,7 +418,15 @@ public struct Image: Sendable {
         }
     }
 
+    /// Reads the current packed component bytes. The pointer must not escape.
+    public func withUnsafeBytes<Result>(
+        _ body: (UnsafeRawBufferPointer) throws -> Result
+    ) rethrows -> Result {
+        try data.withUnsafeBytes(body)
+    }
+
     public func canEncode(toImageFormat imageFormat: ImageFormat) -> Bool {
+        if colorInformation != nil { return imageFormat == .png && supportsSourcePNGEncoding }
         let imageFormat = imageFormat.foreignFormat()
         let pixelFormat = self.pixelFormat.foreignFormat()
         let supportFormat = VVDImagePixelFormatEncodingSupported(imageFormat, pixelFormat)
@@ -349,7 +437,13 @@ public struct Image: Sendable {
         return false
     }
 
+    /// Images with declared color information encode to PNG without implicit
+    /// color/alpha conversion. Other codecs do not serialize that contract.
     public func encode(format: ImageFormat) -> Data? {
+        if colorInformation != nil {
+            guard format == .png, supportsSourcePNGEncoding else { return nil }
+            return encodeSourcePNG()
+        }
         let imageFormat = format.foreignFormat()
         let pixelFormat = self.pixelFormat.foreignFormat()
         let byteCount = self.bytesPerPixel * self.width * self.height
@@ -369,6 +463,51 @@ public struct Image: Sendable {
             Log.err("Image EncodeError: \(String(cString: result.errorDescription))")
         }
         return nil
+    }
+
+    private var supportsSourcePNGEncoding: Bool {
+        guard let info = colorInformation else { return false }
+        let formats: [ImagePixelFormat] = info.model == .monochrome
+            ? (info.alpha == .none ? [.r8, .r16] : [.rg8, .rg16])
+            : (info.alpha == .none ? [.rgb8, .rgb16] : [.rgba8, .rgba16])
+        return formats.contains(pixelFormat)
+    }
+
+    private func encodeSourcePNG() -> Data? {
+        guard let info = colorInformation else { return nil }
+        func encode(profile: UnsafeRawBufferPointer) -> Data? {
+            data.withUnsafeBytes { pixels in
+                var context = VVDImageSourceContext()
+                context.image.width = UInt32(width)
+                context.image.height = UInt32(height)
+                context.image.pixelFormat = pixelFormat.foreignFormat()
+                context.image.decodedData = pixels.baseAddress
+                context.image.decodedDataLength = pixels.count
+                context.bytesPerRow = bytesPerRow
+                context.colorModel = info.model == .monochrome
+                    ? VVDImageSourceColorModel_Gray : VVDImageSourceColorModel_RGB
+                context.hasAlpha = info.alpha == .straight ? 1 : 0
+                context.hasSRGB = info.sRGBRenderingIntent == nil ? 0 : 1
+                context.renderingIntent = UInt32(info.sRGBRenderingIntent ?? 0)
+                context.hasGamma = info.gamma == nil ? 0 : 1
+                context.gamma = info.gamma ?? 0
+                if let c = info.chromaticities {
+                    context.hasChromaticities = 1
+                    context.chromaticities = VVDImageSourceChromaticities(
+                        whiteX: c.white.x, whiteY: c.white.y, redX: c.red.x, redY: c.red.y,
+                        greenX: c.green.x, greenY: c.green.y, blueX: c.blue.x, blueY: c.blue.y)
+                }
+                context.iccProfile = profile.baseAddress
+                context.iccProfileLength = profile.count
+                var result = VVDImageEncodeSourceToMemory(&context)
+                defer { VVDImageReleaseEncodeContext(&result) }
+                guard result.error == VVDImageEncodeError_Success,
+                      let output = result.encodedData else { return nil }
+                return Data(bytes: output, count: result.encodedDataLength)
+            }
+        }
+        if let profile = info.iccProfile { return profile.withUnsafeBytes { encode(profile: $0) } }
+        return encode(profile: UnsafeRawBufferPointer(start: nil, count: 0))
     }
 
     public func resample(format: ImagePixelFormat) -> Image? {
@@ -401,6 +540,9 @@ public struct Image: Sendable {
                                      count: buffer.count,
                                      deallocator: .custom({ p,_ in p.deallocate()})))
 
+        if self.pixelFormat.componentCount == format.componentCount {
+            image.colorInformation = colorInformation
+        }
         if self.width == width && self.height == height {
             for ny in 0..<height {
                 for nx in 0..<width {
@@ -723,7 +865,12 @@ extension Image {
                                                       x: 0, y: 0, z: 0),
                      size: TextureSize(width: width, height: height, depth: 1))
         encoder.endEncoding()
-        commandBuffer.commit()
+        do {
+            try commandBuffer.commit()
+        } catch {
+            Log.error("Command submission failed: \(error)")
+            return nil
+        }
         return texture
     }
 

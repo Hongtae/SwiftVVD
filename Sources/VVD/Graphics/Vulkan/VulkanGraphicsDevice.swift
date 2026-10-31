@@ -39,20 +39,12 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
     var properties: VkPhysicalDeviceProperties { self.physicalDevice.properties }
     var deviceFeatures: VkPhysicalDeviceFeatures { self.physicalDevice.features }
 
-    var features: GraphicsDeviceFeatures {
-        // Device creation enables the queried Vulkan 1.1 and 1.2 features.
-        var supported: GraphicsDeviceFeatures = []
-        if physicalDevice.v12Features.shaderFloat16 != VK_FALSE {
-            supported.insert(.float16Arithmetic)
-        }
-        if physicalDevice.v11Features.storageInputOutput16 != VK_FALSE {
-            supported.insert(.float16InputOutput)
-        }
-        return supported
-    }
+    let features: GraphicsDeviceFeatures
 
     var extensionProc = VulkanDeviceExtensions()
-    let dynamicRenderingLocalReadSupported: Bool
+    var dynamicRenderingLocalReadSupported: Bool { features.contains(.colorAttachmentInput) }
+    var rasterizationOrderColorAttachmentAccessSupported: Bool { features.contains(.rasterOrderColorAttachmentAccess) }
+    var nullDescriptorSupported: Bool { features.contains(.nullResourceBindings) }
 
     let queueFamilies: [VulkanQueueFamily]
     // Layout/ownership snapshots must describe already submitted work before
@@ -64,11 +56,12 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
 
     private var pipelineCache: VkPipelineCache?
 
-    private struct FenceCallback {
+    struct FenceCallback {
         let fence: VkFence
-        let operation: @Sendable () -> Void
+        let operation: @Sendable (CommandBufferError?) -> Void
     }
     private var pendingFenceCallbacks: [FenceCallback] = []
+    private var commandExecutionDeviceLost = false
     private var reusableFences: [VkFence] = []
     private var numberOfFences: UInt = 0
     private var fenceCompletionLock = NSLock()
@@ -83,11 +76,54 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
     init?(instance: VulkanInstance,
           physicalDevice: VulkanPhysicalDeviceDescription,
           requiredExtensions: [String],
-          optionalExtensions: [String]) {
+          optionalExtensions: [String],
+          requiredFeatures: GraphicsDeviceFeatures = [],
+          optionalFeatures: GraphicsDeviceFeatures = []) {
 
         self.instance = instance
         self.physicalDevice = physicalDevice
         self.name = physicalDevice.name
+
+        self.deviceMemoryTypes = withUnsafeBytes(of: physicalDevice.memory.memoryTypes) {
+            Array($0.bindMemory(to: VkMemoryType.self).prefix(Int(physicalDevice.memory.memoryTypeCount)))
+        }
+        var supported: GraphicsDeviceFeatures = []
+        let lazy = VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT.rawValue)
+        let protected = VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_PROTECTED_BIT.rawValue)
+        if deviceMemoryTypes.contains(where: { $0.propertyFlags & (lazy | protected) == lazy }) {
+            supported.insert(.transientAttachmentMemory)
+        }
+        if physicalDevice.v12Features.shaderFloat16 != VK_FALSE {
+            supported.insert(.float16Arithmetic)
+        }
+        if physicalDevice.v11Features.storageInputOutput16 != VK_FALSE {
+            supported.insert(.float16InputOutput)
+        }
+        if physicalDevice.robustness2Features.nullDescriptor != VK_FALSE {
+            supported.insert(.nullResourceBindings)
+        }
+        if physicalDevice.v13Features.dynamicRendering != VK_FALSE,
+           physicalDevice.v13Features.synchronization2 != VK_FALSE,
+           physicalDevice.dynamicRenderingLocalReadFeatures.dynamicRenderingLocalRead != VK_FALSE {
+            supported.insert(.colorAttachmentInput)
+            if physicalDevice.rasterizationOrderAttachmentAccessFeatures.rasterizationOrderColorAttachmentAccess != VK_FALSE {
+                supported.insert(.rasterOrderColorAttachmentAccess)
+            }
+        }
+        if physicalDevice.shaderFmaFeatures.shaderFmaFloat32 != VK_FALSE,
+           physicalDevice.floatControlsProperties.shaderRoundingModeRTEFloat32 != VK_FALSE {
+            supported.insert(.float32FusedMultiplyAdd)
+        }
+        guard supported.isSuperset(of: requiredFeatures) else {
+            Log.warn("Skipping \(physicalDevice.name): missing required graphics features \(requiredFeatures.subtracting(supported)).")
+            return nil
+        }
+        // Keep the capabilities historically enabled for callers without requests.
+        let defaults: GraphicsDeviceFeatures = [.float16Arithmetic, .float16InputOutput, .nullResourceBindings,
+                                               .transientAttachmentMemory, .colorAttachmentInput,
+                                               .rasterOrderColorAttachmentAccess, .float32FusedMultiplyAdd]
+        let enabled = supported.intersection(defaults.union(requiredFeatures).union(optionalFeatures))
+        self.features = enabled
 
         let tempHolder = TemporaryBufferHolder(label: "VulkanGraphicsDevice.init")
 
@@ -121,27 +157,17 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
 
         var requiredExtensions = requiredExtensions
         requiredExtensions.append(VK_KHR_SWAPCHAIN_EXTENSION_NAME)
-        // requiredExtensions.append(VK_KHR_MAINTENANCE1_EXTENSION_NAME)                // vulkan 1.1
-        // requiredExtensions.append(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME)          // vulkan 1.2
-        // requiredExtensions.append(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME)           // vulkan 1.3
-        // requiredExtensions.append(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME)           // vulkan 1.3
-        // requiredExtensions.append(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME)      // vulkan 1.3
-        // requiredExtensions.append(VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME)    // vulkan 1.3
-        // requiredExtensions.append(VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME)    
 
-        //var optionalExtensions = optionalExtensions
-        // optionalExtensions.append(VK_KHR_MAINTENANCE_2_EXTENSION_NAME)   // vulkan 1.1
-        // optionalExtensions.append(VK_KHR_MAINTENANCE_3_EXTENSION_NAME)   // vulkan 1.1
-        // optionalExtensions.append(VK_KHR_MAINTENANCE_4_EXTENSION_NAME)   // vulkan 1.1
-
-        // setup extensions
+        // Vulkan 1.3 provides dynamic rendering and synchronization2 through
+        // the core feature chain. Request extension names for extension paths.
         var deviceExtensions: [String] = []
         deviceExtensions.reserveCapacity(requiredExtensions.count + optionalExtensions.count)
         for ext in requiredExtensions {
-            deviceExtensions.append(ext)
-            if physicalDevice.hasExtension(ext) == false {
-                Log.warn("Vulkan-Device-Extension:\"\(ext)\" not supported, but required.")
+            guard physicalDevice.hasExtension(ext) else {
+                Log.warn("Skipping \(physicalDevice.name): missing required device extension \(ext).")
+                return nil
             }
+            deviceExtensions.append(ext)
         }
         for ext in optionalExtensions {
             if physicalDevice.hasExtension(ext) {
@@ -151,13 +177,22 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
             }
         }
 
-        self.dynamicRenderingLocalReadSupported =
-            physicalDevice.hasExtension(VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME) &&
-            physicalDevice.v13Features.dynamicRendering != VK_FALSE &&
-            physicalDevice.v13Features.synchronization2 != VK_FALSE &&
-            physicalDevice.dynamicRenderingLocalReadFeatures.dynamicRenderingLocalRead != VK_FALSE
-        if dynamicRenderingLocalReadSupported && !deviceExtensions.contains(VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME) {
+        if enabled.contains(.colorAttachmentInput),
+           physicalDevice.effectiveAPIVersion < VK_MAKE_VERSION(1, 4, 0),
+           !deviceExtensions.contains(VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME) {
             deviceExtensions.append(VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME)
+        }
+        if enabled.contains(.rasterOrderColorAttachmentAccess) &&
+           !deviceExtensions.contains(VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME) {
+            deviceExtensions.append(VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME)
+        }
+        if enabled.contains(.float32FusedMultiplyAdd) && !deviceExtensions.contains(VK_KHR_SHADER_FMA_EXTENSION_NAME) {
+            deviceExtensions.append(VK_KHR_SHADER_FMA_EXTENSION_NAME)
+        }
+        if enabled.contains(.nullResourceBindings) {
+            let name = physicalDevice.hasExtension(VK_KHR_ROBUSTNESS_2_EXTENSION_NAME)
+                ? VK_KHR_ROBUSTNESS_2_EXTENSION_NAME : VK_EXT_ROBUSTNESS_2_EXTENSION_NAME
+            if !deviceExtensions.contains(name) { deviceExtensions.append(name) }
         }
         if physicalDevice.hasExtension("VK_KHR_portability_subset") && !deviceExtensions.contains("VK_KHR_portability_subset") {
             deviceExtensions.append("VK_KHR_portability_subset")
@@ -184,9 +219,28 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         appendNextChain(&deviceCreateInfo, unsafePointerCopy(from: v11Features, holder: tempHolder))
         appendNextChain(&deviceCreateInfo, unsafePointerCopy(from: v12Features, holder: tempHolder))
         appendNextChain(&deviceCreateInfo, unsafePointerCopy(from: v13Features, holder: tempHolder))
-        if dynamicRenderingLocalReadSupported {
+        if enabled.contains(.colorAttachmentInput) {
             let localReadFeatures = physicalDevice.dynamicRenderingLocalReadFeatures
             appendNextChain(&deviceCreateInfo, unsafePointerCopy(from: localReadFeatures, holder: tempHolder))
+        }
+        if enabled.contains(.rasterOrderColorAttachmentAccess) {
+            var rasterOrderFeatures = VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT()
+            rasterOrderFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_FEATURES_EXT
+            rasterOrderFeatures.rasterizationOrderColorAttachmentAccess = VK_TRUE
+            appendNextChain(&deviceCreateInfo, unsafePointerCopy(from: rasterOrderFeatures, holder: tempHolder))
+        }
+        if enabled.contains(.float32FusedMultiplyAdd) {
+            var fmaFeatures = VkPhysicalDeviceShaderFmaFeaturesKHR()
+            fmaFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FMA_FEATURES_KHR
+            fmaFeatures.shaderFmaFloat32 = VK_TRUE
+            appendNextChain(&deviceCreateInfo, unsafePointerCopy(from: fmaFeatures, holder: tempHolder))
+        }
+        if enabled.contains(.nullResourceBindings) {
+            // Null descriptors do not require enabling robust buffer/image access.
+            var nullFeatures = VkPhysicalDeviceRobustness2FeaturesEXT()
+            nullFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT
+            nullFeatures.nullDescriptor = VK_TRUE
+            appendNextChain(&deviceCreateInfo, unsafePointerCopy(from: nullFeatures, holder: tempHolder))
         }
 
         if deviceExtensions.contains(VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME) {
@@ -208,17 +262,6 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         self.device = device!
         self.extensionProc.load(device: self.device)
 
-        self.deviceMemoryTypes = .init(unsafeUninitializedCapacity: Int(physicalDevice.memory.memoryTypeCount)) {
-            buffer, initializedCount in
-            let count: Int = Int(physicalDevice.memory.memoryTypeCount)
-            withUnsafeBytes(of: physicalDevice.memory.memoryTypes) {
-                let memoryTypes = $0.bindMemory(to: VkMemoryType.self)
-                for index in 0 ..< count {
-                    buffer[index] = memoryTypes[Int(index)]
-                } 
-                initializedCount = count
-            }
-        }
         self.deviceMemoryHeaps = .init(unsafeUninitializedCapacity: Int(physicalDevice.memory.memoryHeapCount)) {
             buffer, initializedCount in
             let count: Int = Int(physicalDevice.memory.memoryHeapCount)
@@ -295,7 +338,7 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
             var err: VkResult = VK_SUCCESS
             var fences: [VkFence?] = []
             var waitingFences: [FenceCallback] = []
-            var completionHandlers: [@Sendable ()->Void] = []
+            var lastWaitError = VK_SUCCESS
 
             let fenceWaitInterval = DispatchTimeInterval.milliseconds(4)
             var timestamp = DispatchTime.now()
@@ -317,49 +360,46 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
                     err = vkWaitForFences(self.device, UInt32(fences.count), fences, VK_FALSE, 0)
                     fences.removeAll(keepingCapacity: true)
 
-                    if err == VK_SUCCESS {
-                        var waitingFencesCopy: [FenceCallback] = []
-                        waitingFencesCopy.reserveCapacity(waitingFences.count)
-
-                        for cb in waitingFences {
-                            if vkGetFenceStatus(self.device, cb.fence) == VK_SUCCESS {
-                                fences.append(cb.fence)
-                                completionHandlers.append(cb.operation)
-                            } else {
-                                waitingFencesCopy.append(cb)  // fence is not ready (unsignaled)
-                            }
+                    let completed = self.fenceCompletionLock.withLock {
+                        Self.collectCompletedFences(
+                            &waitingFences, waitResult: err, deviceLost: &self.commandExecutionDeviceLost,
+                            status: { vkGetFenceStatus(self.device, $0) })
+                    }
+                    for entry in completed {
+                        if entry.error == nil {
+                            fences.append(entry.callback.fence)
+                        } else {
+                            self.discardFence(entry.callback.fence)
                         }
-                        // save unsignaled fences
-                        waitingFences = waitingFencesCopy
-
-                        // reset signaled fences
-                        if fences.count > 0 {
-                            err = vkResetFences(self.device, UInt32(fences.count), fences)
-                            if err != VK_SUCCESS {
-                                Log.err("vkResetFences failed: \(err)")
-                                assertionFailure("vkResetFences failed: \(err)")
-                            }
-                        }
-                    } else if err != VK_TIMEOUT {
-                        Log.err("vkWaitForFences failed: \(err)")
-                        assertionFailure("vkWaitForFences failed: \(err)")
                     }
 
-                    if completionHandlers.count > 0 {
-                        let dispatchQueue = DispatchQueue.global()
-                        for handler in completionHandlers {
-                            dispatchQueue.async { handler() }
-                        }
-                        completionHandlers.removeAll(keepingCapacity: true)
-                    }
-
+                    // A signaled fence proves execution finished even if
+                    // resetting the fence subsequently fails. Discard that
+                    // fence without changing the submission's known result.
                     if fences.count > 0 {
-                        self.fenceCompletionLock.withLock {
-                            self.reusableFences.append(contentsOf: fences.compactMap{ $0 })
+                        let reset = vkResetFences(self.device, UInt32(fences.count), fences)
+                        if reset == VK_SUCCESS {
+                            self.fenceCompletionLock.withLock {
+                                self.reusableFences.append(contentsOf: fences.compactMap { $0 })
+                            }
+                        } else {
+                            Log.err("vkResetFences failed: \(reset)")
+                            if reset == VK_ERROR_DEVICE_LOST { self.noteDeviceLost() }
+                            for fence in fences.compactMap({ $0 }) { self.discardFence(fence) }
                         }
                         fences.removeAll(keepingCapacity: true)
                     }
 
+                    for entry in completed {
+                        let operation = entry.callback.operation
+                        let error = entry.error
+                        DispatchQueue.global().async { operation(error) }
+                    }
+
+                    if err != VK_SUCCESS && err != VK_TIMEOUT && err != lastWaitError {
+                        Log.err("vkWaitForFences failed: \(err)")
+                    }
+                    lastWaitError = err
                     if err == VK_SUCCESS {
                         continue
                     }
@@ -370,7 +410,6 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
                 } while timestamp + fenceWaitInterval > DispatchTime.now()
                 timestamp = DispatchTime.now()
             }
-            assert(completionHandlers.isEmpty, "completionHandlers must be empty!")
             Log.info("VulkanGraphicsDevice Helper task is finished.")
         }
         Task { @MainActor in
@@ -662,6 +701,10 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
                 Log.err("Invalid attachment pixel format: \(attachment.pixelFormat)")
                 return nil
             }
+            if attachment.index < 0 {
+                Log.err("Color attachment index must be nonnegative.")
+                return nil
+            }
         }
         let colorAttachmentCount = desc.colorAttachments.reduce(0) {
             max($0, $1.index + 1)            
@@ -704,9 +747,11 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         pipelineCreateInfo.pStages = unsafePointerCopy(collection: shaderStageCreateInfos, holder: tempHolder)
 
         var descriptorSetLayouts: [VulkanDescriptorSetLayout] = []
+        var pushConstantRanges: [VkPushConstantRange] = []
         pipelineLayout = makePipelineLayout(
             functions: shaderFunctions,
             descriptorSetLayouts: &descriptorSetLayouts,
+            pushConstantRanges: &pushConstantRanges,
             layoutDefaultStageFlags: VkShaderStageFlags(VK_SHADER_STAGE_ALL.rawValue))
         if pipelineLayout == nil { return nil }
         pipelineCreateInfo.layout = pipelineLayout
@@ -860,12 +905,17 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         // VK_KHR_dynamic_rendering
         var pipelineRenderingCreateInfo = VkPipelineRenderingCreateInfo()
         pipelineRenderingCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO
-        if desc.colorAttachments.isEmpty == false {
-            pipelineRenderingCreateInfo.colorAttachmentCount = UInt32(desc.colorAttachments.count)
+        if colorAttachmentCount > 0 {
+            // Shader locations name attachment slots, independently of the
+            // descriptor array's order. Omitted slots have no color format.
+            var colorAttachmentFormats = [VkFormat](
+                repeating: VK_FORMAT_UNDEFINED, count: colorAttachmentCount)
+            for attachment in desc.colorAttachments {
+                colorAttachmentFormats[attachment.index] = attachment.pixelFormat.vkFormat()
+            }
+            pipelineRenderingCreateInfo.colorAttachmentCount = UInt32(colorAttachmentCount)
             pipelineRenderingCreateInfo.pColorAttachmentFormats = unsafePointerCopy(
-                collection: desc.colorAttachments.map {
-                    $0.pixelFormat.vkFormat()
-                }, holder: tempHolder)
+                collection: colorAttachmentFormats, holder: tempHolder)
         }
         pipelineRenderingCreateInfo.depthAttachmentFormat = VK_FORMAT_UNDEFINED
         pipelineRenderingCreateInfo.stencilAttachmentFormat = VK_FORMAT_UNDEFINED
@@ -912,7 +962,9 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         }
 
         // color blending
-        let colorBlendAttachmentStates: [VkPipelineColorBlendAttachmentState] = desc.colorAttachments.map { attachment in
+        var colorBlendAttachmentStates = [VkPipelineColorBlendAttachmentState](
+            repeating: VkPipelineColorBlendAttachmentState(), count: colorAttachmentCount)
+        for attachment in desc.colorAttachments {
             var blendState = VkPipelineColorBlendAttachmentState()
             blendState.blendEnable = attachment.blendState.enabled ? VK_TRUE : VK_FALSE
             blendState.srcColorBlendFactor = blendFactor(attachment.blendState.sourceRGBBlendFactor)
@@ -935,10 +987,17 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
             if attachment.blendState.writeMask.contains(.alpha) {
                 blendState.colorWriteMask |= VkColorComponentFlags(VK_COLOR_COMPONENT_A_BIT.rawValue)
             }
-            return blendState
+            colorBlendAttachmentStates[attachment.index] = blendState
         }
         var colorBlendState = VkPipelineColorBlendStateCreateInfo()
         colorBlendState.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO
+        // Local-read barriers still order separate draws on every supported
+        // device. This optional feature additionally orders overlapping
+        // fragments within a draw; it does not define helper invocations.
+        if !attachmentInputs.isEmpty && rasterizationOrderColorAttachmentAccessSupported {
+            colorBlendState.flags = VkPipelineColorBlendStateCreateFlags(
+                VK_PIPELINE_COLOR_BLEND_STATE_CREATE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_BIT_EXT.rawValue)
+        }
         colorBlendState.attachmentCount = UInt32(colorBlendAttachmentStates.count)
         colorBlendState.pAttachments = unsafePointerCopy(collection: colorBlendAttachmentStates, holder: tempHolder)
         pipelineCreateInfo.pColorBlendState = unsafePointerCopy(from: colorBlendState, holder: tempHolder)
@@ -1030,6 +1089,7 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         pipelineState = VulkanRenderPipelineState(device: self,
                                                   pipeline: pipeline!,
                                                   layout: pipelineLayout!,
+                                                  pushConstantRanges: pushConstantRanges,
                                                   ordinaryResourceSets: ordinaryResourceSets,
                                                   attachmentInputSets: attachmentInputSets)
         return pipelineState
@@ -1088,9 +1148,11 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         pipelineCreateInfo.stage = shaderStageCreateInfo
 
         var descriptorSetLayouts: [VulkanDescriptorSetLayout] = []
+        var pushConstantRanges: [VkPushConstantRange] = []
         pipelineLayout = makePipelineLayout(
             functions: [shader],
             descriptorSetLayouts: &descriptorSetLayouts,
+            pushConstantRanges: &pushConstantRanges,
             layoutDefaultStageFlags: VkShaderStageFlags(VK_SHADER_STAGE_ALL.rawValue))
         if pipelineLayout == nil { return nil }
 
@@ -1162,6 +1224,13 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
     }
 
     func makeBuffer(length: Int, storageMode: StorageMode, cpuCacheMode: CPUCacheMode) -> GPUBuffer? {
+        guard let buffer = makeBufferBacking(length: length, storageMode: storageMode,
+                                            cpuCacheMode: cpuCacheMode) else { return nil }
+        return VulkanBufferView(buffer: buffer, storageMode: storageMode, cpuCacheMode: cpuCacheMode)
+    }
+
+    func makeBufferBacking(length: Int, storageMode: StorageMode, cpuCacheMode: CPUCacheMode,
+                           sampledTextureSource: Bool = false) -> VulkanBuffer? {
         guard length > 0 else { return nil }
 
         var buffer: VkBuffer? = nil
@@ -1179,10 +1248,20 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         var bufferCreateInfo = VkBufferCreateInfo()
         bufferCreateInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO
         bufferCreateInfo.size = VkDeviceSize(length)
-        bufferCreateInfo.usage = 0x1ff
+        bufferCreateInfo.usage = sampledTextureSource ? UInt32(VK_BUFFER_USAGE_TRANSFER_SRC_BIT.rawValue) : 0x1ff
         bufferCreateInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE
-
-        var result: VkResult = vkCreateBuffer(self.device, &bufferCreateInfo, self.allocationCallbacks, &buffer)
+        // CPU image sources have no GPU writer. Independent consuming queues
+        // may read the same captured storage without transferring ownership.
+        let families = sampledTextureSource ? queueFamilies.map(\.familyIndex) : []
+        var result = families.withUnsafeBufferPointer { indices -> VkResult in
+            if indices.count > 1 {
+                bufferCreateInfo.sharingMode = VK_SHARING_MODE_CONCURRENT
+                bufferCreateInfo.queueFamilyIndexCount = UInt32(indices.count)
+                bufferCreateInfo.pQueueFamilyIndices = indices.baseAddress
+            }
+            return vkCreateBuffer(self.device, &bufferCreateInfo, self.allocationCallbacks, &buffer)
+        }
+        bufferCreateInfo.pQueueFamilyIndices = nil
         if result != VK_SUCCESS {
             Log.err("vkCreateBuffer failed: \(result)")
             return nil
@@ -1190,7 +1269,8 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
 
         let memProperties = switch storageMode {
         case .shared:
-            VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT.rawValue | VK_MEMORY_PROPERTY_HOST_CACHED_BIT.rawValue)
+            VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT.rawValue |
+                (sampledTextureSource ? 0 : VK_MEMORY_PROPERTY_HOST_CACHED_BIT.rawValue))
         default:
             VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT.rawValue)
         }
@@ -1233,10 +1313,36 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         buffer = nil
         memory = nil
 
-        return VulkanBufferView(buffer: bufferObject)
+        return bufferObject
+    }
+
+    func makeTextureHeap(size: Int, requirements: TextureHeapRequirements) -> TextureHeap? {
+        guard let requirements = requirements as? VulkanTextureHeapRequirements,
+              requirements.device as AnyObject === self,
+              requirements.supportsHeapAllocation,
+              size >= requirements.size,
+              let index = indexOfMemoryType(typeBits: requirements.heapMemoryTypeBits,
+                  properties: UInt32(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT.rawValue))
+        else { return nil }
+        let pool = memoryPools[index]
+        let alignment = max(UInt64(requirements.alignment), pool.context.atomSize,
+                            physicalDevice.properties.limits.bufferImageGranularity)
+        let remainder = UInt64(size) % alignment
+        let padding = remainder == 0 ? 0 : alignment - remainder
+        guard UInt64(size) <= UInt64(Int.max) - padding,
+              UInt64(size) + padding <= pool.memoryHeap.size else { return nil }
+        let capacity = UInt64(size) + padding
+        guard let block = pool.alloc(size: capacity) else { return nil }
+        let allocation = VulkanMemoryAllocation(device: self, taking: block)
+        return VulkanTextureHeap(allocation: allocation, size: Int(capacity),
+                                 memoryTypeIndex: UInt32(index))
     }
 
     func makeTexture(descriptor desc: TextureDescriptor) -> Texture? {
+        makeImage(descriptor: desc)?.makeImageView(format: desc.pixelFormat, descriptor: desc)
+    }
+
+    func makeImage(descriptor desc: TextureDescriptor) -> VulkanImage? {
         var image: VkImage? = nil
         var memory: VulkanMemoryBlock? = nil
 
@@ -1249,76 +1355,7 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
             }
         }
 
-        var imageCreateInfo = VkImageCreateInfo()
-        imageCreateInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO
-        imageCreateInfo.flags = UInt32(VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT.rawValue)
-        switch desc.textureType {
-        case .type1D:
-            imageCreateInfo.imageType = VK_IMAGE_TYPE_1D
-        case .type2D:
-            imageCreateInfo.imageType = VK_IMAGE_TYPE_2D
-        case .type3D:
-            imageCreateInfo.imageType = VK_IMAGE_TYPE_3D
-        case .typeCube:
-            imageCreateInfo.imageType = VK_IMAGE_TYPE_2D
-            imageCreateInfo.flags |= UInt32(VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT.rawValue)
-        default:
-            assertionFailure("Invalid texture type!")
-            Log.err("VulkanGraphicsDevice.makeTexture(): Invalid texture type!")
-            return nil
-        }
-
-        if desc.width < 1 || desc.height < 1 || desc.depth < 1 {
-            Log.err("Texture dimensions (width, height, depth) value must be greater than or equal to 1.")
-            return nil
-        }
-
-        imageCreateInfo.arrayLayers = UInt32(max(desc.arrayLength, 1))
-        if imageCreateInfo.arrayLayers > 1 && imageCreateInfo.imageType == VK_IMAGE_TYPE_2D {
-            imageCreateInfo.flags |= UInt32(VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT.rawValue)
-        }
-        imageCreateInfo.format = desc.pixelFormat.vkFormat()
-        assert(imageCreateInfo.format != VK_FORMAT_UNDEFINED, "Unsupported format!")
-
-        imageCreateInfo.extent.width = UInt32(desc.width)
-        imageCreateInfo.extent.height = UInt32(desc.height)
-        imageCreateInfo.extent.depth = UInt32(desc.depth)
-        imageCreateInfo.mipLevels = UInt32(desc.mipmapLevels)
-
-        if let sampleCount = VkSampleCountFlagBits(from: desc.sampleCount) {
-            imageCreateInfo.samples = sampleCount
-        } else {
-            assertionFailure("Invalid sample count!")
-            Log.err("VulkanGraphicsDevice.makeTexture(): Invalid sample count! (\(desc.sampleCount))")
-            return nil
-        }
-
-        imageCreateInfo.tiling = VK_IMAGE_TILING_OPTIMAL
-
-        if desc.usage.contains(.copySource){
-            imageCreateInfo.usage |= UInt32(VK_IMAGE_USAGE_TRANSFER_SRC_BIT.rawValue)
-        }
-        if desc.usage.contains(.copyDestination) {
-            imageCreateInfo.usage |= UInt32(VK_IMAGE_USAGE_TRANSFER_DST_BIT.rawValue)
-        }
-        if desc.usage.contains(.shaderRead) || desc.usage.contains(.sampled) {
-            imageCreateInfo.usage |= UInt32(VK_IMAGE_USAGE_SAMPLED_BIT.rawValue)
-        }
-        if desc.usage.contains(.shaderWrite) || desc.usage.contains(.storage) {
-            imageCreateInfo.usage |= UInt32(VK_IMAGE_USAGE_STORAGE_BIT.rawValue)
-        }
-        if desc.usage.contains(.renderTarget) {
-            imageCreateInfo.usage |= UInt32(VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT.rawValue)
-            if desc.pixelFormat.isDepthFormat || desc.pixelFormat.isStencilFormat {
-                imageCreateInfo.usage |= UInt32(VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT.rawValue)
-            } else {
-                imageCreateInfo.usage |= UInt32(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT.rawValue)
-            }
-        }
-
-        imageCreateInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE
-        // Set initial layout of the image to undefined
-        imageCreateInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED
+        guard var imageCreateInfo = imageCreateInfo(for: desc) else { return nil }
 
         var result: VkResult = vkCreateImage(self.device, &imageCreateInfo, self.allocationCallbacks, &image)
         if result != VK_SUCCESS {
@@ -1326,27 +1363,14 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
             return nil
         }
 
-        // Allocate device memory
-        var dedicatedRequirements = VkMemoryDedicatedRequirements()
-        dedicatedRequirements.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS
-        var memoryRequirements  = VkMemoryRequirements2()
-        memoryRequirements.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2
-        withUnsafeMutablePointer(to: &dedicatedRequirements) {
-            memoryRequirements.pNext = UnsafeMutableRawPointer($0)
-            var memoryRequirementsInfo = VkImageMemoryRequirementsInfo2()
-            memoryRequirementsInfo.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2
-            memoryRequirementsInfo.image = image
-            vkGetImageMemoryRequirements2(device, &memoryRequirementsInfo, &memoryRequirements)
-        }
-
-        let memReqs = memoryRequirements.memoryRequirements
+        let memReqs = VulkanImageMemoryRequirements(device: self, image: image!)
         let memProperties = VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT.rawValue)
         guard let memoryTypeIndex = self.indexOfMemoryType(typeBits: memReqs.memoryTypeBits, properties: memProperties)
         else {
             fatalError("VulkanGraphicsDevice error: Unknown memory type!")
         }
 
-        if dedicatedRequirements.prefersDedicatedAllocation != 0 {
+        if memReqs.prefersDedicatedAllocation || memReqs.requiresDedicatedAllocation {
             memory = self.memoryPools[memoryTypeIndex].allocDedicated(size: memReqs.size, image: image, buffer: nil)
         } else {
             memory = self.memoryPools[memoryTypeIndex].alloc(size: memReqs.size)
@@ -1365,7 +1389,7 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         image = nil
         memory = nil
 
-        return imageObject.makeImageView(format: desc.pixelFormat)
+        return imageObject
     }
 
     func makeTransientRenderTarget(type textureType: TextureType,
@@ -1547,13 +1571,18 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         createInfo.addressModeV = addressMode(desc.addressModeV)
         createInfo.addressModeW = addressMode(desc.addressModeW)
         createInfo.mipLodBias = 0.0
-        // createInfo.anisotropyEnable = desc.maxAnisotropy > 1 ? VK_TRUE : VK_FALSE
-        createInfo.anisotropyEnable = VK_TRUE
+        createInfo.anisotropyEnable = desc.maxAnisotropy > 1 ? VK_TRUE : VK_FALSE
         createInfo.maxAnisotropy = Float(desc.maxAnisotropy)
         createInfo.compareOp = compareOp(desc.compareFunction)
         createInfo.compareEnable = desc.compareFunction == .always ? VK_FALSE : VK_TRUE
         createInfo.minLod = desc.lodMinClamp
         createInfo.maxLod = desc.lodMaxClamp
+        if case .notMipmapped = desc.mipFilter {
+            // Nearest mip selection alone still admits higher levels. Disabling
+            // mip filtering keeps both implicit and explicit LODs at the base.
+            createInfo.minLod = 0
+            createInfo.maxLod = 0
+        }
 
         createInfo.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK
 
@@ -1704,6 +1733,7 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
 
     private func makePipelineLayout(functions: [ShaderFunction],
                                     descriptorSetLayouts: inout [VulkanDescriptorSetLayout],
+                                    pushConstantRanges: inout [VkPushConstantRange],
                                     layoutDefaultStageFlags: VkShaderStageFlags) -> VkPipelineLayout? {
         var result: VkResult = VK_SUCCESS
         var numPushConstantRanges = 0
@@ -1715,7 +1745,7 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
             numPushConstantRanges += function.pushConstantLayouts.count
         }
 
-        var pushConstantRanges: [VkPushConstantRange] = []
+        pushConstantRanges.removeAll(keepingCapacity: true)
         pushConstantRanges.reserveCapacity(numPushConstantRanges)
 
         var maxDescriptorBindings = 0   // maximum number of descriptor
@@ -1837,32 +1867,59 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         return pipelineLayout
     }
 
-    func addCompletionHandler(fence: VkFence, op: @escaping @Sendable ()->Void) {
+    // Device loss retires a fence only when its own status establishes that
+    // its work is no longer pending. Other wait failures leave ownership intact.
+    static func collectCompletedFences(
+        _ pending: inout [FenceCallback], waitResult: VkResult,
+        deviceLost: inout Bool, status: (VkFence) -> VkResult
+    ) -> [(callback: FenceCallback, error: CommandBufferError?)] {
+        if waitResult == VK_ERROR_DEVICE_LOST { deviceLost = true }
+        guard waitResult == VK_SUCCESS || deviceLost else { return [] }
+        var completed: [(callback: FenceCallback, error: CommandBufferError?)] = []
+        pending.removeAll { callback in
+            let result = status(callback.fence)
+            if result == VK_ERROR_DEVICE_LOST { deviceLost = true }
+            guard result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST else { return false }
+            let error: CommandBufferError? = deviceLost
+                ? .deviceLost(message: "Vulkan command buffer execution failed: VK_ERROR_DEVICE_LOST.")
+                : nil
+            completed.append((callback, error))
+            return true
+        }
+        return completed
+    }
+
+    func addCompletionHandler(fence: VkFence,
+                              op: @escaping @Sendable (CommandBufferError?) -> Void) {
         self.fenceCompletionLock.withLock {
             let cb = FenceCallback(fence: fence, operation: op)
             self.pendingFenceCallbacks.append(cb)
         }
     }
 
-    func fence() -> VkFence {
-        var fence: VkFence? = self.fenceCompletionLock.withLock {
-            if self.reusableFences.count > 0 {
-                return self.reusableFences.removeFirst()
-            }
-            return nil
-        }
-        if fence == nil {
-            var fenceCreateInfo = VkFenceCreateInfo()
-            fenceCreateInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO
+    func noteDeviceLost() {
+        self.fenceCompletionLock.withLock { self.commandExecutionDeviceLost = true }
+    }
 
-            let err = vkCreateFence(self.device, &fenceCreateInfo, self.allocationCallbacks, &fence)
-            if err != VK_SUCCESS {
-                Log.err("vkCreateFence failed: \(err)")
-                assertionFailure("vkCreateFence failed: \(err)")
-            }
-            self.numberOfFences += 1
-            Log.verbose("VulkanQueueCompletionHandlerFence: \(self.numberOfFences) fences created.")
+    func discardFence(_ fence: VkFence) {
+        vkDestroyFence(self.device, fence, self.allocationCallbacks)
+        self.fenceCompletionLock.withLock { self.numberOfFences -= 1 }
+    }
+
+    func fence() throws(CommandBufferError) -> VkFence {
+        self.fenceCompletionLock.lock()
+        defer { self.fenceCompletionLock.unlock() }
+        if !self.reusableFences.isEmpty { return self.reusableFences.removeFirst() }
+        var fence: VkFence?
+        var fenceCreateInfo = VkFenceCreateInfo()
+        fenceCreateInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO
+
+        let result = vkCreateFence(self.device, &fenceCreateInfo, self.allocationCallbacks, &fence)
+        guard result == VK_SUCCESS else {
+            throw result.toSubmissionError("vkCreateFence")
         }
+        self.numberOfFences += 1
+        Log.verbose("VulkanQueueCompletionHandlerFence: \(self.numberOfFences) fences created.")
         return fence!
     }
 }

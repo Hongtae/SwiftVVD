@@ -13,6 +13,7 @@ extension PixelFormat {
     static func from(mtlPixelFormat format: MTLPixelFormat) -> PixelFormat {
         switch format {
         case .r8Unorm:                  .r8Unorm
+        case .r8Unorm_srgb:             .r8Unorm_srgb
         case .r8Snorm:                  .r8Snorm
         case .r8Uint:                   .r8Uint
         case .r8Sint:                   .r8Sint
@@ -22,6 +23,7 @@ extension PixelFormat {
         case .r16Sint:                  .r16Sint
         case .r16Float:                 .r16Float
         case .rg8Unorm:                 .rg8Unorm
+        case .rg8Unorm_srgb:            .rg8Unorm_srgb
         case .rg8Snorm:                 .rg8Snorm
         case .rg8Uint:                  .rg8Uint
         case .rg8Sint:                  .rg8Sint
@@ -68,6 +70,7 @@ extension PixelFormat {
     func mtlPixelFormat() -> MTLPixelFormat {
         switch self {
         case .r8Unorm:                  .r8Unorm
+        case .r8Unorm_srgb:             .r8Unorm_srgb
         case .r8Snorm:                  .r8Snorm
         case .r8Uint:                   .r8Uint
         case .r8Sint:                   .r8Sint
@@ -77,6 +80,7 @@ extension PixelFormat {
         case .r16Sint:                  .r16Sint
         case .r16Float:                 .r16Float
         case .rg8Unorm:                 .rg8Unorm
+        case .rg8Unorm_srgb:            .rg8Unorm_srgb
         case .rg8Snorm:                 .rg8Snorm
         case .rg8Uint:                  .rg8Uint
         case .rg8Sint:                  .rg8Sint

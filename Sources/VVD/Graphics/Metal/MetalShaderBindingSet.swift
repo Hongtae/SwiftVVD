@@ -16,8 +16,8 @@ final class MetalShaderBindingSet: ShaderBindingSet {
     let layout: [ShaderBinding]
 
     struct Resources {
-        var buffers: [Int: [(buffer: MetalBuffer, offset: Int)]] = [:]
-        var textures: [Int: [MetalTexture]] = [:]
+        var buffers: [Int: [(buffer: MetalBuffer?, offset: Int)]] = [:]
+        var textures: [Int: [MetalTexture?]] = [:]
         var samplers: [Int: [MetalSamplerState]] = [:]
     }
     let resources = Mutex(Resources())
@@ -27,28 +27,29 @@ final class MetalShaderBindingSet: ShaderBindingSet {
         self.layout = layout
     }
 
-    func setBuffer(_ buffer: GPUBuffer, offset: Int, length: Int, binding: Int) {
-        self.setBufferArray([BufferBindingInfo(buffer: buffer,
-                                               offset: offset,
-                                               length: length)],
-                            binding:binding)
+    func setBuffer(_ buffer: GPUBuffer?, offset: Int, length: Int, binding: Int) {
+        self.setBufferArray([buffer.map { BufferBindingInfo(buffer: $0, offset: offset, length: length) }],
+                            binding: binding)
     }
 
-    func setBufferArray(_ buffers: [BufferBindingInfo], binding: Int) {
+    func setBufferArray(_ buffers: [BufferBindingInfo?], binding: Int) {
+        guard !buffers.isEmpty else { return }
         if let descriptor = self.layout.first(where: { $0.binding == binding }) {
 
             let startingIndex = 0
             let availableItems = min(buffers.count, descriptor.arrayLength - startingIndex)
             assert(buffers.count >= availableItems)
 
-            var bufferArray: [(MetalBuffer, Int)] = []
+            var bufferArray: [(buffer: MetalBuffer?, offset: Int)] = []
             bufferArray.reserveCapacity(availableItems)
 
             for i in 0..<availableItems {
-                assert(buffers[i].buffer is MetalBuffer)
-                let buffer = buffers[i].buffer as! MetalBuffer
-
-                bufferArray.append( (buffer: buffer, offset: buffers[i].offset) )
+                if let info = buffers[i] {
+                    let buffer = info.buffer as! MetalBuffer
+                    bufferArray.append((buffer: buffer, offset: info.offset))
+                } else {
+                    bufferArray.append((buffer: nil, offset: 0))
+                }
             }
             self.resources.withLock {
                 $0.buffers[binding] = bufferArray
@@ -56,25 +57,23 @@ final class MetalShaderBindingSet: ShaderBindingSet {
         }
     }
 
-    func setTexture(_ texture: Texture, binding: Int) {
+    func setTexture(_ texture: Texture?, binding: Int) {
         self.setTextureArray([texture], binding: binding)
     }
 
-    func setTextureArray(_ textures: [Texture], binding: Int) {
+    func setTextureArray(_ textures: [Texture?], binding: Int) {
+        guard !textures.isEmpty else { return }
         if let descriptor = self.layout.first(where: { $0.binding == binding }) {
 
             let startingIndex = 0
             let availableItems = min(textures.count, descriptor.arrayLength - startingIndex)
             assert(textures.count >= availableItems)
 
-            var textureArray: [MetalTexture] = []
+            var textureArray: [MetalTexture?] = []
             textureArray.reserveCapacity(availableItems)
 
             for i in 0..<availableItems {
-                assert(textures[i] is MetalTexture)
-                let texture = textures[i] as! MetalTexture
-
-                textureArray.append(texture)
+                textureArray.append(textures[i].map { $0 as! MetalTexture })
             }
             self.resources.withLock {
                 $0.textures[binding] = textureArray

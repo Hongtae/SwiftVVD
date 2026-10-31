@@ -119,7 +119,7 @@ final class VulkanDescriptorBindingTests: XCTestCase {
             for _ in 0..<2 {
                 let completed = DispatchSemaphore(value: 0)
                 command.addCompletedHandler { _ in completed.signal() }
-                XCTAssertTrue(command.commit())
+                XCTAssertNoThrow(try command.commit())
                 XCTAssertEqual(completed.wait(timeout: .now() + 30), .success)
                 let bytes = try XCTUnwrap(readback.contents()).assumingMemoryBound(to: UInt8.self)
                 XCTAssertEqual(Array(UnsafeBufferPointer(start: bytes, count: 16)),
@@ -262,7 +262,7 @@ final class VulkanDescriptorBindingTests: XCTestCase {
             for _ in 0..<2 {
                 let completed = DispatchSemaphore(value: 0)
                 command.addCompletedHandler { _ in completed.signal() }
-                XCTAssertTrue(command.commit())
+                XCTAssertNoThrow(try command.commit())
                 XCTAssertEqual(completed.wait(timeout: .now() + 30), .success)
                 let bytes = try XCTUnwrap(readback.contents()).assumingMemoryBound(to: UInt8.self)
                 XCTAssertEqual(Array(UnsafeBufferPointer(start: bytes, count: expected.count)), expected,
@@ -359,7 +359,7 @@ final class VulkanDescriptorBindingTests: XCTestCase {
             for (command, output, imageReadback, expected) in recordings.reversed() {
                 let completed = DispatchSemaphore(value: 0)
                 command.addCompletedHandler { _ in completed.signal() }
-                XCTAssertTrue(command.commit())
+                XCTAssertNoThrow(try command.commit())
                 XCTAssertEqual(completed.wait(timeout: .now() + 30), .success)
                 let values = try XCTUnwrap(output.contents()).assumingMemoryBound(to: Float.self)
                 XCTAssertEqual(Array(UnsafeBufferPointer(start: values, count: 16)), expected)
@@ -380,12 +380,12 @@ final class VulkanDescriptorBindingTests: XCTestCase {
             ])) as? VulkanShaderBindingSet)
             bindingSet.setTexture(texture, binding: 0)
             bindingSet.setTexture(texture, binding: 1)
-            let original = bindingSet.makeDescriptorSet()
+            let original = try XCTUnwrap(bindingSet.makeDescriptorSet())
             original.updateImageViewLayouts([
-                texture.imageView: .init(imageView: texture, layout: VK_IMAGE_LAYOUT_GENERAL)
+                texture.imageView: .init(imageView: texture.captureBacking(), layout: VK_IMAGE_LAYOUT_GENERAL)
             ])
             let captured = original.bindings
-            let copy = bindingSet.makeDescriptorSet()
+            let copy = try XCTUnwrap(bindingSet.makeDescriptorSet())
             copy.updateBindings(captured)
             var images: VulkanDescriptorSet.ImageLayoutMap = [:]
             var views: VulkanDescriptorSet.ImageViewLayoutMap = [:]

@@ -592,6 +592,7 @@ private struct SPIRVModuleInfo {
     }
     private var wholeBufferAccesses: [UInt32: Set<UInt32>] = [:]
     private var calls: [UInt32: Set<UInt32>] = [:]
+    private var fusedMultiplyAddFunctions: Set<UInt32> = []
 
     init(words: [UInt32]) throws {
         var cursor = 5
@@ -639,6 +640,8 @@ private struct SPIRVModuleInfo {
                 if operands.count >= 2 { constants.append(operands[1]) }
             case SpvOpFunction:
                 if operands.count >= 2 { function = operands[1] }
+            case SpvOpFmaKHR:
+                fusedMultiplyAddFunctions.insert(function)
             case SpvOpFunctionEnd:
                 function = 0
             case SpvOpFunctionCall where operands.count >= 3:
@@ -681,6 +684,17 @@ private struct SPIRVModuleInfo {
         }
         result.append(contentsOf: words[cursor...])
         return result
+    }
+
+    func usesFusedMultiplyAdd(entry: UInt32) -> Bool {
+        var pending = [entry]
+        var visited: Set<UInt32> = []
+        while let function = pending.popLast() {
+            guard visited.insert(function).inserted else { continue }
+            if fusedMultiplyAddFunctions.contains(function) { return true }
+            pending.append(contentsOf: calls[function] ?? [])
+        }
+        return false
     }
 
     func wholeBuffers(entry: UInt32) -> Set<UInt32> {
@@ -1025,6 +1039,7 @@ struct SPIRVMSLSource {
     let source: String
     let entryPoint: String
     let roundingModeRTE: Bool
+    let requiresSafeMath: Bool
     let resourceBindings: [MetalResourceBinding]
 
     init?(words: [UInt32], entry: SPIRVModule.Function, bindings: [MetalResourceBinding], framebufferFetch: Bool) {
@@ -1127,6 +1142,25 @@ struct SPIRVMSLSource {
         self.source = mslSource
         self.entryPoint = String(cString: cleansedName)
         self.roundingModeRTE = modes.contains(SpvExecutionModeRoundingModeRTE)
+        // Float32 FMA is explicit in OpFmaKHR. Its RTE mode must not change
+        // unrelated approximate operations by disabling fast math module-wide.
+        // Keep the existing safe policy for Half, other widths and legacy code.
+        var rteWidths: Set<UInt32> = []
+        var cursor = 5
+        while cursor < words.count {
+            let count = Int(words[cursor] >> 16)
+            let opcode = words[cursor] & 0xffff
+            guard count > 0, cursor + count <= words.count else { return nil }
+            if opcode == SpvOpExecutionMode.rawValue, count >= 4,
+               words[cursor + 1] == selected.id,
+               words[cursor + 2] == SpvExecutionModeRoundingModeRTE.rawValue {
+                rteWidths.insert(words[cursor + 3])
+            }
+            cursor += count
+        }
+        self.requiresSafeMath = self.roundingModeRTE &&
+            (!moduleInfo.usesFusedMultiplyAdd(entry: selected.id) || rteWidths.isEmpty ||
+             rteWidths.contains(where: { $0 != 32 }))
         self.resourceBindings = bindings.filter {
             spvc_compiler_msl_is_resource_used(spvcCompiler, stage, UInt32($0.set), UInt32($0.binding)) != SPVC_FALSE
         }

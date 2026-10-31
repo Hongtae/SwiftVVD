@@ -46,6 +46,7 @@ final class VulkanSwapChain: SwapChain, @unchecked Sendable {
     private var cachedResolution: CGSize
 
     private var renderPassDescriptor: RenderPassDescriptor? = nil
+    private var presentationDeviceLost = false
 
     var commandQueue: CommandQueue { queue }
 
@@ -101,7 +102,6 @@ final class VulkanSwapChain: SwapChain, @unchecked Sendable {
 
         for imageView in self.imageViews {
             imageView.image!.image = nil
-            imageView.image = nil
             imageView.waitSemaphore = nil
             imageView.signalSemaphore = nil
         }
@@ -355,11 +355,10 @@ final class VulkanSwapChain: SwapChain, @unchecked Sendable {
         swapchainCreateInfo.clipped = VkBool32(VK_TRUE)
         swapchainCreateInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
 
-        // Set additional usage flag for blitting from the swapchain images if supported
-        var formatProps = VkFormatProperties()
-        vkGetPhysicalDeviceFormatProperties(physicalDevice.device, surfaceFormat.format, &formatProps)
-        if formatProps.optimalTilingFeatures & UInt32(VK_FORMAT_FEATURE_BLIT_DST_BIT.rawValue) != 0 {
-            swapchainCreateInfo.imageUsage |= UInt32(VK_IMAGE_USAGE_TRANSFER_SRC_BIT.rawValue)
+        // Enable transfer reads only when supported by the surface.
+        let transferSourceUsage = UInt32(VK_IMAGE_USAGE_TRANSFER_SRC_BIT.rawValue)
+        if surfaceCaps.supportedUsageFlags & transferSourceUsage != 0 {
+            swapchainCreateInfo.imageUsage |= transferSourceUsage
         }
 
         err = self.lock.withLock {
@@ -394,7 +393,6 @@ final class VulkanSwapChain: SwapChain, @unchecked Sendable {
 
         for imageView in self.imageViews {
             imageView.image!.image = nil
-            imageView.image = nil
             imageView.waitSemaphore = nil
             imageView.signalSemaphore = nil
         }
@@ -451,8 +449,8 @@ final class VulkanSwapChain: SwapChain, @unchecked Sendable {
             swapchainImage.arrayLayers = swapchainCreateInfo.imageArrayLayers
             swapchainImage.usage = swapchainCreateInfo.imageUsage
 
-            let swapchainImageView = VulkanImageView(device: device, imageView: imageView!)
-            swapchainImageView.image = swapchainImage
+            let swapchainImageView = VulkanImageView(backing: VulkanImageViewBacking(
+                image: swapchainImage, imageView: imageView!, pixelFormat: swapchainImage.pixelFormat))
             swapchainImageView.waitSemaphore = nil
             swapchainImageView.signalSemaphore = nil
 
@@ -586,7 +584,11 @@ final class VulkanSwapChain: SwapChain, @unchecked Sendable {
             renderTarget.waitSemaphore = waitSemaphore
             renderTarget.signalSemaphore = waitSemaphore
         } else {
-            renderTarget = self.offscreenImageView!
+            guard let offscreenImageView = self.offscreenImageView else {
+                fatalError("VulkanSwapChain.setupFrame() failed: no swapchain image " +
+                           "or offscreen render target is available.")
+            }
+            renderTarget = offscreenImageView
         }
 
         let colorAttachment = RenderPassColorAttachmentDescriptor(
@@ -649,6 +651,19 @@ final class VulkanSwapChain: SwapChain, @unchecked Sendable {
         }
     }
 
+    private func failPresentation(_ error: CommandBufferError) -> Bool {
+        let message = "VulkanSwapChain.present() failed: \(error)"
+        if case .deviceLost = error {
+            self.presentationDeviceLost = true
+            (self.queue.device as! VulkanGraphicsDevice).noteDeviceLost()
+            Log.error(message)
+            return false
+        }
+        // An internal submission failure can leave synchronization partially
+        // submitted. This swapchain cannot safely continue another frame.
+        fatalError(message)
+    }
+
     func currentRenderPassDescriptor() -> RenderPassDescriptor {
         if self.renderPassDescriptor == nil {
             self.setupFrame()
@@ -662,6 +677,7 @@ final class VulkanSwapChain: SwapChain, @unchecked Sendable {
 
     @discardableResult
     func present(waitEvents: [GPUEvent]) -> Bool {
+        if self.presentationDeviceLost { return false }
         let (validWindow, surfaceReady) = self.lock.withLock {
             (self.validWindow, self.surfaceReady)
         }
@@ -692,7 +708,7 @@ final class VulkanSwapChain: SwapChain, @unchecked Sendable {
             signalSemaphoreInfo.semaphore = submitSemaphore
             signalSemaphoreInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT
 
-            withUnsafePointer(to: &waitSemaphoreInfo) { waitSemaphoreInfo in
+            let result = withUnsafePointer(to: &waitSemaphoreInfo) { waitSemaphoreInfo in
                 withUnsafePointer(to: &signalSemaphoreInfo) { signalSemaphoreInfo in
                     var submitInfo = VkSubmitInfo2()
                     submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2
@@ -701,32 +717,40 @@ final class VulkanSwapChain: SwapChain, @unchecked Sendable {
                     submitInfo.signalSemaphoreInfoCount = 1
                     submitInfo.pSignalSemaphoreInfos = signalSemaphoreInfo
 
-                    let err = self.queue.withVkQueue { queue in
+                    return self.queue.withVkQueue { queue in
                         vkQueueSubmit2(queue, 1, &submitInfo, fence)
                     }
-                    if err != VK_SUCCESS {
-                        Log.err("vkQueueSubmit2 failed: \(err)")
-                    }
                 }
+            }
+            guard result == VK_SUCCESS else {
+                return self.failPresentation(result.toSubmissionError("vkQueueSubmit2"))
             }
         }
 
-        if let buffer = self.queue.makeCommandBuffer() {
-            if let encoder = buffer.makeCopyCommandEncoder() as? VulkanCopyCommandEncoder {
-                encoder.callback { commandBuffer in
-                    presentSrc.image?.setLayout(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                                      discardOldLayout: false,
-                                      accessMask: VK_ACCESS_2_NONE,
-                                      stageBegin: VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                                      stageEnd: VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                                      queueFamilyIndex: self.queue.family.familyIndex,
-                                      commandBuffer: commandBuffer)
-                }
-                encoder.waitSemaphore(submitSemaphore, value: 0, flags: VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT)
-                encoder.signalSemaphore(submitSemaphore, value: 0, flags: VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT)
-                encoder.endEncoding()
-                buffer.commit()
-            }
+        guard let buffer = self.queue.makeCommandBuffer() else {
+            return self.failPresentation(.submissionFailed(
+                message: "Unable to create a presentation command buffer."))
+        }
+        guard let encoder = buffer.makeCopyCommandEncoder() as? VulkanCopyCommandEncoder else {
+            return self.failPresentation(.submissionFailed(
+                message: "Unable to create a presentation copy command encoder."))
+        }
+        encoder.callback { commandBuffer in
+            presentSrc.image?.setLayout(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                                       discardOldLayout: false,
+                                       accessMask: VK_ACCESS_2_NONE,
+                                       stageBegin: VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                       stageEnd: VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                       queueFamilyIndex: self.queue.family.familyIndex,
+                                       commandBuffer: commandBuffer)
+        }
+        encoder.waitSemaphore(submitSemaphore, value: 0, flags: VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT)
+        encoder.signalSemaphore(submitSemaphore, value: 0, flags: VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT)
+        encoder.endEncoding()
+        do throws(CommandBufferError) {
+            try buffer.commit()
+        } catch {
+            return self.failPresentation(error)
         }
 
         var waitSemaphores = waitEvents.map { event in
@@ -766,20 +790,25 @@ final class VulkanSwapChain: SwapChain, @unchecked Sendable {
             }
         }
 
-        if err != VK_SUCCESS {
+        switch err {
+        case VK_SUCCESS, VK_SUBOPTIMAL_KHR:
+            break
+        case VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_DEVICE_LOST:
+            return self.failPresentation(err.toSubmissionError("vkQueuePresentKHR"))
+        default:
             Log.err("vkQueuePresentKHR failed: \(err)")
         }
 
         self.renderPassDescriptor = nil
 
-        if err == VK_ERROR_OUT_OF_DATE_KHR {
+        if err == VK_ERROR_OUT_OF_DATE_KHR || err == VK_SUBOPTIMAL_KHR {
             self.lock.withLock { self.deviceReset = true }
         }
         self.updateDeviceIfNeeded()
 
         self.frameCount = self.frameCount + 1
 
-        return err == VK_SUCCESS
+        return err == VK_SUCCESS || err == VK_SUBOPTIMAL_KHR
     }
 }
 #endif //if ENABLE_VULKAN

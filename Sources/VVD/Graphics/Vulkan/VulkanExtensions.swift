@@ -2,7 +2,7 @@
 //  File: VulkanExtensions.swift
 //  Author: Hongtae Kim (tiff2766@gmail.com)
 //
-//  Copyright (c) 2022-2025 Hongtae Kim. All rights reserved.
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
 #if ENABLE_VULKAN
@@ -176,4 +176,20 @@ extension VkResult: @retroactive CustomStringConvertible {
         return enumStr + "(\(self.rawValue))"
     }
 }
+
+extension VkResult {
+    func toSubmissionError(_ operation: String) -> CommandBufferError {
+        precondition(self != VK_SUCCESS, "VK_SUCCESS should not be used with CommandBufferError")
+        let message = "\(operation) failed: \(self)"
+        switch self {
+        case VK_ERROR_DEVICE_LOST:
+            return .deviceLost(message: message)
+        case VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_OUT_OF_DEVICE_MEMORY:
+            return .outOfMemory(message: message)
+        default:
+            return .submissionFailed(message: message)
+        }
+    }
+}
+
 #endif //if ENABLE_VULKAN

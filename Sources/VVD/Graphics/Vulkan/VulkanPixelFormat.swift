@@ -12,6 +12,7 @@ extension PixelFormat {
     static func from(vkFormat format: VkFormat) -> PixelFormat {
         switch format {
         case VK_FORMAT_R8_UNORM:                    .r8Unorm
+        case VK_FORMAT_R8_SRGB:                     .r8Unorm_srgb
         case VK_FORMAT_R8_SNORM:                    .r8Snorm
         case VK_FORMAT_R8_UINT:                     .r8Uint
         case VK_FORMAT_R8_SINT:                     .r8Sint
@@ -23,6 +24,7 @@ extension PixelFormat {
         case VK_FORMAT_R16_SFLOAT:                  .r16Float
 
         case VK_FORMAT_R8G8_UNORM:                  .rg8Unorm
+        case VK_FORMAT_R8G8_SRGB:                   .rg8Unorm_srgb
         case VK_FORMAT_R8G8_SNORM:                  .rg8Snorm
         case VK_FORMAT_R8G8_UINT:                   .rg8Uint
         case VK_FORMAT_R8G8_SINT:                   .rg8Sint
@@ -80,6 +82,7 @@ extension PixelFormat {
     func vkFormat() -> VkFormat {
         switch self {
         case .r8Unorm:                  VK_FORMAT_R8_UNORM
+        case .r8Unorm_srgb:             VK_FORMAT_R8_SRGB
         case .r8Snorm:                  VK_FORMAT_R8_SNORM
         case .r8Uint:                   VK_FORMAT_R8_UINT
         case .r8Sint:                   VK_FORMAT_R8_SINT
@@ -91,6 +94,7 @@ extension PixelFormat {
         case .r16Float:                 VK_FORMAT_R16_SFLOAT
 
         case .rg8Unorm:                 VK_FORMAT_R8G8_UNORM
+        case .rg8Unorm_srgb:            VK_FORMAT_R8G8_SRGB
         case .rg8Snorm:                 VK_FORMAT_R8G8_SNORM
         case .rg8Uint:                  VK_FORMAT_R8G8_UINT
         case .rg8Sint:                  VK_FORMAT_R8G8_SINT

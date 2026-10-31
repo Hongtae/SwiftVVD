@@ -10,54 +10,108 @@ import Foundation
 import Vulkan
 
 final class VulkanImageView: Texture, @unchecked Sendable {
-
-    let imageView: VkImageView
-    var waitSemaphore: VkSemaphore?
-    var signalSemaphore: VkSemaphore?
-    var image: VulkanImage?
-
     let device: GraphicsDevice
     let parent: Texture?
+    private let storage: VulkanTextureStorage
+    private let view: VulkanTextureStorage.View
 
-    init(image: VulkanImage, imageView: VkImageView, parent: VulkanImageView? = nil) {
-        self.image = image
-        self.imageView = imageView
-        self.device = image.device
+    let width: Int
+    let height: Int
+    let depth: Int
+    let mipmapCount: Int
+    let arrayLength: Int
+    let sampleCount: Int
+    let type: TextureType
+    let pixelFormat: PixelFormat
+    let isTransient: Bool
+
+    convenience init(backing: VulkanImageViewBacking, descriptor: TextureDescriptor? = nil) {
+        let image = backing.image!
+        let storage = VulkanTextureStorage(image: image, descriptor: descriptor)
+        self.init(storage: storage, view: storage.register(backing), parent: nil)
+    }
+
+    private init(storage: VulkanTextureStorage, view: VulkanTextureStorage.View,
+                 parent: VulkanImageView?) {
+        let backing = storage.backing(for: view)!
+        let image = backing.image!
+        self.storage = storage
+        self.view = view
         self.parent = parent
+        self.device = image.device
+        self.width = image.width
+        self.height = image.height
+        self.depth = image.depth
+        self.mipmapCount = image.mipmapCount
+        self.arrayLength = image.arrayLength
+        self.sampleCount = image.sampleCount
+        self.type = image.type
+        self.pixelFormat = backing.pixelFormat
+        self.isTransient = image.isTransient
     }
 
-    init(device: VulkanGraphicsDevice, imageView: VkImageView) {
-        self.imageView = imageView
-        self.device = device
-        self.parent = nil
-    }
-
-    deinit {
-        let device = device as! VulkanGraphicsDevice
-
-        vkDestroyImageView(device.device, imageView, device.allocationCallbacks)
-        if let signalSemaphore = self.signalSemaphore {
-            vkDestroySemaphore(device.device, signalSemaphore, device.allocationCallbacks)
+    // Every receiving path captures a lease, never a mutable texture identity.
+    func captureBacking() -> VulkanImageViewBacking {
+        guard let backing = storage.backing(for: view) else {
+            preconditionFailure("Restore texture storage before recording a GPU use.")
         }
-        if let waitSemaphore = self.waitSemaphore {
-            vkDestroySemaphore(device.device, waitSemaphore, device.allocationCallbacks)
-        }
+        return backing
     }
 
-    var width: Int       { self.image!.width }
-    var height: Int      { self.image!.height }
-    var depth: Int       { self.image!.depth }
-    var mipmapCount: Int { self.image!.mipmapCount }
-    var arrayLength: Int { self.image!.arrayLength }
-    var sampleCount: Int { self.image!.sampleCount }
+    var swizzle: TextureSwizzle { view.swizzle }
+    var sampledOnly: Bool { view.sampledOnly }
 
-    var type: TextureType    { self.image!.type }
-    var pixelFormat: PixelFormat { self.image!.pixelFormat }
+    var image: VulkanImage? { storage.backing(for: view)?.image }
+    var imageView: VkImageView { captureBacking().imageView }
 
-    var isTransient: Bool { self.image!.isTransient }
+    // Swapchain synchronization remains owned by its existing external resource path.
+    var waitSemaphore: VkSemaphore? {
+        get { captureBacking().waitSemaphore }
+        set { captureBacking().waitSemaphore = newValue }
+    }
+    var signalSemaphore: VkSemaphore? {
+        get { captureBacking().signalSemaphore }
+        set { captureBacking().signalSemaphore = newValue }
+    }
+
+    var allocatedSize: Int {
+        let image = self.image
+        if let allocation = image?.heapAllocation { return allocation.range.count }
+        return Int(image?.allocation?.block.size ?? 0)
+    }
+
+    func setPurgeableState(_ state: TexturePurgeableState) -> TexturePurgeableState {
+        storage.setPurgeableState(state)
+    }
+
+    var isAliasable: Bool { image?.heapAllocation?.isAliasable ?? false }
+    func makeAliasable() { image?.heapAllocation?.makeAliasable() }
 
     func makeTextureView(pixelFormat: PixelFormat) -> Texture? {
-        self.image?.makeImageView(format: pixelFormat, parent: self)
+        guard let view = storage.makeView(format: pixelFormat, swizzle: view.swizzle,
+                                          sampledOnly: view.sampledOnly) else { return nil }
+        return VulkanImageView(storage: storage, view: view, parent: self)
+    }
+
+    func makeSampledTextureView(pixelFormat: PixelFormat) -> Texture? {
+        if (pixelFormat == .r8Unorm_srgb || pixelFormat == .rg8Unorm_srgb) && pixelFormat != self.pixelFormat {
+            return VulkanSampledTextureView(parent: self, pixelFormat: pixelFormat)
+        }
+        return makeTextureView(pixelFormat: pixelFormat)
+    }
+
+    func makeSampledTextureView(pixelFormat: PixelFormat, swizzle: TextureSwizzle) -> Texture? {
+        guard pixelFormat != .invalid, pixelFormat.bytesPerPixel == self.pixelFormat.bytesPerPixel else { return nil }
+        if swizzle == .identity { return makeSampledTextureView(pixelFormat: pixelFormat) }
+        guard pixelFormat.isColorFormat, self.pixelFormat.isColorFormat,
+              let image, !isTransient,
+              image.usage & UInt32(VK_IMAGE_USAGE_SAMPLED_BIT.rawValue) != 0 else { return nil }
+        if (pixelFormat == .r8Unorm_srgb || pixelFormat == .rg8Unorm_srgb) && pixelFormat != self.pixelFormat {
+            return VulkanSampledTextureView(parent: self, pixelFormat: pixelFormat, swizzle: swizzle)
+        }
+        guard let selected = storage.makeView(format: pixelFormat,
+            swizzle: view.swizzle.appending(swizzle), sampledOnly: true) else { return nil }
+        return VulkanImageView(storage: storage, view: selected, parent: self)
     }
 }
-#endif //if ENABLE_VULKAN
+#endif

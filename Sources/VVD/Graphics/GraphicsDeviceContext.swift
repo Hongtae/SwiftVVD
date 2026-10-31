@@ -78,15 +78,18 @@ public class GraphicsDeviceContext: @unchecked Sendable {
                let encoder = cbuffer.makeCopyCommandEncoder() {
 
                 let cond = NSCondition()
-                var completed = false
+                // All accesses to completion state are protected by cond's lock.
+                nonisolated(unsafe) var completed = false
+                nonisolated(unsafe) var completionError: CommandBufferError?
 
                 encoder.copy(from: buffer, sourceOffset: 0,
                              to: stgBuffer, destinationOffset: 0,
                              size: buffer.length)
                 encoder.endEncoding()
-                cbuffer.addCompletedHandler { _ in
+                cbuffer.addCompletedHandler { _, error in
                     cond.lock()
                     defer { cond.unlock() }
+                    completionError = error
                     completed = true
                     cond.signal()
                 }
@@ -94,8 +97,10 @@ public class GraphicsDeviceContext: @unchecked Sendable {
                 cond.lock()
                 defer { cond.unlock() }
 
-                guard cbuffer.commit() else {
-                    Log.error("Failed to commit command buffer.")
+                do {
+                    try cbuffer.commit()
+                } catch {
+                    Log.error("Failed to commit command buffer: \(error)")
                     return nil
                 }
 
@@ -106,6 +111,10 @@ public class GraphicsDeviceContext: @unchecked Sendable {
                         Log.error("The operation timed out. Device did not respond to the command.")
                         return nil
                     }
+                }
+                if let completionError {
+                    Log.error("Readback command execution failed: \(completionError)")
+                    return nil
                 }
                 if stgBuffer.contents() != nil {
                     return stgBuffer
@@ -137,7 +146,9 @@ public class GraphicsDeviceContext: @unchecked Sendable {
                let encoder = cbuffer.makeCopyCommandEncoder() {
 
                 let cond = NSCondition()
-                var completed = false
+                // All accesses to completion state are protected by cond's lock.
+                nonisolated(unsafe) var completed = false
+                nonisolated(unsafe) var completionError: CommandBufferError?
 
                 encoder.copy(from: texture,
                              sourceOffset: TextureOrigin(layer: 0, level: 0, x: 0, y: 0, z: 0),
@@ -145,9 +156,10 @@ public class GraphicsDeviceContext: @unchecked Sendable {
                              destinationOffset: BufferImageOrigin(offset: 0, imageWidth: width, imageHeight: height),
                              size: TextureSize(width: width, height: height, depth: 1))
                 encoder.endEncoding()
-                cbuffer.addCompletedHandler { _ in
+                cbuffer.addCompletedHandler { _, error in
                     cond.lock()
                     defer { cond.unlock() }
+                    completionError = error
                     completed = true
                     cond.signal()
                 }
@@ -155,8 +167,10 @@ public class GraphicsDeviceContext: @unchecked Sendable {
                 cond.lock()
                 defer { cond.unlock() }
 
-                guard cbuffer.commit() else {
-                    Log.error("Failed to commit command buffer.")
+                do {
+                    try cbuffer.commit()
+                } catch {
+                    Log.error("Failed to commit command buffer: \(error)")
                     return nil
                 }
 
@@ -167,6 +181,10 @@ public class GraphicsDeviceContext: @unchecked Sendable {
                         Log.error("The operation timed out. Device did not respond to the command.")
                         return nil
                     }
+                }
+                if let completionError {
+                    Log.error("Readback command execution failed: \(completionError)")
+                    return nil
                 }
                 if stgBuffer.contents() != nil {
                     return stgBuffer
@@ -196,7 +214,14 @@ fileprivate var deviceNamePrefix: String? = {
     return nil
 }()
 
-public func makeGraphicsDeviceContext(api: GraphicsAPI = .auto) -> GraphicsDeviceContext? {
+/// Selects a device that provides every required feature, or returns nil.
+/// Supported optional features are enabled at device creation. Check
+/// `device.features` before using them. Backends can also enable features by default.
+public func makeGraphicsDeviceContext(
+    api: GraphicsAPI = .auto,
+    required requiredFeatures: GraphicsDeviceFeatures = [],
+    optional optionalFeatures: GraphicsDeviceFeatures = []
+) -> GraphicsDeviceContext? {
     if api == .vulkan || api == .auto {
 #if ENABLE_VULKAN
         var enableValidation = false
@@ -213,13 +238,16 @@ public func makeGraphicsDeviceContext(api: GraphicsAPI = .auto) -> GraphicsDevic
             if let deviceNamePrefix {
                 for physicalDevice in instance.physicalDevices {
                     if physicalDevice.name.lowercased().hasPrefix(deviceNamePrefix) {
-                        device = instance.makeDevice(identifier: physicalDevice.registryID)
+                        device = instance.makeDevice(identifier: physicalDevice.registryID,
+                                                     requiredFeatures: requiredFeatures,
+                                                     optionalFeatures: optionalFeatures)
                         break
                     }
                 }
             }
             if device == nil {
-                device = instance.makeDevice()
+                device = instance.makeDevice(requiredFeatures: requiredFeatures,
+                                             optionalFeatures: optionalFeatures)
             }
             if let device {
                 return GraphicsDeviceContext(device: device)
@@ -231,12 +259,12 @@ public func makeGraphicsDeviceContext(api: GraphicsAPI = .auto) -> GraphicsDevic
 #if ENABLE_METAL
         var device: MetalGraphicsDevice? = nil
         if let deviceNamePrefix {
-            device = MetalGraphicsDevice { name in
+            device = MetalGraphicsDevice(requiredFeatures: requiredFeatures) { name in
                 name.lowercased().hasPrefix(deviceNamePrefix)
             }
         }
         if device == nil {
-            device = MetalGraphicsDevice()
+            device = MetalGraphicsDevice(requiredFeatures: requiredFeatures)
         }
         if let device {
             return GraphicsDeviceContext(device: device)

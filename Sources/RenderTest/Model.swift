@@ -533,7 +533,11 @@ fileprivate func loadBuffers(_ context: LoaderContext) {
         return buffer
     }
     assert(context.buffers.count == context.sourceBuffers.count)
-    cbuffer.commit()
+    do {
+        try cbuffer.commit()
+    } catch {
+        Log.error("Command submission failed: \(error)")
+    }
 }
 
 fileprivate func encodedImageData(_ image: tg3_image, context: LoaderContext) -> Data? {
@@ -1091,7 +1095,11 @@ fileprivate func loadMeshes(_ context: LoaderContext) {
         }
         return node
     }
-    cbuffer.commit()
+    do {
+        try cbuffer.commit()
+    } catch {
+        Log.error("Command submission failed: \(error)")
+    }
 }
 
 fileprivate func loadNode(_ context: LoaderContext, node: tg3_node, transform baseTM: Matrix4) -> SceneNode {

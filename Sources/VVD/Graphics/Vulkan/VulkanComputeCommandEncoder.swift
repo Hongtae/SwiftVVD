@@ -25,6 +25,7 @@ final class VulkanComputeCommandEncoder: ComputeCommandEncoder {
         var buffers: [GPUBuffer] = []
         var events: [GPUEvent] = []
         var semaphores: [GPUSemaphore] = []
+        var resourcesValid = true
 
         typealias Command = (VkCommandBuffer, inout EncodingState)->Void
         var commands: [Command] = []
@@ -41,8 +42,11 @@ final class VulkanComputeCommandEncoder: ComputeCommandEncoder {
         }
 
         override func encode(commandBuffer: VkCommandBuffer) -> Bool {
+            guard resourcesValid else { return false }
             var state = EncodingState()
             for ds in self.descriptorSets {
+                guard ds.refreshSampledViews(commandBuffer: commandBuffer,
+                    queue: self.commandBuffer.commandQueue as! VulkanCommandQueue) else { return false }
                 ds.collectImageViewLayouts(&state.imageLayouts, &state.imageViewLayouts)
             }
             for cmd in self.setupCommands {
@@ -85,8 +89,16 @@ final class VulkanComputeCommandEncoder: ComputeCommandEncoder {
     }
 
     func endEncoding() {
+        let encoder = self.encoder!
+        let preparationStages = encoder.descriptorSets.reduce(0) { $0 | $1.samplingPreparationStages }
+        for key in encoder.waitSemaphores.keys {
+            encoder.waitSemaphores[key]!.stages |= preparationStages
+        }
+        for key in encoder.signalSemaphores.keys {
+            encoder.signalSemaphores[key]!.stages |= preparationStages
+        }
         let commandBuffer = self.commandBuffer as! VulkanCommandBuffer
-        commandBuffer.endEncoder(self.encoder!)
+        commandBuffer.endEncoder(encoder)
         self.encoder = nil
     }
 
@@ -132,8 +144,13 @@ final class VulkanComputeCommandEncoder: ComputeCommandEncoder {
         assert(set is VulkanShaderBindingSet)
         var descriptorSet: VulkanDescriptorSet? = nil
         if let bindingSet = set as? VulkanShaderBindingSet {
-            descriptorSet = bindingSet.makeDescriptorSet()
-            self.encoder!.descriptorSets.append(descriptorSet!)
+            guard let captured = bindingSet.makeDescriptorSet() else {
+                self.encoder!.resourcesValid = false
+                Log.err("Unable to capture compute shader resources.")
+                return
+            }
+            descriptorSet = captured
+            self.encoder!.descriptorSets.append(captured)
         }
         if let descriptorSet = descriptorSet {
             let preCommand = { (commandBuffer: VkCommandBuffer, state: inout EncodingState) in

@@ -2,11 +2,12 @@
  File: Image.cpp
  Author: Hongtae Kim (tiff2766@gmail.com)
 
- Copyright (c) 2004-2024 Hongtae Kim. All rights reserved.
+ Copyright (c) 2004-2026 Hongtae Kim. All rights reserved.
 
 *******************************************************************************/
 
 #include <cstring>
+#include <limits>
 #include <algorithm>
 #include <vector>
 #include "../libpng/png.h"
@@ -217,6 +218,88 @@ inline char* CopyString(const char* text)
     return nullptr;
 }
 
+namespace {
+struct PNGSourceReader {
+    const uint8_t* input;
+    size_t length;
+    size_t offset;
+    png_bytepp rows;
+    VVDImageSourceContext result;
+};
+
+struct PNGSourceWriter {
+    size_t capacity;
+    VVDImageEncodeContext result;
+};
+
+void writeError(png_structp png, png_const_charp message)
+{
+    auto state = static_cast<PNGSourceWriter*>(png_get_error_ptr(png));
+    size_t length = std::strlen(message) + 1;
+    auto copy = static_cast<char*>(VVDMalloc(length));
+    if (copy) std::memcpy(copy, message, length);
+    state->result.errorDescription = copy;
+    png_longjmp(png, 1);
+}
+
+void writeSource(png_structp png, png_bytep bytes, png_size_t length)
+{
+    auto state = static_cast<PNGSourceWriter*>(png_get_io_ptr(png));
+    if (length > std::numeric_limits<size_t>::max() - state->result.encodedDataLength)
+        png_error(png, "PNG output is too large");
+    const size_t count = state->result.encodedDataLength + length;
+    if (count > state->capacity)
+    {
+        size_t capacity = state->capacity;
+        if (capacity < 4096) capacity = 4096;
+        while (capacity < count)
+        {
+            if (capacity > std::numeric_limits<size_t>::max() / 2)
+            {
+                capacity = count;
+                break;
+            }
+            capacity *= 2;
+        }
+        auto output = VVDMalloc(capacity);
+        if (!output)
+        {
+            state->result.error = VVDImageEncodeError_OutOfMemory;
+            png_error(png, "Could not allocate PNG output");
+        }
+        if (state->result.encodedDataLength)
+            std::memcpy(output, state->result.encodedData, state->result.encodedDataLength);
+        VVDFree(const_cast<void*>(state->result.encodedData));
+        state->result.encodedData = output;
+        state->capacity = capacity;
+    }
+    std::memcpy(static_cast<uint8_t*>(const_cast<void*>(state->result.encodedData)) +
+        state->result.encodedDataLength, bytes, length);
+    state->result.encodedDataLength = count;
+}
+
+void sourceError(png_structp png, png_const_charp message)
+{
+    auto state = static_cast<PNGSourceReader*>(png_get_error_ptr(png));
+    size_t length = std::strlen(message) + 1;
+    auto copy = static_cast<char*>(VVDMalloc(length));
+    if (copy) std::memcpy(copy, message, length);
+    state->result.image.errorDescription = copy;
+    png_longjmp(png, 1);
+}
+
+void sourceWarning(png_structp, png_const_charp) {}
+
+void readSource(png_structp png, png_bytep destination, png_size_t length)
+{
+    auto state = static_cast<PNGSourceReader*>(png_get_io_ptr(png));
+    if (length > state->length - state->offset)
+        png_error(png, "Truncated PNG source");
+    std::memcpy(destination, state->input + state->offset, length);
+    state->offset += length;
+}
+}
+
 static VVDImageDecodeContext DecodePng(const void* p, size_t s)
 {
     VVDImageDecodeContext ctx = {VVDImageDecodeError_DataError};
@@ -305,6 +388,141 @@ static VVDImageDecodeContext DecodePng(const void* p, size_t s)
         png_image_free(&image);
     }
     return ctx;
+}
+
+extern "C" VVDImageSourceContext VVDImageDecodeSourceFromMemory(const void* input, size_t length)
+{
+    VVDImageSourceContext failed = {};
+    failed.image.error = VVDImageDecodeError_DataError;
+    if (!input || !length) return failed;
+    if (VVDImageIdentifyImageFormatFromHeader(input, length) != VVDImageFormat_PNG)
+    {
+        failed.image.error = VVDImageDecodeError_UnknownFormat;
+        return failed;
+    }
+
+    // Mutable state lives outside the setjmp frame so error cleanup never
+    // depends on indeterminate automatic variables or skipped C++ destructors.
+    auto state = static_cast<PNGSourceReader*>(VVDMalloc(sizeof(PNGSourceReader)));
+    if (!state)
+    {
+        failed.image.error = VVDImageDecodeError_OutOfMemory;
+        return failed;
+    }
+    *state = {};
+    state->input = static_cast<const uint8_t*>(input);
+    state->length = length;
+    state->result.image.error = VVDImageDecodeError_PNG_Errror;
+    png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, state, sourceError, sourceWarning);
+    png_infop info = png ? png_create_info_struct(png) : nullptr;
+    if (!png || !info)
+    {
+        png_destroy_read_struct(&png, &info, nullptr);
+        VVDFree(state);
+        failed.image.error = VVDImageDecodeError_OutOfMemory;
+        return failed;
+    }
+    if (setjmp(png_jmpbuf(png)))
+    {
+        png_destroy_read_struct(&png, &info, nullptr);
+        VVDFree(state->rows);
+        auto result = state->result;
+        state->result.image.errorDescription = nullptr;
+        VVDImageReleaseSourceContext(&state->result);
+        VVDFree(state);
+        result.image.decodedData = nullptr;
+        result.image.decodedDataLength = 0;
+        result.iccProfile = nullptr;
+        result.iccProfileLength = 0;
+        return result;
+    }
+
+    png_set_read_fn(png, state, readSource);
+    png_read_info(png, info);
+    auto& result = state->result;
+    int type = png_get_color_type(png, info);
+    int bits = png_get_bit_depth(png, info);
+    result.colorModel = type == PNG_COLOR_TYPE_GRAY || type == PNG_COLOR_TYPE_GRAY_ALPHA
+        ? VVDImageSourceColorModel_Gray : VVDImageSourceColorModel_RGB;
+    int intent = 0;
+    result.hasSRGB = png_get_sRGB(png, info, &intent) != 0;
+    result.renderingIntent = static_cast<uint32_t>(intent);
+    png_fixed_point gamma = 0;
+    result.hasGamma = png_get_gAMA_fixed(png, info, &gamma) != 0;
+    result.gamma = double(gamma) / 100000.0;
+    auto& c = result.chromaticities;
+    png_fixed_point wx = 0, wy = 0, rx = 0, ry = 0, gx = 0, gy = 0, bx = 0, by = 0;
+    result.hasChromaticities = png_get_cHRM_fixed(png, info, &wx, &wy,
+        &rx, &ry, &gx, &gy, &bx, &by) != 0;
+    c = {double(wx) / 100000.0, double(wy) / 100000.0,
+         double(rx) / 100000.0, double(ry) / 100000.0,
+         double(gx) / 100000.0, double(gy) / 100000.0,
+         double(bx) / 100000.0, double(by) / 100000.0};
+    png_charp profileName = nullptr;
+    int compression = 0;
+    png_bytep profile = nullptr;
+    png_uint_32 profileLength = 0;
+    if (png_get_iCCP(png, info, &profileName, &compression, &profile, &profileLength))
+    {
+        auto copy = VVDMalloc(profileLength);
+        if (!copy)
+        {
+            result.image.error = VVDImageDecodeError_OutOfMemory;
+            png_error(png, "Could not copy ICC source profile");
+        }
+        std::memcpy(copy, profile, profileLength);
+        result.iccProfile = copy;
+        result.iccProfileLength = profileLength;
+    }
+
+    if (type == PNG_COLOR_TYPE_PALETTE) png_set_palette_to_rgb(png);
+    if (type == PNG_COLOR_TYPE_GRAY && bits < 8) png_set_expand_gray_1_2_4_to_8(png);
+    if (png_get_valid(png, info, PNG_INFO_tRNS)) png_set_tRNS_to_alpha(png);
+    if (bits == 16 && VVDRuntimeByteOrder() == VVDByteOrder::LittleEndian) png_set_swap(png);
+    png_set_interlace_handling(png);
+    png_read_update_info(png, info);
+
+    bits = png_get_bit_depth(png, info);
+    int channels = png_get_channels(png, info);
+    result.hasAlpha = (png_get_color_type(png, info) & PNG_COLOR_MASK_ALPHA) != 0;
+    result.image.width = png_get_image_width(png, info);
+    result.image.height = png_get_image_height(png, info);
+    result.bytesPerRow = png_get_rowbytes(png, info);
+    const size_t rowCount = result.image.height;
+    const size_t rowStorage = rowCount * sizeof(png_bytep);
+    if ((bits != 8 && bits != 16) || channels < 1 || channels > 4 ||
+        result.image.width == 0 || result.image.height == 0 ||
+        result.bytesPerRow != size_t(result.image.width) * size_t(channels) * size_t(bits / 8) ||
+        result.bytesPerRow > std::numeric_limits<size_t>::max() / result.image.height ||
+        rowStorage / sizeof(png_bytep) != rowCount)
+        png_error(png, "Unsupported PNG source layout");
+    const VVDImagePixelFormat formats8[] = {VVDImagePixelFormat_R8, VVDImagePixelFormat_RG8,
+        VVDImagePixelFormat_RGB8, VVDImagePixelFormat_RGBA8};
+    const VVDImagePixelFormat formats16[] = {VVDImagePixelFormat_R16, VVDImagePixelFormat_RG16,
+        VVDImagePixelFormat_RGB16, VVDImagePixelFormat_RGBA16};
+    result.image.pixelFormat = (bits == 16 ? formats16 : formats8)[channels - 1];
+    result.image.imageFormat = VVDImageFormat_PNG;
+    result.image.decodedDataLength = result.bytesPerRow * result.image.height;
+    result.image.decodedData = VVDMalloc(result.image.decodedDataLength);
+    state->rows = static_cast<png_bytepp>(VVDMalloc(rowStorage));
+    if (!result.image.decodedData || !state->rows)
+    {
+        result.image.error = VVDImageDecodeError_OutOfMemory;
+        png_error(png, "Could not allocate PNG source pixels");
+    }
+    // Adam7 combines partial rows before every component has been supplied.
+    std::memset(const_cast<void*>(result.image.decodedData), 0, result.image.decodedDataLength);
+    for (uint32_t row = 0; row < result.image.height; ++row)
+        state->rows[row] = static_cast<png_bytep>(const_cast<void*>(result.image.decodedData))
+            + row * result.bytesPerRow;
+    png_read_image(png, state->rows);
+    png_read_end(png, nullptr);
+    result.image.error = VVDImageDecodeError_Success;
+    png_destroy_read_struct(&png, &info, nullptr);
+    VVDFree(state->rows);
+    auto output = result;
+    VVDFree(state);
+    return output;
 }
 
 static VVDImageDecodeContext DecodeJpeg(const void* p, size_t s)
@@ -926,6 +1144,7 @@ static VVDImageDecodeContext DecodeBmp(const void* p, size_t s)
                     ctx.error = VVDImageDecodeError_OutOfMemory;
                     return ctx;
                 }
+                const auto allocation = output;
                 const uint32_t colorIndices[] = { 2, 1, 0, 3 }; // BGRA -> RGBA
 
                 auto SetRowPixels = [&](uint8_t*& output, const uint8_t* input, uint32_t width, uint8_t bpp)
@@ -956,7 +1175,7 @@ static VVDImageDecodeContext DecodeBmp(const void* p, size_t s)
                     }
                 }
                 ctx.error = VVDImageDecodeError_Success;
-                ctx.decodedData = output;
+                ctx.decodedData = allocation;
                 ctx.decodedDataLength = imageSize;
                 ctx.imageFormat = VVDImageFormat_BMP;
                 ctx.pixelFormat = pixelFormat;
@@ -1170,6 +1389,97 @@ static VVDImageEncodeContext EncodePng(uint32_t width,
         }
     }
     return ctx;
+}
+
+extern "C" VVDImageEncodeContext VVDImageEncodeSourceToMemory(const VVDImageSourceContext* source)
+{
+    VVDImageEncodeContext failed = {};
+    failed.error = VVDImageEncodeError_DataError;
+    if (!source || !source->image.decodedData || !source->image.width || !source->image.height ||
+        source->image.width > PNG_UINT_31_MAX || source->image.height > PNG_UINT_31_MAX)
+        return failed;
+    int channels = 0;
+    int bits = 8;
+    switch (source->image.pixelFormat)
+    {
+    case VVDImagePixelFormat_R8: channels = 1; break;
+    case VVDImagePixelFormat_RG8: channels = 2; break;
+    case VVDImagePixelFormat_RGB8: channels = 3; break;
+    case VVDImagePixelFormat_RGBA8: channels = 4; break;
+    case VVDImagePixelFormat_R16: channels = 1; bits = 16; break;
+    case VVDImagePixelFormat_RG16: channels = 2; bits = 16; break;
+    case VVDImagePixelFormat_RGB16: channels = 3; bits = 16; break;
+    case VVDImagePixelFormat_RGBA16: channels = 4; bits = 16; break;
+    default:
+        failed.error = VVDImageEncodeError_UnsupportedPixelFormat;
+        return failed;
+    }
+    const bool gray = source->colorModel == VVDImageSourceColorModel_Gray;
+    const int expectedChannels = (gray ? 1 : 3) + (source->hasAlpha ? 1 : 0);
+    const size_t row = size_t(source->image.width) * size_t(channels) * size_t(bits / 8);
+    if (channels != expectedChannels || row != source->bytesPerRow ||
+        row > std::numeric_limits<size_t>::max() / source->image.height ||
+        row * source->image.height != source->image.decodedDataLength ||
+        source->iccProfileLength > std::numeric_limits<png_uint_32>::max() ||
+        (source->iccProfileLength && !source->iccProfile))
+        return failed;
+
+    auto state = static_cast<PNGSourceWriter*>(VVDMalloc(sizeof(PNGSourceWriter)));
+    if (!state)
+    {
+        failed.error = VVDImageEncodeError_OutOfMemory;
+        return failed;
+    }
+    *state = {};
+    state->result.error = VVDImageEncodeError_PNG_WriteError;
+    png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, state, writeError, sourceWarning);
+    png_infop info = png ? png_create_info_struct(png) : nullptr;
+    if (!png || !info)
+    {
+        png_destroy_write_struct(&png, &info);
+        VVDFree(state);
+        failed.error = VVDImageEncodeError_OutOfMemory;
+        return failed;
+    }
+    if (setjmp(png_jmpbuf(png)))
+    {
+        png_destroy_write_struct(&png, &info);
+        auto result = state->result;
+        VVDFree(const_cast<void*>(result.encodedData));
+        result.encodedData = nullptr;
+        result.encodedDataLength = 0;
+        VVDFree(state);
+        return result;
+    }
+    png_set_write_fn(png, state, writeSource, nullptr);
+    const int type = (gray ? PNG_COLOR_TYPE_GRAY : PNG_COLOR_TYPE_RGB) |
+        (source->hasAlpha ? PNG_COLOR_MASK_ALPHA : 0);
+    png_set_IHDR(png, info, source->image.width, source->image.height, bits, type,
+        PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+    if (source->iccProfileLength)
+        png_set_iCCP(png, info, "profile", PNG_COMPRESSION_TYPE_BASE,
+            static_cast<png_const_bytep>(source->iccProfile), png_uint_32(source->iccProfileLength));
+    if (source->hasSRGB) png_set_sRGB(png, info, int(source->renderingIntent));
+    if (source->hasGamma) png_set_gAMA(png, info, source->gamma);
+    if (source->hasChromaticities)
+    {
+        const auto& c = source->chromaticities;
+        png_set_cHRM(png, info, c.whiteX, c.whiteY, c.redX, c.redY,
+            c.greenX, c.greenY, c.blueX, c.blueY);
+    }
+    png_write_info(png, info);
+    if (bits == 16 && VVDRuntimeByteOrder() == VVDByteOrder::LittleEndian) png_set_swap(png);
+    const auto data = static_cast<const uint8_t*>(source->image.decodedData);
+    for (uint32_t y = 0; y < source->image.height; ++y)
+        png_write_row(png, const_cast<png_bytep>(data + y * row));
+    png_write_end(png, info);
+    png_destroy_write_struct(&png, &info);
+    auto result = state->result;
+    result.error = VVDImageEncodeError_Success;
+    result.imageFormat = VVDImageFormat_PNG;
+    result.pixelFormat = source->image.pixelFormat;
+    VVDFree(state);
+    return result;
 }
 
 static VVDImageEncodeContext EncodeJpeg(uint32_t width,
@@ -1456,6 +1766,14 @@ void VVDImageReleaseDecodeContext(VVDImageDecodeContext* ctx)
     ctx->errorDescription = nullptr;
     ctx->decodedData = nullptr;
     ctx->decodedDataLength = 0;
+}
+
+extern "C" void VVDImageReleaseSourceContext(VVDImageSourceContext* context)
+{
+    if (!context) return;
+    VVDImageReleaseDecodeContext(&context->image);
+    VVDFree(const_cast<void*>(context->iccProfile));
+    *context = {};
 }
 
 extern "C" void VVDImageReleaseEncodeContext(VVDImageEncodeContext* ctx)

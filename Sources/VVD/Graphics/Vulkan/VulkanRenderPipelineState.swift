@@ -24,17 +24,20 @@ final class VulkanRenderPipelineState: RenderPipelineState, @unchecked Sendable 
     let device: GraphicsDevice
     let pipeline: VkPipeline
     let layout: VkPipelineLayout
+    let pushConstantRanges: [VkPushConstantRange]
 
     // Ordinary resources retain their complete static layout independently of values.
     let ordinaryResourceSets: [Int: ResourceSet]
     let attachmentInputSets: [Int: AttachmentInputSet]
 
     init(device: VulkanGraphicsDevice, pipeline: VkPipeline, layout: VkPipelineLayout,
+         pushConstantRanges: [VkPushConstantRange],
          ordinaryResourceSets: [Int: ResourceSet],
          attachmentInputSets: [Int: AttachmentInputSet]) {
         self.device = device
         self.pipeline = pipeline
         self.layout = layout
+        self.pushConstantRanges = pushConstantRanges
         self.ordinaryResourceSets = ordinaryResourceSets
         self.attachmentInputSets = attachmentInputSets
     }

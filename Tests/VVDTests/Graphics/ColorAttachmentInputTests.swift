@@ -3,6 +3,19 @@ import XCTest
 @testable import VVD
 
 final class ColorAttachmentInputTests: XCTestCase {
+    func testDeviceSelectionWithRequiredAndOptionalFeatures() throws {
+        let unavailable = GraphicsDeviceFeatures(rawValue: 1 << (UInt.bitWidth - 1))
+        XCTAssertNil(makeGraphicsDeviceContext(required: unavailable))
+
+        let context = try XCTUnwrap(makeGraphicsDeviceContext(optional: [.colorAttachmentInput, unavailable]))
+        XCTAssertFalse(context.device.features.contains(unavailable))
+        if context.device.features.contains(.colorAttachmentInput) {
+            let required = try XCTUnwrap(makeGraphicsDeviceContext(required: .colorAttachmentInput))
+            let shader = try AttachmentShaderFixtures.shader("update_fragment")
+            XCTAssertNotNil(required.device.makeShaderModule(from: shader))
+        }
+    }
+
     func testAttachmentIndexAndDescriptorBindingRemainIndependent() throws {
         let shader = try AttachmentShaderFixtures.shader("update_fragment")
         let input = try XCTUnwrap(shader.attachmentInputs.first)
@@ -58,9 +71,48 @@ final class ColorAttachmentInputTests: XCTestCase {
     func testMetalRejectsUnsupportedInputPipeline() throws {
         try validateUnsupportedPipeline(device: XCTUnwrap(MetalGraphicsDevice()))
     }
+
+    func testMetalEmptyTrailingColorAttachmentSlots() throws {
+        try validateEmptyTrailingSlots(device: XCTUnwrap(MetalGraphicsDevice()))
+    }
+
+    func testMetalSparseAndReorderedColorAttachmentIndices() throws {
+        try validateColorAttachmentLayouts(device: XCTUnwrap(MetalGraphicsDevice()))
+    }
+
+    func testMetalRejectsExplicitInvalidColorFormat() throws {
+        try validateInvalidColorFormat(device: XCTUnwrap(MetalGraphicsDevice()))
+    }
+
+    func testMetalUnusedOutputsNeedNoAttachmentAndInputsRemainRequired() throws {
+        try validateUnusedOutputs(device: XCTUnwrap(MetalGraphicsDevice()))
+    }
 #endif
 
 #if ENABLE_VULKAN
+    func testVulkanLocalReadRespectsEachInstanceTarget() throws {
+        let v13 = VK_MAKE_VERSION(1, 3, 0)
+        let v14 = VK_MAKE_VERSION(1, 4, 0)
+        let capped = try XCTUnwrap(VulkanInstance(targetAPIVersion: v13, enableValidation: true))
+        guard let physical = capped.physicalDevices.first(where: { $0.properties.apiVersion >= v14 }) else {
+            throw XCTSkip("Comparing the core and extension paths requires a Vulkan 1.4 device.")
+        }
+        let core = try XCTUnwrap(VulkanInstance(minimumRequiredAPIVersion: v14, enableValidation: true))
+        let coreDevice = try XCTUnwrap(core.makeDevice(identifier: physical.registryID,
+                                                       requiredFeatures: .colorAttachmentInput))
+        XCTAssertEqual(coreDevice.physicalDevice.effectiveAPIVersion, v14)
+        try validateInputRead(device: coreDevice, function: "read_fragment")
+
+        XCTAssertEqual(physical.effectiveAPIVersion, v13)
+        let extensionDevice = capped.makeDevice(identifier: physical.registryID, requiredFeatures: .colorAttachmentInput)
+        if physical.hasExtension("VK_KHR_dynamic_rendering_local_read"),
+           physical.dynamicRenderingLocalReadFeatures.dynamicRenderingLocalRead != 0 {
+            try validateInputRead(device: XCTUnwrap(extensionDevice), function: "read_fragment")
+        } else {
+            XCTAssertNil(extensionDevice)
+        }
+    }
+
     private func makeVulkanDevice() throws -> VulkanGraphicsDevice {
 #if os(macOS)
         let extensions = ["VK_KHR_portability_enumeration"]
@@ -103,6 +155,22 @@ final class ColorAttachmentInputTests: XCTestCase {
         try validateUnsupportedPipeline(device: makeVulkanDevice())
     }
 
+    func testVulkanEmptyTrailingColorAttachmentSlots() throws {
+        try validateEmptyTrailingSlots(device: makeVulkanDevice())
+    }
+
+    func testVulkanSparseAndReorderedColorAttachmentIndices() throws {
+        try validateColorAttachmentLayouts(device: makeVulkanDevice())
+    }
+
+    func testVulkanRejectsExplicitInvalidColorFormat() throws {
+        try validateInvalidColorFormat(device: makeVulkanDevice())
+    }
+
+    func testVulkanUnusedOutputsNeedNoAttachmentAndInputsRemainRequired() throws {
+        try validateUnusedOutputs(device: makeVulkanDevice())
+    }
+
     func testVulkanAttachmentCommandCanBeSubmittedAgain() throws {
         try validateInputRead(device: makeVulkanDevice(), function: "read_fragment", submissions: 3)
     }
@@ -127,7 +195,7 @@ final class ColorAttachmentInputTests: XCTestCase {
         encoder.setRenderPipelineState(pipeline)
         encoder.draw(vertexStart: 0, vertexCount: 3, instanceCount: 1, baseInstance: 0)
         encoder.endEncoding()
-        XCTAssertFalse(command.commit())
+        XCTAssertThrowsError(try command.commit())
         XCTAssertEqual(command.status, .ready)
     }
 #endif
@@ -271,15 +339,208 @@ final class ColorAttachmentInputTests: XCTestCase {
 
     private func validateMissingAttachment(device: GraphicsDevice) throws {
         let pipeline = try makePipeline(device: device, function: "read_fragment", mask: .all)
-        let command = try XCTUnwrap(device.makeCommandQueue(flags: .render)?.makeCommandBuffer())
+        let queue = try XCTUnwrap(device.makeCommandQueue(flags: .render))
         let output = try makeTexture(device: device, format: .rgba8Unorm, transient: false)
-        let encoder = try XCTUnwrap(command.makeRenderCommandEncoder(descriptor: RenderPassDescriptor(
-            colorAttachments: [.init(renderTarget: output, loadAction: .clear, storeAction: .store)])))
-        encoder.setRenderPipelineState(pipeline)
-        encoder.draw(vertexStart: 0, vertexCount: 3, instanceCount: 1, baseInstance: 0)
-        encoder.endEncoding()
-        XCTAssertFalse(command.commit())
-        XCTAssertEqual(command.status, .ready)
+        for emptySlots in [0, 2] {
+            let command = try XCTUnwrap(queue.makeCommandBuffer())
+            var attachments: [RenderPassColorAttachmentDescriptor] = [
+                .init(renderTarget: output, loadAction: .clear, storeAction: .store)
+            ]
+            attachments += Array(repeating: .init(), count: emptySlots)
+            let encoder = try XCTUnwrap(command.makeRenderCommandEncoder(
+                descriptor: .init(colorAttachments: attachments)))
+            encoder.setRenderPipelineState(pipeline)
+            encoder.draw(vertexStart: 0, vertexCount: 3, instanceCount: 1, baseInstance: 0)
+            encoder.endEncoding()
+            XCTAssertThrowsError(try command.commit())
+            XCTAssertEqual(command.status, .ready)
+        }
+    }
+
+    private func validateUnusedOutputs(device: GraphicsDevice) throws {
+        let vertex = try XCTUnwrap(device.makeShaderModule(
+            from: AttachmentShaderFixtures.shader("contract_vertex")))
+        let queue = try XCTUnwrap(device.makeCommandQueue(flags: .render))
+        var disabled = BlendState.opaque
+        disabled.writeMask = []
+        for name in ["seed_fragment", "half_seed", "half_read", "read_fragment"] {
+            let fragment = try XCTUnwrap(device.makeShaderModule(
+                from: AttachmentShaderFixtures.shader(name)))
+            let descriptor = RenderPipelineDescriptor(
+                vertexFunction: vertex.makeFunction(name: "contract_vertex", stage: .vertex),
+                fragmentFunction: fragment.makeFunction(name: name, stage: .fragment),
+                colorAttachments: [.init(index: 0, pixelFormat: .rgba8Unorm, blendState: disabled)],
+                primitiveTopology: .triangle)
+            if name == "half_read" || name == "read_fragment" {
+                XCTAssertNil(device.makeRenderPipelineState(descriptor: descriptor, reflection: nil))
+                continue
+            }
+            let pipeline = try XCTUnwrap(device.makeRenderPipelineState(
+                descriptor: descriptor, reflection: nil))
+            for marker in [false, true] {
+                let channels: [UInt8] = marker ? [7, 11, 13, 17] : [0, 0, 0, 0]
+                let output = try makeTexture(device: device, format: .rgba8Unorm, transient: false)
+                let command = try XCTUnwrap(queue.makeCommandBuffer())
+                let encoder = try XCTUnwrap(command.makeRenderCommandEncoder(descriptor: .init(
+                    colorAttachments: [
+                        .init(renderTarget: output, loadAction: .clear, storeAction: .store,
+                              clearColor: AnyColor(Double(channels[0])/255, Double(channels[1])/255,
+                                                   Double(channels[2])/255, Double(channels[3])/255,
+                                                   colorSpace: SRGB.descriptor)),
+                        .init(), .init()
+                    ])))
+                encoder.setRenderPipelineState(pipeline)
+                encoder.draw(vertexStart: 0, vertexCount: 3, instanceCount: 1, baseInstance: 0)
+                encoder.endEncoding()
+                let actual = try readback(device: device, command: command, output: output, submissions: 3)
+                XCTAssertEqual(actual, Array(repeating: channels, count: 24*12).flatMap { $0 })
+                try captureAttachmentLayout(actual,
+                    name: "unused-output-\(name)-\(marker ? "marker" : "zero")")
+            }
+        }
+    }
+
+    private func validateInvalidColorFormat(device: GraphicsDevice) throws {
+        let vertex = try XCTUnwrap(device.makeShaderModule(
+            from: AttachmentShaderFixtures.shader("contract_vertex")))
+        let fragment = try XCTUnwrap(device.makeShaderModule(
+            from: AttachmentShaderFixtures.shader("half_seed")))
+        var disabled = BlendState.opaque
+        disabled.writeMask = []
+        let descriptor = RenderPipelineDescriptor(
+            vertexFunction: vertex.makeFunction(name: "contract_vertex", stage: .vertex),
+            fragmentFunction: fragment.makeFunction(name: "half_seed", stage: .fragment),
+            colorAttachments: [
+                .init(index: 0, pixelFormat: .rg16Float, blendState: disabled),
+                .init(index: 1, pixelFormat: .rg16Float, blendState: .opaque),
+                .init(index: 2, pixelFormat: .invalid, blendState: disabled)
+            ], primitiveTopology: .triangle)
+        XCTAssertNil(device.makeRenderPipelineState(descriptor: descriptor, reflection: nil))
+    }
+
+    private func validateEmptyTrailingSlots(device: GraphicsDevice) throws {
+        let vertex = try XCTUnwrap(device.makeShaderModule(
+            from: AttachmentShaderFixtures.shader("contract_vertex")))
+        func pipeline(_ name: String) throws -> RenderPipelineState {
+            let fragment = try XCTUnwrap(device.makeShaderModule(
+                from: AttachmentShaderFixtures.shader(name)))
+            var disabled = BlendState.opaque
+            disabled.writeMask = []
+            return try XCTUnwrap(device.makeRenderPipelineState(descriptor: .init(
+                vertexFunction: vertex.makeFunction(name: "contract_vertex", stage: .vertex),
+                fragmentFunction: fragment.makeFunction(name: name, stage: .fragment),
+                colorAttachments: [
+                    .init(index: 0, pixelFormat: .rg16Float,
+                          blendState: name == "half_read" ? .opaque : disabled),
+                    .init(index: 1, pixelFormat: .rg16Float,
+                          blendState: name == "half_read" ? disabled : .opaque)
+                ], primitiveTopology: .triangle), reflection: nil))
+        }
+        let seed = try pipeline("half_seed")
+        let read = try pipeline("half_read")
+        let queue = try XCTUnwrap(device.makeCommandQueue(flags: .render))
+        var expected: [UInt8] = []
+        for y in 0..<12 {
+            for x in 0..<24 {
+                for value in [Float16(Float(x % 8 + 1) / 16),
+                              Float16(Float(y % 6 + 1) / 32)] {
+                    expected += [UInt8(truncatingIfNeeded: value.bitPattern),
+                                 UInt8(truncatingIfNeeded: value.bitPattern >> 8)]
+                }
+            }
+        }
+        for emptySlots in 0...2 {
+            let output = try makeTexture(device: device, format: .rg16Float, transient: false)
+            let coverage = try makeTexture(device: device, format: .rg16Float, transient: false)
+            var attachments: [RenderPassColorAttachmentDescriptor] = [
+                .init(renderTarget: output, loadAction: .clear, storeAction: .store),
+                .init(renderTarget: coverage, loadAction: .clear, storeAction: .dontCare)
+            ]
+            attachments += Array(repeating: .init(), count: emptySlots)
+            let command = try XCTUnwrap(queue.makeCommandBuffer())
+            let encoder = try XCTUnwrap(command.makeRenderCommandEncoder(
+                descriptor: .init(colorAttachments: attachments)))
+            for state in [seed, read] {
+                encoder.setRenderPipelineState(state)
+                encoder.draw(vertexStart: 0, vertexCount: 3, instanceCount: 1, baseInstance: 0)
+            }
+            encoder.endEncoding()
+            let actual = try readback(device: device, command: command, output: output, submissions: 3)
+            XCTAssertEqual(actual, expected, "\(device.name)/trailing-empty-\(emptySlots)")
+            try captureAttachmentLayout(actual, name: "trailing-empty-\(emptySlots)")
+        }
+    }
+
+    private func validateColorAttachmentLayouts(device: GraphicsDevice) throws {
+        let vertex = try XCTUnwrap(device.makeShaderModule(
+            from: AttachmentShaderFixtures.shader("contract_vertex")))
+        let queue = try XCTUnwrap(device.makeCommandQueue(flags: .render))
+        let scenarios: [(name: String, indices: [Int], mask: ColorWriteMask)] = [
+            ("sparse", [0, 2], .all),
+            ("sparse-reversed", [2, 0], .all),
+            ("sparse-reversed-red", [2, 0], .red),
+            ("dense", [0, 1, 2], .all),
+            ("dense-reordered", [2, 0, 1], .all),
+            ("dense-reordered-red", [1, 2, 0], .red)
+        ]
+        for scenario in scenarios {
+            func pipeline(_ name: String) throws -> RenderPipelineState {
+                let fragment = try XCTUnwrap(device.makeShaderModule(
+                    from: AttachmentShaderFixtures.shader(name)))
+                var disabled = BlendState.opaque
+                disabled.writeMask = []
+                var layer = BlendState.opaque
+                layer.writeMask = scenario.mask
+                let attachments = scenario.indices.map { index in
+                    RenderPipelineColorAttachmentDescriptor(
+                        index: index, pixelFormat: index == 1 ? .rg16Float : .rgba8Unorm,
+                        blendState: name == "read_fragment"
+                            ? (index == 0 ? .opaque : disabled)
+                            : (index == 2 ? layer : disabled))
+                }
+                return try XCTUnwrap(device.makeRenderPipelineState(descriptor: .init(
+                    vertexFunction: vertex.makeFunction(name: "contract_vertex", stage: .vertex),
+                    fragmentFunction: fragment.makeFunction(name: name, stage: .fragment),
+                    colorAttachments: attachments, primitiveTopology: .triangle), reflection: nil))
+            }
+            let seed = try pipeline("seed_fragment")
+            let read = try pipeline("read_fragment")
+            let output = try makeTexture(device: device, format: .rgba8Unorm, transient: false)
+            let coverage = scenario.indices.contains(1)
+                ? try makeTexture(device: device, format: .rg16Float, transient: false) : nil
+            let layer = try makeTexture(device: device, format: .rgba8Unorm, transient: false)
+            let command = try XCTUnwrap(queue.makeCommandBuffer())
+            let encoder = try XCTUnwrap(command.makeRenderCommandEncoder(descriptor: .init(
+                colorAttachments: [
+                    .init(renderTarget: output, loadAction: .clear, storeAction: .store),
+                    .init(renderTarget: coverage, loadAction: .clear, storeAction: .dontCare),
+                    .init(renderTarget: layer, loadAction: .clear, storeAction: .dontCare)
+                ])))
+            for state in [seed, read] {
+                encoder.setRenderPipelineState(state)
+                encoder.draw(vertexStart: 0, vertexCount: 3, instanceCount: 1, baseInstance: 0)
+            }
+            encoder.endEncoding()
+            let actual = try readback(device: device, command: command, output: output, submissions: 3)
+            var expected: [UInt8] = []
+            for y in 0..<12 {
+                for x in 0..<24 {
+                    expected += scenario.mask == .red
+                        ? [UInt8(x % 8 + 1), 0, 0, 0]
+                        : [UInt8(x % 8 + 1), UInt8(y % 6 + 2), 3, 64]
+                }
+            }
+            XCTAssertEqual(actual, expected, "\(device.name)/\(scenario.name)")
+            try captureAttachmentLayout(actual, name: scenario.name)
+        }
+    }
+
+    private func captureAttachmentLayout(_ bytes: [UInt8], name: String) throws {
+        guard let directory = ProcessInfo.processInfo.environment[
+            "VVD_COLOR_ATTACHMENT_LAYOUT_CAPTURE_DIRECTORY"] else { return }
+        let root = URL(fileURLWithPath: directory, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data(bytes).write(to: root.appendingPathComponent(name + ".pixels"))
     }
 
     private struct Draw {
@@ -330,9 +591,10 @@ final class ColorAttachmentInputTests: XCTestCase {
     private func validateInputRead(
         device: GraphicsDevice, function: String, submissions: Int = 1,
         inputFormat: PixelFormat = .rgba8Unorm,
-        expected: [UInt8] = [7, 11, 13, 255]
+        expected: [UInt8] = [7, 11, 13, 255], queue: CommandQueue? = nil
     ) throws {
-        let command = try XCTUnwrap(device.makeCommandQueue(flags: .render)?.makeCommandBuffer())
+        let queue = try XCTUnwrap(queue ?? device.makeCommandQueue(flags: .render))
+        let command = try XCTUnwrap(queue.makeCommandBuffer())
         let output = try makeTexture(device: device, format: .rgba8Unorm, transient: false)
         let coverage = try makeTexture(device: device, format: .rg16Float, transient: false)
         let layer = try makeTexture(device: device, format: inputFormat, transient: false)
@@ -354,6 +616,9 @@ final class ColorAttachmentInputTests: XCTestCase {
     }
 
     private func validateColorInputFormats(device: GraphicsDevice) throws {
+        // A completion callback can still retain its queue while returning.
+        // Own one queue across formats instead of requiring immediate recycling.
+        let queue = try XCTUnwrap(device.makeCommandQueue(flags: .render))
         let formats: [(PixelFormat, [UInt8])] = [
             (.r8Unorm, [7, 0, 0, 255]),
             (.r16Float, [7, 0, 0, 255]),
@@ -365,7 +630,7 @@ final class ColorAttachmentInputTests: XCTestCase {
         for (format, expected) in formats {
             try validateInputRead(
                 device: device, function: "read_fragment", submissions: 3,
-                inputFormat: format, expected: expected)
+                inputFormat: format, expected: expected, queue: queue)
         }
     }
 
@@ -488,7 +753,8 @@ final class ColorAttachmentInputTests: XCTestCase {
         }
         let completed = DispatchSemaphore(value: 0)
         setup.addCompletedHandler { _ in completed.signal() }
-        guard setup.commit(), completed.wait(timeout: .now() + 30) == .success else {
+        try setup.commit()
+        guard completed.wait(timeout: .now() + 30) == .success else {
             throw NSError(domain: "AttachmentSetup", code: 0)
         }
 
@@ -532,15 +798,22 @@ final class ColorAttachmentInputTests: XCTestCase {
         let completed = DispatchSemaphore(value: 0)
         command.addCompletedHandler { _ in completed.signal() }
         let memory = try XCTUnwrap(buffer.contents()).assumingMemoryBound(to: UInt8.self)
+        memory.initialize(repeating: 0, count: 256 * height)
         var actual: [UInt8] = []
         for submission in 0..<submissions {
-            guard command.commit() else { throw NSError(domain: "AttachmentSubmission", code: submission) }
+            do {
+                try command.commit()
+            } catch { throw NSError(domain: "AttachmentSubmission", code: submission) }
             guard completed.wait(timeout: .now() + 30) == .success else {
                 throw NSError(domain: "AttachmentCompletion", code: submission)
             }
             XCTAssertEqual(command.status, .ready)
             let captured = (0..<height).flatMap { y in
                 Array(UnsafeBufferPointer(start: memory + y * 256, count: width * 4))
+            }
+            for y in 0..<height {
+                XCTAssertTrue(UnsafeBufferPointer(start: memory + y * 256 + width * 4,
+                                                  count: 256 - width * 4).allSatisfy { $0 == 0 })
             }
             if submission > 0 { XCTAssertEqual(captured, actual, "Repeated submission changed the complete buffer") }
             actual = captured

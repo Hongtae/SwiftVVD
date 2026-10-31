@@ -2,7 +2,7 @@
  File: Image.h
  Author: Hongtae Kim (tiff2766@gmail.com)
 
- Copyright (c) 2004-2024 Hongtae Kim. All rights reserved.
+ Copyright (c) 2004-2026 Hongtae Kim. All rights reserved.
  
 *******************************************************************************/
 
@@ -92,6 +92,42 @@ typedef struct _VVDImageEncodeContext
     VVDImageFormat imageFormat;
     VVDImagePixelFormat pixelFormat;
 } VVDImageEncodeContext;
+
+typedef enum _VVDImageSourceColorModel {
+    VVDImageSourceColorModel_Gray = 1,
+    VVDImageSourceColorModel_RGB = 2
+} VVDImageSourceColorModel;
+
+typedef struct _VVDImageSourceChromaticities {
+    double whiteX, whiteY;
+    double redX, redY;
+    double greenX, greenY;
+    double blueX, blueY;
+} VVDImageSourceChromaticities;
+
+typedef struct _VVDImageSourceContext {
+    VVDImageDecodeContext image;
+    size_t bytesPerRow;
+    VVDImageSourceColorModel colorModel;
+    uint32_t hasAlpha;
+    uint32_t hasSRGB;
+    uint32_t renderingIntent;
+    uint32_t hasGamma;
+    double gamma;
+    uint32_t hasChromaticities;
+    VVDImageSourceChromaticities chromaticities;
+    const void* iccProfile;
+    size_t iccProfileLength;
+} VVDImageSourceContext;
+
+// PNG components are expanded losslessly to 8/16-bit native-endian integers.
+// No color transfer, alpha association or grayscale-to-RGB conversion occurs.
+VVDImageSourceContext VVDImageDecodeSourceFromMemory(const void*, size_t);
+void VVDImageReleaseSourceContext(VVDImageSourceContext*);
+
+// Borrows packed native-endian components and metadata for this call only.
+// The returned PNG preserves the stored components without alpha/color conversion.
+VVDImageEncodeContext VVDImageEncodeSourceToMemory(const VVDImageSourceContext*);
 
 #define VVDIMAGE_IDENTIFY_FORMAT_MINIMUM_LENGTH 8
 

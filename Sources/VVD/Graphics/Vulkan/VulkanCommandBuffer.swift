@@ -2,7 +2,7 @@
 //  File: VulkanCommandBuffer.swift
 //  Author: Hongtae Kim (tiff2766@gmail.com)
 //
-//  Copyright (c) 2022-2025 Hongtae Kim. All rights reserved.
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
 #if ENABLE_VULKAN
@@ -52,7 +52,8 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
     private let commandPool: VkCommandPool
     private var retainedCommandBuffers: [VkCommandBuffer] = []
     private var retainedImageDependencies: [VulkanTimelineSemaphore] = []
-    private var completedHandlers: [CommandBufferHandler] = []
+    private var retainedHeapDependencies: [VulkanTimelineSemaphore] = []
+    private var completedHandlers: [@Sendable (CommandBuffer, CommandBufferError?) -> Void] = []
 
     private var _status: CommandBufferStatus
     var status: CommandBufferStatus { self.lock.withLock { _status } }
@@ -74,6 +75,7 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
     }
     @TaskLocal static var recovery: Recovery? = nil
     @TaskLocal static var imageOwnership: VulkanImageOwnership? = nil
+    @TaskLocal static var heapAccesses: VulkanTextureHeapAccesses? = nil
 
     init(queue: VulkanCommandQueue, pool: VkCommandPool) {
         self.commandQueue = queue
@@ -128,7 +130,12 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
             var frameHeight: Int = 0
 
             var colorAttachments: [VkRenderingAttachmentInfo] = []
-            for colorAttachment in descriptor.colorAttachments {
+            // Trailing empty slots are absent from the pipeline too. Keep
+            // interior holes so later shader locations retain their indices.
+            let colorAttachmentCount = descriptor.colorAttachments.lastIndex {
+                $0.renderTarget != nil
+            }.map { $0 + 1 } ?? 0
+            for colorAttachment in descriptor.colorAttachments.prefix(colorAttachmentCount) {
                 var attachment = VkRenderingAttachmentInfo()
                 attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO
                 attachment.imageView = nil
@@ -155,7 +162,7 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
 
                 if let renderTarget = colorAttachment.renderTarget {
                     assert(renderTarget is VulkanImageView)
-                    let imageView = renderTarget as! VulkanImageView
+                    let imageView = (renderTarget as! VulkanImageView).captureBacking()
 
                     if imageView.isTransient {
                         // transient image cannot be loaded or stored.
@@ -180,7 +187,7 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
                         assert(resolveTarget.isTransient == false, "Resolve target must not be transient.")
                         assert(resolveTarget.sampleCount == 1, "Resolve target must be single-sampled.")
 
-                        let imageView = resolveTarget as! VulkanImageView
+                        let imageView = (resolveTarget as! VulkanImageView).captureBacking()
                         //attachment.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT
                         attachment.resolveImageView = imageView.imageView
                         attachment.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
@@ -207,7 +214,7 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
 
             if let renderTarget = descriptor.depthStencilAttachment.renderTarget {
                 assert(renderTarget is VulkanImageView)
-                let imageView = renderTarget as! VulkanImageView
+                let imageView = (renderTarget as! VulkanImageView).captureBacking()
 
                 var depthStencilAttachment = VkRenderingAttachmentInfo()
                 depthStencilAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO
@@ -219,12 +226,6 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
                 depthStencilAttachment.resolveImageView = nil
                 depthStencilAttachment.resolveImageLayout = VK_IMAGE_LAYOUT_UNDEFINED 
 
-                depthStencilAttachment.loadOp = switch descriptor.depthStencilAttachment.loadAction {
-                case .load:     VK_ATTACHMENT_LOAD_OP_LOAD
-                case .clear:    VK_ATTACHMENT_LOAD_OP_CLEAR
-                default:        VK_ATTACHMENT_LOAD_OP_DONT_CARE
-                }
-                
                 depthStencilAttachment.storeOp = switch descriptor.depthStencilAttachment.storeAction {
                 case .store:    VK_ATTACHMENT_STORE_OP_STORE
                 default:        VK_ATTACHMENT_STORE_OP_DONT_CARE
@@ -233,34 +234,12 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
                 depthStencilAttachment.clearValue.depthStencil.depth = Float(descriptor.depthStencilAttachment.clearDepth)
                 depthStencilAttachment.clearValue.depthStencil.stencil = descriptor.depthStencilAttachment.clearStencil
 
-                renderContext.depthStencilAttachment = (imageView, depthStencilAttachment.loadOp)
-
-                if let image = imageView.image {
-                    assert(image.pixelFormat.isDepthFormat || image.pixelFormat.isStencilFormat)
-
-                    if image.isTransient {
-                        // transient image cannot be loaded or stored.
-                        assert(depthStencilAttachment.loadOp != VK_ATTACHMENT_LOAD_OP_LOAD, "Transient texture must not be loaded.")
-                        assert(depthStencilAttachment.storeOp != VK_ATTACHMENT_STORE_OP_STORE, "Transient texture must not be stored.")
-                    }
-
-                    let p = unsafePointerCopy(from: depthStencilAttachment, holder: tempHolder)
-                    if image.pixelFormat.isDepthFormat {
-                        renderContext.renderingInfo.pDepthAttachment = p
-                    }
-                    if image.pixelFormat.isStencilFormat {
-                        renderContext.renderingInfo.pStencilAttachment = p
-                    }
-
-                    frameWidth = (frameWidth > 0) ? min(frameWidth, image.width) : image.width
-                    frameHeight = (frameHeight > 0) ? min(frameHeight, image.height) : image.height
-                }
                 if let resolveTarget = descriptor.depthStencilAttachment.resolveTarget {
                     assert(resolveTarget is VulkanImageView)
                     assert(resolveTarget.isTransient == false, "Resolve target must not be transient.")
                     assert(resolveTarget.sampleCount == 1, "Resolve target must be single-sampled.")
 
-                    let imageView = resolveTarget as! VulkanImageView
+                    let imageView = (resolveTarget as! VulkanImageView).captureBacking()
 
                     let resolveFilter = descriptor.depthStencilAttachment.resolveFilter
                     depthStencilAttachment.resolveMode = switch resolveFilter {
@@ -277,6 +256,47 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
                     if let image = imageView.image {
                         assert(image.pixelFormat.isDepthFormat || image.pixelFormat.isStencilFormat)
                     }
+                }
+
+                if let image = imageView.image {
+                    assert(image.pixelFormat.isDepthFormat || image.pixelFormat.isStencilFormat)
+                    let sharedAction = descriptor.depthStencilAttachment.loadAction
+                    let depthAction = descriptor.depthStencilAttachment.depthLoadAction ?? sharedAction
+                    let stencilAction = descriptor.depthStencilAttachment.stencilLoadAction ?? sharedAction
+                    let preservesContents = (image.pixelFormat.isDepthFormat && depthAction == .load) ||
+                        (image.pixelFormat.isStencilFormat && stencilAction == .load)
+                    renderContext.depthStencilAttachment = (imageView, preservesContents)
+
+                    if image.isTransient {
+                        assert(!preservesContents, "Transient texture must not be loaded.")
+                        assert(depthStencilAttachment.storeOp != VK_ATTACHMENT_STORE_OP_STORE,
+                               "Transient texture must not be stored.")
+                    }
+
+                    // Publish each aspect after the shared resolve fields are
+                    // complete. Either aspect can require the old image contents.
+                    if image.pixelFormat.isDepthFormat {
+                        var attachment = depthStencilAttachment
+                        attachment.loadOp = switch depthAction {
+                        case .load: VK_ATTACHMENT_LOAD_OP_LOAD
+                        case .clear: VK_ATTACHMENT_LOAD_OP_CLEAR
+                        case .dontCare: VK_ATTACHMENT_LOAD_OP_DONT_CARE
+                        }
+                        renderContext.renderingInfo.pDepthAttachment = unsafePointerCopy(
+                            from: attachment, holder: tempHolder)
+                    }
+                    if image.pixelFormat.isStencilFormat {
+                        var attachment = depthStencilAttachment
+                        attachment.loadOp = switch stencilAction {
+                        case .load: VK_ATTACHMENT_LOAD_OP_LOAD
+                        case .clear: VK_ATTACHMENT_LOAD_OP_CLEAR
+                        case .dontCare: VK_ATTACHMENT_LOAD_OP_DONT_CARE
+                        }
+                        renderContext.renderingInfo.pStencilAttachment = unsafePointerCopy(
+                            from: attachment, holder: tempHolder)
+                    }
+                    frameWidth = (frameWidth > 0) ? min(frameWidth, image.width) : image.width
+                    frameHeight = (frameHeight > 0) ? min(frameHeight, image.height) : image.height
                 }
             }
 
@@ -376,14 +396,19 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
         }
     }
 
-    func addCompletedHandler(_ handler: @escaping CommandBufferHandler) {
+    func addCompletedHandler(_ handler: @escaping @Sendable (CommandBuffer) -> Void) {
+        self.lock.withLock {
+            completedHandlers.append { buffer, _ in handler(buffer) }
+        }
+    }
+
+    func addCompletedHandler(_ handler: @escaping @Sendable (CommandBuffer, CommandBufferError?) -> Void) {
         self.lock.withLock {
             completedHandlers.append(handler)
         }
     }
 
-    @discardableResult
-    func commit() -> Bool {
+    func commit() throws(CommandBufferError) {
         let device = self.device as! VulkanGraphicsDevice
         device.submissionLock.lock()
         defer { device.submissionLock.unlock() }
@@ -392,8 +417,7 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
         defer { self.lock.unlock() }
 
         if self._status != .ready {
-            Log.err("VulkanCommandBuffer.commit failed: CommandBuffer is not in ready state.")
-            return false
+            throw .invalidState(message: "CommandBuffer is not in ready state.")
         }
 
         let bufferHolder = TemporaryBufferHolder(label: "VulkanCommandBuffer")
@@ -407,14 +431,24 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
             }
             self.retainedCommandBuffers.removeAll(keepingCapacity: true)
             self.retainedImageDependencies.removeAll(keepingCapacity: true)
+            self.retainedHeapDependencies.removeAll(keepingCapacity: true)
         }
 
         let recovery = Recovery()
         let ownership = VulkanImageOwnership(queue: self.commandQueue as! VulkanCommandQueue)
+        let heapAccesses = VulkanTextureHeapAccesses()
         let revertChanges = {
             recovery.handlers.reversed().forEach { $0() }
             recovery.handlers.removeAll()
             ownership.recover()
+        }
+
+        var submitted = false
+        defer {
+            if !submitted {
+                revertChanges()
+                cleanup()
+            }
         }
 
         // for use across multiple submissions
@@ -426,10 +460,14 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
         var batchSignalSemaphores: [VkSemaphore: VulkanCommandEncoder.TimelineSemaphoreStageValue] = [:]
         var pendingWaits = false
 
-        let closeSubmission = { (flushWaits: Bool) in
+        let closeSubmission = { (flushWaits: Bool) throws(CommandBufferError) in
             var commandBufferSubmitInfos: [VkCommandBufferSubmitInfo] = []
             if commandBuffer != nil {
-                vkEndCommandBuffer(commandBuffer)
+                let result = vkEndCommandBuffer(commandBuffer)
+                guard result == VK_SUCCESS else {
+                    if result == VK_ERROR_DEVICE_LOST { device.noteDeviceLost() }
+                    throw result.toSubmissionError("vkEndCommandBuffer")
+                }
 
                 var cbufferSubmitInfo = VkCommandBufferSubmitInfo()
                 cbufferSubmitInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO
@@ -506,7 +544,7 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
             switch encoding {
             case .waitSemaphore(let semaphore):
                 if signalSemaphores.isEmpty == false {
-                    closeSubmission(false)
+                    try closeSubmission(false)
                 }
                 waitSemaphores[semaphore.semaphore] = .init(
                     stages: VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
@@ -518,7 +556,7 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
                     value: 0)
             case .waitTimelineSemaphore(let semaphore, let value):
                 if signalSemaphores.isEmpty == false {
-                    closeSubmission(false)
+                    try closeSubmission(false)
                 }
                 if var p = waitSemaphores[semaphore.semaphore] {
                     p.value = max(p.value, value)
@@ -542,10 +580,10 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
                 }
             case .encoder(let encoder):
                 if signalSemaphores.isEmpty == false {
-                    closeSubmission(false)
+                    try closeSubmission(false)
                 }
                 if encoder.waitSemaphores.isEmpty == false {
-                    closeSubmission(false)
+                    try closeSubmission(false)
                 }
 
                 assert(signalSemaphores.isEmpty)
@@ -569,10 +607,8 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
 
                     let err = vkAllocateCommandBuffers(device.device, &bufferInfo, &commandBuffer)
                     if err != VK_SUCCESS {
-                        Log.err("vkAllocateCommandBuffers failed: \(err)")
-                        revertChanges()
-                        cleanup()
-                        return false
+                        if err == VK_ERROR_DEVICE_LOST { device.noteDeviceLost() }
+                        throw err.toSubmissionError("vkAllocateCommandBuffers")
                     }
 
                     self.retainedCommandBuffers.append(commandBuffer!)
@@ -580,58 +616,62 @@ final class VulkanCommandBuffer: CommandBuffer, @unchecked Sendable {
                     var commandBufferBeginInfo = VkCommandBufferBeginInfo()
                     commandBufferBeginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO
                     commandBufferBeginInfo.flags = .init(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT.rawValue)
-                    vkBeginCommandBuffer(commandBuffer, &commandBufferBeginInfo)
+                    let result = vkBeginCommandBuffer(commandBuffer, &commandBufferBeginInfo)
+                    guard result == VK_SUCCESS else {
+                        if result == VK_ERROR_DEVICE_LOST { device.noteDeviceLost() }
+                        throw result.toSubmissionError("vkBeginCommandBuffer")
+                    }
                 }
 
                 ownership.submissionIndex = submitInfos.count
+                heapAccesses.submissionIndex = submitInfos.count
                 let result = Self.$imageOwnership.withValue(ownership) {
-                    Self.$recovery.withValue(recovery) {
-                        encoder.encode(commandBuffer: commandBuffer!)
+                    Self.$heapAccesses.withValue(heapAccesses) {
+                        Self.$recovery.withValue(recovery) {
+                            encoder.encode(commandBuffer: commandBuffer!)
+                        }
                     }
                 }
                 if result == false {
-                    Log.err("CommandBuffer commit failed: Encoder error.")
-                    revertChanges()
-                    cleanup()
-                    return false
+                    throw .submissionFailed(message: "Vulkan command encoding failed.")
                 }
 
                 if batchSignalSemaphores.isEmpty == false {
-                    closeSubmission(false)
+                    try closeSubmission(false)
                 }
             }
         }
-        closeSubmission(true)
+        try closeSubmission(true)
 
-        if submitInfos.isEmpty == false {
-            guard ownership.prepare() else {
-                revertChanges()
+        if submitInfos.isEmpty {
+            // An empty submission still orders its completion fence after
+            // earlier work on this queue, without allocating a command buffer.
+            var marker = VkSubmitInfo2()
+            marker.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2
+            submitInfos.append(marker)
+        }
+
+        try ownership.prepare()
+        retainedImageDependencies = ownership.addWaits(to: &submitInfos, holder: bufferHolder)
+        guard let dependencies = heapAccesses.prepare(device: device, submits: &submitInfos,
+                                                      holder: bufferHolder) else {
+            throw .submissionFailed(message: "Unable to prepare texture heap dependencies.")
+        }
+        retainedHeapDependencies = dependencies
+        let commandQueue = self.commandQueue as! VulkanCommandQueue
+        try commandQueue.submit(submitInfos) { error in
+            let handlers = self.lock.withLock {
                 cleanup()
-                return false
+                assert(self._status == .committed)
+                self._status = .ready
+                return self.completedHandlers
             }
-            retainedImageDependencies = ownership.addWaits(to: &submitInfos, holder: bufferHolder)
-            let commandQueue = self.commandQueue as! VulkanCommandQueue
-            let result = commandQueue.submit(submitInfos) {
-                let handlers = self.lock.withLock {
-                    cleanup()
-                    assert(self._status == .committed)
-                    self._status = .ready
-                    return self.completedHandlers
-                }
-                handlers.forEach { $0(self) }
-            }
-            if result {
-                ownership.complete()
-                self._status = .committed
-                return true 
-            }
-            Log.err("CommandBuffer.commit failed.")
+            handlers.forEach { $0(self, error) }
         }
-
-        revertChanges()
-        cleanup()
-
-        return false
+        heapAccesses.publish()
+        ownership.complete()
+        self._status = .committed
+        submitted = true
     }
 
     func endEncoder(_ encoder: VulkanCommandEncoder) {

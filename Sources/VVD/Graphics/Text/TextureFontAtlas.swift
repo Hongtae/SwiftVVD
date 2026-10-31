@@ -76,25 +76,30 @@ final class TextureFontAtlas {
         var frame: CGRect = .zero
         let info = bitmap.bitmapInfo
         let metrics = bitmap.glyphMetrics
-        let texture = self.cacheGlyphTexture(
-            width: info.width,
-            height: info.rows,
-            data: bitmap.data,
-            metrics: bitmap.sizeMetrics,
-            pixelMode: info.pixelMode,
-            glyphCount: font.numGlyphs,
-            frame: &frame
-        )
-        let glyph = GlyphData(
-            texture: texture,
-            offset: CGPoint(x: info.left, y: info.top),
-            advance: metrics.advance,
-            frame: frame,
-            ascender: metrics.ascender,
-            descender: metrics.descender
-        )
-        self.glyphMap[index] = glyph
-        return glyph
+        do {
+            let texture = try self.cacheGlyphTexture(
+                width: info.width,
+                height: info.rows,
+                data: bitmap.data,
+                metrics: bitmap.sizeMetrics,
+                pixelMode: info.pixelMode,
+                glyphCount: font.numGlyphs,
+                frame: &frame
+            )
+            let glyph = GlyphData(
+                texture: texture,
+                offset: CGPoint(x: info.left, y: info.top),
+                advance: metrics.advance,
+                frame: frame,
+                ascender: metrics.ascender,
+                descender: metrics.descender
+            )
+            self.glyphMap[index] = glyph
+            return glyph
+        } catch {
+            Log.error("Failed to cache glyph \(index): \(error)")
+        }
+        return nil
     }
 
     private func cacheGlyphTexture(width: UInt32,
@@ -103,13 +108,15 @@ final class TextureFontAtlas {
                                    metrics: SizeMetrics,
                                    pixelMode: BitmapPixelMode,
                                    glyphCount: Int,
-                                   frame: inout CGRect) -> Texture? {
+                                   frame: inout CGRect) throws(CommandBufferError) -> Texture? {
         // keep padding between each glyphs.
         if width == 0 || height == 0 {
             frame = .zero
             return nil
         }
-        let data = data!
+        guard let data else {
+            throw .invalidResource(message: "Glyph bitmap has no pixel data.")
+        }
         let width = Int(width)
         let height = Int(height)
         let atlasKind = GlyphAtlasKind(pixelMode: pixelMode)
@@ -117,10 +124,14 @@ final class TextureFontAtlas {
         let bytesPerPixel = pixelFormat.bytesPerPixel
 
         let device = deviceContext.device
-        let queue = deviceContext.copyQueue()!
+        guard let queue = deviceContext.copyQueue() else {
+            throw .submissionFailed(message: "Unable to create a glyph upload queue.")
+        }
         var texture: Texture? = nil
+        // Preserve a concrete submission error until this cache operation throws.
+        var uploadError: CommandBufferError?
 
-        let updateTexture = { (queue: CommandQueue, texture: Texture, rect: CGRect, data: UnsafePointer<UInt8>) in
+        let updateTexture = { (queue: CommandQueue, texture: Texture, rect: CGRect, data: UnsafePointer<UInt8>) -> Bool in
             let x = Int(rect.minX.rounded())
             let y = Int(rect.minY.rounded())
             let width = Int(rect.width.rounded())
@@ -129,8 +140,8 @@ final class TextureFontAtlas {
             let bufferLength = width * height * bytesPerPixel
 
             let device = queue.device
-            if let stagingBuffer = device.makeBuffer(length: bufferLength, storageMode: .shared, cpuCacheMode: .writeCombined) {
-                let buff = stagingBuffer.contents()!
+            if let stagingBuffer = device.makeBuffer(length: bufferLength, storageMode: .shared, cpuCacheMode: .writeCombined),
+               let buff = stagingBuffer.contents() {
                 let rowBytes = width * bytesPerPixel
 
                 for i in 0..<height {
@@ -141,16 +152,23 @@ final class TextureFontAtlas {
                 }
                 stagingBuffer.flush()
 
-                let cb = queue.makeCommandBuffer()!
-                let encoder = cb.makeCopyCommandEncoder()!
+                guard let cb = queue.makeCommandBuffer(),
+                      let encoder = cb.makeCopyCommandEncoder() else { return false }
                 encoder.copy(from: stagingBuffer,
                              sourceOffset: BufferImageOrigin(offset: 0, imageWidth: width, imageHeight: height),
                              to: texture,
                              destinationOffset: TextureOrigin(layer: 0, level: 0, x: x, y: y, z: 0),
                              size: TextureSize(width: width, height: height, depth: 1))
                 encoder.endEncoding()
-                cb.commit()
+                do {
+                    try cb.commit()
+                    return true
+                } catch {
+                    uploadError = error as? CommandBufferError
+                    return false
+                }
             }
+            return false
         }
 
         let haveEnoughSpace = { (atlas: GlyphTextureAtlas, width: Int, height: Int) -> Bool in
@@ -179,7 +197,6 @@ final class TextureFontAtlas {
 
         var createNewTexture = true
         var textures = self.textures[atlasKind] ?? []
-        defer { self.textures[atlasKind] = textures }
 
         for i in 0..<textures.count {
             var gta: GlyphTextureAtlas = textures[i]
@@ -195,7 +212,9 @@ final class TextureFontAtlas {
                                y: gta.filledVertical + topMargin,
                                width: width,
                                height: height)
-                updateTexture(queue, gta.texture, frame, data)
+                guard updateTexture(queue, gta.texture, frame, data) else {
+                    throw uploadError ?? .submissionFailed(message: "Unable to upload a glyph to the texture atlas.")
+                }
 
                 gta.currentLineWidth += width + hPadding
                 if (height + vPadding > gta.currentLineMaxHeight) {
@@ -254,19 +273,24 @@ final class TextureFontAtlas {
             texture = device.makeTexture(descriptor: desc)
 
             if let texture = texture {
-                Array<UInt8>(repeating: 0, count: desc.width * desc.height * bytesPerPixel).withUnsafeBytes {
+                let initialized = Array<UInt8>(repeating: 0, count: desc.width * desc.height * bytesPerPixel).withUnsafeBytes {
                     let ptr = $0.baseAddress!.assumingMemoryBound(to: UInt8.self)
-                    updateTexture(queue,
-                                  texture,
-                                  CGRect(x: 0, y: 0, width: desc.width, height: desc.height),
-                                  ptr)
+                    return updateTexture(queue,
+                                         texture,
+                                         CGRect(x: 0, y: 0, width: desc.width, height: desc.height),
+                                         ptr)
+                }
+                guard initialized else {
+                    throw uploadError ?? .submissionFailed(message: "Unable to initialize the glyph texture atlas.")
                 }
 
                 frame = CGRect(x: CGFloat(leftMargin),
                                y: CGFloat(topMargin),
                                width: CGFloat(width),
                                height: CGFloat(height))
-                updateTexture(queue, texture, frame, data)
+                guard updateTexture(queue, texture, frame, data) else {
+                    throw uploadError ?? .submissionFailed(message: "Unable to upload a glyph to the texture atlas.")
+                }
 
                 let gta = GlyphTextureAtlas(
                     texture: texture,
@@ -275,12 +299,12 @@ final class TextureFontAtlas {
                     currentLineMaxHeight: height + vPadding)
                 textures.append(gta)
             } else {
-                assertionFailure("Failed to create new texture with resolution: \(desc.width)x\(desc.height).")
-                frame = .zero
-                return nil
+                throw .submissionFailed(message: "Failed to create glyph texture atlas with resolution: \(desc.width)x\(desc.height).")
             }
         }
         assert(texture != nil)
+        // Publish space usage only after every required upload is accepted.
+        self.textures[atlasKind] = textures
         self.numGlyphsLoaded += 1
         return texture
     }

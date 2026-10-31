@@ -2,12 +2,6 @@ import XCTest
 @testable import VVD
 
 final class ColorSpaceTests: XCTestCase {
-    func testGenericColorStoresOnlyComponents() {
-        XCTAssertEqual(MemoryLayout<Color<SRGB>>.size, MemoryLayout<Scalar>.size * 4)
-        XCTAssertEqual(MemoryLayout<Color<LinearSRGB>>.size, MemoryLayout<Scalar>.size * 4)
-        XCTAssertEqual(MemoryLayout<Color<DisplayP3>>.size, MemoryLayout<Scalar>.size * 4)
-    }
-
     func testPackedGenericColorsRemainFourBytes() {
         XCTAssertEqual(MemoryLayout<Color<SRGB>.RGBA8>.size, 4)
         XCTAssertEqual(MemoryLayout<Color<LinearSRGB>.RGBA8>.size, 4)

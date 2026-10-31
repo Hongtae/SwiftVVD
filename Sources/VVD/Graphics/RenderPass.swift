@@ -55,6 +55,10 @@ public struct RenderPassColorAttachmentDescriptor: RenderPassAttachmentDescripto
 public struct RenderPassDepthStencilAttachmentDescriptor: RenderPassAttachmentDescriptor {
     public var renderTarget: Texture?
     public var loadAction: RenderPassAttachmentLoadAction
+    // An omitted aspect action follows the shared load action. Overrides
+    // affect only aspects present in the render target's pixel format.
+    public var depthLoadAction: RenderPassAttachmentLoadAction?
+    public var stencilLoadAction: RenderPassAttachmentLoadAction?
     public var storeAction: RenderPassAttachmentStoreAction
     public var resolveTarget: Texture?
     public var resolveFilter: MultisampleDepthStencilResolveFilter
@@ -64,6 +68,8 @@ public struct RenderPassDepthStencilAttachmentDescriptor: RenderPassAttachmentDe
 
     public init(renderTarget: Texture? = nil,
                 loadAction: RenderPassAttachmentLoadAction = .dontCare,
+                depthLoadAction: RenderPassAttachmentLoadAction? = nil,
+                stencilLoadAction: RenderPassAttachmentLoadAction? = nil,
                 storeAction: RenderPassAttachmentStoreAction = .dontCare,
                 resolveTarget: Texture? = nil,
                 resolveFilter: MultisampleDepthStencilResolveFilter = .sample0,
@@ -71,6 +77,8 @@ public struct RenderPassDepthStencilAttachmentDescriptor: RenderPassAttachmentDe
                 clearStencil: UInt32 = 0) {
         self.renderTarget = renderTarget
         self.loadAction = loadAction
+        self.depthLoadAction = depthLoadAction
+        self.stencilLoadAction = stencilLoadAction
         self.storeAction = storeAction
         self.resolveTarget = resolveTarget
         self.resolveFilter = resolveFilter

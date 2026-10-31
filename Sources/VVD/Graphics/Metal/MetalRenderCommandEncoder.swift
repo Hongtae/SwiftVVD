@@ -47,17 +47,18 @@ final class MetalRenderCommandEncoder: RenderCommandEncoder {
                     return false
                 }
             }
-            if let encoder = buffer.makeRenderCommandEncoder(descriptor: self.renderPassDescriptor) {
-                self.waitEvents.forEach {
-                    let event: MetalEvent = $0.object
-                    buffer.encodeWaitForEvent(event.event,
-                                              value: event.nextWaitValue())
-                }
-                self.waitSemaphores.forEach { (key, value) in
-                    let event: MetalSemaphore = key.object
-                    buffer.encodeWaitForEvent(event.event, value: value)
-                }
+            // Command-buffer waits must precede opening a native encoder.
+            self.waitEvents.forEach {
+                let event: MetalEvent = $0.object
+                buffer.encodeWaitForEvent(event.event,
+                                          value: event.nextWaitValue())
+            }
+            self.waitSemaphores.forEach { (key, value) in
+                let event: MetalSemaphore = key.object
+                buffer.encodeWaitForEvent(event.event, value: value)
+            }
 
+            if let encoder = buffer.makeRenderCommandEncoder(descriptor: self.renderPassDescriptor) {
                 var state = EncodingState(encoder: self)
                 self.commands.forEach { $0(encoder, &state) }
                 encoder.endEncoding()
@@ -109,7 +110,7 @@ final class MetalRenderCommandEncoder: RenderCommandEncoder {
                         if binding.type == .buffer {
                             if let bufferOffsets = buffers[binding.binding] {
                                 if bufferOffsets.count > 0 {
-                                    let buffers: [MTLBuffer?] = bufferOffsets.map { $0.buffer.buffer }
+                                    let buffers: [MTLBuffer?] = bufferOffsets.map { $0.buffer?.buffer }
                                     let offsets: [Int] = bufferOffsets.map { $0.offset }
                                     let index = binding.bufferIndex
                                     encoder.setVertexBuffers(buffers,
@@ -121,7 +122,7 @@ final class MetalRenderCommandEncoder: RenderCommandEncoder {
                         if binding.type == .texture || binding.type == .textureSampler {
                             if let textures = textures[binding.binding] {
                                 if textures.count > 0 {
-                                    let textures: [MTLTexture?] = textures.map { $0.texture }
+                                    let textures: [MTLTexture?] = textures.map { $0?.texture }
                                     let index = binding.textureIndex
                                     encoder.setVertexTextures(textures,
                                                               range: index..<(index + textures.count))
@@ -146,7 +147,7 @@ final class MetalRenderCommandEncoder: RenderCommandEncoder {
                         if binding.type == .buffer {
                             if let bufferOffsets = buffers[binding.binding] {
                                 if bufferOffsets.count > 0 {
-                                    let buffers: [MTLBuffer?] = bufferOffsets.map { $0.buffer.buffer }
+                                    let buffers: [MTLBuffer?] = bufferOffsets.map { $0.buffer?.buffer }
                                     let offsets: [Int] = bufferOffsets.map { $0.offset }
                                     let index = binding.bufferIndex
                                     encoder.setFragmentBuffers(buffers,
@@ -158,7 +159,7 @@ final class MetalRenderCommandEncoder: RenderCommandEncoder {
                         if binding.type == .texture || binding.type == .textureSampler {
                             if let textures = textures[binding.binding] {
                                 if textures.count > 0 {
-                                    let textures: [MTLTexture?] = textures.map { $0.texture }
+                                    let textures: [MTLTexture?] = textures.map { $0?.texture }
                                     let index = binding.textureIndex
                                     encoder.setFragmentTextures(textures,
                                                                 range: index..<(index + textures.count))

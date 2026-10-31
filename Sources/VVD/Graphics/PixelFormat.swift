@@ -10,6 +10,7 @@ public enum PixelFormat: Sendable {
 
     // 8 bit formats
     case r8Unorm
+    case r8Unorm_srgb
     case r8Snorm
     case r8Uint
     case r8Sint    
@@ -22,6 +23,7 @@ public enum PixelFormat: Sendable {
     case r16Float    
 
     case rg8Unorm
+    case rg8Unorm_srgb
     case rg8Snorm
     case rg8Uint
     case rg8Sint    
@@ -131,12 +133,12 @@ public extension PixelFormat {
     var bytesPerPixel: Int {
         switch self {
         // 8 bit formats
-        case .r8Unorm, .r8Snorm, .r8Uint, .r8Sint:
+        case .r8Unorm, .r8Unorm_srgb, .r8Snorm, .r8Uint, .r8Sint:
             return 1
 
         // 16 bit formats
         case .r16Unorm, .r16Snorm, .r16Uint, .r16Sint, .r16Float,
-             .rg8Unorm, .rg8Snorm, .rg8Uint, .rg8Sint:
+             .rg8Unorm, .rg8Unorm_srgb, .rg8Snorm, .rg8Uint, .rg8Sint:
             return 2
 
         // 32 bit formats

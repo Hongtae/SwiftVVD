@@ -236,8 +236,11 @@ class RenderTestApp: ApplicationDelegate, WindowDelegate, @unchecked Sendable {
                 }
             }
             encoder.endEncoding()
-            buffer.commit()
-
+            do {
+                try buffer.commit()
+            } catch {
+                Log.error("Command submission failed: \(error)")
+            }
             let interval: Double = max(frameInterval - timestamp.elapsed, .zero)
             if interval > .zero {
                 try? await Task.sleep(for: .seconds(interval))

@@ -16,8 +16,10 @@ final class VulkanCopyCommandEncoder: CopyCommandEncoder {
     final class Encoder: VulkanCommandEncoder {
         unowned let commandBuffer: VulkanCommandBuffer
 
+        // Retain public identities as well as the storage captured by each use.
         var buffers: [GPUBuffer] = []
-        var textures: [Texture] = []
+        var bufferBackings: [VulkanBufferViewBacking] = []
+        var images: [VulkanImage] = []
         var events: [GPUEvent] = []
         var semaphores: [GPUSemaphore] = []
 
@@ -123,8 +125,10 @@ final class VulkanCopyCommandEncoder: CopyCommandEncoder {
         assert(src is VulkanBufferView)
         assert(dst is VulkanBufferView)
 
-        let srcBuffer = (src as! VulkanBufferView).buffer!
-        let dstBuffer = (dst as! VulkanBufferView).buffer!
+        let source = (src as! VulkanBufferView).captureBacking()
+        let destination = (dst as! VulkanBufferView).captureBacking()
+        let srcBuffer = source.buffer!
+        let dstBuffer = destination.buffer!
 
         if srcOffset + size > srcBuffer.length || dstOffset + size > dstBuffer.length {
             Log.err("VulkanCopyCommandEncoder.\(#function) failed: Invalid buffer region")
@@ -140,6 +144,8 @@ final class VulkanCopyCommandEncoder: CopyCommandEncoder {
         self.encoder!.commands.append(command)
         self.encoder!.buffers.append(src)
         self.encoder!.buffers.append(dst)
+        self.encoder!.bufferBackings.append(source)
+        self.encoder!.bufferBackings.append(destination)
     }
 
     func copy(from src: GPUBuffer,
@@ -151,7 +157,8 @@ final class VulkanCopyCommandEncoder: CopyCommandEncoder {
         assert(dst is VulkanImageView)
         assert(srcOffset.offset % 4 == 0)
 
-        let buffer = (src as! VulkanBufferView).buffer!
+        let backing = (src as! VulkanBufferView).captureBacking()
+        let buffer = backing.buffer!
         let image = (dst as! VulkanImageView).image!
 
         let mipDimensions = TextureSize(
@@ -216,7 +223,8 @@ final class VulkanCopyCommandEncoder: CopyCommandEncoder {
         }
         self.encoder!.commands.append(command)
         self.encoder!.buffers.append(src)
-        self.encoder!.textures.append(dst)
+        self.encoder!.bufferBackings.append(backing)
+        self.encoder!.images.append(image)
     }
     
     func copy(from src: Texture,
@@ -229,7 +237,8 @@ final class VulkanCopyCommandEncoder: CopyCommandEncoder {
         assert(dstOffset.offset % 4 == 0)
 
         let image = (src as! VulkanImageView).image!
-        let buffer = (dst as! VulkanBufferView).buffer!
+        let backing = (dst as! VulkanBufferView).captureBacking()
+        let buffer = backing.buffer!
 
         let mipDimensions = TextureSize(
             width: max(image.width >> srcOffset.level, 1),
@@ -286,8 +295,9 @@ final class VulkanCopyCommandEncoder: CopyCommandEncoder {
                                    1, &region)
         }
         self.encoder!.commands.append(command)
-        self.encoder!.textures.append(src)
+        self.encoder!.images.append(image)
         self.encoder!.buffers.append(dst)
+        self.encoder!.bufferBackings.append(backing)
     }
 
     func copy(from src: Texture,
@@ -380,13 +390,14 @@ final class VulkanCopyCommandEncoder: CopyCommandEncoder {
                            1, &region)
         }
         self.encoder!.commands.append(command)
-        self.encoder!.textures.append(src)
-        self.encoder!.textures.append(dst)
+        self.encoder!.images.append(srcImage)
+        self.encoder!.images.append(dstImage)
     }
 
     func fill(buffer: GPUBuffer, offset: Int, length: Int, value: UInt8) {
         assert(buffer is VulkanBufferView)
-        let buf = (buffer as! VulkanBufferView).buffer!
+        let backing = (buffer as! VulkanBufferView).captureBacking()
+        let buf = backing.buffer!
 
         let bufferLength = buf.length
         if offset + length > bufferLength {
@@ -405,6 +416,7 @@ final class VulkanCopyCommandEncoder: CopyCommandEncoder {
         }
         self.encoder!.commands.append(command)
         self.encoder!.buffers.append(buffer)
+        self.encoder!.bufferBackings.append(backing)
     }
 
     func callback(_ fn: @escaping (_:VkCommandBuffer)->Void) {

@@ -746,7 +746,7 @@ final class ShaderEntryPointTests: XCTestCase {
     private func submit(_ command: CommandBuffer) throws {
         let completed = DispatchSemaphore(value: 0)
         command.addCompletedHandler { _ in completed.signal() }
-        XCTAssertTrue(command.commit())
+        XCTAssertNoThrow(try command.commit())
         XCTAssertEqual(completed.wait(timeout: .now() + 30), .success)
     }
 }
