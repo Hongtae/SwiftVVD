@@ -83,8 +83,12 @@ final class GraphicsContextSolidColorTests: XCTestCase {
             count: Int(resolution.width * resolution.height) * 4))
     }
 
-    func testSolidColorDirectTargetSelectionAndRecordedReplay() throws {
-        let device = try device()
+    @MainActor
+    func testSolidColorDirectTargetSelectionAndRecordedReplay() async throws {
+        try await withGraphicsTestDeviceContext(makeDevice: device, checkDirectTargetSelectionAndReplay)
+    }
+
+    private func checkDirectTargetSelectionAndReplay(_ device: GraphicsDeviceContext) throws {
         let output = ProcessInfo.processInfo.environment["VUI_SOLID_PLANE_CAPTURE"].map { URL(fileURLWithPath: $0) }
         if let output { try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true) }
         for name in cases {
@@ -102,8 +106,7 @@ final class GraphicsContextSolidColorTests: XCTestCase {
             let contents = try XCTUnwrap(recording.recording).moveContents()
             for density: CGFloat in [1, 2] {
                 let label = "\(name)-\(Int(density))"
-                let direct = !["stroke", "gradient",
-                               "multiply", "destination-in", "plus-lighter", "source-atop", "blur"].contains(name)
+                let direct = !["multiply", "destination-in", "plus-lighter", "source-atop", "blur"].contains(name)
                 var scratch: Texture?
                 let pixels = try render(device, density: density) { context in
                     backdrop(context)
@@ -118,10 +121,10 @@ final class GraphicsContextSolidColorTests: XCTestCase {
                     self.draw(context, name: name)
                     if direct {
                         XCTAssertTrue((target as AnyObject) === (context.backdrop as AnyObject),
-                            "Prepared solid primitive must draw into the current target: \(label)")
+                            "Prepared drawing must use the current target: \(label)")
                     } else if name != "blur" {
                         XCTAssertFalse((target as AnyObject) === (context.backdrop as AnyObject),
-                            "Unprepared paint, blend and stroke retain their drawing path: \(label)")
+                            "Destination-dependent blending must switch targets: \(label)")
                     }
                 }
                 if let scratch {
@@ -129,7 +132,7 @@ final class GraphicsContextSolidColorTests: XCTestCase {
                     let bytes = UnsafeRawBufferPointer(start: try XCTUnwrap(buffer.contents()), count: pixels.count)
                     XCTAssertTrue(stride(from: 0, to: bytes.count, by: 4).allSatisfy {
                         Array(bytes[$0..<$0 + 4]) == [255, 0, 255, 255]
-                    }, "Direct color must not materialize or clear the scratch source: \(label)")
+                    }, "Direct drawing must preserve the scratch source: \(label)")
                 }
                 let replay = try render(device, density: density) { contents.draw(in: $0) }
                 XCTAssertTrue(pixels == replay, "Live and recorded fill must agree: \(label)")
@@ -162,8 +165,12 @@ final class GraphicsContextSolidColorTests: XCTestCase {
         }
     }
 
-    func testSolidColorPlaneUsesDestinationPixelCoordinates() throws {
-        let device = try device()
+    @MainActor
+    func testSolidColorPlaneUsesDestinationPixelCoordinates() async throws {
+        try await withGraphicsTestDeviceContext(makeDevice: device, checkDestinationPixelCoordinates)
+    }
+
+    private func checkDestinationPixelCoordinates(_ device: GraphicsDeviceContext) throws {
         for density: CGFloat in [1, 2] {
             let viewport = CGRect(x: 8, y: 10, width: 128 * density, height: 96 * density)
             for offset in [CGPoint(x: 2, y: 3), CGPoint(x: 0.5, y: 0)] {

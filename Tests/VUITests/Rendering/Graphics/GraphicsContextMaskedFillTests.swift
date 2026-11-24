@@ -4,8 +4,12 @@ import XCTest
 @testable import VUI
 
 final class GraphicsContextMaskedFillTests: XCTestCase {
-    func testMaskedSolidFillWholePixelsAndReplay() throws {
-        let device = try XCTUnwrap(makeGraphicsTestDeviceContext())
+    @MainActor
+    func testMaskedSolidFillWholePixelsAndReplay() async throws {
+        try await withGraphicsTestDeviceContext { try checkMaskedFills(device: $0) }
+    }
+
+    private func checkMaskedFills(device: GraphicsDeviceContext) throws {
         var retainedDeviceResources: AnyObject?
         let output = ProcessInfo.processInfo.environment["VUI_MASKED_FILL_CAPTURE_DIRECTORY"]
         for (index, sample) in samples.enumerated() {
@@ -23,7 +27,13 @@ final class GraphicsContextMaskedFillTests: XCTestCase {
                         contentOffset: .zero, contentScaleFactor: scale, resolution: size * scale,
                         commandBuffer: commands))
                     retainedDeviceResources = context.deviceResources
-                    context.clear(with: BackendColor(r: 0.15, g: 0.4, b: 0.7, a: 0.65))
+                    // The reference seeds the destination with an attachment
+                    // load clear before drawing any items.
+                    let clear = try XCTUnwrap(context.beginRenderPass(viewport: context.viewport,
+                        renderTarget: context.backdrop, loadAction: .clear,
+                        clearColor: BackendColor(r: 0.15, g: 0.4, b: 0.7, a: 0.65),
+                        useStencil: false, useMSAA: false))
+                    clear.end()
                     var callbacks = 0
                     switch sample.scene {
                     case 2: context.clip(to: Path(CGRect(x: 8, y: 4, width: 12, height: 24)))

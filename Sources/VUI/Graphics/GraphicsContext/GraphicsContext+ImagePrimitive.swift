@@ -87,12 +87,31 @@ extension GraphicsContext {
         }
         let vertices = [vertex(1, 0), vertex(0, 0), vertex(1, 1), vertex(0, 1)]
         let softwareCompositing = compositing != nil && compositing != .normal
+        let quadraticSampling: Bool
+        if image.image.interpolation == .high, image.image.resizingInfo == nil,
+           case let .texture(resource) = image.image.contents, resource.sourceKind != .bitmap,
+           source.gpuTexture?.pixelFormat == .bgra8Unorm || source.gpuTexture?.pixelFormat == .rgba8Unorm {
+            let mapping = RBFill.Image.imageTransform(image.image, in: rect).concatenating(pixelTransform)
+            let size = image.image.unrotatedPixelSize
+            let aligned = mapping.a == size.width && mapping.d == size.height &&
+                mapping.b == 0 && mapping.c == 0 &&
+                mapping.tx == mapping.tx.rounded() && mapping.ty == mapping.ty.rounded()
+            quadraticSampling = !aligned
+        } else {
+            quadraticSampling = false
+        }
+        let shader: _Shader
+        if quadraticSampling {
+            shader = softwareCompositing ? .imagePrimitiveBlendQuadratic : .imagePrimitiveQuadratic
+        } else {
+            shader = softwareCompositing ? .imagePrimitiveBlend : .imagePrimitive
+        }
         let prepared = source
         guard prepared.gpuTexture != nil || deviceResources.device.features.contains(.nullResourceBindings),
               let sourceColorSpace = prepared.colorSpace,
               let transferBindings = deviceResources.imageTransferBindings,
               let state = deviceResources.renderState(frame: drawingBackend.renderFrame,
-            shader: softwareCompositing ? .imagePrimitiveBlend : .imagePrimitive,
+            shader: shader,
             colorFormat: renderPass.colorFormat,
             depthFormat: renderPass.depthFormat,
             blendState: compositing == .normal ? .premultipliedAlphaBlend : .opaque,

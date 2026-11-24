@@ -16,7 +16,9 @@ extension GraphicsContext {
                           sourceProfile: RBDisplayList.Contents.Profile? = nil,
                           fromSingleColorFunctionSource: Bool = false) -> Bool {
         let receiverClip = storage.state.pointee.clip
+        // An explicitly reset raster mask supersedes the retained clip.
         guard recording == nil, layer.firstFilter == nil, storage.state.pointee.style == nil,
+              storage.state.pointee.maskTexture !== deviceResources.defaultMaskTexture,
               storage.state.pointee.maskTexture == nil || receiverClip != nil,
               storage.state.pointee.clipScissorRect == nil || receiverClip != nil,
               RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
@@ -334,9 +336,7 @@ extension GraphicsContext {
         let layer = RBDisplayList.Layer(flags: 0x100)
         layer.appendItem(item)
         var receiver = self
-        if item is RBDisplayList.GenericItem<RBCoverage.Path, RBFill.Gradient> ||
-            item is RBDisplayList.GenericItem<RBCoverage.Path, RBFill.Image>,
-           blendMode != .normal, storage.state.pointee.clip == nil {
+        if blendMode != .normal, storage.state.pointee.clip == nil {
             // The Item already owns the blend. Submit it to the same ordinary
             // root receiver used by recorded commands without applying it twice.
             receiver.blendMode = .normal
@@ -377,9 +377,15 @@ extension GraphicsContext {
         let paint = RecordedColor(color.resolveHDR(in: environment))
         let item = RBDisplayList.GenericItem(coverage: coverage, fill: RBFill.Color(value: paint),
                                              transform: .identity, clip: nil)
+        var receiver = self
+        if blendMode != .normal, storage.state.pointee.clip == nil {
+            // Apply the blend to the covered primitive once, as in recorded drawing.
+            item.blendMode = blendMode
+            receiver.blendMode = .normal
+        }
         let layer = RBDisplayList.Layer(flags: 0x100)
         layer.appendItem(item)
-        guard drawPreparedRoot(layer, recordsContentBounds: false) else { return false }
+        guard receiver.drawPreparedRoot(layer, recordsContentBounds: false) else { return false }
         recordContentBounds(path.boundingBoxOfPath,
             transparent: Float16(paint.components.w) * Float16(opacity) == 0)
         return true

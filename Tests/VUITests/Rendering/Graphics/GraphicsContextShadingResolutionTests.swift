@@ -18,8 +18,20 @@ final class GraphicsContextShadingResolutionTests: XCTestCase {
 
     private var device: GraphicsDeviceContext!
     private var retainedDeviceResources: AnyObject?
-    override func setUpWithError() throws { device = try XCTUnwrap(makeGraphicsDeviceContext()) }
-    override func tearDownWithError() throws { retainedDeviceResources = nil; device = nil }
+    private var deviceServices: GraphicsTestDeviceServiceScope!
+
+    override func setUp() async throws {
+        deviceServices = await GraphicsTestDeviceServiceScope()
+        device = try makeGraphicsTestDeviceContext()
+        try await deviceServices.register(device)
+    }
+
+    override func tearDown() async throws {
+        retainedDeviceResources = nil
+        device = nil
+        try await deviceServices.finish()
+        deviceServices = nil
+    }
 
     private func render(_ scene: Int, recorded: Bool) throws -> [UInt8] {
         let queue = try XCTUnwrap(device.renderQueue())
@@ -136,6 +148,30 @@ final class GraphicsContextShadingResolutionTests: XCTestCase {
                 if inside && (scene == 6 || scene == 18) { return [0, 0, 0, 255] }
                 if inside && (scene == 7 || scene == 19) { return [128, 0, 0, 128] }
                 return [255, 0, 0, 255]
+            }
+        }
+    }
+
+    func testRecordedFillKeepsTheSelectedConstantGradientPaint() throws {
+        let rect = CGRect(x: 0, y: 0, width: 16, height: 16)
+        let colors = [VUI.Color.primary, .primary]
+        let gradient = GraphicsContext.Shading.linearGradient(Gradient(colors: colors),
+            startPoint: .zero, endPoint: CGPoint(x: rect.width, y: 0))
+        for resolved in [false, true] {
+            let list = RBDisplayList(viewport: rect)
+            let context = GraphicsContext(recording: list, environment: .init(), inputs: .init(
+                sceneResources: SceneResources(), viewport: rect, contentScaleFactor: 1,
+                resourceCommandQueue: nil))
+            context.fill(Path(rect), with: resolved ? context.resolve(gradient) : gradient)
+            let contents = list.moveContents()
+            let item = try XCTUnwrap(contents.rootLayer?.singleItem)
+            if resolved {
+                guard case .color = context.storage.shared.fill.contents else {
+                    return XCTFail("Expected the resolved stops to select a solid color")
+                }
+                XCTAssertFalse(item is RBDisplayList.GenericItem<RBCoverage.Primitive, RBFill.Gradient>)
+            } else {
+                XCTAssertTrue(item is RBDisplayList.GenericItem<RBCoverage.Primitive, RBFill.Gradient>)
             }
         }
     }

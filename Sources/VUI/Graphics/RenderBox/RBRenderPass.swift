@@ -62,6 +62,7 @@ final class RBRenderPass {
     var scale: Float = 0
     var clipDepthState: RBDepthState = .none
     let colorSpace: RBColorSpace
+    var blendsThresholdInput = false
     private(set) var outputAttachment = 0
     var queue: RBRenderQueue?
     var readMask: UInt8 = 0

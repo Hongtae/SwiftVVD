@@ -148,6 +148,33 @@ final class ResolvedImageTests: XCTestCase {
         XCTAssertEqual(image.styleResolverMode.options, .background)
     }
 
+    func testImageInterpolationComposesWithResizingAndPreservesSource() throws {
+        let svg = try SVG(source: "<svg viewBox=\"0 0 8 4\"><path d=\"M0 0H8V4H0Z\"/></svg>")
+        let source = VUI.Image(svg: svg)
+        let inputs = ImageResolutionContext(environment: .init())
+        func resolve(_ image: VUI.Image) -> VUI.Image.Resolved {
+            image.provider.resolve(in: inputs, using: nil)
+        }
+
+        let high = source.interpolation(.high)
+        XCTAssertEqual(high, source.interpolation(.high))
+        XCTAssertNotEqual(source, source.interpolation(.low))
+        XCTAssertNotEqual(high, source.interpolation(.none))
+        XCTAssertNotEqual(high, high.interpolation(.high))
+        XCTAssertEqual(resolve(high.interpolation(.none)).image.interpolation, .none)
+        XCTAssertEqual(resolve(high).image.interpolation, .high)
+        XCTAssertEqual(resolve(source).image.interpolation, .low)
+
+        let insets = EdgeInsets(top: 1, leading: 2, bottom: 3, trailing: 4)
+        let resized = source.resizable(capInsets: insets, resizingMode: .tile)
+        for image in [resized.interpolation(.high), high.resizable(capInsets: insets, resizingMode: .tile)] {
+            let resolved = resolve(image)
+            XCTAssertEqual(resolved.image.interpolation, .high)
+            XCTAssertEqual(resolved.image.resizingInfo, .init(capInsets: insets, mode: .tile))
+            XCTAssertEqual(resolved.size, CGSize(width: 8, height: 4))
+        }
+    }
+
     private final class Provider: AnyImageProviderBox, @unchecked Sendable {
         let value: VUI.Image.Resolved
         init(_ value: VUI.Image.Resolved) { self.value = value }
@@ -182,12 +209,20 @@ final class ResolvedImageTests: XCTestCase {
         let texture = try XCTUnwrap(device.device.makeTexture(descriptor: TextureDescriptor(
             textureType: .type2D, pixelFormat: .rgba8Unorm, width: 8, height: 4, usage: .sampled)))
         let label = Text(verbatim: "texture")
-        let labelled = context.resolveImageDrawing(VUI.Image(texture, scale: 2, label: label))
+        let textureImage = VUI.Image(texture, scale: 2, label: label)
+        let labelled = context.resolveImageDrawing(textureImage)
         XCTAssertEqual(labelled.resolved.label, .text(label))
         XCTAssertFalse(labelled.resolved.decorative)
         let decorative = context.resolveImageDrawing(VUI.Image(decorative: texture, scale: 2))
         XCTAssertNil(decorative.resolved.label)
         XCTAssertTrue(decorative.resolved.decorative)
         XCTAssertTrue(labelled.texture === decorative.texture)
+        let text = GraphTextResolutionContext(environment: .init(), sceneResources: SceneResources())
+        let attachment = try XCTUnwrap(text.resolveTextAttachment(textureImage.resizable().interpolation(.none)))
+        XCTAssertTrue(attachment.texture === texture)
+        XCTAssertEqual(attachment.size, labelled.size)
+        XCTAssertEqual(attachment.resolved.label, .text(label))
+        XCTAssertEqual(attachment.resizingMode, .stretch)
+        XCTAssertEqual(attachment.image.interpolation, .none)
     }
 }

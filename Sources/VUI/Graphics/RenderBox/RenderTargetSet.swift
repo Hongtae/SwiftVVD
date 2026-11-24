@@ -15,8 +15,8 @@ class RenderTargetSet {
     var temporary: Texture  // temporary buffer for iteration (blur)
     let stencilBuffer: Texture
 
-    var renderTargetMSAA: Texture
-    let stencilBufferMSAA: Texture
+    var renderTargetMSAA: Texture?
+    private(set) var stencilBufferMSAA: Texture?
     let msaaSampleCount = 4
 
     var width: Int { backdrop.width }
@@ -72,21 +72,25 @@ class RenderTargetSet {
             width: width, height: height, depth: 1, sampleCount: 1) {
             self.stencilBuffer = renderTarget
         } else { return nil }
-        // msaa temporary buffers
-        if let renderTarget = device.makeTransientRenderTarget(
-            type: .type2D,
-            pixelFormat: colorFormat,
-            width: width, height: height, depth: 1,
-            sampleCount: self.msaaSampleCount) {
-            self.renderTargetMSAA = renderTarget
-        } else { return nil }
-        if let renderTarget = device.makeTransientRenderTarget(
-            type: .type2D,
-            pixelFormat: .stencil8,
-            width: width, height: height, depth: 1,
-            sampleCount: self.msaaSampleCount) {
-            self.stencilBufferMSAA = renderTarget
-        } else { return nil }
+    }
+
+    func multisampleColorTarget(for target: Texture) -> Texture? {
+        if let cached = renderTargetMSAA, cached.pixelFormat == target.pixelFormat,
+           cached.width == target.width, cached.height == target.height { return cached }
+        renderTargetMSAA = makeMultisampleTarget(for: target, format: target.pixelFormat)
+        return renderTargetMSAA
+    }
+
+    func multisampleStencilTarget(for target: Texture) -> Texture? {
+        if let cached = stencilBufferMSAA,
+           cached.width == target.width, cached.height == target.height { return cached }
+        stencilBufferMSAA = makeMultisampleTarget(for: target, format: .stencil8)
+        return stencilBufferMSAA
+    }
+
+    private func makeMultisampleTarget(for target: Texture, format: PixelFormat) -> Texture? {
+        target.device.makeTransientRenderTarget(type: .type2D, pixelFormat: format,
+            width: target.width, height: target.height, depth: 1, sampleCount: msaaSampleCount)
     }
 
     func switchSourceToComposited() {

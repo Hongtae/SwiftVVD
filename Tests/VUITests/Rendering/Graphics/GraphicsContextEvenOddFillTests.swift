@@ -4,8 +4,14 @@ import XCTest
 @testable import VUI
 
 final class GraphicsContextEvenOddFillTests: XCTestCase {
-    func testEvenOddSolidFillPixelsAcrossDensityAndReplay() throws {
-        let device = try XCTUnwrap(makeGraphicsTestDeviceContext())
+    @MainActor
+    func testEvenOddSolidFillPixelsAcrossDensityAndReplay() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkEvenOddFills(on: device)
+        }
+    }
+
+    private func checkEvenOddFills(on device: GraphicsDeviceContext) throws {
         let capture = ProcessInfo.processInfo.environment["VUI_EVEN_ODD_FILL_CAPTURE_DIRECTORY"]
         var retainedDeviceResources: AnyObject?
         for (index, reference) in references.enumerated() {

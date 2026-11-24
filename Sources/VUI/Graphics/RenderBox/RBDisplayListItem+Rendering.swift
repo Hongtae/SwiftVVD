@@ -38,7 +38,10 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
                   return value.isFinite && ((0...1).contains(value) ||
                       $0 < 3 && options.permitsExtendedPrimitiveColor && value >= 0 && Float16(value).isFinite)
               }) else { return false }
-        guard canRenderClips(options: options) else { return false }
+        // A normal solid fill can consume Path clip coverage from the same
+        // attachment as Primitive clip coverage.
+        let allowsPath = blendMode == .normal && coverage.strokeWidth == 0 && coverage.blurDistance == 0
+        guard canRenderClips(options: options, allowsPath: allowsPath) else { return false }
         // Mask/scalar variants have separate stroke-radius payload contracts.
         // Keep those receivers on their existing executor until connected.
         if coverage.strokeWidth > 0,
@@ -85,11 +88,14 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         }
         let bounds = geometry.rect.applying(pixels).cgRect
         let aligned = (pixels.b == 0 && pixels.c == 0) || (pixels.a == 0 && pixels.d == 0)
+        let hardViewport = geometry.kind == 2 && geometry.mode == 1 && geometry.strokeWidth == 0 && !aligned
+            ? RBPrimitiveRaster.hardRectangleViewport(bounds: bounds, in: pass.viewport) : nil
         if !masked, blend.function <= 24, geometry.kind == 2, geometry.strokeWidth == 0,
             geometry.mode == 1 || aligned &&
                 (RBCoverage.Primitive.hasIntegralBounds(bounds) || bounds.contains(region)) {
             return pass.renderPlane(rect: geometry.rect.cgRect, transform: pixels.concatenating(pass.pixelToClip),
-                                    color: color, bounds: bounds, scissor: scissor, blend: blend)
+                                    color: color, bounds: bounds, scissor: scissor, blend: blend,
+                                    rasterViewport: hardViewport)
         }
         guard var lowering = geometry.lowering(pixelTransform: pixels, clipBounds: region) else { return false }
         if lowering.pixelTransform == nil { lowering.pixelTransform = pixels }
@@ -105,7 +111,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         let draw = RBPrimitiveColorDraw(lowering: lowering, color: color,
                                        transform: pixels.concatenating(pass.pixelToClip), viewport: pass.viewport,
                                        separateCoverageAlpha: shaderBlend,
-                                       rasterViewport: RBPrimitiveRaster.viewport(for: lowering, in: pass.viewport))
+                                       rasterViewport: hardViewport ?? RBPrimitiveRaster.viewport(for: lowering, in: pass.viewport))
         var constants = draw.constants
         if masked { constants.append(Data(count: max(0, 40 - constants.count))) }
         let shader: _Shader
@@ -144,10 +150,20 @@ extension RBDisplayList.Item {
     func canReceivePath(clip: RBDisplayList.ClipNode?, transform: CGAffineTransform) -> Bool {
         guard let clip else { return true }
         let bounds = bounds(flags: []).applying(transform)
+        let readsCoverage = self is RBDisplayList.GenericItem<RBCoverage.Path, RBFill.Color> && blendMode == .normal
         var current: RBDisplayList.ClipNode? = clip
         while let node = current {
-            guard let primitive = node.clip as? RBDisplayList.GenericClip<RBCoverage.Primitive>,
-                  primitive.contains(bounds) else { return false }
+            if let primitive = node.clip as? RBDisplayList.GenericClip<RBCoverage.Primitive> {
+                guard readsCoverage && primitive.mode <= 1 || primitive.contains(bounds) else { return false }
+            } else {
+                // A single primitive Color in an ordinary clip layer reduces
+                // to coverage when the receiving Builder copies the clip.
+                guard readsCoverage, let mask = node.clip as? RBDisplayList.LayerClip,
+                      mask.mode == 0, mask.effect.isEmpty, let layer = mask.contents.rootLayer,
+                      layer.firstFilter == nil,
+                      layer.singleItem is RBDisplayList.GenericItem<RBCoverage.Primitive, RBFill.Color>
+                else { return false }
+            }
             current = node.next
         }
         return true

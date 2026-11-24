@@ -35,6 +35,10 @@ half transferImageComponent(half input, bool toLinear)
 [[vk::combinedImageSampler]] [[vk::binding(1, 0)]] SamplerState backdropSampler;
 #endif
 
+#ifdef QUADRATIC_IMAGE_SAMPLING
+#include "image_quadratic.hlsli"
+#endif
+
 half4 primitive_image(FragmentInput input, float4 position : SV_Position) : SV_Target0
 {
     float2 distance = abs(input.textureCoordinate) - constants.edges;
@@ -57,10 +61,18 @@ half4 primitive_image(FragmentInput input, float4 position : SV_Position) : SV_T
             : float((t * t) * mad(t, half(-2.0), half(3.0)));
     }
     half4 sampled;
-    [branch] if ((constants.flags & 128u) != 0)
+#ifdef QUADRATIC_IMAGE_SAMPLING
+    uint imageWidth, imageHeight;
+    imageTexture.GetDimensions(imageWidth, imageHeight);
+    float2 size = float2(imageWidth, imageHeight);
+    sampled = reconstructQuadraticImage(imageCoordinate(input.color.xy), size,
+        float4(0.5, 0.5, size - 0.5), true, (constants.flags & 128u) != 0);
+#else
+    if ((constants.flags & 128u) != 0)
         sampled = half4(sampleRGBA8Linear(imageTexture, imageCoordinate(input.color.xy)));
     else
         sampled = half4(sampleImage(imageCoordinate(input.color.xy)));
+#endif
     if ((constants.flags & 2) != 0)
     {
         float alpha = halfValue(halfValue(sampled.a * constants.tint.a) * coverage);

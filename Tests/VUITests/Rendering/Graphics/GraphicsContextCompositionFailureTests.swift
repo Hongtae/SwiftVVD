@@ -6,18 +6,31 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
     private final class RejectingUploadDevice: GraphicsDeviceFeatureMask, @unchecked Sendable {
         override var name: String { "Rejecting upload device" }
         private var allowedAllocations: Int
+        var rejectNextBlurTexture = false
         var rejectsUploads = false
+        private(set) var rejectedUploads = 0
 
         init(base: GraphicsDevice, allowedAllocations: Int = 0) {
             self.allowedAllocations = allowedAllocations
             super.init(base, features: base.features)
         }
 
+        override func makeTexture(descriptor: TextureDescriptor) -> Texture? {
+            if rejectNextBlurTexture && descriptor.usage == [.renderTarget, .sampled] {
+                rejectNextBlurTexture = false
+                return nil
+            }
+            return super.makeTexture(descriptor: descriptor)
+        }
+
         override func makeBuffer(length: Int, storageMode: StorageMode, cpuCacheMode: CPUCacheMode) -> GPUBuffer? {
             if !rejectsUploads {
                 return super.makeBuffer(length: length, storageMode: storageMode, cpuCacheMode: cpuCacheMode)
             }
-            guard allowedAllocations > 0 else { return nil }
+            guard allowedAllocations > 0 else {
+                rejectedUploads += 1
+                return nil
+            }
             allowedAllocations -= 1
             // A small real chunk lets a later upload fail after earlier draws encoded.
             return super.makeBuffer(length: min(length, 256), storageMode: storageMode, cpuCacheMode: cpuCacheMode)
@@ -140,7 +153,7 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
             let backdrop = context.backdrop
             let composition = context.renderTargets.composited
             let temporary = context.renderTargets.temporary
-            let msaa = context.renderTargets.renderTargetMSAA
+            let msaa = try XCTUnwrap(context.renderTargets.multisampleColorTarget(for: source))
             let stencil = context.renderTargets.stencilBuffer
             let sourcePass = try XCTUnwrap(context.beginRenderPass(viewport: context.viewport,
                 renderTarget: source, loadAction: .clear, clearColor: .red,
@@ -185,30 +198,63 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         XCTAssertEqual(Array(try readGraphicsRGBA8(GraphicsDeviceFeatureMask.unwrappedTexture(backdrop), device: device).prefix(4)), [0,0,255,255])
     }
 
-    func testLinearBlurFailurePreservesSourceAcrossIntermediatePasses() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
-        let queue = try XCTUnwrap(device.renderQueue())
-        // Fail input conversion, X, Y and final color resolve independently.
-        for allowed in 0..<4 {
-            let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
-            let context = try context(commands, rejectUploads: true, allowedAllocations: allowed)
-            let source = context.sourceTexture
-            let backdrop = context.backdrop
-            let output = context.renderTargets.composited
-            let initial = try XCTUnwrap(context.beginRenderPass(viewport: context.viewport,
-                renderTarget: source, loadAction: .clear, clearColor: .red, useStencil: false, useMSAA: false))
-            initial.end()
-            context.applyFilter(filter: .blur(radius: 2, options: .opaque),
-                                options: .linearColor, sourceDiscarded: false)
-            XCTAssertTrue(context.sourceTexture === source)
-            XCTAssertTrue(context.backdrop === backdrop)
-            XCTAssertTrue(context.renderTargets.composited === output)
-            XCTAssertTrue(commands.encoders.allSatisfy(\.isCompleted))
-            XCTAssertTrue(commands.status == .ready)
+    @MainActor
+    func testLinearBlurFailurePreservesSourceAcrossIntermediatePasses() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            // Opaque input uses an sRGB view. Translucent input also encodes an input conversion.
+            let cases: [(GraphicsContext.BlurOptions, Int)] = (0..<3).map { (.opaque, $0) }
+                + (0..<4).map { ([], $0) }
+            for (options, allowed) in cases {
+                let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
+                let context = try context(commands, rejectUploads: true, allowedAllocations: allowed)
+                let source = context.sourceTexture
+                let backdrop = context.backdrop
+                let output = context.renderTargets.composited
+                let initial = try XCTUnwrap(context.beginRenderPass(viewport: context.viewport,
+                    renderTarget: source, loadAction: .clear, clearColor: .red, useStencil: false, useMSAA: false))
+                initial.end()
+                context.applyFilter(filter: .blur(radius: 2, options: options),
+                                    options: .linearColor, sourceDiscarded: false)
+                let gpu = try XCTUnwrap(context.deviceResources.device as? RejectingUploadDevice)
+                XCTAssertGreaterThan(gpu.rejectedUploads, 0)
+                XCTAssertTrue(context.sourceTexture === source)
+                XCTAssertTrue(context.backdrop === backdrop)
+                XCTAssertTrue(context.renderTargets.composited === output)
+                XCTAssertTrue(commands.encoders.allSatisfy(\.isCompleted))
+                XCTAssertTrue(commands.status == .ready)
+                finish(commands)
+                let staging = try XCTUnwrap(device.makeCPUAccessible(texture: GraphicsDeviceFeatureMask.unwrappedTexture(source)))
+                let pointer = try XCTUnwrap(staging.contents())
+                XCTAssertEqual(Array(UnsafeRawBufferPointer(start: pointer, count: 4)), [255, 0, 0, 255])
+            }
+        }
+    }
+
+    @MainActor
+    func testFailedBlurLeavesDestinationIntact() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            let commands = try XCTUnwrap(queue.makeCommandBuffer())
+            var drawing = try failingUploadContext(commands, size: size)
+            let gpu = try XCTUnwrap(drawing.deviceResources.device as? RejectingUploadDevice)
+            gpu.rejectsUploads = false
+            drawing.clear(with: .green)
+            let source = try XCTUnwrap(drawing.beginRenderPass(viewport: drawing.viewport,
+                renderTarget: drawing.sourceTexture, loadAction: .clear, clearColor: .red,
+                useStencil: false, useMSAA: false))
+            source.end()
+            drawing.addFilter(.blur(radius: 2))
+            gpu.rejectNextBlurTexture = true
+            drawing.drawSource(sourceBounds: drawing.viewport)
+            drawing.finish()
+            XCTAssertFalse(gpu.rejectNextBlurTexture)
+            XCTAssertTrue(drawing.drawingBackend.renderFrame.hasInvalidResults)
             finish(commands)
-            let staging = try XCTUnwrap(device.makeCPUAccessible(texture: GraphicsDeviceFeatureMask.unwrappedTexture(source)))
-            let pointer = try XCTUnwrap(staging.contents())
-            XCTAssertEqual(Array(UnsafeRawBufferPointer(start: pointer, count: 4)), [255, 0, 0, 255])
+            let target = GraphicsDeviceFeatureMask.unwrappedTexture(drawing.backdrop)
+            let bytes = try readGraphicsRGBA8(target, device: device)
+            XCTAssertEqual(bytes, Array(repeating: [UInt8(0), 255, 0, 255],
+                                        count: target.width * target.height).flatMap { $0 })
         }
     }
 
@@ -402,13 +448,13 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         }
     }
 
-    func testPathMaskFillFailurePreservesPreviousClip() throws {
+    func testPathMaskFillFailureRetainsPriorTextureAndClosesCoverage() throws {
         let device = try XCTUnwrap(makeGraphicsDeviceContext())
         let queue = try XCTUnwrap(device.renderQueue())
         let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
         var context = try context(commands, rejectUploads: true, allowedAllocations: 1)
         let mask = context.maskTexture
-        let bounds = context.clipBoundingRect
+        let original = context
         let path = Path {
             $0.move(to: CGPoint(x: 2, y: 2))
             $0.addLine(to: CGPoint(x: 12, y: 2))
@@ -418,7 +464,9 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         context.clip(to: path)
         XCTAssertEqual(commands.encoders.count, 1)
         XCTAssertTrue(context.maskTexture === mask)
-        XCTAssertEqual(context.clipBoundingRect, bounds)
+        XCTAssertTrue(context.clipBoundingRect.isNull)
+        XCTAssertFalse(original.clipBoundingRect.isNull)
+        XCTAssertTrue(context.drawingBackend.renderFrame.hasInvalidResults)
         XCTAssertTrue(commands.encoders.allSatisfy(\.isCompleted))
         context.clear(with: .green)
         finish(commands)
@@ -451,29 +499,31 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         }
     }
 
-    func testGroupedShadowPreservesOriginalSourceWhenCompositionFails() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
-        let queue = try XCTUnwrap(device.renderQueue())
-        for (radius, mode): (CGFloat, GraphicsContext.BlendMode) in [(0, .normal), (1, .normal), (0, .sourceIn), (0, .destinationOut)] {
-            for options: GraphicsContext.ShadowOptions in [[], .shadowAbove] {
-                let commands = RejectingCompositionCommands(try XCTUnwrap(queue.makeCommandBuffer()))
-                let context = try context(commands)
-                context.clear(with: .blue)
-                let source = context.sourceTexture
-                let backdrop = context.backdrop
-                let pass = try XCTUnwrap(context.beginRenderPass(viewport: context.viewport,
-                    renderTarget: source, loadAction: .clear, clearColor: .red, useStencil: false, useMSAA: false))
-                pass.end()
-                context.applyFilter(filter: .shadow(color: .black, radius: radius, x: 1, blendMode: mode, options: options), options: [], sourceDiscarded: false)
-                XCTAssertGreaterThan(commands.rejected, 0)
-                XCTAssertTrue(context.sourceTexture === source, "Failed shadow grouping must preserve the original source")
-                XCTAssertTrue(context.backdrop === backdrop)
-                XCTAssertTrue(commands.status == .ready)
-                finish(commands)
-                let pixels = try XCTUnwrap(device.makeCPUAccessible(texture: GraphicsDeviceFeatureMask.unwrappedTexture(context.sourceTexture)))
-                let pointer = try XCTUnwrap(pixels.contents())
-                let center = Array(UnsafeRawBufferPointer(start: pointer.advanced(by: (12 * 32 + 16) * 4), count: 4))
-                XCTAssertEqual(center, [255, 0, 0, 255])
+    @MainActor
+    func testGroupedShadowPreservesOriginalSourceWhenCompositionFails() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            for (radius, mode): (CGFloat, GraphicsContext.BlendMode) in [(0, .normal), (1, .normal), (0, .sourceIn), (0, .destinationOut)] {
+                for options: GraphicsContext.ShadowOptions in [[], .shadowAbove] {
+                    let commands = RejectingCompositionCommands(try XCTUnwrap(queue.makeCommandBuffer()))
+                    let context = try context(commands)
+                    context.clear(with: .blue)
+                    let source = context.sourceTexture
+                    let backdrop = context.backdrop
+                    let pass = try XCTUnwrap(context.beginRenderPass(viewport: context.viewport,
+                        renderTarget: source, loadAction: .clear, clearColor: .red, useStencil: false, useMSAA: false))
+                    pass.end()
+                    context.applyFilter(filter: .shadow(color: .black, radius: radius, x: 1, blendMode: mode, options: options), options: [], sourceDiscarded: false)
+                    XCTAssertGreaterThan(commands.rejected, 0)
+                    XCTAssertTrue(context.sourceTexture === source, "Failed shadow grouping must preserve the original source")
+                    XCTAssertTrue(context.backdrop === backdrop)
+                    XCTAssertTrue(commands.status == .ready)
+                    finish(commands)
+                    let pixels = try XCTUnwrap(device.makeCPUAccessible(texture: GraphicsDeviceFeatureMask.unwrappedTexture(context.sourceTexture)))
+                    let pointer = try XCTUnwrap(pixels.contents())
+                    let center = Array(UnsafeRawBufferPointer(start: pointer.advanced(by: (12 * 32 + 16) * 4), count: 4))
+                    XCTAssertEqual(center, [255, 0, 0, 255])
+                }
             }
         }
     }

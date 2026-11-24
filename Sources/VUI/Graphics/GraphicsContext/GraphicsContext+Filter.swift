@@ -422,8 +422,8 @@ extension GraphicsContext {
                     Self.filterInputBounds($0.applying(style.transform.inverted()), style: style)
                         .applying(style.transform)
                 }
-                applyBlur(radii: radii, options: blur.filter.options, outputBounds: bounds,
-                          linearColor: style.filterOptions.contains(.linearColor))
+                guard applyBlur(radii: radii, options: blur.filter.options, outputBounds: bounds,
+                                linearColor: style.filterOptions.contains(.linearColor)) else { return }
             }
             guard output.applyMaskToSource() else { return }
             output.drawFilteredSource(remaining, blendMode: blendMode, coverage: coverage,
@@ -496,12 +496,12 @@ extension GraphicsContext {
         if case let .shadow(_, _, _, shadowBlend, options) = filter.style,
            !options.intersection([.shadowOnly, .disablesGroup]).isEmpty {
             let foreground = sourceTexture
-            applyFilter(
+            guard applyFilter(
                 filter: filter, options: style.filterOptions,
                 sourceDiscarded: false, styleTransform: style.transform,
                 primitive: primitive, shadowSourceOnly: true,
                 primitiveClipBounds: style.clipBoundingRect,
-                sourceBounds: sourceBounds)
+                sourceBounds: sourceBounds) else { return }
             guard sourceTexture !== foreground else { return }
             let shadow = sourceTexture
             if options.contains(.shadowOnly) {
@@ -525,12 +525,12 @@ extension GraphicsContext {
                                           extendedColor: extendedColor)
             }
         } else {
-            applyFilter(
+            guard applyFilter(
                 filter: filter, options: style.filterOptions,
                 sourceDiscarded: false, styleTransform: style.transform,
                 primitive: primitive, pathSource: pathSource,
                 primitiveClipBounds: style.clipBoundingRect,
-                sourceBounds: sourceBounds)
+                sourceBounds: sourceBounds) else { return }
             guard output.applyMaskToSource() else { return }
             output.drawFilteredSource(
                 remaining, blendMode: blendMode, coverage: coverage,
@@ -607,6 +607,7 @@ extension GraphicsContext {
         return bounds
     }
 
+    @discardableResult
     func applyFilter(
         filter: Filter,
         options filterOptions: FilterOptions,
@@ -616,8 +617,9 @@ extension GraphicsContext {
         pathSource: RenderBackend.PathSource? = nil,
         shadowSourceOnly: Bool = false,
         primitiveClipBounds: CGRect? = nil,
-        sourceBounds: CGRect? = nil
-    ) {
+        sourceBounds: CGRect? = nil,
+        projectionInput: CGRect? = nil
+    ) -> Bool {
         // The source already contains the content offset. Cancel it when
         // placing the filtered viewport back into the same destination pixels.
         let frame = CGRect(x: -contentOffset.x, y: -contentOffset.y,
@@ -628,32 +630,51 @@ extension GraphicsContext {
         case .shader, .resolvedShader:
             preconditionFailure("Custom filters require their retained shader style.")
         case let .projectionTransform(matrix):
-            if matrix.isIdentity && blendMode.mayDiscardAlpha { break }
+            if matrix.isIdentity && blendMode.mayDiscardAlpha { return true }
             if !matrix.isInvertible {
                 // A collapsed projection retains its filter boundary while
                 // replacing the source with transparent pixels.
-                drawingBackend.clearFilteredSource(viewport: viewport)
-                break
+                return drawingBackend.clearFilteredSource(viewport: viewport)
             }
             guard let sampling = projectionFilterSamplingTransform(matrix, styleTransform: styleTransform)
-            else { break }
-            drawingBackend.applyProjectionFilter(sampling, viewport: viewport)
+            else { return false }
+            // A projected item covers the projection of its integral source task.
+            // A mask plane covers the receiver and supplies no finite item extent.
+            let scissor = projectionInput.flatMap { bounds -> ScissorRect? in
+                let pixels = viewTransform.concatenating(CGAffineTransform(
+                    a: viewport.width * 0.5, b: 0, c: 0, d: -viewport.height * 0.5,
+                    tx: viewport.midX, ty: viewport.midY))
+                let input = bounds.applying(pixels).integral
+                let pixelProjection = ProjectionTransform(pixels.inverted()).concatenating(matrix)
+                    .concatenating(ProjectionTransform(pixels))
+                guard let coverage = Self.projectiveBounds(input, applying: pixelProjection) else { return nil }
+                let region = coverage.intersectionBounds(viewport)
+                guard !region.isNull && !region.isEmpty else {
+                    return ScissorRect(x: 0, y: 0, width: 0, height: 0)
+                }
+                // Rasterize the rectangle at pixel centers, including its leading edges.
+                let x = Int(ceil(region.minX - 0.5))
+                let y = Int(ceil(region.minY - 0.5))
+                return ScissorRect(x: x, y: y, width: Int(ceil(region.maxX - 0.5)) - x,
+                                   height: Int(ceil(region.maxY - 0.5)) - y)
+            }
+            return drawingBackend.applyProjectionFilter(sampling, viewport: viewport, scissor: scissor)
         case let .brightness(amount):
-            applyColorMatrixFilter(RBColorStyle.Brightness(amount: amount).colorMatrix(options: filterOptions),
+            return applyColorMatrixFilter(RBColorStyle.Brightness(amount: amount).colorMatrix(options: filterOptions),
                                    options: filterOptions)
         case let .contrast(amount):
-            applyColorMatrixFilter(RBColorStyle.Contrast(amount: amount).colorMatrix(options: filterOptions),
+            return applyColorMatrixFilter(RBColorStyle.Contrast(amount: amount).colorMatrix(options: filterOptions),
                                    options: filterOptions)
         case let .saturate(amount):
-            applyColorMatrixFilter(RBColorStyle.Saturation(amount: amount).colorMatrix(options: filterOptions),
+            return applyColorMatrixFilter(RBColorStyle.Saturation(amount: amount).colorMatrix(options: filterOptions),
                                    options: filterOptions)
         case let .hueRotate(angle):
-            applyColorMatrixFilter(RBColorStyle.HueRotation(radians: Float(angle.radians))
+            return applyColorMatrixFilter(RBColorStyle.HueRotation(radians: Float(angle.radians))
                 .colorMatrix(options: filterOptions), options: filterOptions)
         case let .colorMatrix(matrix):
-            applyColorMatrixFilter(matrix, options: filterOptions, isPremultiplied: filter.isPremultiplied)
+            return applyColorMatrixFilter(matrix, options: filterOptions, isPremultiplied: filter.isPremultiplied)
         case let .alphaThreshold(minimum, maximum, color):
-            applyAlphaThresholdFilter(RBAlphaThresholdEffect(minimum: minimum, maximum: maximum,
+            return applyAlphaThresholdFilter(RBAlphaThresholdEffect(minimum: minimum, maximum: maximum,
                 color: RecordedColor(color.resolve(in: environment))))
         case let .colorMultiply(color):
             let resolved = color.resolve(in: environment)
@@ -663,24 +684,13 @@ extension GraphicsContext {
             matrix.g2 = linear ? resolved.linearGreen : resolved.green
             matrix.b3 = linear ? resolved.linearBlue : resolved.blue
             matrix.a4 = resolved.opacity
-            applyColorMatrixFilter(matrix, options: filterOptions)
+            return applyColorMatrixFilter(matrix, options: filterOptions)
         case let .alphaMultiply(color):
             let function = RBColorStyle.AlphaMultiply(color: RecordedColor(color.resolve(in: environment)))
-            applyColorMatrixFilter(function.colorMatrix(options: filterOptions), options: filterOptions)
+            return applyColorMatrixFilter(function.colorMatrix(options: filterOptions), options: filterOptions)
         case let .blur(radius, options):
-            let scales = RBDisplayList.Style.axisScales(styleTransform) * Float(contentScaleFactor)
-            let radii = SIMD2<Float>(repeating: Float(radius)) * scales
-            if max(radii.x, radii.y) < 0.25 { break }
-            let blurBounds = sourceBounds.map {
-                let local = $0.applying(styleTransform.inverted())
-                return RBDisplayList.Style.outset(
-                    local, by: max(0, (Float(radius) * 2.8).rounded(.up))
-                )
-                .applying(styleTransform)
-            }
-            applyBlur(
-                radii: radii, options: options, outputBounds: blurBounds,
-                linearColor: filterOptions.contains(.linearColor))
+            return applyBlurFilter(radius: radius, options: options, filterOptions: filterOptions,
+                                styleTransform: styleTransform, sourceBounds: sourceBounds)
         case let .shadow(color, radius, offset, blendMode, options):
             let shadow = primitive?.shadow(radius: Float(radius), color: color.resolve(in: environment),
                 itemTransform: transform, styleTransform: styleTransform, offset: offset,
@@ -715,23 +725,22 @@ extension GraphicsContext {
             }
             guard drawingBackend.makeShadowSource(source, coordinates: drawingCoordinates) else {
                 Log.error("GraphicsContext shadow encoding failed.")
-                break
+                return false
             }
             // Keep source alpha through both Gaussian axes before tinting.
             // Quantizing a tinted input changes the later grouped color.
             if shadow == nil {
-                applyFilter(filter: .blur(radius: radius),
-                            options: filterOptions,
-                            sourceDiscarded: sourceDiscarded,
-                            styleTransform: styleTransform)
-                // The tint operands already use the receiving color space.
-                guard applyColorMatrixFilter(colorMatrix, options: []) else {
-                    Log.error("GraphicsContext shadow color encoding failed.")
-                    break
+                // The tint consumes the blurred alpha in the receiving color space.
+                guard applyBlurFilter(radius: radius, options: [], filterOptions: filterOptions,
+                                      styleTransform: styleTransform, sourceBounds: nil),
+                      applyColorMatrixFilter(colorMatrix, options: []) else {
+                    drawingBackend.finishShadowComposition()
+                    Log.error("GraphicsContext shadow filtering failed.")
+                    return false
                 }
             }
 
-            if shadowSourceOnly { return }
+            if shadowSourceOnly { return true }
             var disablesGroup = options.contains(.disablesGroup)
             if sourceDiscarded { disablesGroup = true }
 
@@ -744,10 +753,29 @@ extension GraphicsContext {
                     pathSource: options.isEmpty ? pathSource : nil,
                     rasterReceiver: drawingBackend.styleRasterReceiver)
             }
+            return true
         }
     }
 
+    private func applyBlurFilter(radius: CGFloat, options: BlurOptions, filterOptions: FilterOptions,
+                                 styleTransform: CGAffineTransform, sourceBounds: CGRect?) -> Bool {
+        let scales = RBDisplayList.Style.axisScales(styleTransform) * Float(contentScaleFactor)
+        let radii = SIMD2<Float>(repeating: Float(radius)) * scales
+        if max(radii.x, radii.y) < 0.25 { return true }
+        let blurBounds = sourceBounds.map {
+            let local = $0.applying(styleTransform.inverted())
+            return RBDisplayList.Style.outset(
+                local, by: max(0, (Float(radius) * 2.8).rounded(.up))
+            )
+            .applying(styleTransform)
+        }
+        return applyBlur(
+            radii: radii, options: options, outputBounds: blurBounds,
+            linearColor: filterOptions.contains(.linearColor))
+    }
+
     func filterScissorRect(bounds: CGRect) -> ScissorRect {
+        guard !bounds.isEmpty else { return ScissorRect(x: 0, y: 0, width: 0, height: 0) }
         let clipToPixels = CGAffineTransform(
             a: viewport.width * 0.5, b: 0,
             c: 0, d: -viewport.height * 0.5, tx: viewport.midX,

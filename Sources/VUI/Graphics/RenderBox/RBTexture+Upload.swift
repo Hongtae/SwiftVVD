@@ -49,17 +49,16 @@ extension RBTexture {
         encoder.endEncoding()
         let resource = RBTexture(texture: texture, colorSpace: colorSpace, usage: 0, swizzle: swizzle)
         resource.ownerContext = owner
-        resource.setUpload(ready: ready, producer: queue)
+        let upload = resource.setUpload(ready: ready, producer: queue)
         commands.encodeSignalSemaphore(ready, value: 1)
-        // The callback keeps the existing weak ownership and touches only
-        // the resource's separately locked upload state.
-        let completion = UnsafeSendableBox(WeakObject(resource))
-        commands.addCompletedHandler { _ in
-            completion.value.value?.completeUpload()
+        // Derived entries can outlive this wrapper and still need the transfer result.
+        commands.addCompletedHandler { _, error in
+            upload.complete(error: error)
         }
         do {
             try commands.commit()
         } catch {
+            upload.complete(error: error)
             Log.error("Command submission failed: \(error)")
             return nil
         }

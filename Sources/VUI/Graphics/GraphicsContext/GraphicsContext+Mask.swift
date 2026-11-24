@@ -43,24 +43,36 @@ extension GraphicsContext {
              source: storage.shared.shape.data)
     }
 
+    @discardableResult
+    private mutating func rejectClip() -> Bool {
+        // A failed mask has no trustworthy coverage, even for an inverse clip.
+        pushClip(DrawingClip(transform: .identity, contents: .path(Path(), FillStyle(), [])))
+        deviceClipBoundingRect = .null
+        storage.state.pointee.clipScissorRect = .zero
+        storage.state.pointee.maskCoverageRect = .null
+        drawingBackend.renderFrame.invalidateResults()
+        return false
+    }
+
+    @discardableResult
     mutating func clip(to path: Path, style: FillStyle,
                               options: ClipOptions, primitiveBounds: CGRect?, opacity: Float = 1,
                               customLineCoverage: Bool = false, solidFillCoverage: Bool = false,
                               rasterReceiver: RenderBackend.StyleRasterReceiver? = nil,
-                              source: RBShapeData? = nil) {
+                              source: RBShapeData? = nil) -> Bool {
         let pathBounds = path.boundingBoxOfPath
-        if pathBounds.isEmpty && options.contains(.inverse) { return }
+        if pathBounds.isEmpty && options.contains(.inverse) { return true }
         
         if recording != nil {
             pushClip(DrawingClip(transform: transform, contents: .path(path, style, options), alpha: opacity), source: source)
             deviceClipBoundingRect = Self.resolvedClipBoundingRect(
                 deviceClipBoundingRect, pathBounds: pathBounds.applying(transform), options: options
             )
-            return
+            return true
         }
         if opacity == 1, lowerRectangularClip(path, options: options) {
             pushClip(DrawingClip(transform: transform, contents: .path(path, style, options)), source: source)
-            return
+            return true
         }
         var primitive = primitiveBounds.flatMap { _ in
             switch path.storage {
@@ -121,7 +133,7 @@ extension GraphicsContext {
                     // receiving mesh or create a sampled mask for this draw.
                     pushClip(DrawingClip(transform: transform,
                         contents: .path(path, style, options)), source: source)
-                    return
+                    return true
                 }
             }
             if finiteMap, opacity == 1, preparedBounds != nil, tightBounds.isNull,
@@ -136,7 +148,7 @@ extension GraphicsContext {
                         deviceClipBoundingRect, pathBounds: pathBounds.applying(transform),
                         options: options)
                 }
-                return
+                return true
             }
             let supportedBounds = style.isAntialiased && finiteMap
             if supportedBounds, !tightBounds.isNull, !tightBounds.isEmpty {
@@ -147,19 +159,17 @@ extension GraphicsContext {
                         buffer, style: style, inverse: options.contains(.inverse), opacity: opacity)
                     else {
                         Log.err("GraphicsContext error: unable to render path coverage.")
-                        return
+                        return rejectClip()
                     }
-                    installPathMask(mask, path: path, style: style, options: options, alpha: opacity, source: source)
-                    return
+                    return installPathMask(mask, path: path, style: style, options: options, alpha: opacity, source: source)
                 }
             }
         }
         if solidFillCoverage, let primitive, let primitiveBounds, let rasterReceiver {
             guard let mask = drawingBackend.receivingPrimitiveClipMask(
                 primitive, bounds: primitiveBounds, inverse: invertsSolidCoverage,
-                coordinates: drawingCoordinates, receiver: rasterReceiver) else { return }
-            installPathMask(mask, path: path, style: style, options: options, alpha: opacity, source: source)
-            return
+                coordinates: drawingCoordinates, receiver: rasterReceiver) else { return rejectClip() }
+            return installPathMask(mask, path: path, style: style, options: options, alpha: opacity, source: source)
         }
         let antialiased = primitive == nil && style.isAntialiased && !environment.disableMSAA
         let weightedInverse = primitive == nil && opacity != 1 && options.contains(.inverse)
@@ -182,7 +192,6 @@ extension GraphicsContext {
                                                      useStencil: true,
                                                      useMSAA: antialiased) {
                 // An empty normal clip consumes the cleared mask without a draw.
-                // Encoding failures for nonempty paths still preserve the old mask.
                 if solidFillCoverage, let primitiveBounds {
                     let pixels = CGAffineTransform(translationX: contentOffset.x, y: contentOffset.y)
                         .concatenating(CGAffineTransform(scaleX: contentScaleFactor, y: contentScaleFactor))
@@ -201,8 +210,17 @@ extension GraphicsContext {
                         clipBounds: primitiveBounds, mayDiscardAlpha: false,
                         requiresClipCoverage: true)
                 }
-                if !didDrawMask && self.encodeStencilPathFillCommand(renderPass: renderPass,
-                                                     path: path) {
+                if !didDrawMask {
+                    let geometry = pathGeometryScratch.makeGeometry(
+                        path: path, transform: transform.concatenating(viewTransform),
+                        viewport: self.viewport)
+                    // An empty tessellation leaves stencil at zero. The same
+                    // stencil test below handles both normal and inverse clips.
+                    if !geometry.triangleIndices.isEmpty,
+                       !drawingBackend.encodeStencilPathFillCommand(renderPass: renderPass, geometry: geometry) {
+                        renderPass.end()
+                        return rejectClip()
+                    }
                     // A reduced Layer clip retains its opacity on the path
                     // command. Preserve that Half weight before later filters
                     // can amplify alpha or consume premultiplied RGB.
@@ -235,7 +253,7 @@ extension GraphicsContext {
                 }
                 renderPass.end()
                 if didDrawMask {
-                    installPathMask(maskTexture, path: path, style: style, options: options, alpha: opacity, source: source)
+                    return installPathMask(maskTexture, path: path, style: style, options: options, alpha: opacity, source: source)
                 }
             } else {
                 Log.error("GraphicsContext.makeEncoder failed.")
@@ -243,11 +261,12 @@ extension GraphicsContext {
         } else {
             Log.err("GraphicsContext error: makeTexture failed.")
         }
+        return rejectClip()
     }
 
     private mutating func installPathMask(_ mask: Texture, path: Path,
                                          style: FillStyle, options: ClipOptions, alpha: Float,
-                                         source: RBShapeData?) {
+                                         source: RBShapeData?) -> Bool {
         let previousCoverage = storage.state.pointee.maskCoverageRect
         let previousScissor = storage.state.pointee.clipScissorRect
         if self.maskTexture === self.deviceResources.defaultMaskTexture {
@@ -256,7 +275,7 @@ extension GraphicsContext {
             self.maskTexture = resolved
         } else {
             Log.err("GraphicsContext error: unable to combine path masks.")
-            return
+            return rejectClip()
         }
         storage.state.pointee.maskCoverageRect = previousCoverage
         storage.state.pointee.clipScissorRect = previousScissor
@@ -277,6 +296,7 @@ extension GraphicsContext {
             self.deviceClipBoundingRect, pathBounds: path.boundingBoxOfPath.applying(transform),
             options: options)
         pushClip(DrawingClip(transform: transform, contents: .path(path, style, options), alpha: alpha), source: source)
+        return true
     }
 
     private mutating func lowerRectangularClip(_ path: Path, options: ClipOptions,
@@ -783,43 +803,38 @@ extension GraphicsContext {
                 discardsColor = true
             }
         }
-        if var context = self.makeLayerContext(copiesLayerContents: false,
-                                               pixelExtent: pixelExtent,
-                                               discardsColor: discardsColor) {
-            context.deviceClipBoundingRect = deviceClipBoundingRect
-            if effect.projection != nil {
-                context.drawRecordedLayer(contents, effect: effect)
-            } else {
-                contents.draw(in: context)
-            }
-            if let maskTexture = self._resolveMaskTexture(
-                self.maskTexture,
-                context.backdrop,
-                opacity: opacity,
-                inverse: options.contains(.inverse),
-                sourceFrame: pixelExtent) {
-                let previousCoverage = storage.state.pointee.maskCoverageRect
-                let previousScissor = storage.state.pointee.clipScissorRect
-                self.maskTexture = maskTexture
-                // Layer bounds need not contain filtered pixels or glyph ink.
-                // Multiplying the mask can only narrow the preceding coverage.
-                storage.state.pointee.maskCoverageRect = previousCoverage
-                storage.state.pointee.clipScissorRect = previousScissor
-                self.deviceClipBoundingRect = Self.resolvedLayerClipBoundingRect(
-                    self.deviceClipBoundingRect,
-                    // Child content bounds already use the fixed drawing space.
-                    layerBounds: context.contentBoundsState.hasCompositableContent
-                        ? context.contentBoundsState.bounds : .null,
-                    opacity: opacity,
-                    options: options
-                )
-                pushClip(DrawingClip(transform: .identity, contents: .layer(contents, opacity, options), effect: effect))
-            } else {
-                Log.err("GraphicsContext error: unable to resolve mask image.")
-            }
-        } else {
+        guard var context = makeLayerContext(copiesLayerContents: false, pixelExtent: pixelExtent,
+                                             discardsColor: discardsColor) else {
+            rejectClip()
             Log.error("GraphicsContext error: failed to create new context.")
+            return
         }
+        context.deviceClipBoundingRect = deviceClipBoundingRect
+        if effect.projection != nil {
+            context.drawRecordedLayer(contents, effect: effect, isMaskPlane: true)
+        } else {
+            contents.draw(in: context)
+        }
+        guard let resolved = _resolveMaskTexture(maskTexture, context.backdrop,
+                                                opacity: opacity, inverse: options.contains(.inverse),
+                                                sourceFrame: pixelExtent) else {
+            rejectClip()
+            Log.err("GraphicsContext error: unable to resolve mask image.")
+            return
+        }
+        let previousCoverage = storage.state.pointee.maskCoverageRect
+        let previousScissor = storage.state.pointee.clipScissorRect
+        maskTexture = resolved
+        // Layer bounds need not contain filtered pixels or glyph ink.
+        // Multiplying the mask can only narrow the preceding coverage.
+        storage.state.pointee.maskCoverageRect = previousCoverage
+        storage.state.pointee.clipScissorRect = previousScissor
+        deviceClipBoundingRect = Self.resolvedLayerClipBoundingRect(
+            deviceClipBoundingRect,
+            // Child content bounds already use the fixed drawing space.
+            layerBounds: context.contentBoundsState.hasCompositableContent ? context.contentBoundsState.bounds : .null,
+            opacity: opacity, options: options)
+        pushClip(DrawingClip(transform: .identity, contents: .layer(contents, opacity, options), effect: effect))
     }
 
     // Bridge a prepared Glyph Clip to paint consumers that still sample masks.
@@ -987,24 +1002,24 @@ extension GraphicsContext {
             } else if let primitiveBounds, case let .path(path, fillStyle, options) = clip.contents {
                 let bounds = options.contains(.inverse) ? primitiveBounds
                     : primitiveBounds.intersectionBounds(path.boundingBoxOfPath.applying(clip.transform))
-                context.clip(to: path, style: fillStyle, options: options, primitiveBounds: bounds,
+                guard context.clip(to: path, style: fillStyle, options: options, primitiveBounds: bounds,
                              opacity: clipAlphas?[index] ?? clip.alpha,
                              customLineCoverage: customLineCoverage,
                              solidFillCoverage: solidFillCoverage,
-                             rasterReceiver: rasterReceiver)
+                             rasterReceiver: rasterReceiver) else { return nil }
             } else if solidFillCoverage, let primitiveBounds, let layer = solidPrimitiveLayer(clip) {
                 context.transform = layer.transform
                 let bounds = layer.options.contains(.inverse) ? primitiveBounds
                     : primitiveBounds.intersectionBounds(layer.path.boundingBoxOfPath.applying(context.transform))
-                context.clip(to: layer.path, style: layer.style, options: layer.options,
+                guard context.clip(to: layer.path, style: layer.style, options: layer.options,
                              primitiveBounds: bounds, opacity: layer.opacity, solidFillCoverage: true,
-                             rasterReceiver: rasterReceiver)
+                             rasterReceiver: rasterReceiver) else { return nil }
             } else if customLineCoverage, let primitiveBounds, let layer = clip.hardRectangleLayer {
                 context.transform = layer.transform
                 let bounds = primitiveBounds.intersectionBounds(layer.path.boundingBoxOfPath.applying(context.transform))
-                context.clip(to: layer.path, style: layer.style, options: [],
+                guard context.clip(to: layer.path, style: layer.style, options: [],
                              primitiveBounds: bounds, opacity: layer.opacity,
-                             customLineCoverage: true)
+                             customLineCoverage: true) else { return nil }
                 if context.recordedClips.count > count {
                     context.storage.state.pointee.replaceLastClip(with: source)
                 }
@@ -1074,7 +1089,7 @@ extension GraphicsContext {
 
     func applyMask(to texture: Texture, scissor: Bool) -> Bool {
         drawingBackend.applyMask(to: texture, mask: maskTexture, viewport: viewport,
-                                 filteredClip: scissor ? storage.state.pointee.clipScissorRect : nil)
+                                 clip: scissor ? storage.state.pointee.clipScissorRect : nil)
     }
 
     static func _maskIntersectionBlendState(inverse: Bool) -> BlendState {

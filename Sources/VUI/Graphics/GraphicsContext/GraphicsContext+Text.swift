@@ -67,7 +67,8 @@ extension GraphicsContext {
         shading: Shading,
         snapOrigin: Bool = true,
         snappingOrigin: CGPoint? = nil,
-        clipBounds: Bool = true
+        clipBounds: Bool = true,
+        captureBackdrop: ((TextDrawing) -> Void)? = nil
     ) {
         let rect = rect.standardized
         if rect.isEmpty && clipBounds { return }
@@ -77,12 +78,24 @@ extension GraphicsContext {
             fatalError("Invalid shading property!")
         }
         if drawing.isEmpty { return }
+        if captureBackdrop == nil, case let .backdrop(color) = shading.properties.first {
+            var group = self
+            if drawing.layout != nil && clipBounds { group.clip(to: Path(rect)) }
+            group.drawBackdropText(color) { layer in
+                var components: [TextDrawing] = []
+                layer.draw(drawing, in: rect, shading: shading, snapOrigin: snapOrigin,
+                           snappingOrigin: snappingOrigin, clipBounds: drawing.layout == nil && clipBounds,
+                           captureBackdrop: { components.append($0) })
+                return components
+            }
+            return
+        }
         if let layout = drawing.layout {
             let layout = layout.placed(at: CGPoint(x: rect.minX + drawing.origin.x,
                                                   y: rect.minY + drawing.origin.y), shading: shading)
             var context = self
             if clipBounds { context.clip(to: Path(rect)) }
-            for line in layout { context.draw(line) }
+            for line in layout { context.draw(line, options: [], captureBackdrop: captureBackdrop) }
             return
         }
         func runShading(_ color: Color?) -> Shading {
@@ -121,7 +134,11 @@ extension GraphicsContext {
                 component.glyphSource = source
                 component.glyphBasis = source.transform
             }
-            self.draw(component, shading: shading)
+            if let captureBackdrop, case .backdrop = shading.properties.first {
+                captureBackdrop(component)
+            } else {
+                self.draw(component, shading: shading)
+            }
         }
         for background in drawing.backgrounds {
             drawComponent(.background(background.frame), shading: .color(background.color))
@@ -181,7 +198,22 @@ extension GraphicsContext {
         self.recordContentBounds(rect)
     }
 
-    func draw(_ decorations: Text.Layout.Decorations, shading: Shading) {
+    private func drawBackdropText(_ color: Color.ResolvedHDR,
+                                  drawingFixedContent: (GraphicsContext) -> [TextDrawing]) {
+        // Fixed-color runs and attachments form the text layer. The remaining
+        // runs share a glyph mask before the caller's opacity and blend apply.
+        drawLayer { layer in
+            let components = drawingFixedContent(layer)
+            guard !components.isEmpty else { return }
+            layer.clipToLayer { mask in
+                for component in components { mask.draw(component, shading: .color(.white)) }
+            }
+            layer.draw(shading: Shading(storage: .backdrop(color)), bounds: layer.clipBoundingRect)
+        }
+    }
+
+    func draw(_ decorations: Text.Layout.Decorations, shading: Shading,
+              captureBackdrop: ((TextDrawing) -> Void)? = nil) {
         for segment in decorations.segments {
             let color = segment.color
             let foreground = color.linearRed == -1 && color.linearGreen == -1 && color.linearBlue == -1
@@ -189,9 +221,13 @@ extension GraphicsContext {
                 let decoration = ResolvedTextSource.Drawing.Decoration(start: fragment.start, end: fragment.end,
                     lineWidth: segment.thickness, lineStyle: .single, dashes: segment.dashes,
                     dashPhase: fragment.start.x)
-                draw(TextDrawing(contents: .decoration(decoration), origin: .zero, scale: 1,
-                    frame: .zero, snapOrigin: false, snappingOrigin: nil, clipBounds: false),
-                    shading: foreground ? shading : .color(Color(color)))
+                let component = TextDrawing(contents: .decoration(decoration), origin: .zero, scale: 1,
+                    frame: .zero, snapOrigin: false, snappingOrigin: nil, clipBounds: false)
+                if foreground, let captureBackdrop, case .backdrop = shading.properties.first {
+                    captureBackdrop(component)
+                } else {
+                    draw(component, shading: foreground ? shading : .color(Color(color)))
+                }
             }
         }
     }
@@ -315,6 +351,15 @@ extension GraphicsContext {
     }
 
     func draw(_ drawing: TextDrawing, shading: Shading) {
+        if case let .backdrop(color) = shading.properties.first {
+            switch drawing.contents {
+            case .glyphs, .vectorGlyphs:
+                drawBackdropText(color) { _ in [drawing] }
+                return
+            default:
+                break
+            }
+        }
         if drawGradientGlyphRoot(drawing, shading: shading) { return }
         if recording != nil, record(bounds: drawing.bounds, .text(drawing, shading)) { return }
         if storage.state.pointee.style != nil, drawWithExtendedFilterInput(bounds: drawing.bounds,
@@ -365,13 +410,16 @@ extension GraphicsContext {
                 let prepared = glyphContext.prepareShadingForDrawing(glyphShading, bounds: rect)
                 guard let pass = glyphContext.beginRenderPass(enableStencil: true,
                     enableMSAA: !environment.disableMSAA) else { return }
-                if let scissor = placement.scissor { pass.encoder.setScissorRect(glyphContext.clippedSourceScissor(scissor)) }
+                let placementScissor = placement.scissor.map(glyphContext.clippedSourceScissor)
+                if let placementScissor { pass.encoder.setScissorRect(placementScissor) }
                 if glyphContext.drawingBackend.encodeStencilPathFillCommand(renderPass: pass, geometry: geometry) {
-                    hasDrawnGlyphs = true
                     glyphContext.encodeShadingBoxCommand(renderPass: pass, resolvedShading: prepared.shading,
                         preparedImages: prepared.images,
                         stencil: .testNonZero, blendState: .opaque, bounds: rect)
-                    pass.end()
+                    guard glyphContext.drawingBackend.endSourcePass(
+                        pass, scissor: placementScissor ?? glyphContext.sourceScissorRect,
+                        target: glyphContext.sourceTexture) else { return }
+                    hasDrawnGlyphs = true
                     glyphContext.drawSource(coverage: .fill(path.applying(transform),
                         FillStyle(antialiased: !environment.disableMSAA),
                                   scissor: placement.scissor))

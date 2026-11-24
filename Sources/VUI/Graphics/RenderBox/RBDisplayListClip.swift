@@ -434,6 +434,29 @@ extension RBDisplayList {
                     return transform.makeClipList(from: item, alpha: opacity, mode: mode, next: result)
                 }
             }
+            if builder.profile.rawValue != 0, !inverse, mode <= 1, effect.isEmpty,
+               opacity.isFinite, opacity > 0, opacity <= 1,
+               let source = contents.rootLayer, source.firstFilter == nil,
+               let wrapper = source.singleItem as? LayerItem, wrapper.effect.isEmpty,
+               let child = wrapper.layer, child.firstFilter == nil, child.items.count > 1,
+               child.items.allSatisfy({ $0 is GenericItem1<RBCoverage.Primitive, RBFill.Color> }),
+               Style.isFiniteInvertible(command.transform), Style.isFiniteInvertible(transform.clipTransform) {
+                let layer = source.copy(using: builder)
+                // Preparation may flatten a recorded group. Only the resulting
+                // color primitives can enter this alpha-only mask task.
+                if layer.firstFilter == nil, !layer.isEmpty,
+                   layer.items.allSatisfy({ $0 is GenericItem1<RBCoverage.Primitive, RBFill.Color> && $0.style == nil }) {
+                    layer.applyTransform(layerTransform(using: transform))
+                    layer.discardColor()
+                    let contents = RBLayerExecutionView(layer: layer, profile: builder.profile)
+                    let command = GraphicsContext.DrawingClip(transform: .identity,
+                        contents: .layer(contents, Double(opacity), mode == 1 ? .inverse : []))
+                    let copy = LayerClip(heap: builder.heap, contents: contents, opacity: opacity,
+                        mode: mode, command: command, ownsPrimaryLayer: true)
+                    return transform.makeClipList(value: copy, next: tail)
+                }
+                layer.destroy()
+            }
             let preparesCustom: Bool
             if let input = contents.rootLayer?.singleItem,
                let style = input.style as? CustomEffectStyle {

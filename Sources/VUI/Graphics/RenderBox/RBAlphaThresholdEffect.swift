@@ -30,7 +30,8 @@ struct RBAlphaThresholdEffect {
     }
 
     private func render(in pass: RBRenderPass, bounds: CGRect,
-                        scissor: SIMD4<UInt32>?, shader: _Shader) -> Bool {
+                        scissor: SIMD4<UInt32>?, shader: _Shader,
+                        readsCompletedPass: Bool = false) -> Bool {
         let rgba = color.components
         let alpha = Float(Float16(rgba.w))
         let tint = SIMD4(
@@ -42,15 +43,50 @@ struct RBAlphaThresholdEffect {
                          UInt32(maximum == .infinity ? 1 : 0),
                          sourceChannel | (pass.usesScalarColor ? 4 : 0))
         let data = withUnsafeBytes(of: constants) { Data($0) }
-        return pass.append(
-            shader: shader,
-            vertices: pass.planeVertices(bounds, transform: pass.pixelToClip,
-                                         color: SIMD4(repeating: 1)),
-            blend: .opaque, constants: data,
-            state: SIMD2(36 | sourceChannel << 6 | (maximum == .infinity ? 512 : 0),
-                         pass.blendStateBits(opaque: true)),
-            bounds: bounds, scissor: scissor, read: pass.outputAttachment == 2 ? 4 : 2,
-            write: pass.outputAttachment == 2 ? 4 : 2)
+        let state = SIMD2(36 | sourceChannel << 6 | (maximum == .infinity ? 512 : 0),
+                          pass.blendStateBits(opaque: true))
+        let attachment: UInt8 = pass.outputAttachment == 2 ? 4 : 2
+        func append(_ vertices: [_Vertex], bounds: CGRect, scissor: SIMD4<UInt32>?,
+                    viewport: CGRect? = nil) -> Bool {
+            pass.append(shader: shader, vertices: vertices, blend: .opaque, constants: data,
+                        state: state, bounds: bounds, scissor: scissor, read: attachment,
+                        write: attachment, rasterViewport: viewport)
+        }
+        guard readsCompletedPass else {
+            return append(pass.planeVertices(bounds, transform: pass.pixelToClip,
+                                             color: SIMD4(repeating: 1)), bounds: bounds, scissor: scissor)
+        }
+        guard let scissor, scissor.z > 0, scissor.w > 0 else { return true }
+
+        // The threshold reads and overwrites its attachment. A second triangle
+        // can see the first triangle's output in its derivative helper lanes.
+        // Keep each 2x2 pixel quad on one unclipped triangle.
+        let tileSize = 2048 // A doubled tile fits the guaranteed 4096-pixel viewport.
+        let left = Int(scissor.x), top = Int(scissor.y)
+        let right = left + Int(scissor.z), bottom = top + Int(scissor.w)
+        for y in stride(from: top / tileSize * tileSize, to: bottom, by: tileSize) {
+            for x in stride(from: left / tileSize * tileSize, to: right, by: tileSize) {
+                let x0 = max(left, x), y0 = max(top, y)
+                let x1 = min(right, x + tileSize), y1 = min(bottom, y + tileSize)
+                let width = x1 - x0, height = y1 - y0
+                // Beyond the first tile, extend toward the attachment origin
+                // so the raster viewport stays within supported coordinates.
+                let viewport = CGRect(x: x == 0 ? x0 : x0 - width,
+                                      y: y == 0 ? y0 : y0 - height,
+                                      width: 2 * width, height: 2 * height)
+                let sx: Float = x == 0 ? -1 : 1
+                let sy: Float = y == 0 ? 1 : -1
+                func vertex(_ x: Float, _ y: Float) -> _Vertex {
+                    _Vertex(position: (x, y), texcoord: (0, 0), color: (1, 1, 1, 1))
+                }
+                let last = vertex(sx, -sy)
+                let vertices = [vertex(sx, sy), vertex(-sx, sy), last, last]
+                let tile = SIMD4(UInt32(x0), UInt32(y0), UInt32(width), UInt32(height))
+                let region = CGRect(x: x0, y: y0, width: width, height: height)
+                guard append(vertices, bounds: region, scissor: tile, viewport: viewport) else { return false }
+            }
+        }
+        return true
     }
 }
 
@@ -115,7 +151,13 @@ extension RBAlphaThresholdEffect: RBLayerFilterValue {
     func render(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
                 group: RBFilter.RenderGroup, offset: SIMD2<Int32>) -> Bool {
         precondition(canRenderPrepared && pass.colorSpace == .sRGB)
-        return render(in: pass, bounds: pass.bounds.rect.cgRect, scissor: pass.scissor, shader: .taskThreshold)
+        // A resumed task consumes the completed multipass filter's pixels.
+        // Inline and first-filter threshold draws retain their plane geometry.
+        let task = state.context?.pointee.task
+        let filter = group.currentFilter?.takeUnretainedValue()
+        let readsCompletedPass = filter != nil && task?.pendingFilter === filter && task?.layer.firstFilter !== filter
+        return render(in: pass, bounds: pass.bounds.rect.cgRect, scissor: pass.scissor,
+                      shader: .taskThreshold, readsCompletedPass: readsCompletedPass)
     }
     func executionStyle(bounds: CGRect, using builder: RBDisplayList.Builder) -> RBDisplayList.Style {
         let style = RBDisplayList.AlphaThresholdStyle(builder: builder, effect: self,

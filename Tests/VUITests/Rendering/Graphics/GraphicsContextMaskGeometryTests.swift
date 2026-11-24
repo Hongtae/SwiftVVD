@@ -156,6 +156,18 @@ final class GraphicsContextMaskGeometryTests: XCTestCase {
         wait(for: [done], timeout: 10)
     }
 
+    private func readableMask(_ mask: Texture, in context: GraphicsContext) throws -> Texture {
+        // Production masks support sampling. Read back a test-owned attachment
+        // after sampling the original mask at its texel centers with linear filtering.
+        let target = try XCTUnwrap(context.commandBuffer.device.makeTexture(descriptor: .init(
+            textureType: .type2D, pixelFormat: mask.pixelFormat, width: mask.width,
+            height: mask.height, usage: [.renderTarget, .copySource])))
+        let bounds = CGRect(x: 0, y: 0, width: mask.width, height: mask.height)
+        XCTAssertTrue(context.drawingBackend.copyTexture(mask, to: target, viewport: bounds,
+            frame: bounds, transform: context.viewTransform, textureFrame: bounds))
+        return target
+    }
+
     private func read(_ texture: Texture, device: GraphicsDeviceContext) throws -> [UInt8] {
         let buffer = try XCTUnwrap(device.makeCPUAccessible(texture: texture))
         let pointer = try XCTUnwrap(buffer.contents())
@@ -185,6 +197,9 @@ final class GraphicsContextMaskGeometryTests: XCTestCase {
                         shader: .resolveMask, opacity: opacity, inverse: inverse)
                     comparisons.append((actual, expected, opacity == 0.5))
                 }
+            }
+            comparisons = try comparisons.map { actual, expected, varied in
+                (try readableMask(actual, in: context), try readableMask(expected, in: context), varied)
             }
             // Already recorded draws must keep each input despite later binding mutation.
             context.bindingSet1.setTexture(context.deviceResources.defaultMaskTexture, binding: 0)
@@ -367,11 +382,13 @@ final class GraphicsContextMaskGeometryTests: XCTestCase {
                                     vertices: referenceVertices(opacity: 1), texture: expectedMask,
                                     blendState: intersection(inverse: false))
                                 pass.end()
+                                let readableActual = try readableMask(actualMask, in: context)
+                                let readableExpected = try readableMask(expectedMask, in: context)
                                 context.bindingSet1.setTexture(context.deviceResources.defaultMaskTexture, binding: 0)
                                 complete(commands)
                                 XCTAssertTrue(commands.encoders.allSatisfy(\.isCompleted))
-                                let bytes = try read(actualMask, device: device)
-                                XCTAssertEqual(bytes, try read(expectedMask, device: device))
+                                let bytes = try read(readableActual, device: device)
+                                XCTAssertEqual(bytes, try read(readableExpected, device: device))
                                 XCTAssertGreaterThan(Set(bytes).count, 1)
                                 let rgba = try read(actualSource, device: device)
                                 XCTAssertEqual(rgba, try read(expectedSource, device: device))

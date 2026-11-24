@@ -153,6 +153,15 @@ extension GraphicsContext {
     func draw(shading: Shading, bounds: CGRect) {
         if record(bounds: bounds, .shading(shading, bounds)) { return }
         if isSourceBoundsOutsideDestination(bounds) { return }
+        if case let .backdrop(color) = shading.properties.first {
+            let destination = backdrop
+            guard let clipped = resolvingClips(recordedClipValues,
+                                              primitiveBounds: bounds.applying(transform),
+                                              solidFillCoverage: true) else { return }
+            guard clipped.drawClippedBackdrop(color, destination: destination) else { return }
+            recordContentBounds(bounds)
+            return
+        }
         if drawPlaneRoot(shading: shading, bounds: bounds) { return }
         if drawWithGradientColorFunctions(shading: shading, content: {
             $0.draw(shading: $1, bounds: bounds)
@@ -558,7 +567,7 @@ extension GraphicsContext {
         coversViewport: Bool = false) {
         switch shading {
         case let .fillColor(paint):
-            let color = SIMD4<Float>(paint.prepare(in: .sRGB))
+            let color = SIMD4<Float>(paint.prepare(in: renderTargets.colorSpace))
             _ = encodeDrawCommand(renderPass: renderPass, shader: .solidColor,
                 stencil: stencil,
                 vertices: solidColorVertices((color.x, color.y, color.z, color.w),
@@ -675,19 +684,27 @@ extension GraphicsContext {
         default:
             preconditionFailure("A backdrop layer requires path coverage.")
         }
-        guard clipped.prepareColorFilterInput(),
-              let pass = clipped.beginRenderPass(enableStencil: false) else { return }
-        var source = clipped
+        guard clipped.drawClippedBackdrop(color, destination: destination) else { return }
+        recordContentBounds(bounds)
+    }
+
+    private func drawClippedBackdrop(_ color: Color.ResolvedHDR, destination: Texture) -> Bool {
+        guard prepareColorFilterInput(),
+              let pass = beginRenderPass(enableStencil: false) else { return false }
+        var source = self
         source.transform = .identity
-        source.encodeDrawTextureCommand(renderPass: pass, texture: destination,
+        guard source.encodeDrawTextureCommand(renderPass: pass, texture: destination,
             frame: CGRect(origin: -contentOffset, size: viewport.size / contentScaleFactor),
-            textureFrame: viewport, blendState: .opaque, color: .white)
+            textureFrame: viewport, blendState: .opaque, color: .white) else {
+            pass.end()
+            return false
+        }
         if color.opacity != 0 {
             source.encodeShadingBoxCommand(renderPass: pass, shading: .color(Color(color)),
                 stencil: .ignore, blendState: .alphaBlend)
         }
         pass.end()
-        clipped.drawSource(extendedColor: destination.pixelFormat == .rgba16Float)
-        recordContentBounds(bounds)
+        drawSource(extendedColor: destination.pixelFormat == .rgba16Float)
+        return true
     }
 }

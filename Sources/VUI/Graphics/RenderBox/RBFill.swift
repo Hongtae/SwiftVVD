@@ -458,6 +458,10 @@ final class RBFill {
             let geometry: GraphicsContext.GradientGeometry
             let options: GraphicsContext.GradientOptions
             switch shading.storage {
+            case let .resolved(.gradient(value, _, _)) where value.constantColor != nil:
+                // The builder selected Color. Keep the geometry for the
+                // receiving command without constructing a gradient task.
+                return nil
             case let .resolved(.fillGradient(value, shape, flags)),
                  let .resolved(.gradient(value, shape, flags)):
                 gradient = value

@@ -81,6 +81,7 @@ final class RenderBackend {
             Log.error("The render frame belongs to a different graphics device or command buffer.")
             return nil
         }
+        guard deviceResources.prepareDefaultMask(on: commandBuffer) else { return nil }
         self.device = device
         self.renderFrame = renderFrame ?? RBRenderFrame(device: device, commandBuffer: commandBuffer)
         self.renderTargets = renderTargets
@@ -140,23 +141,17 @@ final class RenderBackend {
                          useMSAA: Bool) -> RenderCommandPass? {
         let useMSAA = useMSAA && loadAction != .load
 
-        var msaaTarget = renderTargets.renderTargetMSAA
-        if useMSAA && msaaTarget.pixelFormat != renderTarget.pixelFormat {
-            guard let target = commandBuffer.device.makeTransientRenderTarget(type: .type2D,
-                pixelFormat: renderTarget.pixelFormat, width: renderTarget.width,
-                height: renderTarget.height, depth: 1, sampleCount: renderTargets.msaaSampleCount) else { return nil }
-            msaaTarget = target
-        }
-
-        let colorAttachment = if useMSAA {
-            RenderPassColorAttachmentDescriptor(
+        let colorAttachment: RenderPassColorAttachmentDescriptor
+        if useMSAA {
+            guard let msaaTarget = renderTargets.multisampleColorTarget(for: renderTarget) else { return nil }
+            colorAttachment = RenderPassColorAttachmentDescriptor(
                 renderTarget: msaaTarget,
                 loadAction: .clear,
                 storeAction: .dontCare,
                 resolveTarget: renderTarget,
                 clearColor: clearColor.anyColor)
         } else {
-            RenderPassColorAttachmentDescriptor(
+            colorAttachment = RenderPassColorAttachmentDescriptor(
                 renderTarget: renderTarget,
                 loadAction: loadAction,
                 storeAction: .store,
@@ -165,19 +160,15 @@ final class RenderBackend {
 
         var descriptor = RenderPassDescriptor(colorAttachments: [colorAttachment])
         if useStencil {
-            descriptor.depthStencilAttachment = if useMSAA {
-                RenderPassDepthStencilAttachmentDescriptor(
-                    renderTarget: self.renderTargets.stencilBufferMSAA,
-                    loadAction: .clear,
-                    storeAction: .dontCare,
-                    clearStencil: 0)
+            let stencil: Texture
+            if useMSAA {
+                guard let target = renderTargets.multisampleStencilTarget(for: renderTarget) else { return nil }
+                stencil = target
             } else {
-                RenderPassDepthStencilAttachmentDescriptor(
-                    renderTarget: self.renderTargets.stencilBuffer,
-                    loadAction: .clear,
-                    storeAction: .dontCare,
-                    clearStencil: 0)
+                stencil = renderTargets.stencilBuffer
             }
+            descriptor.depthStencilAttachment = RenderPassDepthStencilAttachmentDescriptor(
+                renderTarget: stencil, loadAction: .clear, storeAction: .dontCare, clearStencil: 0)
         }
         let sampleCount = useMSAA ? self.renderTargets.msaaSampleCount : 1
         return self.beginRenderPass(descriptor: descriptor,

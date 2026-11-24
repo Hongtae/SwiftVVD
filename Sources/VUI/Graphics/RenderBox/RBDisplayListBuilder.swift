@@ -188,28 +188,27 @@ extension RBDisplayList {
                     wrapper.alpha = Float16(Float(wrapper.alpha) * factor)
                     if wrapper.recording != nil { wrapper.recording!.state.opacity = Double(wrapper.alpha) }
                 }
-            }
-            if profile.rawValue != 0, let wrapper = simplified as? LayerItem,
-               wrapper.alpha == 1, wrapper.blendMode == .normal,
-               wrapper.clip == nil || wrapper.clip?.isRectangular == true,
-               wrapper.effect.isEmpty, let child = wrapper.layer,
-               !child.isEmpty, child.scale == 0, child.flags & 0x484f == 0,
-               child.firstFilter == nil {
-                if let clip = wrapper.clip {
-                    var previous: ClipNode?
-                    var joined: ClipNode? = clip
-                    for item in child.items {
-                        let source = item.clip
-                        if source !== previous {
-                            joined = joinClipLists(source, clip)
-                            previous = source
+                // A remaining child Style still owns its input. Moving the group
+                // clip onto the child would apply it before the filter.
+                if wrapper.alpha == 1, wrapper.clip == nil || wrapper.clip?.isRectangular == true,
+                   wrapper.effect.isEmpty, child.scale == 0, child.flags & 0x484f == 0,
+                   child.firstFilter == nil {
+                    if let clip = wrapper.clip {
+                        var previous: ClipNode?
+                        var joined: ClipNode? = clip
+                        for item in child.items {
+                            let source = item.clip
+                            if source !== previous {
+                                joined = joinClipLists(source, clip)
+                                previous = source
+                            }
+                            item.clip = joined
                         }
-                        item.clip = joined
                     }
+                    layer.appendLayerItems(from: child)
+                    wrapper.destroy()
+                    return
                 }
-                layer.appendLayerItems(from: child)
-                wrapper.destroy()
-                return
             }
             if profile.rawValue != 0, let wrapper = simplified as? LayerItem,
                wrapper.blendMode == .normal, let child = wrapper.layer,

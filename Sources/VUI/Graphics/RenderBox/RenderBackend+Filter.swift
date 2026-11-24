@@ -20,7 +20,7 @@ extension RenderBackend {
     }
 
     @discardableResult
-    func applyProjectionFilter(_ sampling: ProjectionTransform, viewport: CGRect) -> Bool {
+    func applyProjectionFilter(_ sampling: ProjectionTransform, viewport: CGRect, scissor: ScissorRect? = nil) -> Bool {
         guard let sampler = commandBuffer.device.makeSamplerState(
             descriptor: SamplerDescriptor(addressModeU: .clampToZero,
                                           addressModeV: .clampToZero,
@@ -28,11 +28,12 @@ extension RenderBackend {
         else { return false }
         guard let pass = beginRenderPass(viewport: viewport,
                                          renderTarget: renderTargets.composited,
-                                         loadAction: .dontCare, clearColor: .clear,
+                                         loadAction: scissor == nil ? .dontCare : .clear, clearColor: .clear,
                                          useStencil: false, useMSAA: false) else {
             Log.error("RenderBackend projection pass creation failed.")
             return false
         }
+        if let scissor { pass.encoder.setScissorRect(scissor) }
         // Identity and nonidentity projection layers retain the same
         // high-order texture reconstruction.
         let encoded = encodeProjectionTransformFilter(renderPass: pass,

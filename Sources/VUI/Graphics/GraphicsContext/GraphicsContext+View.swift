@@ -15,7 +15,7 @@ extension GraphicsContext {
     }
 
     public func resolveSymbol<ID>(id: ID) -> ResolvedSymbol? where ID: Hashable {
-        symbols?.symbol(for: id)
+        symbols?.symbol(for: id, in: self)
     }
 
     public func draw(_ symbol: ResolvedSymbol, in rect: CGRect) {
@@ -40,7 +40,7 @@ extension GraphicsContext {
 }
 
 class GraphicsContextSymbols {
-    func symbol<ID: Hashable>(for id: ID) -> GraphicsContext.ResolvedSymbol? {
+    func symbol<ID: Hashable>(for id: ID, in context: GraphicsContext) -> GraphicsContext.ResolvedSymbol? {
         fatalError("GraphicsContextSymbols requires a concrete symbol renderer.")
     }
 }

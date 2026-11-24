@@ -25,16 +25,26 @@ extension RenderBackend {
     struct ImageOutput {
         let mode: RBColorMode
         let format: PixelFormat
+        let renderFormat: PixelFormat
+        let isOpaque: Bool
         let imageHeadroom: SIMD2<Float16>
 
-        init?(info: RBColorInfo?, headroomLimit: Float = 1) {
+        init?(info: RBColorInfo?, headroomLimit: Float = 1, options: RasterizationOptions? = nil) {
             var mode = RBColorMode()
+            if let options, options.colorMode != .nonLinear {
+                mode.workingColorSpace = .linearSRGB
+                mode.colorSpace = .linearSRGB
+                if options.colorMode == .extendedLinear { mode.component = .floating }
+            }
             if let info { mode.include(info, headroomLimit: headroomLimit) }
             switch mode.component {
             case .normalized8: format = .rgba8Unorm
             case .normalized16, .extended, .floating: format = .rgba16Float
             default: return nil
             }
+            renderFormat = mode.workingColorSpace == .linearSRGB && format == .rgba8Unorm
+                ? .bgra8Unorm_srgb : format
+            isOpaque = options?.isOpaque == true
             self.mode = mode
             let headroom = info?.headroom ?? 0
             self.imageHeadroom = SIMD2(headroom == 0 ? 1 : headroom, 0)
@@ -85,9 +95,10 @@ extension RenderBackend {
                                inputs: GraphicsContext.DrawingInputs,
                                environment: EnvironmentValues,
                                commandQueue: CommandQueue,
-                               prefersMask: Bool) -> ImageTexture? {
+                               prefersMask: Bool, options: RasterizationOptions? = nil) -> ImageTexture? {
         guard let provider = RBImageProvider(contents: contents, size: inputs.viewport.size,
-                                            device: inputs.renderDevice ?? RBDevice.sharedDevice(commandQueue.device))
+                                            device: inputs.renderDevice ?? RBDevice.sharedDevice(commandQueue.device),
+                                            options: options)
         else { return nil }
         provider.startRendering(inputs: inputs, environment: environment,
                                 commandQueue: commandQueue, prefersMask: prefersMask,
@@ -147,7 +158,7 @@ extension RenderBackend {
                             output: ImageOutput,
                             targets: RenderTargetSet,
                             frame: RBRenderFrame? = nil,
-                            maskTarget: Texture? = nil) -> (receiver: GraphicsContext, texture: Texture)? {
+                            previousOutput: Texture? = nil) -> (receiver: GraphicsContext, texture: Texture)? {
         let published = (contents as? RBMovedDisplayListContents)?.contents
         guard let backend = makeRoot(renderTargets: targets, commandBuffer: commandBuffer,
                                      renderFrame: frame),
@@ -160,7 +171,9 @@ extension RenderBackend {
         return backend.renderFrame.withQueueContext {
             receiver.clear(with: .clear)
             var rendered: Bool?
-            if let published, published.profile.rawValue != 0 {
+            // Linear targets use the receiver that checks each paint and blend
+            // against the destination format before preparing a root task.
+            if let published, published.profile.rawValue != 0, output.mode.workingColorSpace == .sRGB {
                 receiver.finish()
                 let target = backend.renderTargets.backdrop
                 let params = RBRenderParams(frame: backend.renderFrame, commandBuffer: commandBuffer,
@@ -183,15 +196,51 @@ extension RenderBackend {
             if prefersMask {
                 guard let mask = receiver._resolveMaskTexture(receiver.deviceResources.defaultMaskTexture,
                                                              receiver.backdrop, opacity: 1, inverse: false,
-                                                             destination: maskTarget)
+                                                             destination: previousOutput)
                 else { return nil }
                 texture = mask
             } else {
                 // Complete all encoding before either submission or readiness signals.
-                texture = receiver.backdrop
+                let rendered = receiver.backdrop
+                if output.renderFormat != output.format || output.isOpaque {
+                    guard let resolved = backend.resolveImageOutput(rendered, output: output,
+                                                                    viewport: inputs.viewport,
+                                                                    previousOutput: previousOutput) else { return nil }
+                    texture = resolved
+                } else {
+                    texture = rendered
+                }
             }
             return (receiver, texture)
         }
+    }
+
+    // Publish the bitmap after blending. An opaque bitmap ignores stored alpha
+    // even where a copy or clear operation replaced the entire pixel.
+    private func resolveImageOutput(_ source: Texture, output: ImageOutput, viewport: CGRect,
+                                    previousOutput: Texture?) -> Texture? {
+        let target: Texture
+        if let previousOutput {
+            // Retry writes the backing already published to scheduled consumers.
+            target = previousOutput
+        } else {
+            guard let texture = commandBuffer.device.makeTexture(descriptor: .init(
+                textureType: .type2D, pixelFormat: output.format,
+                width: source.width, height: source.height, usage: [.sampled, .renderTarget, .copySource]))
+            else { return nil }
+            target = texture
+        }
+        guard let pass = beginRenderPass(viewport: viewport, renderTarget: target,
+            loadAction: .clear, clearColor: BackendColor(0, 0, 0, 1), useStencil: false, useMSAA: false)
+        else { return nil }
+        defer { pass.end() }
+        var blend = BlendState.opaque
+        if output.isOpaque { blend.writeMask = [.red, .green, .blue] }
+        // Sampling the sRGB attachment decodes its stored RGB. Encode straight
+        // color before premultiplying for publication in the 8-bit linear bitmap.
+        let shader: _Shader = source.pixelFormat == .bgra8Unorm_srgb ? .filterLinearToSrgb : .image
+        return encodeDrawCommand(renderPass: pass, shader: shader, stencil: .ignore,
+            vertices: fullTextureVertices(), texture: source, blendState: blend) ? target : nil
     }
 
     private static func commitAndWait(_ commandBuffer: CommandBuffer,

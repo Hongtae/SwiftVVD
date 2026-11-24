@@ -437,6 +437,15 @@ extension RBDisplayList {
             return true
         }
 
+        private var containsAlphaThreshold: Bool {
+            var filter = pendingFilter
+            while let current = filter {
+                if current is GenericFilter<RBAlphaThresholdEffect> { return true }
+                filter = current.next
+            }
+            return false
+        }
+
         override func render(in pass: RBRenderPass, state: RenderState) -> Bool {
             let inputBounds = RBBounds(origin: inputOrigin, size: size)
             var context = RenderState.TaskContext(previous: state.context, task: self,
@@ -456,7 +465,15 @@ extension RBDisplayList {
                 }
                 let previousScale = pass.scale
                 pass.scale = scale
-                defer { pass.scale = previousScale }
+                // A one-byte blend difference in the source can cross the threshold.
+                // Limit attachment reads to this task when a native Half output is unavailable.
+                let previousBlend = pass.blendsThresholdInput
+                pass.blendsThresholdInput = (pass.colorFormat == .rgba8Unorm || pass.colorFormat == .bgra8Unorm)
+                    && pass.deviceResources.hasSourceOverPlane && containsAlphaThreshold
+                defer {
+                    pass.scale = previousScale
+                    pass.blendsThresholdInput = previousBlend
+                }
 
                 var countdown: Int32 = 1
                 for item in items {

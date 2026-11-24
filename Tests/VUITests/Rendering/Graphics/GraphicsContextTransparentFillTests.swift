@@ -94,9 +94,9 @@ final class GraphicsContextTransparentFillTests: XCTestCase {
             default: break
             }
             context.fill(path, with: shading)
-            if [0, 7].contains(scene) {
-                // The specialized unfiltered path keeps one composition;
-                // a known clear filtered source needs no effect composition.
+            if [0, 1, 2, 3, 7].contains(scene) {
+                // The prepared primitive applies copy, destination-in and clear
+                // directly. A transparent blur needs no extra effect pass.
                 XCTAssertEqual(buffer.descriptors.count, 1, "scene \(scene)")
             } else {
                 XCTAssertGreaterThanOrEqual(buffer.descriptors.count, 2, "scene \(scene)")

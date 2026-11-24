@@ -241,8 +241,8 @@ extension GraphicsContext {
             // Reduced receiving samples neighboring texels outside its ROI.
             // Keep the complete filtered input until that resampling finishes.
             if shadow.radius > 0 {
-                input.applyBlur(radii: radii, options: [], outputBounds: scale == 1
-                    ? outputWorld.offsetBy(dx: -offset.x, dy: -offset.y) : nil)
+                guard input.applyBlur(radii: radii, options: [], outputBounds: scale == 1
+                    ? outputWorld.offsetBy(dx: -offset.x, dy: -offset.y) : nil) else { return true }
             }
             let shadowTexture: Texture
             if scale != 1 {

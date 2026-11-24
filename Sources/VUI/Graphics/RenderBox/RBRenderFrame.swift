@@ -99,6 +99,10 @@ final class RBRenderFrame {
     private(set) var clipSerial: UInt32 = 0
     private(set) var hasInvalidResults = false
 
+    func invalidateResults() {
+        device.withQueueContext { hasInvalidResults = true }
+    }
+
     convenience init(device: RBDevice.Device, commandQueue: CommandQueue) {
         self.init(device: device, commandBuffer: commandQueue.makeCommandBuffer())
         // A receiving Frame owns this factory failure. Frames used only for
@@ -362,9 +366,7 @@ final class RBRenderFrame {
                                                 colorSpace: colorSpace, usage: 1,
                                                 commandQueue: commandQueue)
         }
-        if allocation == nil {
-            device.withQueueContext { hasInvalidResults = true }
-        }
+        if allocation == nil { invalidateResults() }
         return allocation
     }
 

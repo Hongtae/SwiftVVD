@@ -1637,7 +1637,8 @@ final class GraphicsContextRenderFrameTests: XCTestCase {
         let contents = context.storage.destinationList
         let targets = backend.renderTargets
         let stencil = targets.stencilBuffer
-        let stencilMSAA = targets.stencilBufferMSAA
+        XCTAssertEqual(targets.multisampleColorTarget(for: targets.source)?.pixelFormat, .rgba8Unorm)
+        let stencilMSAA = try XCTUnwrap(targets.multisampleStencilTarget(for: targets.source))
         let source = targets.source
         let backdrop = targets.backdrop
         let frame = backend.renderFrame
@@ -1659,7 +1660,8 @@ final class GraphicsContextRenderFrameTests: XCTestCase {
         XCTAssertTrue(targets.stencilBuffer === stencil)
         XCTAssertTrue(targets.stencilBufferMSAA === stencilMSAA)
         XCTAssertEqual(targets.colorFormat, .rgba16Float)
-        XCTAssertEqual(targets.renderTargetMSAA.pixelFormat, .rgba16Float)
+        XCTAssertNil(targets.renderTargetMSAA)
+        XCTAssertEqual(targets.multisampleColorTarget(for: targets.source)?.pixelFormat, .rgba16Float)
         XCTAssertEqual(targets.colorSpace, .sRGB)
         XCTAssertEqual(backend.initialColorFormat, .rgba8Unorm)
         XCTAssertTrue(backend.renderFrame === frame)

@@ -192,23 +192,26 @@ final class GraphicsContextRenderPassTests: XCTestCase {
     func testFormatsAreResolvedOnlyOncePerPass() {
         let color = TestTexture(.rgba8Unorm)
         let depth = TestTexture(.stencil8)
-        let unused = TestTexture(.r8Unorm)
+        let coverage = TestTexture(.rg16Float)
+        let unusedResolve = TestTexture(.r8Unorm)
         let descriptor = RenderPassDescriptor(
             colorAttachments: [
-                .init(renderTarget: color, resolveTarget: unused),
-                .init(renderTarget: unused)
+                .init(renderTarget: color, resolveTarget: unusedResolve),
+                .init(renderTarget: coverage)
             ],
-            depthStencilAttachment: .init(renderTarget: depth, resolveTarget: unused))
+            depthStencilAttachment: .init(renderTarget: depth, resolveTarget: unusedResolve))
         let pass = RenderCommandPass(
             encoder: TestEncoder(), descriptor: descriptor, viewport: .zero, sampleCount: 1)
 
         for _ in 0..<8 {
             XCTAssertEqual(pass.colorFormat, .rgba8Unorm)
+            XCTAssertEqual(pass.coverageFormat, .rg16Float)
             XCTAssertEqual(pass.depthFormat, .stencil8)
         }
         XCTAssertEqual(color.formatReads, 1)
         XCTAssertEqual(depth.formatReads, 1)
-        XCTAssertEqual(unused.formatReads, 0)
+        XCTAssertEqual(coverage.formatReads, 1)
+        XCTAssertEqual(unusedResolve.formatReads, 0)
     }
 
     func testEndCompletesEncoderOnlyOnce() {
@@ -383,11 +386,11 @@ final class GraphicsContextRenderPassTests: XCTestCase {
         let targets = context.renderTargets
         let descriptor = RenderPassDescriptor(
             colorAttachments: [.init(
-                renderTarget: msaa ? targets.renderTargetMSAA : targets.source,
+                renderTarget: msaa ? try XCTUnwrap(targets.multisampleColorTarget(for: targets.source)) : targets.source,
                 loadAction: .clear, storeAction: msaa ? .dontCare : .store,
                 resolveTarget: msaa ? targets.source : nil)],
             depthStencilAttachment: .init(
-                renderTarget: msaa ? targets.stencilBufferMSAA : targets.stencilBuffer,
+                renderTarget: msaa ? try XCTUnwrap(targets.multisampleStencilTarget(for: targets.source)) : targets.stencilBuffer,
                 loadAction: .clear, storeAction: .dontCare))
         let encoder = try XCTUnwrap(commands.makeRenderCommandEncoder(descriptor: descriptor))
         encoder.setViewport(.init(x: 0, y: 0, width: 32, height: 32, nearZ: 0, farZ: 1))

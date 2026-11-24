@@ -129,6 +129,7 @@ final class RBDevice: @unchecked Sendable {
         private(set) var indexBuffer: RBBuffer?
         private(set) var indexRegions: [RBBufferRegion] = []
         private(set) var defaultLibrary: RBDefaultLibrary?
+        private var preloadError: (any Error)?
         private var invalidTextureOwner: RBTexture.Owner?
 
         struct Entry {
@@ -174,8 +175,14 @@ final class RBDevice: @unchecked Sendable {
             // Initialization has its own strong logical-Device lease. A queued
             // collection still resolves only its weak wrapper when it executes.
             queue.async { [self] in
-                makeIndexBuffer()
-                preloadResources()
+                _ = RBColorTransferTables.shared
+                guard let graphicsDevice else { return }
+                do {
+                    _ = try acquireDrawingLibrary(on: graphicsDevice)
+                } catch {
+                    preloadError = error
+                    Log.error("Unable to preload drawing resources: \(error)")
+                }
             }
         }
 
@@ -190,7 +197,7 @@ final class RBDevice: @unchecked Sendable {
 
         func invalidTexture(on commands: CommandBuffer) -> RBTexture? {
             dispatchPrecondition(condition: .onQueue(queue))
-            if invalidTextureOwner == nil {
+            if invalidTextureOwner == nil || invalidTextureOwner?.resource.hasFailedUpload == true {
                 // The Device owns this texel independently of any source cache.
                 let pixel: [UInt8] = [0, 255, 255, 255]
                 let texture: RBTexture?
@@ -216,15 +223,19 @@ final class RBDevice: @unchecked Sendable {
             return texture.prepareForSampling(on: commands) ? texture : nil
         }
 
-        private func preloadResources() {
+        func acquireDrawingLibrary(on device: GraphicsDevice) throws -> RBDefaultLibrary {
             dispatchPrecondition(condition: .onQueue(queue))
-            _ = RBColorTransferTables.shared
-            guard let graphicsDevice else { return }
-            do {
-                defaultLibrary = try RBDefaultLibrary(device: graphicsDevice)
-            } catch {
-                Log.error("Unable to load the default shader library: \(error)")
+            // Deliver a failed eager attempt once. The following acquisition
+            // retries only the resources that the device still needs.
+            if let preloadError {
+                self.preloadError = nil
+                throw preloadError
             }
+            if indexBuffer == nil { try makeIndexBuffer(on: device) }
+            if let defaultLibrary { return defaultLibrary }
+            let library = try RBDefaultLibrary(device: device)
+            defaultLibrary = library
+            return library
         }
 
         // A synchronous receiving call may already run on this logical
@@ -461,10 +472,8 @@ final class RBDevice: @unchecked Sendable {
                 : [(indexRegions[2], 4)]
         }
 
-        private func makeIndexBuffer() {
+        private func makeIndexBuffer(on graphicsDevice: GraphicsDevice) throws {
             dispatchPrecondition(condition: .onQueue(queue))
-            // A reflection-only device has no GPU allocations.
-            guard indexBuffer == nil, let graphicsDevice else { return }
             var triangles: [UInt16] = []
             for i in UInt16(0)..<21 {
                 triangles.append(contentsOf: [4 * i + 1, 4 * i, 4 * i + 2])
@@ -491,7 +500,7 @@ final class RBDevice: @unchecked Sendable {
             guard let gpu = graphicsDevice.makeBuffer(length: bytes.count,
                 storageMode: .shared, cpuCacheMode: .writeCombined),
                   let buffer = RBBuffer(buffer: gpu) else {
-                preconditionFailure("Unable to create the shared index buffer.")
+                throw RenderDeviceResources.LoadError(message: "Unable to create the shared index buffer")
             }
             bytes.withUnsafeBytes {
                 buffer.contents.copyMemory(from: $0.baseAddress!, byteCount: $0.count)

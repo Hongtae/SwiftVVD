@@ -56,13 +56,23 @@ extension RenderBackend {
             textureFrame: original.viewport) ? target : nil
     }
 
+    // A hard scissor owns complete pixels. Apply it to resolved color or
+    // coverage before either texture is consumed by filters or composition.
+    func endSourcePass(_ pass: RenderCommandPass, scissor: ScissorRect?,
+                       target: Texture) -> Bool {
+        pass.end()
+        guard pass.sampleCount > 1, let scissor else { return true }
+        let clip = CGRect(x: scissor.x, y: scissor.y, width: scissor.width, height: scissor.height)
+        if clip.contains(pass.viewport) { return true }
+        return applyMask(to: target, mask: deviceResources.defaultMaskTexture,
+                         viewport: pass.viewport, clip: clip)
+    }
+
     func applyMask(to texture: Texture, mask: Texture, viewport: CGRect,
-                   filteredClip: CGRect?) -> Bool {
-        // Unfiltered sources already received the exact rectangular scissor.
-        // Other masks and filtered output still need a source-clipping pass.
+                   clip: CGRect?) -> Bool {
         var hasMask = mask !== self.deviceResources.defaultMaskTexture
         var texture = texture
-        if !hasMask && filteredClip == nil {
+        if !hasMask && clip == nil {
             return true
         }
         // Fixed-function blending can round a Half product differently.
@@ -80,7 +90,7 @@ extension RenderBackend {
             renderTargets.switchSourceToComposited()
             texture = renderTargets.source
             hasMask = false
-            if filteredClip == nil { return true }
+            if clip == nil { return true }
         }
         let width = self.renderTargets.width
         let height = self.renderTargets.height
@@ -105,19 +115,18 @@ extension RenderBackend {
                 blendState: Self.maskIntersectionBlendState(inverse: false)
             ) else { return false }
         }
-        if let filteredClip {
-            // Filtering can create pixels outside the source or the clip. Clear
-            // only the rejected source pixels, never the composition backdrop.
+        if let clip {
+            // Clear rejected source pixels before destination-dependent blending.
             let extent = CGRect(x: 0, y: 0, width: width, height: height)
-            let clip = filteredClip.intersectionBounds(extent)
+            let intersection = clip.intersectionBounds(extent)
             let rejected: [CGRect]
-            if clip.isNull || clip.isEmpty {
+            if intersection.isNull || intersection.isEmpty {
                 rejected = [extent]
             } else {
-                rejected = [CGRect(x: 0, y: 0, width: extent.width, height: clip.minY),
-                    CGRect(x: 0, y: clip.maxY, width: extent.width, height: extent.height - clip.maxY),
-                    CGRect(x: 0, y: clip.minY, width: clip.minX, height: clip.height),
-                    CGRect(x: clip.maxX, y: clip.minY, width: extent.width - clip.maxX, height: clip.height)]
+                rejected = [CGRect(x: 0, y: 0, width: extent.width, height: intersection.minY),
+                    CGRect(x: 0, y: intersection.maxY, width: extent.width, height: extent.height - intersection.maxY),
+                    CGRect(x: 0, y: intersection.minY, width: intersection.minX, height: intersection.height),
+                    CGRect(x: intersection.maxX, y: intersection.minY, width: extent.width - intersection.maxX, height: intersection.height)]
             }
             let vertices = [Float2(-1, -1), Float2(-1, 1), Float2(1, -1),
                             Float2(1, -1), Float2(-1, 1), Float2(1, 1)].map {

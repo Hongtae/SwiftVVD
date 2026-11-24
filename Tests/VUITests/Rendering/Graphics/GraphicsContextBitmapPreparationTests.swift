@@ -578,6 +578,37 @@ final class GraphicsContextBitmapPreparationTests: XCTestCase {
     }
 
     @MainActor
+    func testFirstMinifiedPNGDrawPreparesAndReusesReducedPixels() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try withBundle(bits: 8) { bundle in
+                let command = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+                let context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+                    viewport: CGRect(x: 0, y: 0, width: 24, height: 24), contentOffset: .zero,
+                    contentScaleFactor: 1, resolution: CGSize(width: 24, height: 24), commandBuffer: command))
+                let image = VUI.Image("source.png", bundle: bundle).interpolation(.high)
+                let paint = RBFill.Image(image: context.resolve(image).resolved,
+                    transform: .init(scaleX: 8, y: 8), tint: SIMD4(repeating: 1), usesImageAlpha: false)
+                let params = RBRenderParams(frame: context.drawingBackend.renderFrame, commandBuffer: command,
+                    deviceResources: context.deviceResources, uploadBufferArena: context.uploadBufferArena,
+                    format: .rgba8Unorm, size: SIMD2(24, 24), workingColorSpace: .sRGB)
+                let first = try XCTUnwrap(paint.prepare(params, receiving: .identity)).resource
+                XCTAssertEqual(first.texture.width, 16)
+                XCTAssertEqual(first.texture.height, 16)
+                XCTAssertEqual(first.texture.pixelFormat, .bgra8Unorm)
+                let parent = try XCTUnwrap(first.parent as? RBBuffer)
+                let buffer = try XCTUnwrap(parent.buffer as? TextureBuffer)
+                var pixels = Data()
+                for y in 0..<16 {
+                    pixels.append(Data(bytes: parent.contents + y * buffer.bytesPerRow, count: 16 * 4))
+                }
+                XCTAssertEqual(SHA256.hash(data: pixels).string,
+                               "106d874a31d53bd11dc6f5109499e310ef6872c11d52614252f3a4c1f1fe81db")
+                XCTAssertTrue(try XCTUnwrap(paint.prepare(params, receiving: .identity)).resource === first)
+            }
+        }
+    }
+
+    @MainActor
     func testPublicBitmapOperandsPrepareOriginalBytesWithBufferParents() async throws {
         try await withGraphicsTestDeviceContext { device in
             let queue = try XCTUnwrap(device.renderQueue())
@@ -2350,8 +2381,7 @@ extension GraphicsContextBitmapPreparationTests {
                     deviceResources: context.deviceResources, uploadBufferArena: context.uploadBufferArena,
                     format: .rgba8Unorm, size: SIMD2(24,24))
                 let ready = try XCTUnwrap(masked.makeSemaphore())
-                owner.resource.setUpload(ready: ready, producer: queue)
-                defer { owner.resource.completeUpload() }
+                let upload = owner.resource.setUpload(ready: ready, producer: queue)
                 let allocations = masked.textureBufferRequests
                 try frame.device.withQueueContext {
                     let requests = [RBTextureCache.Params(color: .sRGB),
@@ -2368,7 +2398,7 @@ extension GraphicsContextBitmapPreparationTests {
                     XCTAssertNil(cache.prepareBitmap(in: frame, commands: failedCommands))
                     XCTAssertEqual(failedQueue.requested, before + 1)
                     XCTAssertEqual(masked.textureBufferRequests, allocations)
-                    owner.resource.completeUpload()
+                    upload.complete(error: nil)
                     let restored = try XCTUnwrap(cache.prepare(.init(color: .sRGB), params: params))
                     XCTAssertTrue(restored === owner.resource)
                     XCTAssertEqual(failedQueue.requested, before + 1)

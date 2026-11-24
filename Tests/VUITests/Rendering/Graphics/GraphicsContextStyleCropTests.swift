@@ -1282,6 +1282,37 @@ final class GraphicsContextStyleCropTests: XCTestCase {
         }
     }
 
+    func testIndependentHardClipKeepsPrimitiveShadowAndForeground() throws {
+        let viewport = CGRect(origin: .zero, size: size)
+        let basis = CGAffineTransform(a: 1, b: -0.3125, c: 0.1875, d: 1, tx: 3.5, ty: 9.25)
+        let list = RBDisplayList(viewport: viewport)
+        list.builder.setProfile(.init(rawValue: 1))
+        var context = GraphicsContext(recording: list, environment: .init(),
+            inputs: .init(sceneResources: SceneResources(), viewport: viewport,
+                          contentScaleFactor: 1, resourceCommandQueue: nil))
+        context.transform = basis
+        context.clip(to: Path(CGRect(x: 5.25, y: 4.5, width: 39.5, height: 27.25)),
+                     style: .init(antialiased: false))
+        context.transform = .identity
+        context.addFilter(.shadow(color: .black.opacity(0.8), radius: 3, x: -6, y: 4))
+        context.fill(Path(CGRect(x: 2, y: 6, width: 49, height: 28)), with: .color(.red),
+                     style: .init(antialiased: false))
+
+        let items = try XCTUnwrap(list.builder.layerState?.layer).items
+        XCTAssertEqual(items.count, 2)
+        guard items.count == 2 else { return }
+        typealias Paint = RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color>
+        let shadow = try XCTUnwrap(items[0] as? Paint)
+        let foreground = try XCTUnwrap(items[1] as? Paint)
+        XCTAssertEqual(shadow.coverage.blurDistance, 3)
+        XCTAssertEqual(shadow.transform, CGAffineTransform(translationX: -6, y: 4))
+        XCTAssertEqual(foreground.transform, .identity)
+        let captured = try XCTUnwrap(shadow.clip)
+        XCTAssertTrue(foreground.clip === captured)
+        let primitive = try XCTUnwrap(captured.clip as? RBDisplayList.GenericClip<RBCoverage.Primitive>)
+        XCTAssertEqual(primitive.transform, basis)
+    }
+
     func testAffineCapturedClipShadowPreservesOwnersAndReceivingRegion() throws {
         let viewport = CGRect(origin: .zero, size: size)
         for scene in [18, 19, 66, 67] {
@@ -1607,16 +1638,22 @@ final class GraphicsContextStyleCropTests: XCTestCase {
         withExtendedLifetime((context, list, receiver)) {}
     }
 
-    func testCompleteCanvasAndSurfaceStyleCrops() throws {
-        try checkPixels(disableHalf: false)
+    @MainActor
+    func testCompleteCanvasAndSurfaceStyleCrops() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkPixels(device: device, disableHalf: false)
+        }
     }
 
-    func testCompleteCanvasAndSurfaceStyleCropsWithoutHalfFeatures() throws {
-        try checkPixels(disableHalf: true)
+    @MainActor
+    func testCompleteCanvasAndSurfaceStyleCropsWithoutHalfFeatures() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkPixels(device: device, disableHalf: true)
+        }
     }
 
-    private func checkPixels(disableHalf: Bool) throws {
-        var device = try makeGraphicsTestDeviceContext()
+    private func checkPixels(device: GraphicsDeviceContext, disableHalf: Bool) throws {
+        var device = device
         if disableHalf {
             device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(device.device,
                 features: device.device.features.subtracting([.float16Arithmetic, .float16InputOutput])))

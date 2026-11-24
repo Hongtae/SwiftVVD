@@ -79,9 +79,12 @@ final class GraphicsTestDeviceServiceScope {
 }
 
 @MainActor
-func withGraphicsTestDeviceContext(_ body: (GraphicsDeviceContext) throws -> Void) async throws {
+func withGraphicsTestDeviceContext(
+    makeDevice: () throws -> GraphicsDeviceContext = makeGraphicsTestDeviceContext,
+    _ body: (GraphicsDeviceContext) throws -> Void
+) async throws {
     let existingTasks = Set(detachedServiceTasks.keys)
-    var context: GraphicsDeviceContext? = try makeGraphicsTestDeviceContext()
+    var context: GraphicsDeviceContext? = try makeDevice()
     let expectsService: Bool
     #if DEBUG
         expectsService = true

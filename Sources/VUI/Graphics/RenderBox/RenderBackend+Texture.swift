@@ -9,6 +9,17 @@ import Foundation
 import VVD
 
 extension RenderBackend {
+    func fullTextureVertices() -> [_Vertex] {
+        [
+            .init(position: (-1, -1), texcoord: (0, 1), color: (1, 1, 1, 1)),
+            .init(position: (-1, 1), texcoord: (0, 0), color: (1, 1, 1, 1)),
+            .init(position: (1, -1), texcoord: (1, 1), color: (1, 1, 1, 1)),
+            .init(position: (1, -1), texcoord: (1, 1), color: (1, 1, 1, 1)),
+            .init(position: (-1, 1), texcoord: (0, 0), color: (1, 1, 1, 1)),
+            .init(position: (1, 1), texcoord: (1, 0), color: (1, 1, 1, 1))
+        ]
+    }
+
     // Inputs are resolved before a destination encoder is opened. In
     // particular, a source backend's queued work must finish before sampling.
     func copyTexture(_ texture: Texture, to target: Texture,

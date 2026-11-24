@@ -97,13 +97,19 @@ struct FilledPrimitive {
         self.color = color
     }
 
-    init?(path: Path, color: Color.Resolved, opacity: Float = 1) {
+    init?(path: Path, color: Color.Resolved, opacity: Float = 1, colorSpace: RBColorSpace = .sRGB) {
         guard let coverage = RBCoverage.Primitive(path: path) else { return nil }
         self.coverage = coverage
         let h = Self.half
         let alpha = h(h(color.opacity) * h(opacity))
-        self.color = SIMD4(h(h(color.red) * alpha), h(h(color.green) * alpha),
-                           h(h(color.blue) * alpha), alpha)
+        self.color = Self.premultiplied(color, alpha: alpha, in: colorSpace)
+    }
+
+    private static func premultiplied(_ color: Color.Resolved, alpha: Float, in space: RBColorSpace) -> SIMD4<Float> {
+        let linear = space == .linearSRGB
+        return SIMD4(half(half(linear ? color.linearRed : color.red) * alpha),
+                     half(half(linear ? color.linearGreen : color.green) * alpha),
+                     half(half(linear ? color.linearBlue : color.blue) * alpha), alpha)
     }
 
     private static func half(_ value: Float) -> Float { Float(Float16(value)) }
@@ -130,8 +136,7 @@ struct FilledPrimitive {
         strokeWidth = line.width
         let h = Self.half
         let alpha = h(color.opacity)
-        self.color = SIMD4(h(h(color.red) * alpha), h(h(color.green) * alpha),
-                           h(h(color.blue) * alpha), alpha)
+        self.color = Self.premultiplied(color, alpha: alpha, in: .sRGB)
         // Simplified paths retain the selected shape mode. Direct ordinary
         // lines use hard coverage; a coincident round endpoint keeps its disk.
         isAntialiased = line.direction == .zero || line.preservesShapeMode

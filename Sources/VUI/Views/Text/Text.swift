@@ -116,16 +116,17 @@ struct GraphTextResolutionContext: TextResolutionContext {
 
     func resolveTextAttachment(_ image: Image) -> ImageDrawing? {
         var resolved: ImageDrawing
-        if let provider = image.provider as? TextureImageProvider {
-            resolved = ImageDrawing(provider.resolvedImage)
-        } else if let symbol = image.provider.makeVectorSymbol() {
+        if let symbol = image.provider.makeVectorSymbol() {
             resolved = ImageDrawing(
                 symbol: symbol.applyingEffectiveFontMetrics(in: environment)
             )
         } else if let svg = image.provider.makeSVG() {
             resolved = ImageDrawing(svg: svg)
         } else {
-            return nil
+            let inputs = ImageResolutionContext(environment: environment)
+            let attachment = image.provider.resolve(in: inputs, using: nil)
+            guard case .texture = attachment.image.contents else { return nil }
+            return ImageDrawing(attachment)
         }
         resolved.applyResizingProvider(image.provider)
         return resolved

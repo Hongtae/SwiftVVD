@@ -498,7 +498,7 @@ extension RBDisplayList {
                 guard clip.next == nil, clip.clip.mode == 0 else { return false }
                 if !clip.isRectangular {
                     guard let primitive = clip.clip as? GenericClip<RBCoverage.Primitive>,
-                          primitive.alpha == 1, primitive.transform == transform,
+                          primitive.alpha == 1, Self.isFiniteInvertible(primitive.transform),
                           primitive.coverage.kind == 2, primitive.coverage.mode == 1,
                           primitive.coverage.flags == 0, primitive.coverage.aspect == 1,
                           primitive.coverage.strokeWidth == 0,

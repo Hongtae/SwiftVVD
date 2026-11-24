@@ -478,22 +478,27 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
         }
     }
 
-    func testPrimitiveCircleNormalizationPreservesShadowAlpha() throws {
-        let device = try device()
-        guard device.device.features.isSuperset(of: [.float16Arithmetic, .float16InputOutput]) else {
-            throw XCTSkip("Exact shadow alpha requires typed half output")
-        }
-        var recorded = recording()
-        draw(&recorded, basis: bases[3].1, order: "style", shape: "circle", radius: 12)
-        let contents = try XCTUnwrap(recorded.recording).moveContents()
-        let live = try render(device, scale: 2) {
-            draw(&$0, basis: bases[3].1, order: "style", shape: "circle", radius: 12)
-        }
-        let replayed = try render(device, scale: 2) { contents.draw(in: $0) }
-        XCTAssertEqual(live, replayed)
-        for (x, y) in [(163, 61), (163, 91)] {
-            let offset = (y * 512 + x) * 4
-            XCTAssertEqual(Array(live[offset..<offset + 4]), [0, 0, 0, 2], "Shadow at (\(x), \(y))")
+    @MainActor
+    func testPrimitiveCircleNormalizationPreservesShadowAlpha() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            if ProcessInfo.processInfo.environment["VUI_PRIMITIVE_FORCE_FLOAT_OUTPUT"] == "1" {
+                throw XCTSkip("Exact shadow alpha requires typed half output")
+            }
+            guard device.device.features.isSuperset(of: [.float16Arithmetic, .float16InputOutput]) else {
+                throw XCTSkip("Exact shadow alpha requires typed half output")
+            }
+            var recorded = recording()
+            draw(&recorded, basis: bases[3].1, order: "style", shape: "circle", radius: 12)
+            let contents = try XCTUnwrap(recorded.recording).moveContents()
+            let live = try render(device, scale: 2) {
+                draw(&$0, basis: bases[3].1, order: "style", shape: "circle", radius: 12)
+            }
+            let replayed = try render(device, scale: 2) { contents.draw(in: $0) }
+            XCTAssertEqual(live, replayed)
+            for (x, y) in [(163, 61), (163, 91)] {
+                let offset = (y * 512 + x) * 4
+                XCTAssertEqual(Array(live[offset..<offset + 4]), [0, 0, 0, 2], "Shadow at (\(x), \(y))")
+            }
         }
     }
 

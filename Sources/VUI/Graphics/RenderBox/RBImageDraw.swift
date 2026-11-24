@@ -47,7 +47,9 @@ struct RBImageDraw {
         }
         var constants = geometry.constants
         constants.append(Data(count: max(0, 40 - constants.count)))
-        let imageFlags = flags | (image.coordinateMode == 2 ? 32 : 0)
+        let tiledCoordinates: UInt32 = image.coordinateMode == 2 ? 1 << 5 : 0
+        let nearestCoordinates: UInt32 = image.image.interpolation == .none ? 1 << 6 : 0
+        let imageFlags = flags | tiledCoordinates | nearestCoordinates
         let imageWords = (tint.x, tint.y, tint.z, tint.w, imageFlags, lowering.alpha, depth)
         withUnsafeBytes(of: imageWords) { constants.append(contentsOf: $0) }
         let window = (image.window.origin.x, image.window.origin.y, image.window.size.x, image.window.size.y)

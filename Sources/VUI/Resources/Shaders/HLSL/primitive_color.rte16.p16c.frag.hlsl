@@ -109,7 +109,8 @@ PRIMITIVE_OUTPUT_TYPE primitive_color(FragmentInput input) : COLOR_OUTPUT
     float coverage;
     if (constants.mode == 2)
     {
-        float t = saturate(roundHalf(roundHalf(-d * constants.distanceScale) + 0.5));
+        // The distance ramp is rounded once before the two Half cubics.
+        float t = saturate(roundHalf(mad(-d, constants.distanceScale, 0.5)));
         coverage = cubic(cubic(t));
     }
 #if defined(INVERTED_COVERAGE) || defined(HARD_COVERAGE)

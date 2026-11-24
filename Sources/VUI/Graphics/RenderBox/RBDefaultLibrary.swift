@@ -153,7 +153,11 @@ final class RBDefaultLibrary: Sendable {
         }
 
         shaderFunctions[.vertexColor] = try loadFragmentFunction("vertex_color.frag")
-        shaderFunctions[.passPlane] = try loadFragmentFunction("pass_plane.frag")
+        shaderFunctions[.passPlane] = try loadFragmentFunction(primitiveOutputUsesFloat16
+            ? "pass_plane.16.frag" : "pass_plane.frag")
+        if !primitiveOutputUsesFloat16 && device.features.contains(.colorAttachmentInput) {
+            shaderFunctions[.passPlaneSourceOver] = try loadFragmentFunction("pass_plane_source_over.p16c.frag")
+        }
         shaderFunctions[.vertexColorLinear] = try loadFragmentFunction("vertex_color_linear.frag")
         shaderFunctions[.solidColor] = ShaderFunctions(
             vertexFunction: try loadShader("solid_color.vert"),
@@ -258,6 +262,8 @@ final class RBDefaultLibrary: Sendable {
         shaderFunctions[.imageAlpha] = try loadFragmentFunction("draw_image_alpha.frag")
         shaderFunctions[.imagePrimitive] = try loadFragmentFunction("primitive_image.rte16.wout.frag")
         shaderFunctions[.imagePrimitiveBlend] = try loadFragmentFunction("primitive_image_blend.rte16.wout.frag")
+        shaderFunctions[.imagePrimitiveQuadratic] = try loadFragmentFunction("primitive_image_quadratic.rte16.wout.frag")
+        shaderFunctions[.imagePrimitiveBlendQuadratic] = try loadFragmentFunction("primitive_image_blend_quadratic.rte16.wout.frag")
         shaderFunctions[.imageClipInverse] = try loadFragmentFunction("clip_image_inverse.frag")
         shaderFunctions[.tiledImage] = try loadFragmentFunction("draw_tiled_image.frag")
         shaderFunctions[.tiledImagePrimitive] = ShaderFunctions(

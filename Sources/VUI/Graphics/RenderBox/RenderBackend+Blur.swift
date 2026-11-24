@@ -9,11 +9,12 @@ import Foundation
 import VVD
 
 extension RenderBackend {
+    @discardableResult
     func applyBlur(
         radii: SIMD2<Float>, options: GraphicsContext.BlurOptions, viewport: CGRect,
         outputScissor: ScissorRect?,
         linearColor: Bool = false
-    ) {
+    ) -> Bool {
         let dithers = options.contains(.dithersResult)
         let renderer = RBFilter.BlurRenderer(
             radii: radii,
@@ -26,7 +27,7 @@ extension RenderBackend {
         if opaqueLinear {
             // Opaque normalization consumes encoded premultiplied input
             // through the linear view, without an alpha-resolve stage.
-            guard let view = input.makeTextureView(pixelFormat: format) else { return }
+            guard let view = input.makeTextureView(pixelFormat: format) else { return false }
             input = view
         } else if linearColor {
             guard
@@ -43,16 +44,16 @@ extension RenderBackend {
                                            clearColor: .clear,
                                            useStencil: false,
                                            useMSAA: false)
-            else { return }
+            else { return false }
             let encoded = encodeDrawCommand(
                 renderPass: pass,
                 shader: .filterSrgbToLinear,
                 stencil: .ignore,
-                vertices: blurFrameVertices(),
+                vertices: fullTextureVertices(),
                 texture: input,
                 blendState: .opaque)
             pass.end()
-            guard encoded else { return }
+            guard encoded else { return false }
             input = texture
         }
         while let step = renderer.nextPass() {
@@ -68,7 +69,7 @@ extension RenderBackend {
                             width: step.size.x,
                             height: step.size.y,
                             usage: [.renderTarget, .sampled]))
-                else { return }
+                else { return false }
                 target = scratch
             }
             let passViewport = CGRect(
@@ -80,7 +81,7 @@ extension RenderBackend {
                                            clearColor: .clear,
                                            useStencil: false,
                                            useMSAA: false)
-            else { return }
+            else { return false }
             if step.completes, let outputScissor {
                 pass.encoder.setScissorRect(outputScissor)
             }
@@ -102,12 +103,12 @@ extension RenderBackend {
                 pixelSampleScale: step.sampleScale,
                 usesSRGBTransport: opaqueLinear)
             pass.end()
-            guard encoded else { return }
+            guard encoded else { return false }
             input = target
         }
         if linearColor {
             guard let encodedView = input.makeTextureView(
-                pixelFormat: format == .bgra8Unorm_srgb ? .bgra8Unorm : .rgba8Unorm) else { return }
+                pixelFormat: format == .bgra8Unorm_srgb ? .bgra8Unorm : .rgba8Unorm) else { return false }
             if opaqueLinear && dithers {
                 input = encodedView
             } else {
@@ -116,21 +117,21 @@ extension RenderBackend {
                     guard let scratch = commandBuffer.device.makeTexture(descriptor: TextureDescriptor(
                         textureType: .type2D, pixelFormat: renderTargets.colorFormat,
                         width: renderTargets.width, height: renderTargets.height,
-                        usage: [.renderTarget, .sampled])) else { return }
+                        usage: [.renderTarget, .sampled])) else { return false }
                     target = scratch
                 } else {
                     target = renderTargets.composited
                 }
                 guard let pass = beginRenderPass(viewport: viewport, renderTarget: target,
                     loadAction: .clear, clearColor: .clear, useStencil: false, useMSAA: false)
-                else { return }
+                else { return false }
                 if let outputScissor { pass.encoder.setScissorRect(outputScissor) }
                 let encoded = encodeDrawCommand(renderPass: pass,
                     shader: opaqueLinear ? .image : .filterResolveLinear,
-                    stencil: .ignore, vertices: blurFrameVertices(), texture: encodedView,
+                    stencil: .ignore, vertices: fullTextureVertices(), texture: encodedView,
                     blendState: .opaque)
                 pass.end()
-                guard encoded else { return }
+                guard encoded else { return false }
                 input = target
             }
         }
@@ -139,7 +140,7 @@ extension RenderBackend {
             // resolve, in the receiving pass's pixel coordinates.
             guard let pass = beginRenderPass(viewport: viewport,
                 renderTarget: renderTargets.composited, loadAction: .clear,
-                clearColor: .clear, useStencil: false, useMSAA: false) else { return }
+                clearColor: .clear, useStencil: false, useMSAA: false) else { return false }
             if let outputScissor { pass.encoder.setScissorRect(outputScissor) }
             var paint = RBFill.Image(image: GraphicsImage(texture: input, scale: 1),
                 transform: .identity, tint: SIMD4(repeating: 1), usesImageAlpha: false)
@@ -151,7 +152,7 @@ extension RenderBackend {
                 .init(binding: 0, type: .textureSampler, arrayLength: 1),
                 .init(binding: 1, type: .storageBuffer, arrayLength: 1)])) else {
                 pass.end()
-                return
+                return false
             }
             bindings.setTexture(input, binding: 0)
             bindings.setSamplerState(deviceResources.nearestSampler, binding: 0)
@@ -159,24 +160,14 @@ extension RenderBackend {
             bindings.setBuffer(noise, offset: 0, length: noise.length, binding: 1)
             let encoded = constants.withUnsafeBytes {
                 encodeDrawCommand(renderPass: pass, shader: .layerImage, stencil: .ignore,
-                    vertices: blurFrameVertices(), texture: input, blendState: .opaque,
+                    vertices: fullTextureVertices(), texture: input, blendState: .opaque,
                     fragmentConstants: $0, bindings: bindings)
             }
             pass.end()
-            guard encoded else { return }
+            guard encoded else { return false }
         }
         renderTargets.switchSourceToComposited()
-    }
-
-    private func blurFrameVertices() -> [_Vertex] {
-        [
-            .init(position: (-1, -1), texcoord: (0, 1), color: (1, 1, 1, 1)),
-            .init(position: (-1, 1), texcoord: (0, 0), color: (1, 1, 1, 1)),
-            .init(position: (1, -1), texcoord: (1, 1), color: (1, 1, 1, 1)),
-            .init(position: (1, -1), texcoord: (1, 1), color: (1, 1, 1, 1)),
-            .init(position: (-1, 1), texcoord: (0, 0), color: (1, 1, 1, 1)),
-            .init(position: (1, 1), texcoord: (1, 0), color: (1, 1, 1, 1))
-        ]
+        return true
     }
 
     func encodeBlurFilter(

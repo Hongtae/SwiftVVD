@@ -276,7 +276,7 @@ final class GraphicsContextPassLifecycleTests: XCTestCase {
                     antialiased: false, coordinates: coordinates))
                 XCTAssertTrue(backend.applyMask(to: texture,
                     mask: backend.deviceResources.defaultMaskTexture,
-                    viewport: coordinates.viewport, filteredClip: clipped))
+                    viewport: coordinates.viewport, clip: clipped))
                 // Observe the sampled coverage through a dedicated readable target.
                 // Its original descriptor only asks for rendering and sampling.
                 let output = try XCTUnwrap(commands.device.makeTexture(descriptor: TextureDescriptor(
@@ -307,6 +307,53 @@ final class GraphicsContextPassLifecycleTests: XCTestCase {
         }
     }
 
+    func testCopyWaitsForTheDefaultMaskFromAnotherQueue() throws {
+        let device = try makeGraphicsTestDeviceContext()
+        let producer = try XCTUnwrap(device.renderQueue())
+        guard let consumer = device.device.makeCommandQueue(flags: .render),
+              let release = device.device.makeCommandQueue(flags: .render) else {
+            throw XCTSkip("The blocked upload requires three independent queues")
+        }
+        let gate = try XCTUnwrap(device.device.makeSemaphore())
+        let unblock = try XCTUnwrap(release.makeCommandBuffer())
+        unblock.encodeSignalSemaphore(gate, value: 1)
+        var released = false
+        defer { if !released { XCTAssertNoThrow(try unblock.commit()) } }
+        let block = try XCTUnwrap(producer.makeCommandBuffer())
+        block.encodeWaitSemaphore(gate, value: 1)
+        try block.commit()
+
+        let owner = RBDevice(device: device.device)
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: producer,
+                                                                           renderDevice: owner.rbDevice))
+        let commands = try XCTUnwrap(consumer.makeCommandBuffer())
+        let frame = RBRenderFrame(device: owner.rbDevice, commandBuffer: commands)
+        let bounds = CGRect(origin: .zero, size: size)
+        let backend = try XCTUnwrap(RenderBackend.makeRoot(resolution: size, commandBuffer: commands,
+                                                           renderFrame: frame))
+        XCTAssertTrue(resources === backend.deviceResources)
+        for (target, color) in [(backend.renderTargets.backdrop, BackendColor.red),
+                                (backend.renderTargets.source, .clear)] {
+            try XCTUnwrap(backend.beginRenderPass(viewport: bounds, renderTarget: target, loadAction: .clear,
+                clearColor: color, useStencil: false, useMSAA: false)).end()
+        }
+        XCTAssertTrue(backend.compose(viewport: bounds, blendMode: .copy, opacity: 1, coverage: nil,
+                                     preservesZeroAlphaColor: false, normalizesSource: false))
+        backend.finish()
+        let done = DispatchSemaphore(value: 0)
+        commands.addCompletedHandler { _, error in
+            XCTAssertNil(error)
+            done.signal()
+        }
+        try commands.commit()
+        XCTAssertEqual(done.wait(timeout: .now() + 0.1), .timedOut)
+        try unblock.commit()
+        released = true
+        XCTAssertEqual(done.wait(timeout: .now() + 10), .success)
+        XCTAssertEqual(try readGraphicsRGBA8(backend.renderTargets.backdrop, device: device),
+                       [UInt8](repeating: 0, count: Int(size.width * size.height) * 4))
+    }
+
     func testWindowResourceCacheRetriesRejectedMaskSubmissions() throws {
         let device = try makeGraphicsTestDeviceContext()
         let queue = SignalObservingQueue(try XCTUnwrap(device.renderQueue()),
@@ -329,8 +376,12 @@ final class GraphicsContextPassLifecycleTests: XCTestCase {
 
     func testGeneratedImageFinishesPassBeforeSignalingProduction() throws {
         let device = try makeGraphicsTestDeviceContext()
+        let base = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: base,
+            renderDevice: RBDevice.sharedDevice(base.device).rbDevice))
+        defer { withExtendedLifetime(resources) {} }
         for threshold in [false, true] {
-            let queue = SignalObservingQueue(try XCTUnwrap(device.renderQueue()))
+            let queue = SignalObservingQueue(base)
             let viewport = CGRect(origin: .zero, size: size)
             let context = GraphicsContext(
                 recording: RBDisplayList(viewport: viewport), environment: .init(),

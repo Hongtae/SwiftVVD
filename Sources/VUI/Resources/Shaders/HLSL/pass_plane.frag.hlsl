@@ -5,6 +5,10 @@
 //  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
+#ifndef PRIMITIVE_OUTPUT_TYPE
+#define PRIMITIVE_OUTPUT_TYPE float4
+#endif
+
 struct Paint
 {
     float4 color;
@@ -12,7 +16,7 @@ struct Paint
 
 [[vk::push_constant]] ConstantBuffer<Paint> paint;
 
-float4 pass_plane() : SV_Target0
+PRIMITIVE_OUTPUT_TYPE pass_plane() : SV_Target0
 {
-    return paint.color;
+    return PRIMITIVE_OUTPUT_TYPE(paint.color);
 }

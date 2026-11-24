@@ -70,8 +70,13 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         let coverageOnly = blend.clipMode != nil
         let tint = fill.prepareTint(in: pass.colorSpace, alpha: alpha * (coverageOnly ? 1 : Float16(options.opacity)))
         guard let texture = state.preparedImage(for: self) else { return false }
+        // The prepared texture describes the components delivered by its sampler.
+        let decodeSRGB: UInt32 = 1 << 2
+        let encodeSRGB: UInt32 = 1 << 8
+        let transfer: UInt32 = (texture.colorSpace ?? .sRGB) == pass.colorSpace ? 0 :
+            pass.colorSpace == .linearSRGB ? decodeSRGB : encodeSRGB
         let flags: UInt32 = (masked ? 1 : 0) | (fill.usesImageAlpha ? 2 : 0) |
-            (pass.colorSpace == .linearSRGB ? 4 : 0) | (pass.usesScalarColor ? 8 : 0) |
+            transfer | (pass.usesScalarColor ? 8 : 0) |
             (blend.clipMode == 1 ? 16 : 0) | (!coverageOnly && blend != .normal ? blend.function << 16 : 0)
             | (RenderBackend.usesRGBA8LinearFiltering(texture.gpuTexture,
                 interpolation: fill.image.interpolation) ? 128 : 0)

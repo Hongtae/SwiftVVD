@@ -356,7 +356,7 @@ final class RenderedImageProviderBox: AnyImageProviderBox, @unchecked Sendable {
             tracker.reset()
             let tracked = EnvironmentValues(environment._plist, tracker: tracker)
             let scale = tracked.displayScale
-            let image = context.renderImage(size: size, environment: tracked, renderer: renderer)
+            let image = context.renderImage(size: size, environment: tracked, options: options, renderer: renderer)
             cached = image.map { CachedImage(tracker: tracker, image: $0, scale: scale) }
             cachedImage.withLock { $0 = cached }
         }
@@ -387,6 +387,10 @@ final class TextureImageProvider: AnyImageProviderBox, @unchecked Sendable {
     }
 
     override func resolveImage(in context: GraphicsContext) -> Image.Resolved {
+        resolvedImage
+    }
+
+    override func resolve(in context: ImageResolutionContext, using drawing: GraphicsContext?) -> Image.Resolved {
         resolvedImage
     }
 
@@ -2451,6 +2455,24 @@ extension Image {
         case low
         case medium
         case high
+    }
+
+    struct InterpolationProvider: ImageProvider, ImageProviderBackend {
+        var base: Image
+        var interpolation: Interpolation
+
+        var backendProvider: AnyImageProviderBox { base.provider }
+
+        func resolve(in context: ImageResolutionContext, using drawing: GraphicsContext?) -> Image.Resolved {
+            var resolved = base.provider.resolve(in: context, using: drawing)
+            resolved.image.interpolation = interpolation
+            return resolved
+        }
+    }
+
+    /// Sets the interpolation quality used when rendering this image at a different size.
+    public func interpolation(_ interpolation: Image.Interpolation) -> Image {
+        Image(provider: ImageProviderBox(InterpolationProvider(base: self, interpolation: interpolation)))
     }
 }
 

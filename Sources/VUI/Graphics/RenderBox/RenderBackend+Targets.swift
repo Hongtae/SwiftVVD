@@ -91,7 +91,7 @@ extension RenderBackend {
         targets.backdrop = extended.backdrop
         targets.composited = extended.composited
         targets.temporary = extended.temporary
-        targets.renderTargetMSAA = extended.renderTargetMSAA
+        targets.renderTargetMSAA = nil
         return true
     }
 }

@@ -62,6 +62,15 @@ public struct SVG: Equatable {
 
     public let viewBox: CGRect
     public let intrinsicSize: CGSize?
+    enum Drawing: Equatable {
+        case layer(index: Int, opacity: Double)
+        case group(opacity: Double, children: [Drawing])
+    }
+
+    let drawings: [Drawing]
+
+    // The public layer projection includes inherited opacity. Rendering retains
+    // group boundaries so that overlapping children share a single composite.
     public let layers: [Layer]
 
     public init(
@@ -72,6 +81,7 @@ public struct SVG: Equatable {
         self.viewBox = viewBox
         self.intrinsicSize = intrinsicSize
         self.layers = layers
+        self.drawings = layers.enumerated().map { .layer(index: $0.offset, opacity: $0.element.opacity) }
     }
 
     public init(contentsOf url: URL) throws {
@@ -93,11 +103,10 @@ public struct SVG: Equatable {
         guard viewBox.width > 0, viewBox.height > 0 else {
             throw ParsingError.invalidViewport
         }
-        self.init(
-            viewBox: viewBox,
-            intrinsicSize: document.intrinsicSize,
-            layers: document.layers
-        )
+        self.viewBox = viewBox
+        self.intrinsicSize = document.intrinsicSize
+        self.drawings = document.drawings
+        self.layers = document.layers
     }
 
     public init(source: String) throws {
@@ -116,11 +125,14 @@ private final class SVGDocumentParser: NSObject, XMLParserDelegate {
         var strokeStyle = StrokeStyle()
         var transform = CGAffineTransform.identity
         var opacity = 1.0
+        var inheritedOpacity = 1.0
+        var groupStart: Int?
         var isVisible = true
     }
 
     var viewBox: CGRect?
     var intrinsicSize: CGSize?
+    var drawings: [SVG.Drawing] = []
     var layers: [SVG.Layer] = []
     var failure: SVG.ParsingError?
 
@@ -150,11 +162,18 @@ private final class SVGDocumentParser: NSObject, XMLParserDelegate {
         }
 
         var state = states.last ?? State()
+        state.opacity = 1
+        state.groupStart = nil
         guard apply(attributes, to: &state, parser: parser) else { return }
 
         if ["defs", "clippath", "mask", "symbol"].contains(name) {
             state.isVisible = false
         }
+        let path = state.isVisible ? makePath(element: name, attributes: attributes, parser: parser) : nil
+        if path == nil, state.opacity != 1 {
+            state.groupStart = drawings.count
+        }
+        state.inheritedOpacity *= state.opacity
         states.append(state)
 
         if name == "style" {
@@ -162,15 +181,7 @@ private final class SVGDocumentParser: NSObject, XMLParserDelegate {
             return
         }
 
-        guard state.isVisible,
-              let path = makePath(
-                element: name,
-                attributes: attributes,
-                parser: parser
-              ) else {
-            return
-        }
-        guard !path.isEmpty else { return }
+        guard let path, !path.isEmpty else { return }
 
         var styles: [SVG.Style] = []
         if let fill = state.fill, state.fillOpacity > 0 {
@@ -190,10 +201,11 @@ private final class SVGDocumentParser: NSObject, XMLParserDelegate {
             ))
         }
         guard !styles.isEmpty else { return }
+        drawings.append(.layer(index: layers.count, opacity: state.opacity))
         layers.append(SVG.Layer(
             path: path,
             transform: state.transform,
-            opacity: state.opacity,
+            opacity: state.inheritedOpacity,
             styles: styles
         ))
     }
@@ -323,8 +335,9 @@ private final class SVGDocumentParser: NSObject, XMLParserDelegate {
             appendClassStyleRules(from: styleSheetText)
             self.styleSheetText = nil
         }
-        if !states.isEmpty {
-            states.removeLast()
+        if let state = states.popLast(), let start = state.groupStart, start < drawings.count {
+            let children = Array(drawings[start...])
+            drawings.replaceSubrange(start..., with: [.group(opacity: state.opacity, children: children)])
         }
     }
 
@@ -402,7 +415,7 @@ private final class SVGDocumentParser: NSObject, XMLParserDelegate {
                 fail(.invalidAttribute(name: "opacity", value: value), parser: parser)
                 return false
             }
-            state.opacity *= opacity
+            state.opacity = opacity
         }
         if let value = attributes["display"], value.lowercased() == "none" {
             state.isVisible = false

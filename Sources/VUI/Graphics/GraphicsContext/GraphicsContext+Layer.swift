@@ -161,7 +161,23 @@ extension GraphicsContext {
 
     func drawRecordedLayer(_ contents: any RBLayerExecutionContents,
                            transform contentsTransform: CGAffineTransform = .identity,
-                           effect: RBDisplayList.Layer.Effect = .init()) {
+                           effect: RBDisplayList.Layer.Effect = .init(),
+                           isMaskPlane: Bool = false) {
+        // A lone backdrop reads the receiving destination through its clip.
+        // An isolated destructive group still composites its transparent exterior.
+        if effect.isEmpty, blendMode.mayDiscardAlpha,
+           let layer = contents.rootLayer, layer.firstFilter == nil, layer.scale == 0,
+           layer.flags & 0x144f == 0, let item = layer.singleItem,
+           item.style == nil, item.blendMode == .normal,
+           case let .shading(shading, bounds)? = item.recording?.contents,
+           case .backdrop = shading.properties.first {
+            var receiver = self
+            receiver.copyOnWrite()
+            receiver.transform = contentsTransform
+            item.state.apply(to: &receiver)
+            receiver.draw(shading: shading, bounds: bounds)
+            return
+        }
         if effect.isEmpty,
            storage.destinationList.builder.drawPreparedLayer(contents, transform: contentsTransform, in: self) {
             return
@@ -287,7 +303,7 @@ extension GraphicsContext {
             // The group already tried preparation with its recording bridge.
             // This closure is the raster executor and requires a backend.
             preparesStyle: false,
-            content: { $0.drawRecordedLayer(contents, transform: contentsTransform, effect: effect) }) { return }
+            content: { $0.drawRecordedLayer(contents, transform: contentsTransform, effect: effect, isMaskPlane: isMaskPlane) }) { return }
         // Keep the unmasked input extent separate from the final group domain.
         // A cropped source still composites transparent pixels over the entire
         // receiving viewport for destructive blend modes.
@@ -350,7 +366,7 @@ extension GraphicsContext {
             pixelExtent = nil
         }
         rasterizeLayer(hasContents: contents.hasLayerContents, pixelExtent: pixelExtent,
-                       effect: effect, inputBounds: effect.projection == nil ? nil : bounds) { layer in
+                       effect: effect, inputBounds: effect.projection == nil ? nil : bounds, isMaskPlane: isMaskPlane) { layer in
             layer.transform = contentsTransform
             contents.draw(in: layer)
         }
@@ -359,7 +375,7 @@ extension GraphicsContext {
     private func rasterizeLayer(hasContents: Bool = true,
                                 pixelExtent: CGRect? = nil,
                                 effect: RBDisplayList.Layer.Effect = .init(),
-                                inputBounds: CGRect? = nil,
+                                inputBounds: CGRect? = nil, isMaskPlane: Bool = false,
                                 environment: EnvironmentValues? = nil,
                                 sharingResourcesFrom source: Storage? = nil,
                                 content: (inout GraphicsContext) throws -> Void) rethrows {
@@ -372,7 +388,8 @@ extension GraphicsContext {
             // Keep the original destination independent of callback value
             // replacement, and retain its borrowed state until scope exit.
             let source = context
-            defer { compositeRasterizedLayer(source, hasContents: hasContents, effect: effect) }
+            defer { compositeRasterizedLayer(source, hasContents: hasContents, effect: effect,
+                                             projectionInput: isMaskPlane ? nil : inputBounds) }
             try content(&context)
         } else {
             Log.error("GraphicsContext error: failed to create new context.")
@@ -380,7 +397,7 @@ extension GraphicsContext {
     }
 
     private func compositeRasterizedLayer(_ context: GraphicsContext, hasContents: Bool,
-                                          effect: RBDisplayList.Layer.Effect) {
+                                          effect: RBDisplayList.Layer.Effect, projectionInput: CGRect?) {
         if storage.state.pointee.style == nil,
            !drawingBackend.copiesLayerContents, blendMode.mayDiscardAlpha,
            context.contentBoundsState.bounds.isNull || context.contentBoundsState.bounds.isEmpty {
@@ -409,8 +426,8 @@ extension GraphicsContext {
             textureFrame: context.viewport,
             scissor: effect.projection == nil ? destination.sourceScissorRect : nil) {
             if let projection = effect.projection {
-                destination.applyFilter(filter: .projectionTransform(projection.value.projectionTransform),
-                    options: [], sourceDiscarded: false)
+                guard destination.applyFilter(filter: .projectionTransform(projection.value.projectionTransform),
+                    options: [], sourceDiscarded: false, projectionInput: projectionInput) else { return }
             }
             // A custom shader can create alpha from a retained transparent
             // command. Keep its geometric group domain independently of ink.

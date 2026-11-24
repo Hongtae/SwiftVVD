@@ -97,6 +97,8 @@ extension RenderBackend {
         }
         guard encodeDrawCommand(renderPass: pass, shader: .vertexColor, stencil: stencil,
             vertices: vertices, texture: nil, blendState: .opaque) else { return nil }
+        if case let .fill(_, _, scissor, _) = coverage,
+           !endSourcePass(pass, scissor: scissor, target: texture) { return nil }
         return texture
     }
 }

@@ -42,6 +42,7 @@ final class GeneratedImageCommandFailureTests: XCTestCase {
         let delivered = DispatchSemaphore(value: 0)
         let factoryEntered = DispatchSemaphore(value: 0)
         let allowFactory = DispatchSemaphore(value: 0)
+        let observesCopy: Bool
         private let holdFirstFactory: Bool
         private let holdCompletion: Bool
         private let factories = Mutex(0)
@@ -52,7 +53,8 @@ final class GeneratedImageCommandFailureTests: XCTestCase {
         var flags: CommandQueueFlags { base.flags }
 
         init(_ base: CommandQueue, errors: [CommandBufferError?], holdFirstFactory: Bool = false,
-             holdCompletion: Bool = true) {
+             holdCompletion: Bool = true, observesCopy: Bool = false) {
+            self.observesCopy = observesCopy
             self.base = base
             self.errors = errors
             self.holdFirstFactory = holdFirstFactory
@@ -80,6 +82,7 @@ final class GeneratedImageCommandFailureTests: XCTestCase {
         private final class Buffer: CommandBuffer, @unchecked Sendable {
             let base: CommandBuffer
             let queue: CompletionQueue
+            private var rendered = false
             var commandQueue: CommandQueue { queue }
             var device: GraphicsDevice { base.device }
             var status: CommandBufferStatus { base.status }
@@ -90,7 +93,8 @@ final class GeneratedImageCommandFailureTests: XCTestCase {
             }
 
             func makeRenderCommandEncoder(descriptor: RenderPassDescriptor) -> RenderCommandEncoder? {
-                base.makeRenderCommandEncoder(descriptor: descriptor)
+                rendered = true
+                return base.makeRenderCommandEncoder(descriptor: descriptor)
             }
             func makeComputeCommandEncoder() -> ComputeCommandEncoder? { base.makeComputeCommandEncoder() }
             func makeCopyCommandEncoder() -> CopyCommandEncoder? { base.makeCopyCommandEncoder() }
@@ -106,6 +110,12 @@ final class GeneratedImageCommandFailureTests: XCTestCase {
                 base.addCompletedHandler(handler)
             }
             func addCompletedHandler(_ handler: @escaping @Sendable (CommandBuffer, CommandBufferError?) -> Void) {
+                // Inject the result into the operation under test. A generated
+                // image may also initialize its device's mask on this queue.
+                guard rendered || queue.observesCopy else {
+                    base.addCompletedHandler(handler)
+                    return
+                }
                 let index = queue.requests.withLock { value in
                     defer { value += 1 }
                     return value
@@ -122,6 +132,54 @@ final class GeneratedImageCommandFailureTests: XCTestCase {
                 }
             }
             func commit() throws(CommandBufferError) { try base.commit() }
+        }
+    }
+
+    @MainActor
+    func testFailedBitmapTransferInvalidatesDerivedTexturesAndRetriesOriginal() async throws {
+        final class StagingDevice: GraphicsDeviceFeatureMask, @unchecked Sendable {
+            override func makeTextureBuffer(pixelFormat: PixelFormat, width: Int, height: Int) -> TextureBuffer? {
+                nil
+            }
+        }
+
+        try await withGraphicsTestDeviceContext { backend in
+            let device = StagingDevice(backend.device, features: backend.device.features)
+            let base = device.wrapping(try XCTUnwrap(backend.renderQueue()))
+            let queue = CompletionQueue(base, errors: [.executionFailed(message: "bitmap transfer"), nil],
+                                        observesCopy: true)
+            let commands = try XCTUnwrap(queue.makeCommandBuffer())
+            let consumer = try XCTUnwrap(base.makeCommandBuffer())
+            let logical = RBDevice(device: device).rbDevice
+            let frame = RBRenderFrame(device: logical, commandBuffer: commands)
+            let bitmap = try XCTUnwrap(VVD.Image(width: 1, height: 1, pixelFormat: .rgb8, data: Data([255, 0, 0])))
+            let header = ImageTexture(bitmap: bitmap, colorSpace: .sRGB)
+            let cache = RBTextureCache(source: header, device: logical)
+            try withExtendedLifetime(header) {
+                let original = try logical.withQueueContext {
+                    try XCTUnwrap(cache.prepareBitmap(in: frame, commands: commands))
+                }
+                XCTAssertEqual(queue.arrived.wait(timeout: .now() + 10), .success)
+                let view = RBTexture(texture: original.texture, parent: original)
+                let derived = RBTexture(texture: original.texture)
+                _ = derived.setPreparation(on: consumer, source: view)
+                XCTAssertTrue(derived.canSample(on: consumer))
+                queue.release.signal()
+                XCTAssertEqual(queue.delivered.wait(timeout: .now() + 10), .success)
+                for texture in [original, view, derived] {
+                    XCTAssertFalse(texture.canSample(on: consumer))
+                    XCTAssertFalse(texture.prepareForSampling(on: consumer))
+                }
+
+                let retry = try logical.withQueueContext {
+                    try XCTUnwrap(cache.prepareBitmap(in: frame, commands: commands))
+                }
+                XCTAssertFalse(original === retry)
+                queue.release.signal()
+                XCTAssertEqual(queue.delivered.wait(timeout: .now() + 10), .success)
+                XCTAssertTrue(retry.prepareForSampling(on: consumer))
+                XCTAssertEqual(queue.deliveryFailures.withLock { $0 }, 0)
+            }
         }
     }
 
@@ -185,7 +243,13 @@ final class GeneratedImageCommandFailureTests: XCTestCase {
             ]
             for profile in 0...1 {
                 for mask in [false, true] {
-                    for (caseIndex, errors) in cases.enumerated() {
+                    var fixtures = cases.map { (errors: $0, options: Optional<RasterizationOptions>.none) }
+                    if profile == 1 && !mask {
+                        // A linear 8-bit output resolves into its own published texture.
+                        fixtures.append(([.timeout(message: "bitmap resolve retry"), nil], .init(colorMode: .linear)))
+                    }
+                    for (caseIndex, fixture) in fixtures.enumerated() {
+                        let errors = fixture.errors
                         let queue = CompletionQueue(base, errors: errors)
                         let inputs = GraphicsContext.DrawingInputs(sceneResources: SceneResources(),
                             viewport: bounds, contentScaleFactor: 1, resourceCommandQueue: queue)
@@ -198,7 +262,7 @@ final class GeneratedImageCommandFailureTests: XCTestCase {
                         var owner: RBDevice? = RBDevice(device: queue.device)
                         weak let retainedDevice = owner
                         var provider: RBImageProvider? = try XCTUnwrap(RBImageProvider(
-                            contents: contents!, size: bounds.size, device: owner!))
+                            contents: contents!, size: bounds.size, device: owner!, options: fixture.options))
                         weak let retainedProvider = provider
                         let header = try XCTUnwrap(provider!.makeImage())
                         contents = nil
@@ -420,6 +484,56 @@ final class GeneratedImageCommandFailureTests: XCTestCase {
                 XCTAssertEqual(queue.deliveryFailures.withLock { $0 }, 0)
                 try Self.capture(pixels, name: delayed ? "wait-text-delayed" : "wait-text-control")
                 withExtendedLifetime((image, text)) {}
+            }
+        }
+    }
+
+    @MainActor
+    func testImageRendererReplacementKeepsEachDestinationsPixels() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            let bounds = CGRect(x: 0, y: 0, width: 8, height: 8)
+            let inputs = GraphicsContext.DrawingInputs(sceneResources: SceneResources(), viewport: bounds,
+                                                      contentScaleFactor: 1, resourceCommandQueue: queue)
+            let red = Color(.sRGB, red: 1, green: 0, blue: 0)
+            let blue = Color(.sRGB, red: 0, green: 0, blue: 1)
+            let redPixels: [UInt8] = Array(repeating: [UInt8(255), 0, 0, 255], count: 64).flatMap { $0 }
+            let bluePixels: [UInt8] = Array(repeating: [UInt8(0), 0, 255, 255], count: 64).flatMap { $0 }
+            for recording in [false, true] {
+                let commands = try XCTUnwrap(queue.makeCommandBuffer())
+                let parent = recording
+                    ? GraphicsContext(recording: RBDisplayList(viewport: bounds), environment: .init(), inputs: inputs)
+                    : try XCTUnwrap(GraphicsContext(sceneResources: inputs.sceneResources, environment: .init(),
+                        viewport: bounds, contentOffset: .zero, contentScaleFactor: 1,
+                        resolution: bounds.size, commandBuffer: commands))
+                parent.fill(Path(bounds), with: .color(blue))
+                func paint(_ child: inout GraphicsContext) {
+                    child.fill(Path(bounds), with: .color(red))
+                    child = parent
+                }
+                let generated = parent.resolve(VUI.Image(size: bounds.size, renderer: paint))
+                let raster = parent.rasterizeImage(size: bounds.size, imageScale: 1, prefersMask: false,
+                                                  renderer: paint)
+                // Both producers have queued their work. Observe the completed recordings
+                // independently of shader compilation time on a cold device.
+                let producer = parent.storage.inputs.renderDevice ?? RBDevice.sharedDevice(queue.device)
+                producer.rbDevice.withQueueContext {}
+                let textures = try [XCTUnwrap(generated.texture), XCTUnwrap(raster?.texture)]
+                if !recording { parent.finish() }
+                let completed = DispatchSemaphore(value: 0)
+                commands.addCompletedHandler { _ in completed.signal() }
+                try commands.commit()
+                XCTAssertEqual(completed.wait(timeout: .now() + 10), .success)
+                for texture in textures {
+                    XCTAssertEqual(try readGraphicsRGBA8(texture, device: device), redPixels)
+                }
+                if let list = parent.recording {
+                    let image = try XCTUnwrap(RenderBackend.readImage(list.moveContents(), inputs: inputs,
+                        environment: .init(), commandQueue: queue, deviceContext: device, timeout: 5))
+                    XCTAssertEqual(Array(image.data), bluePixels)
+                } else {
+                    XCTAssertEqual(try readGraphicsRGBA8(parent.backdrop, device: device), bluePixels)
+                }
             }
         }
     }

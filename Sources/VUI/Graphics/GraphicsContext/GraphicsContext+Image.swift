@@ -16,7 +16,7 @@ extension GraphicsContext {
               pixels.width.isFinite, pixels.height.isFinite,
               pixels.width >= 1, pixels.height >= 1,
               pixels.width < CGFloat(Int.max), pixels.height < CGFloat(Int.max) else { return nil }
-        let queue = resourceCommandQueue
+        guard let queue = storage.inputs.resourceCommandQueue else { return nil }
         let viewport = CGRect(origin: .zero, size: pixels)
         let environment = EnvironmentValues()
         let inputs = DrawingInputs(sceneResources: sceneResources,
@@ -24,12 +24,13 @@ extension GraphicsContext {
                                    contentScaleFactor: 1,
                                    resourceCommandQueue: queue,
                                    renderDevice: storage.inputs.renderDevice)
-        var drawing = GraphicsContext(recording: RBDisplayList(viewport: viewport),
+        let displayList = RBDisplayList(viewport: viewport)
+        var drawing = GraphicsContext(recording: displayList,
                                       environment: environment,
                                       inputs: inputs)
         drawing.scaleBy(x: pixels.width / size.width, y: pixels.height / size.height)
         renderer(&drawing)
-        return RenderBackend.rasterizeImage(drawing.recording!.moveContents(),
+        return RenderBackend.rasterizeImage(displayList.moveContents(),
                                             inputs: inputs,
                                             environment: environment,
                                             commandQueue: queue,
@@ -37,14 +38,15 @@ extension GraphicsContext {
     }
 
     func renderImage(size: CGSize, environment: EnvironmentValues? = nil,
+                     options: RasterizationOptions? = nil,
                      renderer: (inout GraphicsContext) -> Void) -> ImageTexture? {
         let environment = environment ?? self.environment
         let scale = environment.displayScale
-        let pixelSize = size * scale
-        guard scale.isFinite, scale > 0,
-              pixelSize.width.isFinite, pixelSize.height.isFinite,
-              pixelSize.width >= 1, pixelSize.height >= 1 else { return nil }
-        let queue = resourceCommandQueue
+        let pixelSize = CGSize(width: ceil(size.width * scale), height: ceil(size.height * scale))
+        guard scale.isFinite, scale > 0, pixelSize.width > 0, pixelSize.height > 0,
+              Int32(exactly: pixelSize.width) != nil, Int32(exactly: pixelSize.height) != nil
+        else { return nil }
+        guard let queue = storage.inputs.resourceCommandQueue else { return nil }
         let viewport = CGRect(origin: .zero, size: pixelSize)
         let inputs = DrawingInputs(sceneResources: sceneResources,
                                    viewport: viewport,
@@ -57,18 +59,18 @@ extension GraphicsContext {
                                         environment: environment,
                                         inputs: inputs)
         recording.scaleBy(x: scale, y: scale)
-        recording.clipBoundingRect = CGRect(origin: .zero, size: size)
+        recording.clipBoundingRect = CGRect(origin: .zero, size: pixelSize / scale)
         renderer(&recording)
         let renderingInputs = DrawingInputs(sceneResources: sceneResources,
                                             viewport: viewport,
                                             contentScaleFactor: 1,
                                             resourceCommandQueue: queue,
                                             renderDevice: storage.inputs.renderDevice)
-        return RenderBackend.rasterizeImage(recording.recording!.moveContents(),
+        return RenderBackend.rasterizeImage(displayList.moveContents(),
                                             inputs: renderingInputs,
                                             environment: environment,
                                             commandQueue: queue,
-                                            prefersMask: false)
+                                            prefersMask: false, options: options)
     }
 
     public struct ResolvedImage {
@@ -132,7 +134,7 @@ extension GraphicsContext {
         }
         if recording == nil, storage.state.pointee.style != nil,
            isSourceBoundsOutsideDestination(rect) { return }
-        if image.hasRasterSource, rect.width > 0, rect.height > 0, let shading = image.shading {
+        if image.hasRasterSource || image.svg != nil, rect.width > 0, rect.height > 0, let shading = image.shading {
             switch shading.storage {
             case .color:
                 break
@@ -529,7 +531,7 @@ extension GraphicsContext {
     }
 
     public func draw(_ layer: SVG.Layer) {
-        draw(layer, applying: .identity, shading: nil)
+        draw(layer, opacity: layer.opacity, applying: .identity, shading: nil)
     }
 
     private func draw(_ svg: SVG,
@@ -560,37 +562,77 @@ extension GraphicsContext {
             tx: rect.midX - svg.viewBox.midX * scaleX,
             ty: rect.midY - svg.viewBox.midY * scaleY
         )
-        for layer in svg.layers {
-            draw(layer, applying: viewportTransform, shading: shading)
+        let imageBounds = svg.viewBox.applying(viewportTransform)
+        func drawContents(in image: inout GraphicsContext) {
+            image.clip(to: Path(imageBounds))
+            image.environment = environment
+            image.draw(svg.drawings, layers: svg.layers, applying: viewportTransform, shading: shading)
+        }
+        if opacity != 1 || hasFilters || blendMode != .normal {
+            drawLayer(content: drawContents)
+        } else {
+            var image = self
+            drawContents(in: &image)
         }
     }
 
-    private func draw(_ layer: SVG.Layer,
+    private func draw(_ drawings: [SVG.Drawing], layers: [SVG.Layer], applying transform: CGAffineTransform,
+                      shading: Shading?) {
+        for drawing in drawings {
+            switch drawing {
+            case let .layer(index, opacity):
+                draw(layers[index], opacity: opacity, applying: transform, shading: shading)
+            case let .group(opacity, children):
+                guard opacity > 0 else { continue }
+                var group = self
+                group.opacity *= opacity
+                group.drawLayer { child in
+                    child.environment = environment
+                    child.draw(children, layers: layers, applying: transform, shading: shading)
+                }
+            }
+        }
+    }
+
+    private func draw(_ layer: SVG.Layer, opacity: Double,
                       applying outerTransform: CGAffineTransform,
                       shading override: Shading?
     ) {
-        guard layer.opacity > 0 else { return }
+        guard opacity > 0 else { return }
         let transform = layer.transform.concatenating(outerTransform)
         var layerContext = self
-        layerContext.opacity *= layer.opacity
+        layerContext.opacity *= opacity
 
-        for style in layer.styles {
+        if layer.styles.count > 1 && (layerContext.opacity != 1 || hasFilters || blendMode != .normal) {
+            layerContext.drawLayer { child in
+                child.environment = environment
+                child.draw(layer.styles, path: layer.path, applying: transform, shading: override)
+            }
+        } else {
+            if layerContext.storage !== storage { layerContext.environment = environment }
+            layerContext.draw(layer.styles, path: layer.path, applying: transform, shading: override)
+        }
+    }
+
+    private func draw(_ styles: [SVG.Style], path: Path, applying transform: CGAffineTransform,
+                      shading override: Shading?) {
+        for style in styles {
             switch style {
             case let .fill(paint, fillStyle, opacity):
                 guard opacity > 0 else { continue }
-                var context = layerContext
+                var context = self
                 context.opacity *= opacity
                 context.fill(
-                    layer.path.applying(transform),
+                    path.applying(transform),
                     with: override ?? svgShading(for: paint),
                     style: fillStyle
                 )
 
             case let .stroke(paint, strokeStyle, opacity):
                 guard opacity > 0, strokeStyle.lineWidth > 0 else { continue }
-                var context = layerContext
+                var context = self
                 context.opacity *= opacity
-                let outline = layer.path
+                let outline = path
                     .strokedPath(strokeStyle)
                     .applying(transform)
                 context.fill(

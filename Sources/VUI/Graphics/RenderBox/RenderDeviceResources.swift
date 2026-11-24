@@ -20,6 +20,7 @@ class RenderDeviceResources {
     var usesOrderedPathAccumulation: Bool {
         !device.features.isSuperset(of: [.float16Arithmetic, .float16InputOutput])
     }
+    var hasSourceOverPlane: Bool { shaderFunctions[.passPlaneSourceOver] != nil }
     private let shaderFunctions: [_Shader: ShaderFunctions]
 
     let bindingLayout1: ShaderBindingSetLayout  // 1 texture layout
@@ -28,6 +29,7 @@ class RenderDeviceResources {
     let pixelSampler: SamplerState
     let nearestSampler: SamplerState
     let defaultMaskTexture: Texture // 2x2 r8
+    private let defaultMaskUpload: RBTexture.Upload?
     let gradientNoiseBuffer: GPUBuffer
     let colorTransferBuffer: GPUBuffer?
     let srgbTransportBuffer: GPUBuffer?
@@ -256,6 +258,8 @@ class RenderDeviceResources {
                 rs.shader == .imageClipInverse ||
                 rs.shader == .imagePrimitive ||
                 rs.shader == .imagePrimitiveBlend ||
+                rs.shader == .imagePrimitiveQuadratic ||
+                rs.shader == .imagePrimitiveBlendQuadratic ||
                 rs.shader == .taskImage ||
                 rs.shader == .taskBlendImage ||
                 rs.shader == .layerImage || rs.shader == .layerImageMasked || rs.shader == .layerImageFiltered ||
@@ -265,7 +269,7 @@ class RenderDeviceResources {
                 rs.shader == .taskColorMatrix || rs.shader == .taskResolveAlpha || rs.shader == .taskThreshold || rs.shader == .textureThreshold || rs.shader == .textureThresholdMasked ||
                 rs.shader == .imageCoverageMask ||
                 rs.shader == .tiledImagePrimitive ||
-                rs.shader == .passPlane ||
+                rs.shader == .passPlane || rs.shader == .passPlaneSourceOver ||
                 rs.shader == .layerPlane ||
                 rs.shader == .layerThreshold ||
                 (rs.shader == .layerSpill || rs.shader == .layerSpillMasked) ||
@@ -487,6 +491,7 @@ class RenderDeviceResources {
          pixelSampler: SamplerState,
          nearestSampler: SamplerState,
          defaultMaskTexture: Texture,
+         defaultMaskUpload: RBTexture.Upload? = nil,
          gradientNoiseBuffer: GPUBuffer,
          colorTransferBuffer: GPUBuffer? = nil,
          srgbTransportBuffer: GPUBuffer? = nil,
@@ -505,6 +510,7 @@ class RenderDeviceResources {
         self.pixelSampler = pixelSampler
         self.nearestSampler = nearestSampler
         self.defaultMaskTexture = defaultMaskTexture
+        self.defaultMaskUpload = defaultMaskUpload
         self.gradientNoiseBuffer = gradientNoiseBuffer
         self.colorTransferBuffer = colorTransferBuffer
         self.srgbTransportBuffer = srgbTransportBuffer
@@ -529,6 +535,14 @@ class RenderDeviceResources {
         }
     }
 
+    func prepareDefaultMask(on commands: CommandBuffer) -> Bool {
+        defaultMaskUpload?.prepare(defaultMaskTexture, on: commands, beforeNextPass: true) ?? true
+    }
+
+    struct LoadError: Error {
+        let message: String
+    }
+
     private static let lock = Mutex(())
     nonisolated(unsafe) private static var sharedInstances: [WeakObject<RenderDeviceResources>] = []
     nonisolated(unsafe) private static var scopedDevices: [WeakObject<RBDevice>] = []
@@ -543,7 +557,7 @@ class RenderDeviceResources {
         }
 
         func cachedInstance() -> RenderDeviceResources? {
-            sharedInstances.removeAll { $0.value == nil }
+            sharedInstances.removeAll { $0.value == nil || $0.value?.defaultMaskUpload?.failed == true }
             // Physical GPU identity does not select another logical Device's library.
             return sharedInstances.compactMap(\.value).first { instance in
                 (instance.device as AnyObject) === (device as AnyObject) &&
@@ -573,18 +587,14 @@ class RenderDeviceResources {
 
         // The device queue can itself enter sharedInstance while we wait for its library.
         let logicalDevice = renderDevice ?? scopedDevice!.rbDevice
-        let library = logicalDevice.withQueueContext { logicalDevice.defaultLibrary }
+        let preparation = logicalDevice.withQueueContext {
+            Result { try logicalDevice.acquireDrawingLibrary(on: device) }
+        }
 
         return lock.withLock { _ in
             if let instance = cachedInstance() { return instance }
             do {
-                struct LoadError: Error {
-                    let message: String
-                }
-
-                guard let library else {
-                    throw LoadError(message: "Unable to load the default shader library")
-                }
+                let library = try preparation.get()
                 let shaderFunctions = library.shaderFunctions
                 let primitiveOutputUsesFloat16 = library.primitiveOutputUsesFloat16
 
@@ -693,6 +703,9 @@ class RenderDeviceResources {
                     throw LoadError(message: "buffer.contents() failed.")
                 }
 
+                guard let ready = device.makeSemaphore() else {
+                    throw LoadError(message: "Unable to create the default mask semaphore")
+                }
                 guard let commandBuffer = commandQueue.makeCommandBuffer() else {
                     throw LoadError(message: "makeCommandBuffer failed.")
                 }
@@ -712,6 +725,9 @@ class RenderDeviceResources {
                                                depth: 1))
 
                 encoder.endEncoding()
+                let upload = RBTexture.Upload(ready: ready, producer: commandBuffer.commandQueue)
+                commandBuffer.encodeSignalSemaphore(ready, value: 1)
+                commandBuffer.addCompletedHandler { _, error in upload.complete(error: error) }
                 try commandBuffer.commit()
                 let instance = RenderDeviceResources(
                     device: device,
@@ -724,6 +740,7 @@ class RenderDeviceResources {
                     pixelSampler: pixelSampler,
                     nearestSampler: nearestSampler,
                     defaultMaskTexture: defaultMaskTexture,
+                    defaultMaskUpload: upload,
                     gradientNoiseBuffer: gradientNoiseBuffer,
                     colorTransferBuffer: colorTransferBuffer,
                     srgbTransportBuffer: srgbTransportBuffer,

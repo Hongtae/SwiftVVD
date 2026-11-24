@@ -24,6 +24,20 @@ enum RBPrimitiveRaster {
                                    height: pow(2, ceil(log2(viewport.height)))))
     }
 
+    static func hardRectangleViewport(bounds: CGRect, in viewport: CGRect) -> CGRect? {
+        // Clip-space intersection can round an oblique edge through a pixel
+        // center. Keep both its endpoints on the raster grid until scissoring.
+        let region = viewport.union(bounds).integral
+        guard !region.isInfinite, !region.isNull else { return nil }
+        let raster = self.viewport(in: region)
+        // Stay within the guaranteed graphics viewport limits or the extents
+        // already established by the receiving pass.
+        let coordinates = CGRect(x: -8192, y: -8192, width: 16383, height: 16383).union(viewport)
+        guard raster.width <= max(4096, viewport.width), raster.height <= max(4096, viewport.height),
+              coordinates.contains(raster) else { return nil }
+        return raster
+    }
+
     static func viewport(containing geometry: CGRect, in viewport: CGRect) -> CGRect {
         let raster = self.viewport(in: viewport)
         let origin = CGPoint(x: min(raster.minX, floor(geometry.minX)),

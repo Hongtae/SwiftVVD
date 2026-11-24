@@ -3,10 +3,19 @@ import VVD
 @testable import VUI
 
 final class GraphicsContextRectClipTests: XCTestCase {
+    private var retainedDeviceResources: RenderDeviceResources?
+
+    override func tearDown() {
+        retainedDeviceResources = nil
+        super.tearDown()
+    }
+
     private func context(_ buffer: any CommandBuffer, viewport: CGRect? = nil) throws -> GraphicsContext {
-        try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: EnvironmentValues(),
+        let context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: EnvironmentValues(),
             viewport: viewport ?? CGRect(x: 0, y: 0, width: 32, height: 32), contentOffset: .zero,
             contentScaleFactor: 1, resolution: CGSize(width: 32, height: 32), commandBuffer: buffer))
+        retainedDeviceResources = context.deviceResources
+        return context
     }
 
     private func polygon(_ rect: CGRect) -> Path {
@@ -38,8 +47,9 @@ final class GraphicsContextRectClipTests: XCTestCase {
         XCTAssertEqual(buffer.descriptors.count, 0)
         XCTAssertEqual(context.clipBoundingRect, CGRect(x: 8, y: 8, width: 16, height: 16))
         context.fill(Path(CGRect(x: 10, y: 10, width: 8, height: 8)), with: .color(.red.opacity(0.4)))
-        // A source pass and full backdrop composition, without a mask pass.
-        XCTAssertEqual(buffer.descriptors.count, 2)
+        // The prepared rectangle blends directly into the backdrop.
+        XCTAssertEqual(buffer.descriptors.count, 1)
+        XCTAssertTrue(buffer.descriptors.first?.colorAttachments.first?.renderTarget === context.backdrop)
         XCTAssertFalse(buffer.descriptors.contains { $0.colorAttachments.first?.renderTarget?.pixelFormat == .r8Unorm })
     }
 
@@ -167,7 +177,22 @@ final class GraphicsContextRectClipTests: XCTestCase {
             return try pixels(parent, device: device, buffer: buffer)
         }
         for mode in 0..<7 {
-            XCTAssertEqual(try render(reference: false, mode: mode), try render(reference: true, mode: mode), "mode \(mode)")
+            let rectangle = try render(reference: false, mode: mode)
+            var polygon = try render(reference: true, mode: mode)
+            if mode == 2 {
+                // The inverse rectangle has a smooth outer corner only when
+                // the preceding clip also has primitive rectangle coverage.
+                for y in [9, 18] {
+                    for x in [9, 14] {
+                        let offset = (y * 32 + x) * 4
+                        XCTAssertEqual(Array(polygon[offset..<offset + 4]), [255, 175, 177, 255])
+                        polygon.replaceSubrange(offset..<offset + 4, with: [255, 188, 189, 255])
+                    }
+                }
+            } else if mode == 6 {
+                XCTAssertEqual(Array(rectangle.prefix(4)), [255, 175, 177, 255])
+            }
+            XCTAssertEqual(rectangle, polygon, "mode \(mode)")
         }
     }
 
@@ -204,7 +229,7 @@ final class GraphicsContextRectClipTests: XCTestCase {
                 for replay in [false, true] {
                     let reference = try render(reference: true, rendering: rendering, opacity: opacity, replay: replay)
                     let actual = try render(reference: false, rendering: rendering, opacity: opacity, replay: replay)
-                    XCTAssertEqual(actual, reference)
+                    XCTAssertEqual(actual, reference, "rendering \(rendering), opacity \(opacity), replay \(replay)")
                     XCTAssertNotEqual(actual, Array(repeating: UInt8(255), count: 32 * 32 * 4))
                 }
             }

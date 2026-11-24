@@ -4,8 +4,12 @@ import XCTest
 @testable import VUI
 
 final class GraphicsContextConstantGradientReceivingTests: XCTestCase {
-    func testExistingConstantGradientFillStrokeAndReplay() throws {
-        let device = try XCTUnwrap(makeGraphicsTestDeviceContext())
+    @MainActor
+    func testExistingConstantGradientFillStrokeAndReplay() async throws {
+        try await withGraphicsTestDeviceContext { try checkGradients(device: $0) }
+    }
+
+    private func checkGradients(device: GraphicsDeviceContext) throws {
         var retainedDeviceResources: AnyObject?
         let output = ProcessInfo.processInfo.environment["VUI_CONSTANT_GRADIENT_CAPTURE_DIRECTORY"]
         let selected = ProcessInfo.processInfo.environment["VUI_CONSTANT_GRADIENT_SCENE"].flatMap(Int.init)

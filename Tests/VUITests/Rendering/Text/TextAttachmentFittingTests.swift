@@ -270,89 +270,94 @@ final class TextAttachmentFittingTests: XCTestCase {
         return result
     }()
 
-    func testInlineImageGraphResolutionRetainsTheConcreteTextOwner() throws {
-        let device = try graphicsDevice()
-        let previous = appContext
-        appContext = StyleTestAppContext(graphicsDeviceContext: device)
-        defer { appContext = previous }
-        for contentScale: CGFloat in [1, 2] {
-            for size in [CGSize(width: 40, height: 10), CGSize(width: 10, height: 40)] {
-                let texture = try imageTexture(size, device: device)
-                let text = mixedText(texture)
-                for custom in [false, true] {
-                    let rendererHost = TestViewRendererHost()
-                    let host = ViewGraph(rootViewType: EmptyView.self, content: EmptyView(), rendererHost: rendererHost)
-                    rendererHost.storage = host
-                    var environment = EnvironmentValues()
-                    environment.defaultFontRenderingMode = .vector()
-                    environment.displayScale = 2
-                    environment._contentScaleFactor = contentScale
-                    let child = custom ? AnyView(text.textRenderer(AttachmentFittingRenderer())) : AnyView(text)
-                    try host.data.withCurrent {
-                        let graph = host.data.graph
-                        let outputs = AnyView._makeView(view: _GraphValue(_attribute: graph.makeInput(value: child)),
-                            inputs: inputs(graph: graph, environment: environment))
-                        let computer = try XCTUnwrap(outputs._layoutComputer.attribute).value
-                        let engine = try XCTUnwrap(computer.box as? LayoutEngineBox<StyledTextLayoutEngine>).engine
-                        let label = "size=\(size) scale=\(contentScale) custom=\(custom)"
-                        XCTAssertNotNil(engine.text.resolvedText, label)
-                        if custom {
-                            XCTAssertTrue(engine.text is ResolvedStyledText.TextLayoutManager, label)
-                        } else {
-                            XCTAssertTrue(engine.text is ResolvedStyledText.StringDrawing, label)
+    @MainActor
+    func testInlineImageGraphResolutionRetainsTheConcreteTextOwner() async throws {
+        try await withGraphicsTestDeviceContext(makeDevice: graphicsDevice) { device in
+            let previous = appContext
+            appContext = StyleTestAppContext(graphicsDeviceContext: device)
+            defer { appContext = previous }
+            for contentScale: CGFloat in [1, 2] {
+                for size in [CGSize(width: 40, height: 10), CGSize(width: 10, height: 40)] {
+                    let texture = try imageTexture(size, device: device)
+                    let text = mixedText(texture)
+                    for custom in [false, true] {
+                        let rendererHost = TestViewRendererHost()
+                        let host = ViewGraph(rootViewType: EmptyView.self, content: EmptyView(), rendererHost: rendererHost)
+                        rendererHost.storage = host
+                        var environment = EnvironmentValues()
+                        environment.defaultFontRenderingMode = .vector()
+                        environment.displayScale = 2
+                        environment._contentScaleFactor = contentScale
+                        let child = custom ? AnyView(text.textRenderer(AttachmentFittingRenderer())) : AnyView(text)
+                        try host.data.withCurrent {
+                            let graph = host.data.graph
+                            let outputs = AnyView._makeView(view: _GraphValue(_attribute: graph.makeInput(value: child)),
+                                inputs: inputs(graph: graph, environment: environment))
+                            let computer = try XCTUnwrap(outputs._layoutComputer.attribute).value
+                            let engine = try XCTUnwrap(computer.box as? LayoutEngineBox<StyledTextLayoutEngine>).engine
+                            let label = "size=\(size) scale=\(contentScale) custom=\(custom)"
+                            XCTAssertNotNil(engine.text.resolvedText, label)
+                            if custom {
+                                XCTAssertTrue(engine.text is ResolvedStyledText.TextLayoutManager, label)
+                            } else {
+                                XCTAssertTrue(engine.text is ResolvedStyledText.StringDrawing, label)
+                            }
+                            guard let source = engine.text.resolvedText else { return }
+                            XCTAssertTrue(source.hasAttachments, label)
+                            XCTAssertTrue(source.resolvedProperties?.customAttachments.isEmpty == true, label)
+                            let measured = engine.sizeThatFits(.init(width: 80, height: 120))
+                            XCTAssertGreaterThan(measured.width, 0, label)
                         }
-                        guard let source = engine.text.resolvedText else { return }
-                        XCTAssertTrue(source.hasAttachments, label)
-                        XCTAssertTrue(source.resolvedProperties?.customAttachments.isEmpty == true, label)
-                        let measured = engine.sizeThatFits(.init(width: 80, height: 120))
-                        XCTAssertGreaterThan(measured.width, 0, label)
                     }
                 }
             }
         }
     }
 
-    func testFontCopiesPreserveInlineImageDimensionsAndAttributes() throws {
-        let device = try graphicsDevice()
-        let previous = appContext
-        appContext = StyleTestAppContext(graphicsDeviceContext: device)
-        defer { appContext = previous }
-        let queue = try XCTUnwrap(device.renderQueue())
-        for contentScale: CGFloat in [1, 2] {
-            for size in [CGSize(width: 40, height: 10), CGSize(width: 10, height: 40)] {
-                let texture = try imageTexture(size, device: device)
-                var environment = EnvironmentValues()
-                environment.defaultFontRenderingMode = .vector()
-                environment.displayScale = 2
-                environment._contentScaleFactor = contentScale
-                let commands = try XCTUnwrap(queue.makeCommandBuffer())
-                let context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: environment,
-                    viewport: CGRect(x: 0, y: 0, width: 320 * contentScale, height: 160 * contentScale),
-                    contentOffset: .zero, contentScaleFactor: contentScale,
-                    resolution: CGSize(width: 320 * contentScale, height: 160 * contentScale), commandBuffer: commands))
-                let owner = context.resolve(mixedText(texture)).resolved
-                XCTAssertTrue(owner is ResolvedStyledText.StringDrawing)
-                let source = try XCTUnwrap(owner.resolvedText)
-                XCTAssertTrue(source.resolvedProperties?.customAttachments.isEmpty == true)
-                for factor: CGFloat in [1, 0.5, 0.63] {
-                    let scaled = source.scalingFonts(by: factor, toMultipleOf: nil)
-                    let storage = scaled.attributedStorage
-                    XCTAssertEqual(storage.string, "AAA \u{fffc}BBB BBB")
-                    for (index, points): (Int, CGFloat) in [(0, 23), (4, 23), (5, 31)] {
-                        let font = storage.attribute(.coreFont, at: index, effectiveRange: nil) as? VUI.Font
-                        XCTAssertNotNil(font, "image=\(size) scale=\(contentScale) factor=\(factor) index=\(index)")
-                        if let font {
-                            XCTAssertEqual(font.platformFont(in: environment.fontResolutionContext).pointSize,
-                                points * factor, accuracy: 0.000001)
+    @MainActor
+    func testFontCopiesPreserveInlineImageDimensionsAndAttributes() async throws {
+        try await withGraphicsTestDeviceContext(makeDevice: graphicsDevice) { device in
+            let previous = appContext
+            appContext = StyleTestAppContext(graphicsDeviceContext: device)
+            defer { appContext = previous }
+            let queue = try XCTUnwrap(device.renderQueue())
+            for contentScale: CGFloat in [1, 2] {
+                for size in [CGSize(width: 40, height: 10), CGSize(width: 10, height: 40)] {
+                    let texture = try imageTexture(size, device: device)
+                    var environment = EnvironmentValues()
+                    environment.defaultFontRenderingMode = .vector()
+                    environment.displayScale = 2
+                    environment._contentScaleFactor = contentScale
+                    let commands = try XCTUnwrap(queue.makeCommandBuffer())
+                    let context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: environment,
+                        viewport: CGRect(x: 0, y: 0, width: 320 * contentScale, height: 160 * contentScale),
+                        contentOffset: .zero, contentScaleFactor: contentScale,
+                        resolution: CGSize(width: 320 * contentScale, height: 160 * contentScale), commandBuffer: commands))
+                    let owner = context.resolve(mixedText(texture)).resolved
+                    XCTAssertTrue(owner is ResolvedStyledText.StringDrawing)
+                    let source = try XCTUnwrap(owner.resolvedText)
+                    XCTAssertTrue(source.resolvedProperties?.customAttachments.isEmpty == true)
+                    for factor: CGFloat in [1, 0.5, 0.63] {
+                        let scaled = source.scalingFonts(by: factor, toMultipleOf: nil)
+                        let storage = scaled.attributedStorage
+                        XCTAssertEqual(storage.string, "AAA \u{fffc}BBB BBB")
+                        for (index, points): (Int, CGFloat) in [(0, 23), (4, 23), (5, 31)] {
+                            let font = storage.attribute(.coreFont, at: index, effectiveRange: nil) as? VUI.Font
+                            XCTAssertNotNil(font, "image=\(size) scale=\(contentScale) factor=\(factor) index=\(index)")
+                            if let font {
+                                XCTAssertEqual(font.platformFont(in: environment.fontResolutionContext).pointSize,
+                                    points * factor, accuracy: 0.000001)
+                            }
                         }
-                    }
-                    let glyphs = scaled.makeGlyphLayout(maxWidth: 500, maximumHeight: .infinity).lines.flatMap(\.glyphs)
-                    let images = glyphs.filter { if case .attachment = $0.content { true } else { false } }
-                    XCTAssertEqual(images.count, 1)
-                    if let glyph = images.first, case let .attachment(image) = glyph.content {
-                        XCTAssertTrue(image.texture as AnyObject? === texture as AnyObject)
-                        XCTAssertEqual(glyph.advance, size * contentScale)
-                        XCTAssertEqual(glyph.ascender, size.height * contentScale)
+                        let glyphs = scaled.makeGlyphLayout(maxWidth: 500, maximumHeight: .infinity).lines.flatMap(\.glyphs)
+                        let images = glyphs.filter { if case .attachment = $0.content { true } else { false } }
+                        XCTAssertEqual(images.count, 1)
+                        if let glyph = images.first, case let .attachment(image) = glyph.content {
+                            XCTAssertTrue(image.resource?.texture === texture)
+                            XCTAssertNil(image.texture)
+                            XCTAssertEqual(glyph.advance, size * contentScale)
+                            XCTAssertEqual(glyph.ascender, size.height * contentScale)
+                        }
                     }
                 }
             }

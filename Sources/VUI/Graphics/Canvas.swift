@@ -89,6 +89,7 @@ extension Canvas {
                 hostKeys: graph.makeInput(value: PreferenceKeys())
             )
             childInputs.preferences.add(DisplayList.Key.self)
+            childInputs.preferences.add(ResourceList.Key.self)
             childInputs.requestsLayoutComputer = true
             childInputs.needsGeometry = true
             childInputs[UsingGraphicsRenderer.self] = true
@@ -259,7 +260,7 @@ private struct CanvasDisplayList<Symbols: View>: StatefulRule, AsyncAttribute {
                 sceneResources: rendererHost.sceneResources,
                 viewport: viewport,
                 contentScaleFactor: scale,
-                resourceCommandQueue: nil
+                resourceCommandQueue: appContext?.graphicsDeviceContext?.renderQueue()
             )
         )
         recordingContext.translateBy(
@@ -458,7 +459,7 @@ private final class SymbolRenderer: GraphicsContextSymbols {
         self.environment = environment
     }
 
-    override func symbol<ID: Hashable>(for id: ID) -> GraphicsContext.ResolvedSymbol? {
+    override func symbol<ID: Hashable>(for id: ID, in context: GraphicsContext) -> GraphicsContext.ResolvedSymbol? {
         let key = AnyHashable(id)
         if let cached = cache[key] {
             switch cached {
@@ -469,7 +470,18 @@ private final class SymbolRenderer: GraphicsContextSymbols {
         for child in elts {
             guard case let .tagged(tag) = child.traits[TagValueTraitKey<ID>.self],
                   tag == id else { continue }
-            // Attribute reads belong to the Canvas output rule that owns this provider.
+            // Resolve backend-dependent child content before reading its intrinsic
+            // size or caching its display list. The Canvas owns these graph reads.
+            var resourcesPending = false
+            for resource in child.resources {
+                for task in ctx[resource].items where task.isPending() {
+                    if context.storage.inputs.resourceCommandQueue != nil {
+                        withTransaction(task.transaction) { task(context) }
+                    } else {
+                        resourcesPending = true
+                    }
+                }
+            }
             let size = ctx[child.size].value
             let list = ctx[child.list] ?? DisplayList()
             let environment = ctx[self.environment]
@@ -494,13 +506,14 @@ private final class SymbolRenderer: GraphicsContextSymbols {
                     sceneResources: rendererHost.sceneResources,
                     viewport: viewport,
                     contentScaleFactor: scale,
-                    resourceCommandQueue: nil
+                    resourceCommandQueue: context.storage.inputs.resourceCommandQueue,
+                    renderDevice: context.storage.inputs.renderDevice
                 )
             )
             recordingContext.clipBoundingRect = CGRect(origin: .zero, size: size)
             child.renderer.render(list: list, at: .zero, in: recordingContext)
             let symbol = GraphicsContext.ResolvedSymbol(list: recording, size: size)
-            cache[key] = .some(symbol)
+            if !resourcesPending { cache[key] = .some(symbol) }
             return symbol
         }
         cache[key] = CachedResolvedSymbol.none
@@ -518,6 +531,7 @@ private struct CanvasSymbols: StatefulRule, AsyncAttribute {
         var traits: ViewTraitCollection
         var size: Attribute<ViewSize>
         var list: OptionalAttribute<DisplayList>
+        var resources: [Attribute<ResourceList>]
         var renderer: DisplayList.GraphicsRenderer
     }
 
@@ -571,6 +585,7 @@ private struct CanvasSymbols: StatefulRule, AsyncAttribute {
                         subgraph: subgraph, release: sublist.elements.retain(),
                         seed: seed, traits: sublist.traits, size: size,
                         list: OptionalAttribute(displayList),
+                        resources: outputs.preferences.values(for: ResourceList.Key.self).map { Attribute($0) },
                         renderer: DisplayList.GraphicsRenderer()
                     )
                 }

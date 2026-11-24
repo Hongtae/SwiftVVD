@@ -338,7 +338,10 @@ extension RBDisplayList {
                 // An empty child still owns its filters. Inline preparation
                 // retains their full output bounds and consumes the cleared
                 // layer attachment before the ending Spill composites it.
-                let hasThreshold = group.style is AlphaThresholdStyle || containsThreshold(child)
+                // A separate Threshold samples the child texture after its filters.
+                // Its outer LayerItem owns the effect even when the child has no Threshold filter.
+                let thresholdEffect = group.effect.layerEffect as? GenericEffect<RBAlphaThresholdEffect>
+                let hasThreshold = group.style is AlphaThresholdStyle || containsThreshold(child) || thresholdEffect != nil
                 // A connected color filter keeps the complete child target
                 // transition, including a plain Primitive source.
                 let hasColorFilter = child.firstFilter is GenericFilter<RBFilter.ColorMatrix>
@@ -451,7 +454,8 @@ extension RBDisplayList {
                 let floatingImageBlur = hasImageBlur && params.format == .rgba16Float &&
                     params.workingColorSpace == .linearSRGB && params.colorSpace == .linearSRGB
                 let floatingPrimitiveBlur = hasPrimitiveBlur && extendedTarget && params.colorSpace == .sRGB
-                guard group.effect.isEmpty, child.scale == 0 || hasImageBlur || hasThresholdBlur || hasPrimitiveBlur || hasCustomBlur,
+                guard group.effect.isEmpty || thresholdEffect?.canRenderPrepared == true,
+                      child.scale == 0 || hasImageBlur || hasThresholdBlur || hasPrimitiveBlur || hasCustomBlur,
                       ordinaryTarget || floatingImageBlur || floatingPrimitiveBlur else { return false }
                 // Multiple filtered paints retain a middle task with separate
                 // Spill scopes. A single filtered paint keeps its command

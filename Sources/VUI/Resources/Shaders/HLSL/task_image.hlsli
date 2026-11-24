@@ -28,11 +28,12 @@
 [[vk::binding(0, 3)]] ByteAddressBuffer affineCoordinates;
 #endif
 
-half decodeImageComponent(half input)
+half transferImageComponent(half input, bool toLinear)
 {
     uint bits = f32tof16(float(input));
     uint bin = (bits & 0x7fffu) >> 3;
-    uint packed = transferTables.Load((4096u + (bin & ~1u)) * 2u);
+    uint base = toLinear ? 4096u : 0u;
+    uint packed = transferTables.Load((base + (bin & ~1u)) * 2u);
     uint result = (packed >> ((bin & 1u) * 16u)) & 0x7fffu;
     return half(f16tof32(result | (bits & 0x8000u)));
 }
@@ -43,11 +44,13 @@ half4 taskImagePaint(FragmentInput input)
 half4 taskImageColor(FragmentInput input)
 #endif
 {
+    const uint tiledCoordinates = 1u << 5;
     float2 coordinate = input.color.xy;
 #ifdef AFFINE_IMAGE_COORDINATES
-    // Window repetition consumes the original varying before frac. Rebuilding
-    // its plane can move an exact period boundary to the other end of the tile.
-    [branch] if ((constants.imageFlags & 32u) == 0u)
+    // Nearest and repeating samplers consume the interpolated coordinate.
+    // Rebuilding an affine plane can cross an exact texel or tile boundary.
+    const uint nearestCoordinates = 1u << 6;
+    [branch] if ((constants.imageFlags & (tiledCoordinates | nearestCoordinates)) == 0u)
     {
         float2 samplePosition = input.rasterPosition.xy - asfloat(affineCoordinates.Load2(24));
         coordinate = roundFusedMultiplyAdd(samplePosition.xx, asfloat(affineCoordinates.Load2(0)),
@@ -55,7 +58,7 @@ half4 taskImageColor(FragmentInput input)
                                  asfloat(affineCoordinates.Load2(16))));
     }
 #endif
-    if (constants.imageFlags & 32u)
+    if (constants.imageFlags & tiledCoordinates)
         coordinate = mad(frac(coordinate), float2(constants.windowWidth, constants.windowHeight),
             float2(constants.windowX, constants.windowY));
     half4 sampled;
@@ -63,12 +66,15 @@ half4 taskImageColor(FragmentInput input)
         sampled = half4(sampleRGBA8Linear(imageTexture, coordinate));
     else
         sampled = half4(imageTexture.SampleBias(imageSampler, coordinate, -0.25));
+    const uint decodeSRGB = 1u << 2;
+    const uint encodeSRGB = 1u << 8;
     if (constants.imageFlags & 2u) sampled = sampled.aaaa;
-    else if (constants.imageFlags & 4u)
+    else if (constants.imageFlags & (decodeSRGB | encodeSRGB))
     {
         half4 straight = sampled.a > half(0.001) ? half4(sampled.rgb / sampled.a, sampled.a) : half4(0, 0, 0, 0);
-        sampled = half4(half3(decodeImageComponent(straight.r), decodeImageComponent(straight.g),
-                             decodeImageComponent(straight.b)) * straight.a, straight.a);
+        bool toLinear = (constants.imageFlags & decodeSRGB) != 0;
+        sampled = half4(half3(transferImageComponent(straight.r, toLinear), transferImageComponent(straight.g, toLinear),
+                             transferImageComponent(straight.b, toLinear)) * straight.a, straight.a);
     }
 #ifdef IMAGE_PAINT_ONLY
     return sampled * half4(constants.tintR, constants.tintG, constants.tintB, constants.tintA);

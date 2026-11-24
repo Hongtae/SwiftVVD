@@ -54,6 +54,33 @@ final class GraphicsContextFilterAlphaTests: XCTestCase {
         return try readGraphicsRGBA8(context.backdrop, device: device)
     }
 
+    func testAlphaThresholdScissorUsesDestinationViewport() throws {
+        let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+        let size = CGSize(width: 32, height: 32)
+        let viewport = CGRect(x: 8, y: 8, width: 16, height: 16)
+        var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+            viewport: viewport, contentOffset: CGPoint(x: -8, y: -8), contentScaleFactor: 1,
+            resolution: size, commandBuffer: commands))
+        let pass = try XCTUnwrap(context.beginRenderPass(viewport: CGRect(origin: .zero, size: size),
+            renderTarget: context.backdrop, loadAction: .clear, clearColor: .blue,
+            useStencil: false, useMSAA: false))
+        pass.end()
+        context.addFilter(.alphaThreshold(min: 0.1, max: 1, color: .white), options: .linearColor)
+        context.fill(Path(CGRect(x: 9, y: 9, width: 3, height: 3)), with: .color(.red))
+        let target = context.backdrop
+        let done = expectation(description: "Threshold in offset viewport")
+        commands.addCompletedHandler { _ in done.fulfill() }
+        try commands.commit()
+        wait(for: [done], timeout: 10)
+        let pixels = try readGraphicsRGBA8(target, device: device)
+        func pixel(_ x: Int, _ y: Int) -> ArraySlice<UInt8> {
+            let offset = (y * target.width + x) * 4
+            return pixels[offset..<offset + 4]
+        }
+        XCTAssertEqual(pixel(10, 10), [255, 255, 255, 255])
+        XCTAssertEqual(pixel(14, 14), [0, 0, 255, 255])
+    }
+
     func testAlphaReplacingFilterPreservesInputPrecisionBoundary() throws {
         for extended in [false, true] {
             for layer in [false, true] {

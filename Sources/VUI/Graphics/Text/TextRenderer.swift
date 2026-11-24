@@ -775,11 +775,16 @@ extension GraphicsContext {
         _ line: Text.Layout.Line,
         options: Text.Layout.DrawingOptions = []
     ) {
+        draw(line, options: options, captureBackdrop: nil)
+    }
+
+    func draw(_ line: Text.Layout.Line, options: Text.Layout.DrawingOptions,
+              captureBackdrop: ((TextDrawing) -> Void)?) {
         for run in line {
-            drawGlyphs(run[run.startIndex..<run.endIndex], options: options)
+            drawGlyphs(run[run.startIndex..<run.endIndex], options: options, captureBackdrop: captureBackdrop)
         }
         draw(Text.Layout.Decorations(line: line, scale: userToDeviceScale),
-             shading: line._line.storage.source.shading)
+             shading: line._line.storage.source.shading, captureBackdrop: captureBackdrop)
     }
 
     public func draw(
@@ -800,7 +805,8 @@ extension GraphicsContext {
              shading: slice.run.layoutRenderer.source.shading)
     }
 
-    private func drawGlyphs(_ slice: Text.Layout.RunSlice, options: Text.Layout.DrawingOptions) {
+    private func drawGlyphs(_ slice: Text.Layout.RunSlice, options: Text.Layout.DrawingOptions,
+                            captureBackdrop: ((TextDrawing) -> Void)? = nil) {
         let run = slice.run
         var glyphRange = run.glyphRange(for: slice.indices)
         // A zero-length draw range selects the remaining glyphs in its run.
@@ -834,7 +840,7 @@ extension GraphicsContext {
             snappingOrigin: CGPoint(x: run.line.storage.origin.x + run.lineOrigin.x - sourceLine.origin.x,
                                     y: run.line.storage.origin.y + run.lineOrigin.y - sourceLine.origin.y),
             // Typographic slice bounds do not clip the glyph's ink.
-            clipBounds: false
+            clipBounds: false, captureBackdrop: captureBackdrop
         )
     }
 }

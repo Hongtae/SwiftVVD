@@ -10,6 +10,8 @@ import VVD
 
 final class RBTextureCache {
     struct Params: Equatable {
+        static let discardOnPrune: UInt8 = 1 << 6
+
         var color: RBColorSpace
         var component: UInt8 = 1
         var level: UInt8 = 0
@@ -68,8 +70,9 @@ final class RBTextureCache {
     private func appendSource(_ texture: Texture, flags: UInt8) -> RBTexture {
         let resource = RBTexture(texture: texture, colorSpace: colorSpace)
         resource.ownerContext = device
+        let sourceFlags = (texture.mipmapCount > 1 ? 2 : 0) | (flags & Params.discardOnPrune)
         entries.append(Entry(owner: RBTexture.Owner(resource),
-            params: Params(color: colorSpace, flags: (texture.mipmapCount > 1 ? 2 : 0) | (flags & 64)),
+            params: Params(color: colorSpace, flags: sourceFlags),
             retained: true))
         return resource
     }
@@ -125,7 +128,9 @@ final class RBTextureCache {
     }
 
     private func useEntry(at index: Int, request: Params) -> RBTexture? {
-        if request.flags & 64 == 0 { entries[index].params.flags &= ~64 }
+        if request.flags & Params.discardOnPrune == 0 {
+            entries[index].params.flags &= ~Params.discardOnPrune
+        }
         let texture = entries[index].owner.resource
         if texture.isView {
             let parent = texture.parent as! RBTexture
@@ -329,7 +334,8 @@ final class RBTextureCache {
                 index += 1
                 continue
             }
-            if source == nil || entry.params.flags & 64 != 0 || texture.age <= expired {
+            if source == nil || entry.params.flags & Params.discardOnPrune != 0 ||
+                texture.age <= expired || texture.hasFailedUpload {
                 _ = removeEntry(at: index)
                 continue
             }

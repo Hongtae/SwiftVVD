@@ -455,6 +455,14 @@ extension GraphicsContext {
             recordContentBounds(path.boundingBoxOfPath)
             return
         }
+        let shadowPrimitive = analyticShadowPrimitive(path, shading: shading, style: style)
+        if let shadowPrimitive, let group = PrimitiveShadowGroup(source: shadowPrimitive, context: self) {
+            // Both paints have analytic coverage. Their vertices and opacity
+            // composite belong to the receiving viewport.
+            group.draw(in: self)
+            recordContentBounds(path.boundingBoxOfPath)
+            return
+        }
         if storage.state.pointee.style != nil,
             drawWithExtendedFilterInput(
                 bounds: path.boundingBoxOfPath,
@@ -474,12 +482,7 @@ extension GraphicsContext {
             return
         }
 
-        if let primitive = analyticShadowPrimitive(path, shading: shading, style: style) {
-            if let group = PrimitiveShadowGroup(source: primitive, context: self) {
-                group.draw(in: self)
-                recordContentBounds(path.boundingBoxOfPath)
-                return
-            }
+        if let primitive = shadowPrimitive {
             if let renderPass = beginRenderPass(enableStencil: false, enableMSAA: false) {
                 let encoded = encodePrimitive(renderPass: renderPass, primitive: primitive, transform: transform)
                 renderPass.end()
@@ -504,7 +507,8 @@ extension GraphicsContext {
                         $0 is RBDisplayList.FilterStyle<RBFilter.Custom> || $0 is RBDisplayList.CustomEffectStyle
                     }) == true,
                   shading.properties.count == 1, case let .color(color) = shading.properties[0],
-                  var primitive = FilledPrimitive(path: path, color: color.resolve(in: environment)) else { return false }
+                  var primitive = FilledPrimitive(path: path, color: color.resolve(in: environment),
+                                                  colorSpace: renderTargets.colorSpace) else { return false }
             primitive.isAntialiased = false
             var input = self
             let cropped = storage.state.pointee.style != nil
@@ -583,10 +587,10 @@ extension GraphicsContext {
             if let primitiveItem { output?.transform = primitiveItem.transform }
             receiving = output
         } else { receiving = nil }
-        let drawsUnmaskedFiniteFill = opacity.isFinite &&
-            (0...1).contains(opacity) &&
-            ((storage.state.pointee.maskTexture == nil && recordedClips.isEmpty) || receiving != nil) &&
+        let hasFiniteFillState = opacity.isFinite && (0...1).contains(opacity) &&
             RBDisplayList.Style.isFiniteInvertible(transform)
+        let drawsUnmaskedFiniteFill = hasFiniteFillState &&
+            ((storage.state.pointee.maskTexture == nil && recordedClips.isEmpty) || receiving != nil)
         let drawsNormalPrimitive = blendMode == .normal && drawsUnmaskedFiniteFill
         let drawsShadowPathSource: Bool
         if case .path = path.storage,
@@ -614,7 +618,7 @@ extension GraphicsContext {
            shading.properties.count == 1,
            case let .color(color) = shading.properties[0] {
             let resolvedColor = primitiveItem?.fill.value.resolved ?? color.resolve(in: environment)
-            if var primitive = FilledPrimitive(path: path, color: resolvedColor),
+            if var primitive = FilledPrimitive(path: path, color: resolvedColor, colorSpace: renderTargets.colorSpace),
                primitive.aspect == 1 || drawsReplacementPrimitive || drawsNormalPrimitive ||
                 (style.isAntialiased && drawsDestructivePath) {
                 primitive.isAntialiased = style.isAntialiased
@@ -689,6 +693,14 @@ extension GraphicsContext {
         switch shading.properties.first {
         case .color?:
             usesPathCoverage = true
+            if case .path = path.storage, blendMode == .normal,
+               storage.state.pointee.style is RBDisplayList.FilterStyle<RBFilter.GaussianBlur>,
+               storage.state.pointee.clip?.isRectangular == true,
+               storage.state.pointee.clipScissorRect != nil, storage.state.pointee.maskTexture == nil {
+                // The filter input applies its hard scissor before the blur.
+                // The Path inside that scissor retains its analytic coverage.
+                drawsPathCoverage = hasFiniteFillState
+            }
         case .linearGradient?, .radialGradient?, .conicGradient?:
             usesGradientPathCoverage = true
             drawsPathCoverage = drawsNormalPrimitive || drawsReplacementPrimitive
@@ -846,7 +858,8 @@ extension GraphicsContext {
                                             bounds: path.boundingBoxOfPath,
                                             shaderGeometryBounds: shaderGeometryBounds)
                 }
-                renderPass.end()
+                guard drawingBackend.endSourcePass(renderPass, scissor: sourceScissorRect,
+                                                   target: sourceTexture) else { return }
                 self.drawSource(coverage: .fill(path, style),
                                 colorOperations: resolved.supportsColorOperations,
                                 colorInput: resolved.resolvedColorInput)
@@ -922,7 +935,7 @@ extension GraphicsContext {
                                  instanceCount: 1,
                                  baseVertex: 0,
                                  baseInstance: 0)
-        return true
+        return drawingBackend.endSourcePass(pass, scissor: sourceScissorRect, target: sourceTexture)
     }
 
     public func stroke(_ path: Path, with shading: Shading, style: StrokeStyle, isAntialiased: Bool) {
@@ -1186,7 +1199,8 @@ extension GraphicsContext {
                                              blendState: .opaque,
                                              bounds: path.boundingBoxOfPath,
                                              coversViewport: true)
-                renderPass.end()
+                guard drawingBackend.endSourcePass(renderPass, scissor: sourceScissorRect,
+                                                   target: sourceTexture) else { return }
                 self.drawSource(coverage: .stroke(path, style, antialiased: isAntialiased),
                                 colorOperations: resolved.supportsColorOperations, colorInput: resolved.resolvedColorInput)
                 self.recordContentBounds(strokeBounds,
@@ -1498,6 +1512,11 @@ extension GraphicsContext {
                                blendState: blendState)
     }
     func solidShadingColor(_ color: Color) -> Float4 {
+        if renderTargets.colorSpace == .linearSRGB {
+            let paint = RBFill.Color(value: RecordedColor(color.resolveHDR(in: environment)))
+            let value = SIMD4<Float>(paint.prepare(in: .linearSRGB))
+            return (value.x, value.y, value.z, value.w)
+        }
         var result = _premultipliedVertexColor(color.backendColor(in: self.environment))
         if maskTexture.pixelFormat == .r16Float ||
            (storage.state.pointee.style?.executionStyles ?? []).contains(where: { $0 is RBDisplayList.AlphaThresholdStyle }) {

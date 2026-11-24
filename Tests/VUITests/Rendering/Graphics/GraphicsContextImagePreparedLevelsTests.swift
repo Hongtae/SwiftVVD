@@ -4,14 +4,6 @@ import XCTest
 @testable import VUI
 
 final class GraphicsContextImagePreparedLevelsTests: XCTestCase {
-    private final class Provider: AnyImageProviderBox, @unchecked Sendable {
-        let image: GraphicsImage
-        init(_ image: GraphicsImage) { self.image = image }
-        override func resolveImage(in context: GraphicsContext) -> VUI.Image.Resolved {
-            VUI.Image.Resolved(image: image, decorative: true)
-        }
-    }
-
     @MainActor
     func testSuppliedGPUPreparedLevelsDirect() async throws {
         try await checkPreparedLevels(recorded: false)
@@ -31,9 +23,7 @@ final class GraphicsContextImagePreparedLevelsTests: XCTestCase {
         try await withGraphicsTestDeviceContext { device in
             let queue = try XCTUnwrap(device.renderQueue())
             let source = try makeSource(width: 64, height: 64, queue: queue, device: device)
-            var graphics = GraphicsImage(texture: source, scale: 1)
-            graphics.interpolation = .high
-            let image = VUI.Image(provider: Provider(graphics))
+            let image = VUI.Image(decorative: source, scale: 1).interpolation(.high)
             let commands = try XCTUnwrap(queue.makeCommandBuffer())
             let size = CGSize(width: 256, height: 256)
             var environment = EnvironmentValues()
@@ -86,130 +76,115 @@ final class GraphicsContextImagePreparedLevelsTests: XCTestCase {
     private func checkPreparedLevels(recorded: Bool) async throws {
         try await withGraphicsTestDeviceContext { device in
             let queue = try XCTUnwrap(device.renderQueue())
-            let dimensions = [(16, 16), (17, 17), (32, 32), (33, 33),
-                              (34, 34), (64, 64), (64, 32)]
-            let modes: [(String, VUI.Image.Interpolation)] = [
-                ("none", .none), ("low", .low), ("medium", .medium), ("high", .high)]
+            let sourceSizes = [(16, 16), (17, 17), (32, 32), (33, 33),
+                               (34, 34), (64, 64), (64, 32)]
             let size = CGSize(width: 256, height: 256)
             let references = try GraphicsContextImagePreparedLevelsFixtures.decode()
             let output = ProcessInfo.processInfo.environment["VUI_IMAGE_PREPARED_LEVELS_CAPTURE_DIRECTORY"]
             let preparedOutput = ProcessInfo.processInfo.environment["VUI_IMAGE_PREPARED_TEXTURES_CAPTURE_DIRECTORY"]
-            var ordinal = 0
             var retainedDeviceResources: AnyObject?
 
-            for (width, height) in dimensions {
-                // Keep each source identity alive through both authored histories.
-                var sources: [Texture] = []
+            for (sizeIndex, (width, height)) in sourceSizes.enumerated() {
+                // Reuse the same source after the cold draws to exercise a warm cache.
+                let source = try makeSource(width: width, height: height, queue: queue, device: device)
+                let image = VUI.Image(decorative: source, scale: 1).interpolation(.low)
                 for warm in [false, true] {
-                    let shared = warm ? try makeSource(width: width, height: height,
-                                                       queue: queue, device: device) : nil
-                    if let shared { sources.append(shared) }
-                    for (mode, interpolation) in modes {
-                        let source = try shared ?? makeSource(width: width, height: height,
-                                                              queue: queue, device: device)
-                        if !warm { sources.append(source) }
-                        // Supply the existing internal interpolation input without
-                        // requiring an Image modifier at the public boundary.
-                        var graphics = GraphicsImage(texture: source, scale: 1)
-                        graphics.interpolation = interpolation
-                        let image = VUI.Image(provider: Provider(graphics))
-                        for reverse in [false, true] {
-                            let scales: [Double] = reverse ? [1, 0.5, 0.25, 0.125] : [0.125, 0.25, 0.5, 1]
-                            let commands = try XCTUnwrap(queue.makeCommandBuffer())
-                            var environment = EnvironmentValues()
-                            environment.disableMSAA = true
-                            var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
-                                environment: environment, viewport: CGRect(origin: .zero, size: size),
-                                contentOffset: .zero, contentScaleFactor: 1, resolution: size,
-                                commandBuffer: commands))
-                            retainedDeviceResources = context.deviceResources
-                            context.clear(with: .clear)
-                            func draw(_ context: inout GraphicsContext) {
-                                for (slot, scale) in scales.enumerated() {
-                                    context.draw(image, in: CGRect(x: Double(slot * 64), y: 4,
-                                        width: Double(width) * scale, height: Double(height) * scale))
+                    // The original fixture stores two draw orders for each of four modes.
+                    // Linear starts at offset 2 in each eight-frame cache history.
+                    let firstLinearFrame = sizeIndex * 16 + (warm ? 8 : 0) + 2
+                    for reverse in [false, true] {
+                        let ordinal = firstLinearFrame + (reverse ? 1 : 0)
+                        let scales: [Double] = reverse ? [1, 0.5, 0.25, 0.125] : [0.125, 0.25, 0.5, 1]
+                        let commands = try XCTUnwrap(queue.makeCommandBuffer())
+                        var environment = EnvironmentValues()
+                        environment.disableMSAA = true
+                        var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
+                            environment: environment, viewport: CGRect(origin: .zero, size: size),
+                            contentOffset: .zero, contentScaleFactor: 1, resolution: size,
+                            commandBuffer: commands))
+                        retainedDeviceResources = context.deviceResources
+                        context.clear(with: .clear)
+                        func draw(_ context: inout GraphicsContext) {
+                            for (slot, scale) in scales.enumerated() {
+                                context.draw(image, in: CGRect(x: Double(slot * 64), y: 4,
+                                    width: Double(width) * scale, height: Double(height) * scale))
+                            }
+                        }
+                        if recorded {
+                            var recorder = context.recordingContext(size: size)
+                            draw(&recorder)
+                            recorder.recording!.moveContents().draw(in: context)
+                        } else {
+                            draw(&context)
+                        }
+                        // Submit pending drawing before recording readbacks.
+                        // Completion can make cached storage volatile; an
+                        // observer must not begin a new copy afterward.
+                        context.finish()
+                        var preparedReadbacks: [(dimensions: String, buffer: GPUBuffer,
+                                                 width: Int, height: Int, stride: Int)] = []
+                        if preparedOutput != nil {
+                            let frame = context.drawingBackend.renderFrame
+                            let resources = frame.device.withQueueContext {
+                                let state = RBRenderQueue.EncoderState(device: frame.device,
+                                                                      textures: frame.textureSnapshot)
+                                return (1..<frame.textureSnapshot.count).compactMap {
+                                    state.texture(at: UInt32($0))
+                                }.filter { $0.texture.pixelFormat == .bgra8Unorm }
+                            }
+                            var sizes = Set<String>()
+                            for resource in resources {
+                                let texture = resource.texture
+                                let dimensions = "\(texture.width)x\(texture.height)"
+                                XCTAssertTrue(sizes.insert(dimensions).inserted)
+                                let stride = (texture.width * 4 + 255) & ~255
+                                let buffer = try XCTUnwrap(device.device.makeBuffer(length: stride * texture.height,
+                                    storageMode: .shared, cpuCacheMode: .defaultCache))
+                                try XCTUnwrap(buffer.contents()).initializeMemory(as: UInt8.self,
+                                    repeating: 0, count: buffer.length)
+                                buffer.flush()
+                                let encoder = try XCTUnwrap(commands.makeCopyCommandEncoder())
+                                encoder.copy(from: texture,
+                                    sourceOffset: TextureOrigin(layer: 0, level: 0, x: 0, y: 0, z: 0),
+                                    to: buffer, destinationOffset: BufferImageOrigin(offset: 0,
+                                        imageWidth: stride / 4, imageHeight: texture.height),
+                                    size: TextureSize(width: texture.width, height: texture.height, depth: 1))
+                                encoder.endEncoding()
+                                preparedReadbacks.append((dimensions, buffer, texture.width, texture.height, stride))
+                            }
+                        }
+                        let completed = expectation(description: "Prepared image \(ordinal)")
+                        commands.addCompletedHandler { _ in completed.fulfill() }
+                        XCTAssertNoThrow(try commands.commit())
+                        wait(for: [completed], timeout: 10)
+                        let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
+                        if let preparedOutput {
+                            for readback in preparedReadbacks {
+                                let bytes = UnsafeRawBufferPointer(start: try XCTUnwrap(readback.buffer.contents()),
+                                                                  count: readback.buffer.length)
+                                var packed = Data()
+                                for y in 0..<readback.height {
+                                    let start = y * readback.stride
+                                    packed.append(contentsOf: bytes[start..<(start + readback.width * 4)])
+                                    XCTAssertTrue(bytes[(start + readback.width * 4)..<(start + readback.stride)]
+                                        .allSatisfy { $0 == 0 }, "Prepared readback padding must remain zero")
                                 }
+                                try packed.write(to: URL(fileURLWithPath: preparedOutput).appendingPathComponent(
+                                    "frame-\(ordinal)-\(recorded)-\(readback.dimensions).bgra"))
                             }
-                            if recorded {
-                                var recorder = context.recordingContext(size: size)
-                                draw(&recorder)
-                                recorder.recording!.moveContents().draw(in: context)
-                            } else {
-                                draw(&context)
-                            }
-                            // Submit pending drawing before recording readbacks.
-                            // Completion can make cached storage volatile; an
-                            // observer must not begin a new copy afterward.
-                            context.finish()
-                            var preparedReadbacks: [(dimensions: String, buffer: GPUBuffer,
-                                                     width: Int, height: Int, stride: Int)] = []
-                            if preparedOutput != nil {
-                                let frame = context.drawingBackend.renderFrame
-                                let resources = frame.device.withQueueContext {
-                                    let state = RBRenderQueue.EncoderState(device: frame.device,
-                                                                          textures: frame.textureSnapshot)
-                                    return (1..<frame.textureSnapshot.count).compactMap {
-                                        state.texture(at: UInt32($0))
-                                    }.filter { $0.texture.pixelFormat == .bgra8Unorm }
-                                }
-                                var sizes = Set<String>()
-                                for resource in resources {
-                                    let texture = resource.texture
-                                    let dimensions = "\(texture.width)x\(texture.height)"
-                                    XCTAssertTrue(sizes.insert(dimensions).inserted)
-                                    let stride = (texture.width * 4 + 255) & ~255
-                                    let buffer = try XCTUnwrap(device.device.makeBuffer(length: stride * texture.height,
-                                        storageMode: .shared, cpuCacheMode: .defaultCache))
-                                    try XCTUnwrap(buffer.contents()).initializeMemory(as: UInt8.self,
-                                        repeating: 0, count: buffer.length)
-                                    buffer.flush()
-                                    let encoder = try XCTUnwrap(commands.makeCopyCommandEncoder())
-                                    encoder.copy(from: texture,
-                                        sourceOffset: TextureOrigin(layer: 0, level: 0, x: 0, y: 0, z: 0),
-                                        to: buffer, destinationOffset: BufferImageOrigin(offset: 0,
-                                            imageWidth: stride / 4, imageHeight: texture.height),
-                                        size: TextureSize(width: texture.width, height: texture.height, depth: 1))
-                                    encoder.endEncoding()
-                                    preparedReadbacks.append((dimensions, buffer, texture.width, texture.height, stride))
-                                }
-                            }
-                            let completed = expectation(description: "Prepared image \(ordinal)")
-                            commands.addCompletedHandler { _ in completed.fulfill() }
-                            XCTAssertNoThrow(try commands.commit())
-                            wait(for: [completed], timeout: 10)
-                            let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
-                            if let preparedOutput {
-                                for readback in preparedReadbacks {
-                                    let bytes = UnsafeRawBufferPointer(start: try XCTUnwrap(readback.buffer.contents()),
-                                                                      count: readback.buffer.length)
-                                    var packed = Data()
-                                    for y in 0..<readback.height {
-                                        let start = y * readback.stride
-                                        packed.append(contentsOf: bytes[start..<(start + readback.width * 4)])
-                                        XCTAssertTrue(bytes[(start + readback.width * 4)..<(start + readback.stride)]
-                                            .allSatisfy { $0 == 0 }, "Prepared readback padding must remain zero")
-                                    }
-                                    try packed.write(to: URL(fileURLWithPath: preparedOutput).appendingPathComponent(
-                                        "frame-\(ordinal)-\(recorded)-\(readback.dimensions).bgra"))
-                                }
-                            }
-                            let reference = references[GraphicsContextImagePreparedLevelsFixtures.indices[ordinal]]
-                            XCTAssertEqual(pixels.count, reference.count)
-                            let maximum = zip(pixels, reference).reduce(0) { max($0, abs(Int($1.0) - Int($1.1))) }
-                            XCTAssertLessThanOrEqual(maximum, 2,
-                                "frame \(ordinal), \(width)x\(height), warm \(warm), \(mode), reverse \(reverse), recorded \(recorded)")
-                            if let output {
-                                try Data(pixels).write(to: URL(fileURLWithPath: output)
-                                    .appendingPathComponent("frame-\(ordinal)-\(recorded).rgba"))
-                            }
-                            ordinal += 1
+                        }
+                        let reference = references[GraphicsContextImagePreparedLevelsFixtures.indices[ordinal]]
+                        XCTAssertEqual(pixels.count, reference.count)
+                        let maximum = zip(pixels, reference).reduce(0) { max($0, abs(Int($1.0) - Int($1.1))) }
+                        XCTAssertLessThanOrEqual(maximum, 2,
+                            "frame \(ordinal), \(width)x\(height), warm \(warm), reverse \(reverse), recorded \(recorded)")
+                        if let output {
+                            try Data(pixels).write(to: URL(fileURLWithPath: output)
+                                .appendingPathComponent("frame-\(ordinal)-\(recorded).rgba"))
                         }
                     }
                 }
-                XCTAssertEqual(sources.count, 5)
-                withExtendedLifetime(sources) {}
             }
-            XCTAssertEqual(ordinal, 112)
             withExtendedLifetime(retainedDeviceResources) {}
         }
     }

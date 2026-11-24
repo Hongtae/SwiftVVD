@@ -53,14 +53,15 @@ final class RBImageProvider: @unchecked Sendable {
     }
     private static let pending = Mutex(Pending())
 
-    init?(contents: any RBDisplayListContents, size: CGSize, device: RBDevice) {
+    init?(contents: any RBDisplayListContents, size: CGSize, device: RBDevice,
+          options: RasterizationOptions? = nil) {
         let size = CGSize(width: size.width.rounded(), height: size.height.rounded())
         let published = (contents as? RBMovedDisplayListContents)?.contents
         guard size.width.isFinite, size.height.isFinite,
               size.width > 0, size.height > 0,
               size.width < CGFloat(Int.max), size.height < CGFloat(Int.max),
               let output = RenderBackend.ImageOutput(info: published?.rootLayer.colorInfo,
-                                                    headroomLimit: 0) else { return nil }
+                                                    headroomLimit: 0, options: options) else { return nil }
         self.device = device
         self.size = size
         self.output = output
@@ -125,6 +126,7 @@ final class RBImageProvider: @unchecked Sendable {
             let retry = state.phase == .retryRequested
             guard retry || state.phase == .initial else { return (false, false, nil) }
             state.setPhase(retry ? .retryRendering : .rendering)
+            // Direct image forwarding returns the source bitmap with its own color and alpha.
             if !retry, !job.prefersMask,
                let contents = (state.contents as? RBMovedDisplayListContents)?.contents,
                let source = contents.getImage(size: size, colorSpace: output.mode.workingColorSpace),
@@ -206,7 +208,7 @@ final class RBImageProvider: @unchecked Sendable {
         let contents = withStateLock { $0.contents! }
         let previous = withStateLock { ($0.targets, $0.originalTargets, $0.texture) }
         guard let targets = previous.0 ?? RenderTargetSet(device: commandQueue.device, resolution: size,
-            colorFormat: output.format, colorSpace: output.mode.colorSpace) else {
+            colorFormat: output.renderFormat, colorSpace: output.mode.workingColorSpace) else {
             finish(failed: true, discardBacking: true)
             return
         }
@@ -226,7 +228,7 @@ final class RBImageProvider: @unchecked Sendable {
         }
         guard let rendering = RenderBackend.encodeImage(contents, inputs: job.inputs,
             environment: job.environment, commandBuffer: commands, prefersMask: job.prefersMask,
-            output: output, targets: targets, frame: frame, maskTarget: job.prefersMask ? previous.2 : nil) else {
+            output: output, targets: targets, frame: frame, previousOutput: previous.2) else {
             finish(failed: true, discardBacking: true)
             return
         }

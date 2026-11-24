@@ -17,16 +17,13 @@ extension GraphicsContext {
         guard let pass = beginRenderPass(viewport: viewport, renderTarget: renderTargets.composited,
             loadAction: .clear, clearColor: .clear, useStencil: false, useMSAA: false) else { return false }
         let bounds = effect.bounds(sourceBounds ?? frame).intersectionBounds(frame).intersectionBounds(deviceClipBoundingRect)
-        if bounds.isNull || bounds.isEmpty {
+        let scissor = filterScissorRect(bounds: bounds)
+        if scissor.width == 0 || scissor.height == 0 {
             pass.end()
             renderTargets.switchSourceToComposited()
             return true
         }
-        let pixels = bounds.offsetBy(dx: contentOffset.x, dy: contentOffset.y)
-            .applying(CGAffineTransform(scaleX: contentScaleFactor, y: contentScaleFactor)).integral
-            .intersectionBounds(viewport)
-        pass.encoder.setScissorRect(ScissorRect(x: Int(pixels.minX), y: Int(pixels.minY),
-            width: Int(pixels.width), height: Int(pixels.height)))
+        pass.encoder.setScissorRect(scissor)
         let encoded = encodeAlphaThresholdFilter(renderPass: pass, frame: frame,
             texture: sourceTexture, textureFrame: viewport, effect: effect,
             blendState: .opaque, color: .white, normalized: normalized)

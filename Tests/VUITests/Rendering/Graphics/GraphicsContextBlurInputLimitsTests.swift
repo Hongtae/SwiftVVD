@@ -37,8 +37,8 @@ final class GraphicsContextBlurInputLimitsTests: XCTestCase {
         }
         // Initialize immutable device resources outside per-scene allocation tracking.
         let resourceQueue = try XCTUnwrap(device.renderQueue())
-        var retainedDeviceResources: AnyObject? = try XCTUnwrap(
-            RenderDeviceResources.sharedInstance(commandQueue: resourceQueue))
+        let retainedDeviceResources = try XCTUnwrap(
+            RenderDeviceResources.sharedInstance(commandQueue: resourceQueue, renderDevice: owner.rbDevice))
         for scene in scenes {
             let compressed = try XCTUnwrap(Data(base64Encoded: blurInputLimitsReferences[scene]!))
             let output = OutputStream.toMemory()
@@ -64,7 +64,6 @@ final class GraphicsContextBlurInputLimitsTests: XCTestCase {
                     contentOffset: .zero, contentScaleFactor: 1,
                     resolution: size, commandBuffer: commands,
                     renderFrame: frame))
-                retainedDeviceResources = context.deviceResources
                 context.clear(with: .clear)
                 if recorded {
                     var recorder = context.recordingContext(size: size)

@@ -79,6 +79,8 @@ enum _Shader {
     case imageAlpha     // alpha coverage with replacement color
     case imagePrimitive
     case imagePrimitiveBlend
+    case imagePrimitiveQuadratic
+    case imagePrimitiveBlendQuadratic
     case taskImage
     case taskBlendImage
     case layerImage
@@ -117,6 +119,7 @@ enum _Shader {
     case filterLinearToSrgb
     case filterResolveLinear
     case passPlane
+    case passPlaneSourceOver
     case layerPlane
     case layerThreshold
     case layerSpill

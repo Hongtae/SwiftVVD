@@ -28,64 +28,109 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
         return Array(try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data))
     }
 
-    func testOriginalLayerImagesAcrossReplayAndMSAA() throws {
-        try checkOriginalLayerInputs(Array(0..<29))
+    @MainActor
+    func testOriginalLayerImagesAcrossReplayAndMSAA() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs(Array(0..<29), device: device)
+        }
     }
 
-    func testClippedPathMatrixWithoutTransientAttachments() throws {
-        try checkOriginalLayerInputs([16], disableTransientAttachments: true)
+    @MainActor
+    func testClippedPathMatrixWithoutTransientAttachments() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([16], disableTransientAttachments: true, device: device)
+        }
     }
 
-    func testColorMultiplyPathUsesPreparedPaintAndPreservesItsSource() throws {
-        try checkOriginalLayerInputs([9], verifiesColorMultiply: true)
+    @MainActor
+    func testColorMultiplyPathUsesPreparedPaintAndPreservesItsSource() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([9], verifiesColorMultiply: true, device: device)
+        }
     }
 
-    func testColorMultiplyPathUsesPreparedPaintWithoutHalfFeatures() throws {
-        try checkOriginalLayerInputs([9], verifiesColorMultiply: true, disableHalf: true)
+    @MainActor
+    func testColorMultiplyPathUsesPreparedPaintWithoutHalfFeatures() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([9], verifiesColorMultiply: true, disableHalf: true, device: device)
+        }
     }
 
-    func testClippedPathMatrixUsesPreparedLayerTask() throws {
-        try checkOriginalLayerInputs([12], verifiesPreparedTasks: true)
+    @MainActor
+    func testClippedPathMatrixUsesPreparedLayerTask() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([12], verifiesPreparedTasks: true, device: device)
+        }
     }
 
-    func testClippedPathMatrixUsesPreparedLayerTaskWithoutHalfFeatures() throws {
-        try checkOriginalLayerInputs([12], verifiesPreparedTasks: true, disableHalf: true)
+    @MainActor
+    func testClippedPathMatrixUsesPreparedLayerTaskWithoutHalfFeatures() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([12], verifiesPreparedTasks: true, disableHalf: true, device: device)
+        }
     }
 
-    func testNestedPathMatrixUsesPreparedLayerTasks() throws {
-        try checkOriginalLayerInputs([28], verifiesPreparedTasks: true)
+    @MainActor
+    func testNestedPathMatrixUsesPreparedLayerTasks() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([28], verifiesPreparedTasks: true, device: device)
+        }
     }
 
-    func testNestedColorFunctionUsesPreparedPathAndRetainedMatrix() throws {
-        try checkOriginalLayerInputs([14], verifiesPreparedTasks: true)
+    @MainActor
+    func testNestedColorFunctionUsesPreparedPathAndRetainedMatrix() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([14], verifiesPreparedTasks: true, device: device)
+        }
     }
 
-    func testNestedColorFunctionUsesPreparedPathWithoutHalfFeatures() throws {
-        try checkOriginalLayerInputs([14], verifiesPreparedTasks: true, disableHalf: true)
+    @MainActor
+    func testNestedColorFunctionUsesPreparedPathWithoutHalfFeatures() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([14], verifiesPreparedTasks: true, disableHalf: true, device: device)
+        }
     }
 
-    func testUnstyledPathMatrixUsesPreparedLayerTask() throws {
-        try checkOriginalLayerInputs([10], verifiesPreparedTasks: true)
+    @MainActor
+    func testUnstyledPathMatrixUsesPreparedLayerTask() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([10], verifiesPreparedTasks: true, device: device)
+        }
     }
 
-    func testInlineThresholdUsesPreparedLayerTask() throws {
-        try checkOriginalLayerInputs([19], verifiesPreparedTasks: true)
+    @MainActor
+    func testInlineThresholdUsesPreparedLayerTask() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([19], verifiesPreparedTasks: true, device: device)
+        }
     }
 
-    func testLinearColorThresholdUsesTheOriginalPreparedLayer() throws {
-        try checkOriginalLayerInputs([19, 20], verifiesPreparedTasks: true)
+    @MainActor
+    func testLinearColorThresholdUsesTheOriginalPreparedLayer() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([19, 20], verifiesPreparedTasks: true, device: device)
+        }
     }
 
-    func testLinearColorThresholdUsesTheOriginalPreparedLayerWithoutHalfFeatures() throws {
-        try checkOriginalLayerInputs([19, 20], verifiesPreparedTasks: true, disableHalf: true)
+    @MainActor
+    func testLinearColorThresholdUsesTheOriginalPreparedLayerWithoutHalfFeatures() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([19, 20], verifiesPreparedTasks: true, disableHalf: true, device: device)
+        }
     }
 
-    func testColorMultiplyThresholdUsesPreparedPaintAndExtractedOpacity() throws {
-        try checkOriginalLayerInputs([21], verifiesPreparedTasks: true)
+    @MainActor
+    func testColorMultiplyThresholdUsesPreparedPaintAndExtractedOpacity() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([21], verifiesPreparedTasks: true, device: device)
+        }
     }
 
-    func testColorMultiplyThresholdUsesPreparedPaintWithoutHalfFeatures() throws {
-        try checkOriginalLayerInputs([21], verifiesPreparedTasks: true, disableHalf: true)
+    @MainActor
+    func testColorMultiplyThresholdUsesPreparedPaintWithoutHalfFeatures() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([21], verifiesPreparedTasks: true, disableHalf: true, device: device)
+        }
     }
 
     @MainActor
@@ -103,8 +148,60 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
         }
     }
 
-    func testNestedThresholdUsesPreparedLayerTasks() throws {
-        try checkOriginalLayerInputs([27], verifiesPreparedTasks: true)
+    @MainActor
+    func testBlurThresholdPreservesOverlappingPlaneAlpha() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            let commands = try XCTUnwrap(queue.makeCommandBuffer())
+            let viewport = CGRect(x: 0, y: 0, width: 39, height: 23)
+            var environment = EnvironmentValues()
+            environment.disableMSAA = true
+            var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: environment,
+                viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
+                resolution: viewport.size, commandBuffer: commands))
+            let clear = try XCTUnwrap(context.beginRenderPass(viewport: viewport, renderTarget: context.backdrop,
+                loadAction: .clear, clearColor: .init(r: 0.15, g: 0.4, b: 0.7, a: 0.65),
+                useStencil: false, useMSAA: false))
+            clear.end()
+            let hard = FillStyle(antialiased: false)
+            context.clip(to: Path(viewport), style: hard)
+            context.fill(Path(viewport), with: .color(.blue.opacity(0.3)), style: hard)
+            context.opacity = 0.7
+            context.addFilter(.alphaThreshold(min: 0.25, max: 0.75, color: .red))
+            context.addFilter(.blur(radius: 0.5))
+            context.drawLayer { child in
+                func mark(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ alpha: Double) {
+                    child.fill(Path(CGRect(x: x, y: y, width: w, height: h)),
+                               with: .color(.white.opacity(alpha)), style: hard)
+                }
+                mark(3, 1, 11, 10, 0.5)
+                mark(7, 5, 6, 7, 0.3)
+                mark(25, 12, 11, 10, 0.5)
+                mark(21, 10, 9, 9, 0.3)
+                mark(19.5, 11.5, 6, 7, 0.5)
+                mark(4, 4, 9, 9, 0.5)
+            }
+            context.finish()
+            let done = expectation(description: "Filtered overlap")
+            commands.addCompletedHandler { _, error in
+                XCTAssertNil(error)
+                done.fulfill()
+            }
+            try commands.commit()
+            wait(for: [done], timeout: 30)
+            let rgba = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
+            // These sites distinguish source-over rounding at stored alphas 128 and 166.
+            for (x, y, red) in [(5, 6, 127), (12, 5, 63)] {
+                XCTAssertLessThanOrEqual(abs(Int(rgba[4 * (39 * y + x)]) - red), 2, "pixel (\(x), \(y))")
+            }
+        }
+    }
+
+    @MainActor
+    func testNestedThresholdUsesPreparedLayerTasks() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([27], verifiesPreparedTasks: true, device: device)
+        }
     }
 
     @MainActor
@@ -121,24 +218,39 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
         }
     }
 
-    func testClippedThresholdUsesPreparedLayerAndCoverage() throws {
-        try checkOriginalLayerInputs([25], verifiesPreparedTasks: true)
+    @MainActor
+    func testClippedThresholdUsesPreparedLayerAndCoverage() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([25], verifiesPreparedTasks: true, device: device)
+        }
     }
 
-    func testClippedThresholdUsesPreparedLayerWithoutHalfFeatures() throws {
-        try checkOriginalLayerInputs([25], verifiesPreparedTasks: true, disableHalf: true)
+    @MainActor
+    func testClippedThresholdUsesPreparedLayerWithoutHalfFeatures() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([25], verifiesPreparedTasks: true, disableHalf: true, device: device)
+        }
     }
 
-    func testCopyBlendThresholdPreservesTheOriginalLayerOutput() throws {
-        try checkOriginalLayerInputs([26], verifiesPreparedTasks: true)
+    @MainActor
+    func testCopyBlendThresholdPreservesTheOriginalLayerOutput() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([26], verifiesPreparedTasks: true, device: device)
+        }
     }
 
-    func testCopyBlendThresholdPreservesTheOriginalLayerOutputWithoutHalfFeatures() throws {
-        try checkOriginalLayerInputs([26], verifiesPreparedTasks: true, disableHalf: true)
+    @MainActor
+    func testCopyBlendThresholdPreservesTheOriginalLayerOutputWithoutHalfFeatures() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([26], verifiesPreparedTasks: true, disableHalf: true, device: device)
+        }
     }
 
-    func testClippedShadowPreservesReceivingCoverage() throws {
-        try checkOriginalLayerInputs([3], verifiesReceivingClip: true)
+    @MainActor
+    func testClippedShadowPreservesReceivingCoverage() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalLayerInputs([3], verifiesReceivingClip: true, device: device)
+        }
     }
 
     private func checkOriginalLayerInputs(_ variants: [Int], verifiesPreparedTasks: Bool = false,
@@ -147,8 +259,7 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
                                          verifiesBlurThreshold: Bool = false,
                                          disableHalf: Bool = false,
                                          disableTransientAttachments: Bool = false,
-                                         device suppliedDevice: GraphicsDeviceContext? = nil) throws {
-        let originalDevice = try suppliedDevice ?? makeGraphicsTestDeviceContext()
+                                         device originalDevice: GraphicsDeviceContext) throws {
         let device: GraphicsDeviceContext
         if verifiesReceivingClip {
             let mask = ReadableMaskDevice(originalDevice.device, features: originalDevice.device.features)
@@ -385,7 +496,8 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
                             }
                             let opacity = Array(repeating: Float16(0.7).bitPattern, count: 4)
                                 .withUnsafeBytes { Data($0) }
-                            XCTAssertEqual(constants.filter { $0.count == 28 && $0.dropLast(4).suffix(8) == opacity }.count,
+                            // The layer image packet stores the Half tint after the 16-byte clamp.
+                            XCTAssertEqual(constants.filter { $0.count == 36 && $0[16..<24] == opacity }.count,
                                            (variant == 27 || variant == 28) ? 1 : 0, key)
                             let passes = commands.descriptors.suffix(singleTask ? 1 : 2)
                             for (index, pass) in passes.enumerated() {

@@ -92,6 +92,103 @@ final class RBDevicePreloadTests: XCTestCase {
     }
 
     @MainActor
+    func testWindowAcquisitionRetriesTheFailedPreloadOnTheSameDevice() async throws {
+        final class FaultDevice: GraphicsDeviceFeatureMask, @unchecked Sendable {
+            var rejectIndex = false
+            var rejectShader = false
+
+            override func makeBuffer(length: Int, storageMode: StorageMode,
+                                     cpuCacheMode: CPUCacheMode) -> GPUBuffer? {
+                if rejectIndex {
+                    rejectIndex = false
+                    return nil
+                }
+                return super.makeBuffer(length: length, storageMode: storageMode, cpuCacheMode: cpuCacheMode)
+            }
+
+            override func makeShaderModule(from shader: VVD.SPIRVModule) -> ShaderModule? {
+                if rejectShader {
+                    rejectShader = false
+                    return nil
+                }
+                return super.makeShaderModule(from: shader)
+            }
+        }
+
+        try await withGraphicsTestDeviceContext { context in
+            let base = try XCTUnwrap(context.renderQueue())
+            for failIndex in [true, false] {
+                let gpu = FaultDevice(context.device, features: context.device.features)
+                gpu.rejectIndex = failIndex
+                gpu.rejectShader = !failIndex
+                let owner = RBDevice(device: gpu)
+                let queue = gpu.wrapping(base)
+                func acquire() -> RenderDeviceResources? {
+                    RenderDeviceResources.sharedInstance(commandQueue: queue, renderDevice: owner.rbDevice,
+                                                         requiredForWindow: true)
+                }
+                XCTAssertNil(acquire())
+                XCTAssertEqual(owner.rbDevice.consecutiveWindowResourceFailures, 1)
+                let firstIndex = owner.rbDevice.withQueueContext { owner.rbDevice.indexBuffer }
+                XCTAssertEqual(firstIndex == nil, failIndex)
+                let resources = try XCTUnwrap(acquire())
+                XCTAssertEqual(owner.rbDevice.consecutiveWindowResourceFailures, 0)
+                XCTAssertTrue(resources === acquire())
+                owner.rbDevice.withQueueContext {
+                    XCTAssertEqual(owner.rbDevice.indexRegions.count, 5)
+                    if let firstIndex { XCTAssertTrue(firstIndex === owner.rbDevice.indexBuffer) }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testSingleSamplePassSurvivesRejectedMultisampleAllocation() async throws {
+        final class FaultDevice: GraphicsDeviceFeatureMask, @unchecked Sendable {
+            var rejected = 0
+            override func makeTransientRenderTarget(type: TextureType, pixelFormat: PixelFormat,
+                width: Int, height: Int, depth: Int, sampleCount: Int) -> Texture? {
+                if sampleCount > 1 {
+                    rejected += 1
+                    return nil
+                }
+                return super.makeTransientRenderTarget(type: type, pixelFormat: pixelFormat, width: width,
+                                                       height: height, depth: depth, sampleCount: sampleCount)
+            }
+        }
+
+        try await withGraphicsTestDeviceContext { device in
+            let gpu = FaultDevice(device.device, features: device.device.features)
+            let queue = gpu.wrapping(try XCTUnwrap(device.renderQueue()))
+            let commands = try XCTUnwrap(queue.makeCommandBuffer())
+            let bounds = CGRect(x: 0, y: 0, width: 8, height: 8)
+            var env = EnvironmentValues()
+            env.disableMSAA = true
+            let context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: env,
+                viewport: bounds, contentOffset: .zero, contentScaleFactor: 1,
+                resolution: bounds.size, commandBuffer: commands))
+            let backend = context.drawingBackend
+            func pass(_ load: RenderPassAttachmentLoadAction, useMSAA: Bool) -> RenderCommandPass? {
+                backend.beginRenderPass(viewport: bounds, renderTarget: context.backdrop,
+                    loadAction: load, clearColor: .green, useStencil: true, useMSAA: useMSAA)
+            }
+            XCTAssertEqual(gpu.rejected, 0)
+            XCTAssertNil(pass(.clear, useMSAA: true))
+            XCTAssertEqual(gpu.rejected, 1)
+            try XCTUnwrap(pass(.clear, useMSAA: false)).end()
+            try XCTUnwrap(pass(.load, useMSAA: true)).end()
+            XCTAssertEqual(gpu.rejected, 1)
+            let done = DispatchSemaphore(value: 0)
+            commands.addCompletedHandler { _ in done.signal() }
+            try commands.commit()
+            XCTAssertEqual(done.wait(timeout: .now() + 10), .success)
+            let result = try readGraphicsRGBA8(GraphicsDeviceFeatureMask.unwrappedTexture(context.backdrop),
+                                               device: device)
+            XCTAssertEqual(result, Array(repeating: [UInt8(0), 255, 0, 255], count: 64).flatMap { $0 })
+        }
+    }
+
+    @MainActor
     func testApplicationCacheSurvivesFramesAndReleasesWithItsContext() async throws {
         try await withGraphicsTestDeviceContext { graphics in
             var application: GraphicsDeviceContext? = GraphicsDeviceContext(device: graphics.device)

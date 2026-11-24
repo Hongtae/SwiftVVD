@@ -119,6 +119,48 @@ final class RBBuffer: RBResource {
 }
 
 final class RBTexture: RBResource {
+    final class Upload: Sendable {
+        enum State: Sendable {
+            case pending(GPUSemaphore, CommandQueue)
+            case succeeded, failed
+        }
+        private let state: Mutex<State>
+
+        init(ready: GPUSemaphore, producer: CommandQueue) {
+            state = Mutex(.pending(ready, producer))
+        }
+
+        var failed: Bool {
+            state.withLock {
+                if case .failed = $0 { return true }
+                return false
+            }
+        }
+
+        func prepare(_ texture: Texture, on commands: CommandBuffer, beforeNextPass: Bool = false) -> Bool {
+            switch state.withLock({ $0 }) {
+            case .pending(let ready, let producer):
+                if beforeNextPass, commands.status == .ready {
+                    guard texture.device as AnyObject === commands.device as AnyObject else { return false }
+                    if producer as AnyObject !== commands.commandQueue as AnyObject {
+                        commands.encodeWaitSemaphore(ready, value: 1)
+                    }
+                    return true
+                }
+                return ImageTexture.texture(texture, ready: ready, producer: producer, for: commands) != nil
+            case .succeeded: return true
+            case .failed: return false
+            }
+        }
+
+        func complete(error: CommandBufferError?) {
+            state.withLock {
+                guard case .pending = $0 else { return }
+                $0 = error == nil ? .succeeded : .failed
+            }
+        }
+    }
+
     // Rendered cache entries can be published while their recording is still
     // unsubmitted. Sharing them requires the same recording, or an accepted
     // earlier submission on the same queue. Keep this separate from uploads,
@@ -127,16 +169,18 @@ final class RBTexture: RBResource {
         weak var producer: AnyObject?
         let queue: AnyObject
         let source: Preparation?
+        let upload: Upload?
         let result = Mutex((encodingFailed: false, completed: Optional<Bool>.none))
 
-        init(_ commands: CommandBuffer, source: Preparation?) {
-            self.source = source
+        init(_ commands: CommandBuffer, source: RBTexture) {
+            self.source = source.preparedSource
+            self.upload = source.sourceUpload
             producer = commands as AnyObject
             queue = commands.commandQueue as AnyObject
         }
 
         func canSample(on commands: CommandBuffer) -> Bool {
-            guard queue === commands.commandQueue as AnyObject,
+            guard queue === commands.commandQueue as AnyObject, upload?.failed != true,
                   source?.canSample(on: commands) != false else { return false }
             let state = result.withLock { $0 }
             guard !state.encodingFailed else { return false }
@@ -153,7 +197,7 @@ final class RBTexture: RBResource {
     private var preparation: Preparation?
     // Portable uploads submit independently before cache publication. Their
     // completion state does not add a parent to the prepared resource.
-    private let upload = Mutex<(ready: GPUSemaphore?, producer: CommandQueue?)>((nil, nil))
+    private var upload: Upload?
     var gpuTexture: Texture? { object as? Texture }
     // Allocated targets and prepared source entries require GPU storage. The
     // Device default can instead retain a logical owner with no GPU object;
@@ -220,19 +264,23 @@ final class RBTexture: RBResource {
 
     func prepareForReuse(colorSpace: RBColorSpace?) { self.colorSpace = colorSpace }
 
-    func setUpload(ready: GPUSemaphore, producer: CommandQueue) {
-        upload.withLock { $0 = (ready, producer) }
+    func setUpload(ready: GPUSemaphore, producer: CommandQueue) -> Upload {
+        let upload = Upload(ready: ready, producer: producer)
+        self.upload = upload
+        return upload
     }
 
-    func completeUpload() {
-        upload.withLock { $0 = (nil, nil) }
+    private var sourceUpload: Upload? {
+        upload ?? preparation?.upload ?? (parent as? RBTexture)?.sourceUpload
     }
+
+    var hasFailedUpload: Bool { sourceUpload?.failed == true }
 
     @discardableResult
     func setPreparation(on commands: CommandBuffer, source: RBTexture) -> Preparation {
         // Preserve the input result, rather than its resource owner, when
         // later levels are scheduled before an earlier pass has encoded.
-        let state = Preparation(commands, source: source.preparedSource)
+        let state = Preparation(commands, source: source)
         preparation = state
         commands.addCompletedHandler { _, error in
             state.result.withLock { $0.completed = error == nil }
@@ -245,6 +293,7 @@ final class RBTexture: RBResource {
     }
 
     func canSample(on commands: CommandBuffer) -> Bool {
+        if upload?.failed == true { return false }
         if let parent = parent as? RBTexture, !parent.canSample(on: commands) { return false }
         return preparation?.canSample(on: commands) ?? true
     }
@@ -252,10 +301,7 @@ final class RBTexture: RBResource {
     func prepareForSampling(on commands: CommandBuffer) -> Bool {
         if let preparation, !preparation.canSample(on: commands) { return false }
         if let parent = parent as? RBTexture, !parent.prepareForSampling(on: commands) { return false }
-        let state = upload.withLock { $0 }
-        guard state.ready != nil else { return true }
-        return ImageTexture.texture(texture, ready: state.ready, producer: state.producer,
-                                    for: commands) != nil
+        return upload?.prepare(texture, on: commands) ?? true
     }
 
     func makeAliasable() {

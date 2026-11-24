@@ -5,6 +5,97 @@ import XCTest
 
 final class GraphicsContextFrameColorParamsTests: XCTestCase {
     @MainActor
+    func testGeneratedImageRoundingAndRasterizationOptions() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+            defer { withExtendedLifetime(resources) {} }
+            let bounds = CGRect(x: 0, y: 0, width: 8, height: 8)
+            let owner = RBDevice.sharedDevice(device.device)
+            var environment = EnvironmentValues()
+            environment.displayScale = 2
+            var parent = GraphicsContext(recording: RBDisplayList(viewport: bounds),
+                environment: environment, inputs: .init(sceneResources: SceneResources(),
+                    viewport: bounds, contentScaleFactor: 1, resourceCommandQueue: queue, renderDevice: owner))
+            for width: CGFloat in [0, 0.25, 1, 1.25] {
+                var calls = 0
+                let expected = width == 0 ? CGSize.zero : CGSize(width: ceil(width * 2) / 2, height: 2.5)
+                let image = VUI.Image(size: CGSize(width: width, height: 2.25)) { child in
+                    calls += 1
+                    XCTAssertEqual(child.clipBoundingRect, CGRect(origin: .zero, size: expected))
+                    XCTAssertEqual(child.transform, CGAffineTransform(scaleX: 2, y: 2))
+                    child.fill(Path(child.clipBoundingRect), with: .color(.white))
+                }
+                XCTAssertEqual(parent.resolve(image).size, expected)
+                XCTAssertEqual(calls, width == 0 ? 0 : 1)
+            }
+            environment.displayScale = 1
+            parent.environment = environment
+            let original = parent.resolve(VUI.Image(size: bounds.size) { child in
+                child.fill(Path(bounds.insetBy(dx: 2, dy: 2)), with: .color(.white))
+            })
+            guard case let .texture(originalBacking) = original.resolved.contents else {
+                return XCTFail("Expected a source image backing")
+            }
+            for (mode, mixed, copied, opaqueCopy): (ColorRenderingMode, UInt8, UInt8, UInt8) in [
+                (.nonLinear, 128, 64, 64), (.linear, 223, 94, 137), (.extendedLinear, 188, 64, 92)] {
+                for opaque in [false, true] {
+                    let direct = VUI.Image(size: bounds.size, opaque: opaque, colorMode: mode) { child in
+                        child.draw(original, in: bounds, style: .init(antialiased: false))
+                    }
+                    guard case let .texture(forwarded) = parent.resolve(direct).resolved.contents else {
+                        return XCTFail("Expected the forwarded source")
+                    }
+                    XCTAssertTrue(forwarded === originalBacking)
+                    let image = VUI.Image(size: bounds.size, opaque: opaque, colorMode: mode) { child in
+                        let half = Path(CGRect(x: 0, y: 0, width: 4, height: 8))
+                        child.fill(half, with: .color(Color(.sRGB, red: 1, green: 0, blue: 0)))
+                        child.fill(half, with: .color(Color(.sRGB, red: 0, green: 1, blue: 0, opacity: 0.5)))
+                        child.blendMode = .copy
+                        child.fill(Path(CGRect(x: 4, y: 0, width: 2, height: 8)),
+                                   with: .color(Color(.sRGB, red: 0.5, green: 0, blue: 0, opacity: 0.5)))
+                    }
+                    let resolved = parent.resolve(image)
+                    owner.rbDevice.withQueueContext {}
+                    let commands = try XCTUnwrap(queue.makeCommandBuffer())
+                    let destination = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
+                        environment: environment, viewport: bounds, contentOffset: .zero,
+                        contentScaleFactor: 1, resolution: bounds.size, commandBuffer: commands))
+                    destination.clear(with: .clear)
+                    destination.draw(resolved, in: bounds)
+                    destination.finish()
+                    try complete(commands)
+                    let pixels = try readGraphicsRGBA8(destination.backdrop, device: device)
+                    guard case let .texture(resource) = resolved.resolved.contents else {
+                        return XCTFail("Expected a generated image backing")
+                    }
+                    let backing = try XCTUnwrap(resource.texture)
+                    XCTAssertEqual(resource.colorSpace, mode == .nonLinear ? .sRGB : .linearSRGB)
+                    XCTAssertEqual(backing.pixelFormat, mode == .extendedLinear ? .rgba16Float : .rgba8Unorm)
+                    let stored = try readGraphicsRGBA8(backing, device: device)
+                    let mixedByte: UInt8 = mode == .linear ? 188 : 128
+                    for channel in 0..<2 {
+                        XCTAssertLessThanOrEqual(abs(Int(stored[136 + channel]) - Int(mixedByte)), 1)
+                    }
+                    XCTAssertEqual(Array(stored[138..<140]), [0, 255])
+                    let key = "\(mode), opaque \(opaque)"
+                    for (x, expected): (Int, [UInt8]) in [
+                        (2, [mixed, mixed, 0, 255]),
+                        (5, [opaque ? opaqueCopy : copied, 0, 0, opaque ? 255 : 128]),
+                        (7, [0, 0, 0, opaque ? 255 : 0])] {
+                        let index = (4 * 8 + x) * 4
+                        // The bitmap transfer may round to either adjacent 8-bit code.
+                        for i in 0..<4 {
+                            XCTAssertLessThanOrEqual(abs(Int(pixels[index + i]) - Int(expected[i])),
+                                                     i == 3 ? 0 : 1, "\(key), x \(x), channel \(i)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testImageCallbacksSelectPrecisionBeforeEncodingAndKeepOutputEncoding() async throws {
         try await withGraphicsTestDeviceContext { try check(device: $0, disableHalf: false) }
     }
