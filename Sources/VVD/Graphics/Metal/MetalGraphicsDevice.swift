@@ -221,7 +221,7 @@ final class MetalGraphicsDevice: GraphicsDevice, @unchecked Sendable {
             Log.err("MTLLibrary compile error: \(error)")
             return nil
         }
-        Log.info("MTLLibrary: \(library)")
+        Log.debug("MTLLibrary: \(library)")
         let cleansedName = translation.entryPoint
         guard library.functionNames.contains(cleansedName) else {
             Log.err("MTLLibrary function not found: \(cleansedName)")

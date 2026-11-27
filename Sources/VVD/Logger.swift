@@ -2,14 +2,15 @@
 //  File: Logger.swift
 //  Author: Hongtae Kim (tiff2766@gmail.com)
 //
-//  Copyright (c) 2022-2024 Hongtae Kim. All rights reserved.
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
 import Foundation
 import Synchronization
 
 open class Logger: @unchecked Sendable {
-    public enum Level {
+    // The declaration order defines the numeric values used by VVD_MIN_LOGLEVEL.
+    public enum Level: Int {
         case debug
         case verbose
         case info
@@ -22,6 +23,17 @@ open class Logger: @unchecked Sendable {
         var categorizedLoggers: [String: [WeakObject<Logger>]] = [:]
     }
     private static let sharedLoggers = Mutex<SharedLoggers>(SharedLoggers())
+
+#if !DEBUG
+    private static let minimumLogLevel: Int = {
+        guard let value = ProcessInfo.processInfo.environment["VVD_MIN_LOGLEVEL"],
+              let rawValue = Int(value),
+              let level = Level(rawValue: rawValue) else {
+            return Level.warning.rawValue
+        }
+        return max(Level.verbose.rawValue, level.rawValue)
+    }()
+#endif
 
     public static let `default` = Logger(category: "VVD", bind: true)
 
@@ -73,7 +85,10 @@ open class Logger: @unchecked Sendable {
         }
     }
 
-    public func log(level: Level, _ mesg: String) {
+    open func log(level: Level, _ mesg: String) {
+#if !DEBUG
+        guard level.rawValue >= Logger.minimumLogLevel else { return }
+#endif
         let tid = String(format: "%X", Platform.currentThreadID())
         print("[\(self.category):\(level):\(tid)] \(mesg)")
     }
