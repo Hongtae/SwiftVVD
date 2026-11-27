@@ -288,7 +288,7 @@ final class RBOuterClipChildTests: XCTestCase {
                     let root = try XCTUnwrap(contents.rootLayer)
                     if transport == 2 {
                         for item in root.items { discardCommands(item) }
-                        XCTAssertTrue(context.drawPreparedRoot(root, recordsContentBounds: false), "typed scene \(scene)")
+                        XCTAssertEqual(context.drawPreparedRoot(root, recordsContentBounds: false), .rendered, "typed scene \(scene)")
                     } else { contents.draw(in: context) }
                     withExtendedLifetime(contents) {}
                 }

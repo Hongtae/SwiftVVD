@@ -7,6 +7,7 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         override var name: String { "Rejecting upload device" }
         private var allowedAllocations: Int
         var rejectNextBlurTexture = false
+        var rejectNextExtendedTarget = false
         var rejectsUploads = false
         private(set) var rejectedUploads = 0
 
@@ -16,6 +17,10 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         }
 
         override func makeTexture(descriptor: TextureDescriptor) -> Texture? {
+            if rejectNextExtendedTarget && descriptor.pixelFormat == .rgba16Float {
+                rejectNextExtendedTarget = false
+                return nil
+            }
             if rejectNextBlurTexture && descriptor.usage == [.renderTarget, .sampled] {
                 rejectNextBlurTexture = false
                 return nil
@@ -356,6 +361,81 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
                 XCTAssertTrue(commands.status == .ready)
                 context.clear(with: .green)
                 finish(commands)
+            }
+        }
+    }
+
+    func testFailedPreparedFillDoesNotPublishContentBounds() throws {
+        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+        let queue = try XCTUnwrap(device.renderQueue())
+        for extended in [false, true] {
+            let rejecting = RejectingUploadDevice(base: device.device)
+            let commands = try XCTUnwrap(rejecting.wrapping(queue).makeCommandBuffer())
+            let context = try context(commands)
+            try clearWithoutUpload(context, color: .blue)
+            let target = context.backdrop
+            let color: VUI.Color = extended ? .init(.sRGBLinear, red: 2, green: 0, blue: 0) : .red
+            rejecting.rejectsUploads = !extended
+            // Reject the HDR target only once. A replay would succeed and paint red.
+            rejecting.rejectNextExtendedTarget = extended
+            context.fill(Path(CGRect(x: 4, y: 4, width: 16, height: 16)), with: .color(color))
+            if extended { XCTAssertFalse(rejecting.rejectNextExtendedTarget) }
+            else { XCTAssertGreaterThan(rejecting.rejectedUploads, 0) }
+            XCTAssertTrue(context.backdrop === target)
+            XCTAssertTrue(context.contentBoundsState.bounds.isNull)
+            XCTAssertTrue(context.contentBoundsState.compositableBounds.isNull)
+            XCTAssertFalse(context.contentBoundsState.hasCompositableContent)
+            finish(commands)
+            let pixels = try readGraphicsRGBA8(GraphicsDeviceFeatureMask.unwrappedTexture(target), device: device)
+            XCTAssertEqual(pixels, Array(repeating: [UInt8(0), 0, 255, 255],
+                                         count: target.width * target.height).flatMap { $0 })
+        }
+    }
+
+    func testLayerCompositionAndPreparedFillPublishOnlyEncodedBounds() throws {
+        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+        let queue = try XCTUnwrap(device.renderQueue())
+        let rect = CGRect(x: 4, y: 4, width: 16, height: 16)
+        let red = GraphicsContext.Shading.color(.sRGB, red: 1, green: 0, blue: 0)
+        for layered in [false, true] {
+            for reject in [true, false] {
+                let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
+                let root = try context(commands)
+                try clearWithoutUpload(root, color: .blue)
+                if layered {
+                    let source = root.renderTargets.source
+                    var copied = false
+                    commands.onDidEndRenderEncoding = { _, descriptor in
+                        if descriptor.colorAttachments.first?.renderTarget === source {
+                            copied = true
+                            commands.rejectNextRenderEncoder = reject
+                        }
+                    }
+                    root.drawLayer(in: rect) { child, size in
+                        child.fill(Path(CGRect(origin: .zero, size: size)), with: red)
+                    }
+                    commands.onDidEndRenderEncoding = nil
+                    XCTAssertTrue(copied)
+                } else {
+                    commands.rejectNextRenderEncoder = reject
+                    root.fill(Path(rect), with: red)
+                }
+                root.finish()
+                XCTAssertFalse(commands.rejectNextRenderEncoder)
+                XCTAssertFalse(root.drawingBackend.renderFrame.hasInvalidResults)
+                XCTAssertEqual(root.contentBoundsState.bounds, reject ? .null : rect)
+                XCTAssertEqual(root.contentBoundsState.compositableBounds, reject ? .null : rect)
+                XCTAssertEqual(root.contentBoundsState.hasCompositableContent, !reject)
+                finish(commands)
+                let pixels = try readGraphicsRGBA8(root.backdrop, device: device)
+                var expected: [UInt8] = []
+                for y in 0..<Int(size.height) {
+                    for x in 0..<Int(size.width) {
+                        let inside = rect.contains(CGPoint(x: CGFloat(x) + 0.5, y: CGFloat(y) + 0.5))
+                        expected += inside && !reject ? [255, 0, 0, 255] : [0, 0, 255, 255]
+                    }
+                }
+                XCTAssertEqual(pixels, expected)
             }
         }
     }

@@ -97,7 +97,7 @@ final class RBCustomPathReceivingTests: XCTestCase {
                         options: .init(transform: .identity, pixels: .init(scaleX: CGFloat(scale), y: CGFloat(scale)),
                             opacity: 1, viewport: CGRect(origin: .zero, size: size)), bounds: bounds,
                         origin: kind == 10 ? SIMD2(s, 2 * s) : SIMD2(5 * s, 6 * s), initialState: .clear),
-                        params: params, textureFactory: { context.backdrop }), true)
+                        params: params, textureFactory: { context.backdrop }), .rendered)
                 } else { contents.draw(in: context) }
                 context.finish()
                 complete(commands)

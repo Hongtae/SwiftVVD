@@ -401,15 +401,15 @@ extension GraphicsContext {
         case let .background(frame):
             fill(Path(frame.applying(transform)), with: shading)
         case let .vectorGlyphs(paths):
-            func drawPath(_ path: Path) {
+            func drawPath(_ path: Path) -> Bool {
                 let geometry = glyphContext.pathGeometryScratch.makeGeometry(
                     path: path,
                     transform: glyphContext.transform.concatenating(glyphContext.viewTransform),
                     pathTransform: transform)
-                if glyphContext.isSourceGeometryOutsideDestination(geometry.vertices) { return }
+                if glyphContext.isSourceGeometryOutsideDestination(geometry.vertices) { return true }
                 let prepared = glyphContext.prepareShadingForDrawing(glyphShading, bounds: rect)
                 guard let pass = glyphContext.beginRenderPass(enableStencil: true,
-                    enableMSAA: !environment.disableMSAA) else { return }
+                    enableMSAA: !environment.disableMSAA) else { return false }
                 let placementScissor = placement.scissor.map(glyphContext.clippedSourceScissor)
                 if let placementScissor { pass.encoder.setScissorRect(placementScissor) }
                 if glyphContext.drawingBackend.encodeStencilPathFillCommand(renderPass: pass, geometry: geometry) {
@@ -418,23 +418,29 @@ extension GraphicsContext {
                         stencil: .testNonZero, blendState: .opaque, bounds: rect)
                     guard glyphContext.drawingBackend.endSourcePass(
                         pass, scissor: placementScissor ?? glyphContext.sourceScissorRect,
-                        target: glyphContext.sourceTexture) else { return }
+                        target: glyphContext.sourceTexture) else { return false }
+                    let coverage = SourceCoverage.fill(path.applying(transform),
+                        FillStyle(antialiased: !environment.disableMSAA), scissor: placement.scissor)
+                    guard glyphContext.drawSource(coverage: coverage) else { return false }
                     hasDrawnGlyphs = true
-                    glyphContext.drawSource(coverage: .fill(path.applying(transform),
-                        FillStyle(antialiased: !environment.disableMSAA),
-                                  scissor: placement.scissor))
+                    return true
                 } else {
                     pass.end()
+                    return false
                 }
             }
             if glyphColor?.opacity == 1 {
                 // Opaque glyph edges composite in submission order, including
                 // coincident outlines. Translucent fills retain one coverage group.
-                for path in paths { drawPath(path) }
+                var failed = false
+                for path in paths {
+                    if !drawPath(path) { failed = true }
+                }
+                if failed && !hasDrawnGlyphs { return }
             } else {
                 var path = Path()
                 for glyph in paths { path.addPath(glyph) }
-                drawPath(path)
+                guard drawPath(path) else { return }
             }
         case let .glyphs(batches):
             let color: BackendColor
@@ -477,7 +483,7 @@ extension GraphicsContext {
                     stencil: .ignore, blendState: fillBlend, bounds: rect,
                     solidColorBounds: glyphContext.bitmapShadingBounds(vertices, color: glyphColor))
                 pass.end()
-                glyphContext.drawSource(coverage: .glyphs(batches, vertices, placement.scissor))
+                guard glyphContext.drawSource(coverage: .glyphs(batches, vertices, placement.scissor)) else { return }
             }
         case let .images(batches, attachments):
             var vertices = textVertices(batches: batches,
@@ -517,7 +523,7 @@ extension GraphicsContext {
                 }
             }
             pass.end()
-            drawSource(coverage: .quads(vertices, placement.scissor))
+            guard drawSource(coverage: .quads(vertices, placement.scissor)) else { return }
         case let .decoration(decoration):
             var path = Path()
             path.move(to: decoration.start.applying(transform))

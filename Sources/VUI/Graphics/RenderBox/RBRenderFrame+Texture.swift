@@ -61,9 +61,9 @@ extension RBRenderFrame {
             backdrop: target.texture, viewport: viewport, deviceResources: params.deviceResources,
             uploadBufferArena: params.uploadBufferArena, initialState: .clear,
             allocatesOptionalAttachments: false, colorSpace: target.colorSpace,
-            backdropResource: target, preparation: preparation),
+            backdropResource: target, encodingStatus: preparation.encodingStatus),
               let bindings = params.deviceResources.makeImageBindingSet(input, interpolation: .low) else {
-            preparation.failEncoding()
+            preparation.encodingStatus.failEncoding()
             return nil
         }
         // Transfer operates on the encoding seen by the sampler. An sRGB view
@@ -82,7 +82,7 @@ extension RBRenderFrame {
             textures: [.init(identifier: textureID(source), state: 0)])
         pass.finish()
         guard encoded else {
-            preparation.failEncoding()
+            preparation.encodingStatus.failEncoding()
             return nil
         }
         return output

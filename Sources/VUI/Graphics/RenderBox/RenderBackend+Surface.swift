@@ -28,8 +28,8 @@ extension RenderBackend {
             guard let contents = displayList.builder.contents else { return }
             // Prepared task admission consumes this surface's actual root.
             // Remaining command families use the existing execution adapter.
-            if !receiver.drawPreparedRoot(contents.rootLayer) {
-                receiver.storage.destinationList.builder.draw(contents, in: receiver)
+            if receiver.drawPreparedRoot(contents.rootLayer) == .rejected {
+                receiver.replay(contents)
             }
         }
     }

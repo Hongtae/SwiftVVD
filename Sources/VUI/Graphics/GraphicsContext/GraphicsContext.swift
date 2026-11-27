@@ -287,16 +287,17 @@ public struct GraphicsContext {
 extension GraphicsContext: Sendable {}
 
 extension GraphicsContext {
+    @discardableResult
     func drawSource(primitive: FilledPrimitive? = nil, coverage: SourceCoverage = .viewport,
                     pathSource: RenderBackend.PathSource? = nil,
                     colorOperations: Bool = false, extendedColor: Bool = false,
                     colorInput: SIMD4<Float>? = nil, sourceBounds: CGRect? = nil,
-                    normalizesSource: Bool = false, sourceIsFiltered: Bool = false) {
+                    normalizesSource: Bool = false, sourceIsFiltered: Bool = false) -> Bool {
         let sourceCoverage: Texture?
         if needsSourceCoverage {
             guard let texture = makeSourceCoverage(coverage) else {
                 Log.error("GraphicsContext source coverage encoding failed.")
-                return
+                return false
             }
             sourceCoverage = texture
         } else { sourceCoverage = nil }
@@ -306,21 +307,20 @@ extension GraphicsContext {
             if let colorInput { drawingBackend.colorInfo.include(colorInput) }
             // A prepared Effect has consumed its Style but still produces an
             // unclipped texture. Apply its output scissor exactly once here.
-            if sourceIsFiltered && !applyMask(to: sourceTexture, scissor: true) { return }
-            applyBlendMode(applyMask: true, coverage: sourceCoverage,
+            if sourceIsFiltered && !applyMask(to: sourceTexture, scissor: true) { return false }
+            return applyBlendMode(applyMask: true, coverage: sourceCoverage,
                            sourceIsMasked: sourceIsFiltered,
                            normalizesSource: normalizesSource && !extendedColor &&
                                drawingBackend.initialColorFormat == .rgba8Unorm)
-            return
         }
         // A clear solid input is discarded before effects for blends that
         // preserve the destination when source alpha is zero. Unfiltered
         // composition still normalizes the backend destination's hidden RGB.
-        if blendMode.mayDiscardAlpha, colorInput?.w == 0 { return }
+        if blendMode.mayDiscardAlpha, colorInput?.w == 0 { return true }
         if styles.contains(where: { $0.colorMatrixFunction != nil }),
-           !preserveExtendedColor() { return }
-        guard applyMaskToSource() else { return }
-        drawFilteredSource(styles[...], blendMode: blendMode, coverage: sourceCoverage,
+           !preserveExtendedColor() { return false }
+        guard applyMaskToSource() else { return false }
+        return drawFilteredSource(styles[...], blendMode: blendMode, coverage: sourceCoverage,
                            primitive: recordedClips.isEmpty ? primitive : nil,
                            pathSource: pathSource,
                            colorOperations: colorOperations, extendedColor: extendedColor,

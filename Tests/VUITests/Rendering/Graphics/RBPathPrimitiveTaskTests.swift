@@ -168,6 +168,6 @@ private func drawTyped(_ context: inout GraphicsContext, scene: Int) throws {
     XCTAssertEqual(item.coverage.kind, index == 7 ? 0 : index < 2 ? 2 : index == 2 ? 6 : index == 4 ? 8 : 7)
     let layer = RBDisplayList.Layer(flags: 0x100)
     layer.appendItem(item)
-    XCTAssertTrue(context.drawPreparedRoot(layer, recordsContentBounds: false))
+    XCTAssertEqual(context.drawPreparedRoot(layer, recordsContentBounds: false), .rendered)
     withExtendedLifetime(builder) {}
 }

@@ -652,8 +652,7 @@ extension GraphicsContext {
         )
         renderPass.end()
         let encoded = result.handled
-        if encoded {
-            drawSource(extendedColor: sourceTexture.pixelFormat == .rgba16Float)
+        if encoded && drawSource(extendedColor: sourceTexture.pixelFormat == .rgba16Float) {
             recordContentBounds(outputBounds)
         }
         return encoded

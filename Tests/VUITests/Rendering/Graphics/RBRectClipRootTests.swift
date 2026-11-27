@@ -117,7 +117,7 @@ final class RBRectClipRootTests: XCTestCase {
                         options: .init(transform: basis.0, pixels: basis.1, opacity: 1, viewport: input),
                         bounds: RBBounds(RBRect(input)), origin: destination, initialState: .clear),
                         params: params, textureFactory: { targets.backdrop })
-                    XCTAssertEqual(result, true, "scene=\(scene), split=\(split)")
+                    XCTAssertEqual(result, .rendered, "scene=\(scene), split=\(split)")
                     XCTAssertEqual(commands.descriptors.count - count, 1)
                     let scissors = try XCTUnwrap(commands.encoders.last).drawScissors
                     XCTAssertEqual(scissors.count, partial ? 2 : 1)

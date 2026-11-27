@@ -10,6 +10,8 @@ import Foundation
 protocol RBFillTransform {
     func copy(in heap: RBHeap.Storage) -> Self
     mutating func concat(_ transform: RBAffineTransform, in heap: RBHeap.Storage)
+    // Maximum paint alpha used to accumulate drawable content bounds.
+    var paintAlpha: Float16 { get }
     var clipAlpha: Float? { get }
     mutating func replaceColor(_ color: RecordedColor)
     func minScale(transform: CGAffineTransform) -> Float
@@ -24,11 +26,13 @@ extension RBFillTransform {
 extension RBFill.Color: RBFillTransform {
     func minScale(transform: CGAffineTransform) -> Float { 0 }
     mutating func concat(_ transform: RBAffineTransform, in heap: RBHeap.Storage) {}
-    var clipAlpha: Float? { Float(Float16(value.components.w)) }
+    var paintAlpha: Float16 { Float16(value.components.w) }
+    var clipAlpha: Float? { Float(paintAlpha) }
     mutating func replaceColor(_ color: RecordedColor) { value = color }
 }
 
 extension RBFill.Gradient: RBFillTransform {
+    var paintAlpha: Float16 { stopStorage.lazy.map { $0.color.w }.max() ?? 0 }
     func minScale(transform: CGAffineTransform) -> Float { 0 }
 }
 
@@ -92,6 +96,9 @@ extension RBDisplayList {
         var clip: ClipNode?
         var style: Style?
         var headerFlags: UInt16 = 0
+        var paintAlpha: Float16 {
+            preconditionFailure("Content bounds require a prepared paint or layer.")
+        }
         var alpha: Float16 = 1
         var blendMode: GraphicsContext.BlendMode = .normal
 
@@ -440,6 +447,7 @@ extension RBDisplayList {
     }
 
     final class LayerItem: Item {
+        override var paintAlpha: Float16 { 1 }
         private(set) var layer: Layer?
         var effect = Layer.Effect()
         private var executionContents: any RBLayerExecutionContents
@@ -638,6 +646,7 @@ extension RBDisplayList {
     class GenericItem1<Coverage: RBCoverageValue, Fill: RBFillTransform>: Item {
         var coverage: Coverage
         var fill: Fill
+        override var paintAlpha: Float16 { fill.paintAlpha }
         var transform: CGAffineTransform
 
         init(coverage: Coverage, fill: Fill, transform: CGAffineTransform, clip: ClipNode?) {

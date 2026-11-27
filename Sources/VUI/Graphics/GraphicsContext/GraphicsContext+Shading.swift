@@ -273,10 +273,10 @@ extension GraphicsContext {
         default:
             normalizesSource = false
         }
-        drawing.drawSource(coverage: .viewport,
-                           colorOperations: resolved.supportsColorOperations,
-                           colorInput: resolved.resolvedColorInput,
-                           normalizesSource: normalizesSource)
+        guard drawing.drawSource(coverage: .viewport,
+                                 colorOperations: resolved.supportsColorOperations,
+                                 colorInput: resolved.resolvedColorInput,
+                                 normalizesSource: normalizesSource) else { return }
         recordContentBounds(bounds)
     }
 
@@ -669,7 +669,7 @@ extension GraphicsContext {
         let destination = backdrop
         var clipped = GraphicsContext(storage: Storage(
             shared: storage.shared, state: RBDrawingStateInit(storage.state),
-            inputs: storage.inputs, backend: storage.backend, ownsState: true))
+            inputs: storage.inputs, backend: storage.backend, stateSource: .copy))
         clipped.storage.environmentOverride = storage.environmentOverride
         clipped.storage.opacity = storage.opacity
         clipped.storage.blendMode = storage.blendMode
@@ -704,7 +704,6 @@ extension GraphicsContext {
                 stencil: .ignore, blendState: .alphaBlend)
         }
         pass.end()
-        drawSource(extendedColor: destination.pixelFormat == .rgba16Float)
-        return true
+        return drawSource(extendedColor: destination.pixelFormat == .rgba16Float)
     }
 }

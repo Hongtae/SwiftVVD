@@ -9,6 +9,8 @@ import Foundation
 import VVD
 
 extension RBFill.Image: RBFillTransform {
+    var paintAlpha: Float16 { tint.w }
+
     func minScale(transform: CGAffineTransform) -> Float {
         switch image.interpolation {
         case .none: return 1

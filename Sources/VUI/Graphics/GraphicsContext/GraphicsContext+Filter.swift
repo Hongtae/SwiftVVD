@@ -333,15 +333,14 @@ extension GraphicsContext {
         colorInput: SIMD4<Float>? = nil,
         colorInputLinear: Bool = false, sourceBounds: CGRect? = nil,
         preservesZeroAlphaColor: Bool = false
-    ) {
+    ) -> Bool {
         guard let style = styles.first else {
             if let colorInput { drawingBackend.colorInfo.include(colorInput, linear: colorInputLinear) }
-            applyBlendMode(blendMode: blendMode,
+            return applyBlendMode(blendMode: blendMode,
                            applyMask: true,
                            coverage: coverage,
                            sourceIsMasked: true,
                            preservesZeroAlphaColor: preservesZeroAlphaColor)
-            return
         }
         if let function = style.colorMatrixFunction {
             let matrix = function.colorMatrix(options: style.filterOptions)
@@ -351,12 +350,12 @@ extension GraphicsContext {
             var remaining = styles.dropFirst()
             var clips = style.clipValues
             var bounds = style.clipBoundingRect
-            if blendMode.mayDiscardAlpha && function.colorMatrix(options: style.filterOptions).hasZeroAlpha { return }
+            if blendMode.mayDiscardAlpha && function.colorMatrix(options: style.filterOptions).hasZeroAlpha { return true }
             while let next = remaining.first, let function = next.colorMatrixFunction {
                 let matrix = function.colorMatrix(options: next.filterOptions)
                 let filter = RBFilter.ColorMatrix(options: next.filterOptions, function: function,
                                                  isPremultiplied: next.isPremultipliedColorFilter)
-                if blendMode.mayDiscardAlpha && matrix.hasZeroAlpha { return }
+                if blendMode.mayDiscardAlpha && matrix.hasZeroAlpha { return true }
                 // An alpha offset needs a layer. Finish the preceding direct
                 // color functions before selecting that layer's precision.
                 if direct && matrix.a5 != 0 { break }
@@ -368,7 +367,7 @@ extension GraphicsContext {
             var output = self
             output.deviceClipBoundingRect = bounds
             guard let output = output.resolvingClips(clips,
-                primitiveBounds: bounds, solidFillCoverage: true) else { return }
+                primitiveBounds: bounds, solidFillCoverage: true) else { return false }
             let combined = chain.function.colorMatrix(options: chain.options)
             let color = direct ? colorInput.map {
                 combined.applying(to: $0, linear: chain.options.contains(.linearColor),
@@ -386,9 +385,9 @@ extension GraphicsContext {
                 preservesZeroAlphaColor: preservesZeroAlphaColor,
                 sourceBounds: combined.a5 == 0
                     ? (!blendMode.mayDiscardAlpha && remaining.first?.colorMatrixFunction != nil
-                        ? bounds : sourceBounds) : nil) else { return }
-            guard output.applyMaskToSource() else { return }
-            output.drawFilteredSource(
+                        ? bounds : sourceBounds) : nil) else { return false }
+            guard output.applyMaskToSource() else { return false }
+            return output.drawFilteredSource(
                 remaining, blendMode: blendMode, coverage: coverage,
                 colorOperations: direct, extendedColor: extendedColor,
                 colorInput: color,
@@ -400,7 +399,6 @@ extension GraphicsContext {
                     (chain.isPremultiplied || remaining.first?.isPremultipliedColorFilter == true))
                     ? bounds : sourceBounds,
                 preservesZeroAlphaColor: preservesZeroAlphaColor || chain.isPremultiplied)
-            return
         }
         let remaining = styles.dropFirst()
         var output = self
@@ -408,7 +406,7 @@ extension GraphicsContext {
         guard let output = output.resolvingClips(style.clipValues,
             primitiveBounds: style.clipBoundingRect, solidFillCoverage: true,
             rasterReceiver: style is RBDisplayList.ShadowStyle
-                ? drawingBackend.styleRasterReceiver : nil) else { return }
+                ? drawingBackend.styleRasterReceiver : nil) else { return false }
         // A prepared Layer filter can already have different radii per axis.
         // Preserve those operands while the command executor receives it.
         if let blur = style as? RBDisplayList.FilterStyle<RBFilter.GaussianBlur>,
@@ -423,16 +421,15 @@ extension GraphicsContext {
                         .applying(style.transform)
                 }
                 guard applyBlur(radii: radii, options: blur.filter.options, outputBounds: bounds,
-                                linearColor: style.filterOptions.contains(.linearColor)) else { return }
+                                linearColor: style.filterOptions.contains(.linearColor)) else { return false }
             }
-            guard output.applyMaskToSource() else { return }
-            output.drawFilteredSource(remaining, blendMode: blendMode, coverage: coverage,
+            guard output.applyMaskToSource() else { return false }
+            return output.drawFilteredSource(remaining, blendMode: blendMode, coverage: coverage,
                 colorOperations: noOp && colorOperations, extendedColor: extendedColor,
                 colorInput: noOp ? colorInput : nil, colorInputLinear: colorInputLinear,
                 sourceBounds: sourceBounds.map {
                     Self.filteredContentBounds($0, styles: [style], limit: style.clipBoundingRect)
                 }, preservesZeroAlphaColor: preservesZeroAlphaColor || style.filterOptions.contains(.linearColor))
-            return
         }
         let filter = style.executionFilter
         let noOp: Bool
@@ -451,10 +448,9 @@ extension GraphicsContext {
                   thresholdOutput.applyMaskToSource(),
                   thresholdOutput.applyAlphaThresholdFilter(threshold.effect, sourceBounds: inputBounds,
                                              normalized: !extendedColor),
-                  thresholdOutput.applyMaskToSource() else { return }
-            thresholdOutput.drawFilteredSource(remaining, blendMode: blendMode, coverage: coverage,
+                  thresholdOutput.applyMaskToSource() else { return false }
+            return thresholdOutput.drawFilteredSource(remaining, blendMode: blendMode, coverage: coverage,
                 extendedColor: extendedColor, sourceBounds: threshold.effect.bounds(sourceBounds ?? .infinite))
-            return
         }
         func invocationBounds(_ bounds: CGRect, renderBounds: Bool = false) -> CGRect {
             guard renderBounds || storage.state.pointee.clipScissorRect != nil,
@@ -473,10 +469,9 @@ extension GraphicsContext {
             }
             guard applyCustomShaderFilter(custom.filter.closure, options: custom.filter.options, styleTransform: style.transform,
                                           inputBounds: bounds, outputBounds: bounds),
-                  output.applyMaskToSource() else { return }
-            output.drawFilteredSource(remaining, blendMode: blendMode, coverage: coverage,
+                  output.applyMaskToSource() else { return false }
+            return output.drawFilteredSource(remaining, blendMode: blendMode, coverage: coverage,
                 extendedColor: extendedColor, sourceBounds: bounds)
-            return
         }
         if let effect = style as? RBDisplayList.CustomEffectStyle {
             let input = sourceBounds.map {
@@ -488,10 +483,9 @@ extension GraphicsContext {
             }
             guard applyCustomShaderFilter(effect.closure, options: effect.options, styleTransform: style.transform,
                                           inputBounds: input, outputBounds: bounds),
-                  output.applyMaskToSource() else { return }
-            output.drawFilteredSource(remaining, blendMode: blendMode, coverage: coverage,
+                  output.applyMaskToSource() else { return false }
+            return output.drawFilteredSource(remaining, blendMode: blendMode, coverage: coverage,
                 extendedColor: extendedColor, sourceBounds: bounds)
-            return
         }
         if case let .shadow(_, _, _, shadowBlend, options) = filter.style,
            !options.intersection([.shadowOnly, .disablesGroup]).isEmpty {
@@ -501,38 +495,40 @@ extension GraphicsContext {
                 sourceDiscarded: false, styleTransform: style.transform,
                 primitive: primitive, shadowSourceOnly: true,
                 primitiveClipBounds: style.clipBoundingRect,
-                sourceBounds: sourceBounds) else { return }
-            guard sourceTexture !== foreground else { return }
+                sourceBounds: sourceBounds) else { return false }
+            guard sourceTexture !== foreground else { return false }
             let shadow = sourceTexture
             if options.contains(.shadowOnly) {
-                guard output.applyMaskToSource() else { return }
-                output.drawFilteredSource(remaining,
+                guard output.applyMaskToSource() else { return false }
+                return output.drawFilteredSource(remaining,
                                           blendMode: shadowBlend,
                                           coverage: nil,
                                           extendedColor: extendedColor)
-                return
             }
-            if !remaining.isEmpty, !drawingBackend.isolateFilterBranchInputs() { return }
+            if !remaining.isEmpty, !drawingBackend.isolateFilterBranchInputs() { return false }
             let branches: [(Texture, BlendMode, Texture?)] = options.contains(.shadowAbove)
                 ? [(foreground, blendMode, coverage), (shadow, shadowBlend, nil)]
                 : [(shadow, shadowBlend, nil), (foreground, blendMode, coverage)]
+            var composed = false
             for (source, mode, coverage) in branches {
                 drawingBackend.selectFilterSource(source)
-                guard output.applyMaskToSource() else { return }
-                output.drawFilteredSource(remaining,
+                guard output.applyMaskToSource() else { return composed }
+                let branch = output.drawFilteredSource(remaining,
                                           blendMode: mode,
                                           coverage: coverage,
                                           extendedColor: extendedColor)
+                composed = composed || branch
             }
+            return composed
         } else {
             guard applyFilter(
                 filter: filter, options: style.filterOptions,
                 sourceDiscarded: false, styleTransform: style.transform,
                 primitive: primitive, pathSource: pathSource,
                 primitiveClipBounds: style.clipBoundingRect,
-                sourceBounds: sourceBounds) else { return }
-            guard output.applyMaskToSource() else { return }
-            output.drawFilteredSource(
+                sourceBounds: sourceBounds) else { return false }
+            guard output.applyMaskToSource() else { return false }
+            return output.drawFilteredSource(
                 remaining, blendMode: blendMode, coverage: coverage,
                 colorOperations: noOp && colorOperations,
                 extendedColor: extendedColor,
@@ -745,15 +741,14 @@ extension GraphicsContext {
             if sourceDiscarded { disablesGroup = true }
 
             if disablesGroup {
-                self.applyBlendMode(blendMode: blendMode, opacity: self.opacity, applyMask: true)
-                drawingBackend.finishShadowComposition()
+                defer { drawingBackend.finishShadowComposition() }
+                return applyBlendMode(blendMode: blendMode, opacity: opacity, applyMask: true)
             } else {
-                drawingBackend.composeShadowGroup(blendMode: blendMode,
+                return drawingBackend.composeShadowGroup(blendMode: blendMode,
                     shadowAbove: options.contains(.shadowAbove), coordinates: drawingCoordinates,
                     pathSource: options.isEmpty ? pathSource : nil,
                     rasterReceiver: drawingBackend.styleRasterReceiver)
             }
-            return true
         }
     }
 

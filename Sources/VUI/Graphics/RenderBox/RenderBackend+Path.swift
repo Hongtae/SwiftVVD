@@ -43,7 +43,7 @@ extension RenderBackend {
             bounds: bounds, origin: bounds.origin)
         // Coverage and premultiplied paint meet in the task's Color draw;
         // storing the unmasked paint first would quantize it before coverage.
-        return RBDisplayList.render(renderable, params: params, textureFactory: { target }) == true
+        return RBDisplayList.render(renderable, params: params, textureFactory: { target }) == .rendered
     }
 
     func renderPathLayerPaint(_ source: PathSource, coordinates: DrawingCoordinates,

@@ -82,8 +82,11 @@ extension RBDisplayList {
         func currentLayer(_ state: RBDrawingState) -> Layer {
             precondition(state.pointee.list.builder === self)
             ensureContents()
-            guard let layer = layerState?.layer,
-                  layer.identifier == state.pointee.layerIdentifier else {
+            // A new recording starts the layer identifiers over. A retained
+            // child or its COW copy belongs only to its original frame.
+            guard let frame = layerState, let layer = frame.layer,
+                  layer.identifier == state.pointee.layerIdentifier,
+                  state.pointee.childFrameSerial.map({ $0 == frame.serial }) ?? true else {
                 preconditionFailure("Drawing state does not belong to the active layer")
             }
             return layer
@@ -174,6 +177,33 @@ extension RBDisplayList {
             }
         }
 
+        func selectedItems(_ items: [Item], sourceProfile: Contents.Profile?) -> [Item] {
+            if profile.rawValue != 0, sourceProfile?.rawValue == 0 {
+                return items.filter { !$0.hasNoEffect() }
+            }
+            return items
+        }
+
+        // Copy into the receiving heap before consuming a Style. The caller
+        // supplies a snapshot so source and destination may be the same list.
+        func draw(_ items: [Item], transform: CachedTransform, in state: RBDrawingState) {
+            let preparesStyles = profile.rawValue != 0
+            let destination = preparesStyles ? currentLayer(state) : nil
+            for item in items {
+                let copy = item.copy(using: self)
+                copy.applyTransform(transform, applyingOuterState: preparesStyles)
+                if copy.recording != nil {
+                    copy.recording!.state.deviceClipBoundingRect = copy.recording!.state.deviceClipBoundingRect
+                        .intersectionBounds(state.pointee.clipBoundingRect)
+                }
+                if let destination {
+                    draw(copy, in: destination)
+                } else {
+                    append(copy, state: state)
+                }
+            }
+        }
+
         func nullStyleDraw(_ item: Item, in layer: Layer) {
             if profile.rawValue != 0, item.alpha == 0, item.blendMode.mayDiscardAlpha {
                 item.destroy()
@@ -224,307 +254,6 @@ extension RBDisplayList {
                 return
             }
             layer.append(simplified, using: self)
-        }
-
-        func draw(_ source: Contents, in context: GraphicsContext) {
-            if context.recording == nil,
-               context.drawPreparedRoot(source.rootLayer, sourceProfile: source.profile) { return }
-            draw(source.rootLayer, sourceProfile: source.profile, in: context)
-        }
-
-        func draw(_ source: Layer, sourceProfile: Contents.Profile? = nil,
-                  in context: GraphicsContext) {
-            let items = source.items
-            let selected = profile.rawValue != 0 && sourceProfile?.rawValue == 0
-                ? items.filter { !$0.hasNoEffect() } : items
-            if selected.count == items.count, items.contains(where: { $0 is LayerItem }),
-               context.drawPreparedRoot(source) { return }
-            var context = context
-            if let filter = source.singleOperationColorMatrixFilter {
-                context.copyOnWrite()
-                let style = filter.executionStyle(bounds: context.deviceClipBoundingRect, using: self)
-                context.storage.state.pointee.installPreparedStyle(style)
-            }
-            draw(selected, flags: source.flags, hasFilters: source.firstFilter != nil, in: context)
-        }
-
-        // Prepare an independent command tree before attempting task admission.
-        // Rejection leaves the original commands available to their executor.
-        func drawPreparedCommands(_ source: Contents, in context: GraphicsContext) -> Bool {
-            let root = source.rootLayer
-            guard root.firstFilter == nil else { return false }
-            let copying = Builder()
-            copying.setProfile(profile)
-            // This receiving copy consumes Styles. Command preservation
-            // belongs to the source list, which remains available on rejection.
-            let prepared = Layer(flags: root.flags)
-            for item in root.items {
-                // Contents selection precedes copying and Style consumption.
-                // Child Layer copies have a separate preparation boundary.
-                if profile.rawValue != 0, source.profile.rawValue == 0, item.hasNoEffect() { continue }
-                copying.draw(item.copy(using: copying), in: prepared)
-            }
-            defer { withExtendedLifetime(copying) {} }
-            return context.drawPreparedRoot(prepared)
-        }
-
-        // The immediate command adapter uses the same prepared singleton
-        // reduction as list replay. Only the receiving copy is consumed.
-        func drawSingletonLayer(_ contents: any RBLayerExecutionContents,
-                                transform: CGAffineTransform, in context: GraphicsContext) -> Bool {
-            guard profile.rawValue != 0, context.recording == nil,
-                  context.storage.state.pointee.style == nil, context.blendMode == .normal,
-                  Style.isFiniteInvertible(transform), let source = contents.rootLayer else { return false }
-            let preparesImage = (source.singleItem is GenericItem1<RBCoverage.Primitive, RBFill.Image> ||
-                source.singleItem is GenericItem1<RBCoverage.Path, RBFill.Image>) &&
-                (source.singleItem?.style as? FilterStyle<RBFilter.GaussianBlur>)?.canPrepareImageLayerFilter == true
-            let preparesColor: Bool
-            if let paint = source.singleItem as? GenericItem1<RBCoverage.Primitive, RBFill.Color>,
-               let style = paint.style as? FilterStyle<RBFilter.GaussianBlur> {
-                preparesColor = style.canPreparePrimitiveLayerFilter || style.canPreparePrimitiveColor(paint)
-            } else { preparesColor = false }
-            let preparesGroup = source.singleItem is LayerItem &&
-                (source.singleItem?.style as? FilterStyle<RBFilter.GaussianBlur>)?.canPreparePrimitiveLayerFilter == true
-            guard preparesImage || preparesColor || preparesGroup ||
-                canMergeLayerItem(source, effect: .init(), flags: 0) else { return false }
-            let copy: Layer = {
-                let preservesCommands = preservesExecutionCommands
-                preservesExecutionCommands = false
-                defer { preservesExecutionCommands = preservesCommands }
-                return source.copy(using: self)
-            }()
-            // Original recorded paints retain their Style. Select singleton
-            // merging only after the receiving copy has prepared that child.
-            guard canMergeLayerItem(copy, effect: .init(), flags: 0) else { return false }
-            copy.applyTransform(CachedTransform(builder: self, transform: transform))
-            let wrapper = LayerItem(layer: copy, profile: profile)
-            wrapper.alpha = Float16(context.opacity)
-            wrapper.clip = context.storage.state.pointee.clip
-            let prepared = Layer(flags: 0x100)
-            draw(wrapper, in: prepared)
-            guard prepared.firstItem == nil || prepared.singleItem !== wrapper else { return false }
-
-            var receiver = context
-            receiver.copyOnWrite()
-            receiver.transform = .identity
-            receiver.opacity = 1
-            receiver.storage.state.pointee.clip = nil
-            receiver.storage.state.pointee.maskTexture = nil
-            receiver.storage.state.pointee.maskCoverageRect = nil
-            receiver.storage.state.pointee.clipScissorRect = nil
-            if receiver.drawPreparedRoot(prepared) { return true }
-            if prepared.items.contains(where: containsPreparedGaussian) { return false }
-            let receiving = CachedTransform(builder: self)
-            for item in prepared.items { item.draw(in: receiver, copyingStylesWith: receiving) }
-            return true
-        }
-
-        // Keep the recorded commands intact until the complete typed copy has
-        // passed task admission. An unsupported child returns to command replay.
-        func drawPreparedLayer(_ contents: any RBLayerExecutionContents,
-                               transform: CGAffineTransform, in context: GraphicsContext) -> Bool {
-            guard profile.rawValue != 0, context.recording == nil,
-                  context.storage.state.pointee.style == nil || context.storage.state.pointee.style is ColorMatrixStyle ||
-                    context.storage.state.pointee.style is ColorFilterStyle<RBColorStyle.ColorMultiply> ||
-                    context.storage.state.pointee.style is FilterStyle<RBFilter.GaussianBlur> ||
-                    context.storage.state.pointee.style is AlphaThresholdStyle ||
-                    context.storage.state.pointee.style is ShadowStyle,
-                  context.storage.state.pointee.maskTexture == nil || context.storage.state.pointee.clip != nil,
-                  context.storage.state.pointee.clipScissorRect == nil || context.storage.state.pointee.clip != nil,
-                  Style.isFiniteInvertible(transform), let source = contents.rootLayer else { return false }
-            let copying = Builder()
-            copying.setProfile(profile)
-            let copy = source.copy(using: copying)
-            copy.applyTransform(CachedTransform(builder: copying, transform: transform))
-            let wrapper = LayerItem(layer: copy, profile: copying.profile)
-            wrapper.recording = .init(state: .init(context), contents: nil, geometryBounds: copy.boundingRect)
-            wrapper.recording!.state.transform = .identity
-            wrapper.alpha = Float16(context.opacity)
-            wrapper.blendMode = context.blendMode
-            wrapper.clip = context.storage.state.pointee.clip
-            wrapper.style = context.storage.state.pointee.style
-            let root = Layer(flags: 0x100)
-            draw(wrapper, in: root)
-            var receiver = context
-            receiver.copyOnWrite()
-            receiver.transform = .identity
-            receiver.opacity = 1
-            receiver.blendMode = .normal
-            receiver.storage.state.pointee.style = nil
-            receiver.storage.state.pointee.clip = nil
-            receiver.storage.state.pointee.maskTexture = nil
-            receiver.storage.state.pointee.maskCoverageRect = nil
-            receiver.storage.state.pointee.clipScissorRect = nil
-            defer { withExtendedLifetime(copying) {} }
-            // Prepare child Styles in their source basis before installing
-            // the outer LayerItem state and entering pixel receiving.
-            // The copy already consumed the logical receiving transform. Keep
-            // the complete source's color-range eligibility for pixel preparation.
-            let singleColorSource = contents.profile.rawValue != 0 && source.permitsSingleColorFunctionSource
-            return receiver.drawPreparedRoot(root, fromSingleColorFunctionSource: singleColorSource)
-        }
-
-        // Immediate layer drawing and recorded replay share the same prepared
-        // Style receiver. Allocate a receiving copy before consuming anything.
-        func drawColorFunctionLayer(_ contents: any RBLayerExecutionContents,
-                                    transform: CGAffineTransform, in context: GraphicsContext) -> Bool {
-            guard profile.rawValue != 0, context.recording == nil,
-                  let style = context.storage.state.pointee.style,
-                  let function = style.colorMatrixFunction,
-                  Style.isFiniteInvertible(transform), let source = contents.rootLayer else { return false }
-            let copy = source.copy(using: self)
-            copy.applyTransform(CachedTransform(builder: self, transform: transform))
-            let wrapper = LayerItem(layer: copy, profile: profile)
-            wrapper.recording = .init(state: .init(context), contents: nil,
-                                      geometryBounds: copy.boundingRect)
-            wrapper.recording!.state.transform = .identity
-            wrapper.alpha = Float16(context.opacity)
-            wrapper.blendMode = context.blendMode
-            wrapper.clip = context.storage.state.pointee.clip
-            wrapper.style = style
-            guard canApplyColorFunction(function, style: style, to: wrapper) else { return false }
-            let prepared = Layer(flags: 0x100)
-            draw(wrapper, in: prepared)
-
-            var receiver = context
-            receiver.copyOnWrite()
-            receiver.transform = .identity
-            receiver.opacity = 1
-            receiver.blendMode = .normal
-            receiver.deviceClipBoundingRect = style.executionStyles.last!.clipBoundingRect
-            receiver.storage.state.pointee.style = nil
-            receiver.storage.state.pointee.clip = nil
-            receiver.storage.state.pointee.maskTexture = nil
-            receiver.storage.state.pointee.maskCoverageRect = nil
-            receiver.storage.state.pointee.clipScissorRect = nil
-            if receiver.drawPreparedRoot(prepared) { return true }
-            let receiving = CachedTransform(builder: self)
-            for item in prepared.items { item.draw(in: receiver, copyingStylesWith: receiving) }
-            return true
-        }
-
-        // The mask executor can replay an ItemClip without a second owning
-        // Layer. Only the receiving copy enters the destination's Item chain.
-        func draw(_ item: Item, in context: GraphicsContext) {
-            draw([item], flags: 2, hasFilters: false, in: context)
-        }
-
-        private func draw(_ items: [Item], flags: UInt32, hasFilters: Bool,
-                          in context: GraphicsContext) {
-            let transform = CachedTransform(builder: self,
-                transform: context.transform,
-                outerStyle: context.storage.state.pointee.style,
-                outerClipBounds: context.deviceClipBoundingRect,
-                outerClip: context.storage.state.pointee.clip)
-            if profile.rawValue != 0, context.recording != nil, !hasFilters,
-               context.opacity == 1, context.blendMode == .normal,
-               context.storage.state.pointee.style == nil,
-               Style.isFiniteInvertible(context.transform) {
-                // Copy once, apply the receiving state, then consume Styles.
-                // Preparing an intermediate root and copying it again would
-                // combine filters before their receiving boundary.
-                let destination = currentLayer(context.storage.state)
-                for item in items {
-                    let copy = item.copy(using: self)
-                    copy.applyTransform(transform, applyingOuterState: true)
-                    if copy.recording != nil {
-                        copy.recording!.state.deviceClipBoundingRect = copy.recording!.state.deviceClipBoundingRect
-                            .intersectionBounds(context.deviceClipBoundingRect)
-                    }
-                    draw(copy, in: destination)
-                }
-                return
-            }
-            if context.recording != nil, !hasFilters,
-               context.opacity == 1, context.blendMode == .normal,
-               context.storage.state.pointee.style == nil,
-               context.storage.state.pointee.clip == nil,
-               Style.isFiniteInvertible(context.transform),
-               items.allSatisfy({ item in
-                   item.recording != nil && item.style == nil && item.blendMode == .normal &&
-                       (item is GenericItem1<RBCoverage.Primitive, RBFill.Color> ||
-                        item is GenericItem1<RBCoverage.Glyphs, RBFill.Color> ||
-                        item is GenericItem1<RBCoverage.Primitive, RBFill.Image> ||
-                        item is GenericItem1<RBCoverage.Primitive, RBFill.Gradient>)
-               }) {
-                // Preserve receiving paint and Clip owners through recording.
-                // Reissuing frontend commands would reconstruct reduced Clips
-                // and share the source command's borrowed arena payloads.
-                for item in items {
-                    let copy = item.copy(using: self)
-                    copy.applyTransform(transform, applyingOuterState: false)
-                    copy.recording!.state.deviceClipBoundingRect = copy.recording!.state.deviceClipBoundingRect
-                        .intersectionBounds(context.deviceClipBoundingRect)
-                    append(copy, state: context.storage.state)
-                }
-                return
-            }
-            var context = context
-            var receiving: CachedTransform?
-            var sourceBuilder: Builder?
-            if context.recording == nil, !hasFilters,
-               context.storage.state.pointee.style == nil,
-               Style.isFiniteInvertible(context.transform),
-               items.allSatisfy({ item in
-                   item.style == nil && item.blendMode == .normal &&
-                       (item is GenericItem1<RBCoverage.Primitive, RBFill.Color> ||
-                        item is GenericItem1<RBCoverage.Primitive, RBFill.Image>)
-               }) {
-                // Coverage containment is tested in the receiving coordinates.
-                // Copy the records without preparation, apply that basis, then
-                // let draw simplify them. Preparing before this step can consume
-                // a Clip whose transformed bounds no longer fit the Image.
-                sourceBuilder = Builder()
-                receiving = CachedTransform(builder: sourceBuilder!, transform: context.transform)
-                context.transform = .identity
-            }
-            let preparation = CachedTransform(builder: self)
-            let prepared = Layer(flags: flags & 0xfffc07ff)
-            // Select root sources before consuming their Styles. An admitted
-            // group's children are copied by Layer.copy without this root gate.
-            // Other Style families still perform selection in their executor.
-            for item in items {
-                if context.recording == nil, !context.drawingBackend.copiesLayerContents,
-                   context.storage.state.pointee.style == nil,
-                   canPrepare(item.style, blendMode: item.blendMode),
-                   Style.isFiniteInvertible(context.transform) {
-                    let bounds = item.styledBounds(item.style, flags: [])
-                    if bounds.isEmpty || !bounds.cgRect.applying(receiving?.clipTransform ?? context.transform)
-                        .intersects(context.deviceClipBoundingRect) { continue }
-                }
-                var copy = item.copy(using: sourceBuilder ?? self)
-                if let receiving {
-                    copy.applyTransform(receiving, applyingOuterState: false)
-                    copy = copy.copy(using: self)
-                    copy.applyTransform(preparation, applyingOuterState: false)
-                }
-                draw(copy, in: prepared)
-            }
-            // Independent items also permit replay into the same source list.
-            if context.drawPreparedRoot(prepared) { return }
-            func containsCustomEffect(_ item: Item) -> Bool {
-                guard let group = item as? LayerItem else { return false }
-                return group.effect.layerEffect is GenericEffect<RBCustomEffect> ||
-                    group.layer?.items.contains(where: containsCustomEffect) == true
-            }
-            if prepared.items.contains(where: { containsCustomEffect($0) || containsPreparedGaussian($0) }) {
-                // An unadmitted prepared tree has consumed its Styles. Replay
-                // the original commands, whose Style owners are still intact.
-                for item in items { item.draw(in: context, copyingStylesWith: transform) }
-                return
-            }
-            let replay = receiving == nil ? transform : CachedTransform(builder: self,
-                transform: .identity,
-                outerClipBounds: context.deviceClipBoundingRect,
-                outerClip: context.storage.state.pointee.clip)
-            for item in prepared.items { item.draw(in: context, copyingStylesWith: replay) }
-            withExtendedLifetime(sourceBuilder) {}
-        }
-
-        private func containsPreparedGaussian(_ item: Item) -> Bool {
-            guard let child = (item as? LayerItem)?.layer else { return false }
-            return child.firstFilter is GenericFilter<RBFilter.GaussianBlur> ||
-                child.items.contains(where: containsPreparedGaussian)
         }
 
         // Admission for the command-to-prepared execution adapter. Other
@@ -1162,7 +891,7 @@ extension RBDisplayList {
             let state = allocateState()
             // The retained command executor carries its own raster input box.
             // Source crop queries use the LayerState domain above instead.
-            state.initialize(to: State(layerIdentifier: layer.identifier,
+            state.initialize(to: State(layerIdentifier: layer.identifier, frameSerial: frame.serial,
                                        source: source.pointee, bounds: source.pointee.clipBoundingRect))
             return state
         }

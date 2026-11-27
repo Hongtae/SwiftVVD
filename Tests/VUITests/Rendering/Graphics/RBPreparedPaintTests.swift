@@ -125,7 +125,7 @@ final class RBPreparedPaintTests: XCTestCase {
                         XCTAssertEqual(RBDisplayList.render(.init(layer: layer,
                             options: .init(transform: .identity, pixels: .identity, opacity: 1, viewport: viewport),
                             bounds: RBBounds(RBRect(viewport)), origin: .zero, initialState: .clear),
-                            params: params, textureFactory: { context.backdrop }), true)
+                            params: params, textureFactory: { context.backdrop }), .rendered)
                     }
                     if transport == 1 { XCTAssertNotNil(layer.items.first?.recording) }
                 }

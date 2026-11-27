@@ -9,6 +9,8 @@ import Foundation
 
 extension RBFill {
     struct Custom: RBFillTransform {
+        var paintAlpha: Float16 { 1 }
+
         func minScale(transform: CGAffineTransform) -> Float { 0 }
 
         let closure: RBCustomShader.Closure

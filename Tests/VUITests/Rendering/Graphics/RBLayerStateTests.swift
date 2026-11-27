@@ -100,6 +100,41 @@ final class RBLayerStateTests: XCTestCase {
         XCTAssertEqual(builder.freeState, borrowedState)
     }
 
+    func testRetainedCallbackContextKeepsItsStateUntilTheLastAliasIsReleased() throws {
+        enum Stop: Error { case afterCapture }
+        for clipping in [false, true] {
+            for throwing in [false, true] {
+                var root = recording()
+                root.translateBy(x: 3, y: 7)
+                let childTransform = root.transform
+                let builder = root.storage.destinationList.builder
+                var retained: GraphicsContext?
+                func capture(_ child: inout GraphicsContext) throws {
+                    retained = child
+                    if throwing { throw Stop.afterCapture }
+                }
+                do {
+                    if clipping { try root.clipToLayer(content: capture) }
+                    else { try root.drawLayer(content: capture) }
+                    XCTAssertFalse(throwing)
+                } catch Stop.afterCapture { XCTAssertTrue(throwing) }
+                let state = try XCTUnwrap(retained?.storage.state)
+                XCTAssertTrue(builder.layerState === builder.rootLayerState)
+                guard builder.freeState != state else {
+                    XCTFail("An escaped callback still references the recycled slot")
+                    continue
+                }
+                _ = root.storage.destinationList.moveContents()
+                root.drawLayer { sibling in
+                    XCTAssertNotEqual(sibling.storage.state, state)
+                    XCTAssertEqual(retained?.transform, childTransform)
+                }
+                retained = nil
+                XCTAssertEqual(builder.freeState, state)
+            }
+        }
+    }
+
     func testRecycledOrdinaryStatePreservesHeapOwnedStyleUntilContentsRetires() {
         var root: GraphicsContext? = recording()
         weak var builder = root?.storage.destinationList.builder

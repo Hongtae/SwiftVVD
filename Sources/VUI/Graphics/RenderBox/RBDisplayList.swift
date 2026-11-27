@@ -20,6 +20,7 @@ final class RBDisplayList: RBDisplayListContents {
         var next: RBDrawingState?
         unowned let list: RBDisplayList
         var layerIdentifier: UInt32 = 1
+        let childFrameSerial: UInt32?
         var defaultColorSpace: RBColorSpace
         var transform: CGAffineTransform = .identity {
             didSet { cropBoundsSerial = .max }
@@ -67,13 +68,15 @@ final class RBDisplayList: RBDisplayListContents {
         init(list: RBDisplayList, viewport: CGRect,
              colorSpace: RBColorSpace) {
             self.list = list
+            self.childFrameSerial = nil
             self.defaultColorSpace = colorSpace
             self.clipBoundingRect = viewport
         }
 
-        init(layerIdentifier: UInt32, source: State, bounds: CGRect) {
+        init(layerIdentifier: UInt32, frameSerial: UInt32, source: State, bounds: CGRect) {
             self.list = source.list
             self.layerIdentifier = layerIdentifier
+            self.childFrameSerial = frameSerial
             self.defaultColorSpace = source.defaultColorSpace
             self.transform = source.transform
             self.clipBoundingRect = bounds
@@ -162,7 +165,7 @@ final class RBDisplayList: RBDisplayListContents {
     func draw(in context: GraphicsContext) {
         if let contents = builder.contents {
             withExtendedLifetime(contents) {
-                context.storage.destinationList.builder.draw(contents, in: context)
+                context.replay(contents)
             }
         }
     }
@@ -224,7 +227,7 @@ extension RBLayerExecutionContents {
     func draw(in context: GraphicsContext) {
         withExtendedLifetime(self) {
             if let rootLayer {
-                context.storage.destinationList.builder.draw(rootLayer, in: context)
+                context.replay(rootLayer)
             }
         }
     }
@@ -295,7 +298,7 @@ final class RBMovedDisplayListContents: RBLayerExecutionContents {
     func draw(in context: GraphicsContext) {
         if let contents {
             withExtendedLifetime(contents) {
-                context.storage.destinationList.builder.draw(contents, in: context)
+                context.replay(contents)
             }
         }
     }

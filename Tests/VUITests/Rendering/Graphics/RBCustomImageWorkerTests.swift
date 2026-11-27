@@ -538,7 +538,7 @@ final class RBCustomImageWorkerTests: XCTestCase {
                     worker.async { [owned = work!] in
                         let context = owned.value.1
                         let result = context.drawPreparedRoot(owned.value.0.rootLayer!, recordsContentBounds: false)
-                        handled.withLock { $0 = result }
+                        handled.withLock { $0 = result == .rendered }
                         withExtendedLifetime(owned.value.0) {}
                         returned.signal()
                     }

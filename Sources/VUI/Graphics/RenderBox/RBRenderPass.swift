@@ -6,9 +6,26 @@
 //
 
 import Foundation
+import Synchronization
 import VVD
 
 final class RBRenderPass {
+    // A single prepared draw can span packed, root and intermediate passes.
+    // Its queues share this result without retaining the Frame or task arena.
+    final class EncodingStatus: Sendable {
+        private let failed = Atomic<Bool>(false)
+        private let backdropBounds = Mutex<CGRect>(.null)
+        var encodedBounds: CGRect { backdropBounds.withLock { $0 } }
+
+        func includeBackdrop(_ bounds: CGRect) {
+            backdropBounds.withLock { $0 = $0.union(bounds) }
+        }
+
+        var droppedCommands: Bool { failed.load(ordering: .acquiring) }
+
+        func failEncoding() { failed.store(true, ordering: .releasing) }
+    }
+
     enum InitialState: UInt8 {
         case preserve = 1
         case clear = 2
@@ -41,7 +58,8 @@ final class RBRenderPass {
     // Its frame and encoder state borrow this owner while encoding.
     let device: RBDevice.Device
     let descriptor: RenderCommandPass.Descriptor
-    let preparation: RBTexture.Preparation?
+    let encodingStatus: EncodingStatus?
+    let recordsBackdropBounds: Bool
     private(set) var attachments: InlineArray<4, AttachmentData>
     var backdropResource: RBTexture { attachments[0].owner!.resource }
     var colorFormat: PixelFormat { attachments[0].pixelFormat }
@@ -90,7 +108,7 @@ final class RBRenderPass {
           extraAttachments: ExtraAttachments = [],
           allocatesOptionalAttachments: Bool = true,
           colorSpace: RBColorSpace? = nil, backdropResource: RBTexture? = nil,
-          preparation: RBTexture.Preparation? = nil) {
+          encodingStatus: EncodingStatus? = nil, recordsBackdropBounds: Bool = false) {
         precondition((frame.commandBuffer as AnyObject?) === (commandBuffer as AnyObject))
         precondition(frame.device.graphicsDevice as AnyObject? === commandBuffer.device as AnyObject)
         guard let width = Int32(exactly: backdrop.width), let height = Int32(exactly: backdrop.height) else { return nil }
@@ -163,7 +181,8 @@ final class RBRenderPass {
                 loadAction: depthTarget == nil ? .dontCare : .clear, storeAction: .dontCare,
                 clearDepth: 0, clearStencil: 0)))
         self.colorSpace = resolvedColorSpace
-        self.preparation = preparation
+        self.encodingStatus = encodingStatus
+        self.recordsBackdropBounds = recordsBackdropBounds
         self.frame = frame
         self.device = frame.device
         self.deviceResources = deviceResources

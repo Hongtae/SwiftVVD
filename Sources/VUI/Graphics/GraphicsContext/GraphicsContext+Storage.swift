@@ -121,20 +121,28 @@ extension GraphicsContext {
         var opacity: Float = 1
         var blendMode: RBBlendMode = .normal
         var shapeDistance: CGFloat = .nan
-        let ownsState: Bool
+        enum StateSource {
+            case root, layer, copy
+        }
+        private let stateSource: StateSource
+        var ownsState: Bool { stateSource == .copy }
 
         init(shared: Shared, state: RBDrawingState, inputs: DrawingInputs,
-             backend: RenderBackend?, ownsState: Bool) {
+             backend: RenderBackend?, stateSource: StateSource) {
             self.shared = shared
             self.state = state
             self.destinationList = state.pointee.list
             self.inputs = inputs
             self.backend = backend
-            self.ownsState = ownsState
+            self.stateSource = stateSource
         }
 
         deinit {
-            if ownsState { RBDrawingStateDestroy(state) }
+            switch stateSource {
+            case .root: break
+            case .layer: destinationList.builder.deleteState(state)
+            case .copy: RBDrawingStateDestroy(state)
+            }
         }
     }
 
@@ -158,7 +166,7 @@ extension GraphicsContext {
             state: displayList.drawingState,
             inputs: inputs,
             backend: backend,
-            ownsState: false
+            stateSource: .root
         )
     }
 
@@ -178,7 +186,7 @@ extension GraphicsContext {
         // Overrides and shape distance are local to the current storage.
         // A detached copy starts with fresh defaults for those fields.
         let copy = Storage(shared: shared, state: state, inputs: original.inputs,
-                           backend: original.backend, ownsState: true)
+                           backend: original.backend, stateSource: .copy)
         copy.opacity = original.opacity
         copy.blendMode = original.blendMode
         storage = copy

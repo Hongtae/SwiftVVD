@@ -205,7 +205,7 @@ final class RBPrimitiveClipRootTests: XCTestCase {
                     options: .init(transform: .identity, pixels: .identity, opacity: 1, viewport: input),
                     bounds: RBBounds(RBRect(input)), origin: destination, initialState: .clear),
                     params: params, textureFactory: { targets.backdrop })
-                XCTAssertEqual(result, true, "scene=\(scene)")
+                XCTAssertEqual(result, .rendered, "scene=\(scene)")
                 XCTAssertEqual(commands.descriptors.count - count, 1)
                 let encoder = try XCTUnwrap(commands.encoders.last)
                 let coverageDraws = reference.infos.count + (scene % 8 == 3 ? 1 : 0)

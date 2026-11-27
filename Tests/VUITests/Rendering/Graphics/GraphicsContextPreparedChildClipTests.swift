@@ -67,11 +67,10 @@ final class GraphicsContextPreparedChildClipTests: XCTestCase {
             draw(&recorder, scenario: scenario, mask: mask, image: image)
             let owner = recorder.recording!.moveContents()
             let layer = try XCTUnwrap(owner.contents?.rootLayer)
-            let builder = context.storage.destinationList.builder
             if route == 2 {
-                XCTAssertFalse(context.drawPreparedRoot(layer), "Copy receiving must use command replay")
+                XCTAssertEqual(context.drawPreparedRoot(layer), .rejected, "Copy receiving must use command replay")
             }
-            builder.draw(layer, in: context)
+            context.replay(layer)
             withExtendedLifetime(owner) {}
         }
         context.finish()

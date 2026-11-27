@@ -170,7 +170,8 @@ final class RBTexture: RBResource {
         let queue: AnyObject
         let source: Preparation?
         let upload: Upload?
-        let result = Mutex((encodingFailed: false, completed: Optional<Bool>.none))
+        let encodingStatus = RBRenderPass.EncodingStatus()
+        let completed = Mutex<Bool?>(nil)
 
         init(_ commands: CommandBuffer, source: RBTexture) {
             self.source = source.preparedSource
@@ -182,15 +183,17 @@ final class RBTexture: RBResource {
         func canSample(on commands: CommandBuffer) -> Bool {
             guard queue === commands.commandQueue as AnyObject, upload?.failed != true,
                   source?.canSample(on: commands) != false else { return false }
-            let state = result.withLock { $0 }
-            guard !state.encodingFailed else { return false }
-            if let success = state.completed { return success }
-            guard let producer = producer as? CommandBuffer else { return false }
-            return producer as AnyObject === commands as AnyObject || producer.status == .committed
-        }
-
-        func failEncoding() {
-            result.withLock { $0.encodingFailed = true }
+            let available: Bool
+            if let success = completed.withLock({ $0 }) {
+                available = success
+            } else if let producer = producer as? CommandBuffer {
+                available = producer as AnyObject === commands as AnyObject || producer.status == .committed
+            } else {
+                return false
+            }
+            // Once submission or completion is visible, also observe any CPU
+            // encoding failure published before that submission.
+            return available && !encodingStatus.droppedCommands
         }
     }
 
@@ -283,7 +286,7 @@ final class RBTexture: RBResource {
         let state = Preparation(commands, source: source)
         preparation = state
         commands.addCompletedHandler { _, error in
-            state.result.withLock { $0.completed = error == nil }
+            state.completed.withLock { $0 = error == nil }
         }
         return state
     }

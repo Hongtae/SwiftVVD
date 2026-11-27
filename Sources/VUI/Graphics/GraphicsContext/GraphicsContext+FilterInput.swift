@@ -31,25 +31,16 @@ extension GraphicsContext {
 
         // The retained commands now own these values. Replay into a neutral
         // receiver so opacity, coordinates and clips are applied once.
-        var receiver = self
-        receiver.copyOnWrite()
-        receiver.transform = .identity
-        receiver.opacity = 1
-        receiver.blendMode = .normal
+        var receiver = layerReplayReceiver()
         // The public state exposes the required input region after adding
         // filters. Prepared commands return to the outermost output domain.
         if let outer = storage.state.pointee.style?.executionStyles.last {
             receiver.deviceClipBoundingRect = outer.clipBoundingRect
         }
-        receiver.storage.state.pointee.style = nil
-        receiver.storage.state.pointee.clip = nil
-        receiver.storage.state.pointee.maskTexture = nil
-        receiver.storage.state.pointee.maskCoverageRect = nil
-        receiver.storage.state.pointee.clipScissorRect = nil
         if storage.state.pointee.style is RBDisplayList.ColorMatrixStyle ||
             storage.state.pointee.style is RBDisplayList.FilterStyle<RBFilter.GaussianBlur> {
             guard let source = contents.contents else { return true }
-            return storage.destinationList.builder.drawPreparedCommands(source, in: receiver)
+            return receiver.drawPreparedCommands(source, receivingProfile: storage.destinationList.builder.profile)
         }
         contents.draw(in: receiver)
         return true

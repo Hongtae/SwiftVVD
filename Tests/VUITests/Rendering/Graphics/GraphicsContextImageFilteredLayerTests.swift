@@ -722,12 +722,12 @@ final class GraphicsContextImageFilteredLayerTests: XCTestCase {
                 XCTAssertEqual(blur.filter.radii, SIMD2<Float>(1.1357988119125366, 1.0174263715744019))
                 XCTAssertNil(group.style)
                 let rendered = receiver.drawPreparedRoot(prepared, recordsContentBounds: false)
-                XCTAssertTrue(rendered, "scene \(scene), scale \(scale), MSAA \(msaa): prepared blur must stay in typed tasks")
+                XCTAssertEqual(rendered, .rendered, "scene \(scene), scale \(scale), MSAA \(msaa): prepared blur must stay in typed tasks")
                 let done = expectation(description: "prepared image blur readback")
                 commands.addCompletedHandler { _ in done.fulfill() }
                 XCTAssertNoThrow(try commands.commit())
                 wait(for: [done], timeout: 10)
-                if rendered {
+                if rendered == .rendered {
                     let pixels = try readGraphicsRGBA8(receiver.backdrop, device: device)
                     XCTAssertEqual(pixels.count, native.count)
                     let maximum = zip(pixels, native).map { abs(Int($0) - Int($1)) }.max() ?? 0

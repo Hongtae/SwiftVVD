@@ -104,7 +104,7 @@ final class RBImagePathTaskTests: XCTestCase {
                     item.recording = nil
                     // Exercise the typed leaf without a frontend command. The
                     // two public paths above retain the real child/replay flow.
-                    XCTAssertTrue(context.drawPreparedRoot(layer, recordsContentBounds: false))
+                    XCTAssertEqual(context.drawPreparedRoot(layer, recordsContentBounds: false), .rendered)
                     withExtendedLifetime(contents) {}
                 } else if transport == 1 {
                     var recorder = context.recordingContext(size: viewport.size)

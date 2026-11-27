@@ -127,7 +127,7 @@ extension GraphicsContext {
                 viewport: viewport, frame: frame,
                 transform: CGAffineTransform.identity.concatenating(transform).concatenating(viewTransform),
                 textureFrame: context.viewport, scissor: sourceScissorRect) {
-                self.drawSource(extendedColor: texture.pixelFormat == .rgba16Float, sourceBounds: frame.applying(transform))
+                guard self.drawSource(extendedColor: texture.pixelFormat == .rgba16Float, sourceBounds: frame.applying(transform)) else { return }
                 self.recordContentBounds(frame)
             }
         } else {
@@ -179,15 +179,13 @@ extension GraphicsContext {
             return
         }
         if effect.isEmpty,
-           storage.destinationList.builder.drawPreparedLayer(contents, transform: contentsTransform, in: self) {
+           drawPreparedLayer(contents, transform: contentsTransform) {
             return
         }
         if effect.isEmpty,
-           storage.destinationList.builder.drawSingletonLayer(contents,
-               transform: contentsTransform, in: self) { return }
+           drawSingletonLayer(contents, transform: contentsTransform) { return }
         if effect.isEmpty,
-           storage.destinationList.builder.drawColorFunctionLayer(contents,
-               transform: contentsTransform, in: self) { return }
+           drawColorFunctionLayer(contents, transform: contentsTransform) { return }
         if effect.isEmpty, drawWithPreparedStyle(content: { receiver in
             var receiver = receiver
             let source: any RBLayerExecutionContents
@@ -434,10 +432,10 @@ extension GraphicsContext {
             let shaderInput = storage.state.pointee.style?.executionStyles.contains {
                 $0 is RBDisplayList.FilterStyle<RBFilter.Custom> || $0 is RBDisplayList.CustomEffectStyle
             } ?? false
-            destination.drawSource(extendedColor: texture.pixelFormat == .rgba16Float,
-                sourceBounds: shaderInput ? context.contentBoundsState.bounds :
+            guard destination.drawSource(extendedColor: texture.pixelFormat == .rgba16Float,
+                                         sourceBounds: shaderInput ? context.contentBoundsState.bounds :
                     context.contentBoundsState.compositableBounds,
-                sourceIsFiltered: effect.projection != nil)
+                                         sourceIsFiltered: effect.projection != nil) else { return }
             self.recordContentBounds(context.contentBoundsState.bounds.applying(transform.inverted()),
                 transparent: !hasFilters && !context.contentBoundsState.hasCompositableContent)
         }
@@ -477,7 +475,7 @@ extension GraphicsContext {
             viewport: viewport, sourceBounds: sourceBounds, projection: transform,
             affine: self.transform, viewportTransform: viewTransform,
             scissor: sourceScissorRect) else { return }
-        drawSource(extendedColor: layer.colorFormat == .rgba16Float)
+        guard drawSource(extendedColor: layer.colorFormat == .rgba16Float) else { return }
 
         let renderedBounds = layer.contentBoundingRect
         if let projectedBounds = Self.projectiveBounds(

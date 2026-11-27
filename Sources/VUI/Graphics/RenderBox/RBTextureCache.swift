@@ -296,8 +296,8 @@ final class RBTextureCache {
                 backdrop: output.texture, viewport: viewport, deviceResources: params.deviceResources,
                 uploadBufferArena: params.uploadBufferArena, initialState: .clear,
                 allocatesOptionalAttachments: false, colorSpace: color,
-                backdropResource: output, preparation: preparation) else {
-                preparation.failEncoding()
+                backdropResource: output, encodingStatus: preparation.encodingStatus) else {
+                preparation.encodingStatus.failEncoding()
                 return false
             }
             let sourceSize = SIMD2(Float(source.texture.width), Float(source.texture.height))
@@ -314,7 +314,7 @@ final class RBTextureCache {
             } ?? false
             pass.finish()
             guard encoded else {
-                preparation.failEncoding()
+                preparation.encodingStatus.failEncoding()
                 return false
             }
             prepared.level = level

@@ -265,7 +265,7 @@ final class RBImageTaskTests: XCTestCase {
                 let result = RBDisplayList.render(.init(layer: source,
                     options: .init(transform: basis, pixels: .identity, opacity: 1, viewport: CGRect(x: 0, y: 0, width: 32, height: 32)),
                     bounds: bounds, origin: part ? SIMD2(1, 2) : .zero, initialState: .clear), params: params, textureFactory: { texture })
-                XCTAssertEqual(result, true, "scene \(scene) must execute its prepared task")
+                XCTAssertEqual(result, .rendered, "scene \(scene) must execute its prepared task")
                 let kind = scene < 256 ? scene % 8 : 2
                 XCTAssertEqual(commands.descriptors.count - passCount, kind == 7 ? 2 : 1,
                                "scene \(scene) must retain the original pass count")
@@ -360,7 +360,7 @@ final class RBImageTaskTests: XCTestCase {
                 XCTAssertEqual(RBDisplayList.render(.init(layer: source,
                     options: .init(transform: .identity, pixels: .identity, opacity: 1, viewport: viewport),
                     bounds: RBBounds(origin: .zero, size: SIMD2(32, 32)), origin: .zero, initialState: .clear),
-                    params: params, textureFactory: { output }), true)
+                    params: params, textureFactory: { output }), .rendered)
             }
             try encodeSource()
             // Encoding retains the GPU bindings; source Item and ImageTexture

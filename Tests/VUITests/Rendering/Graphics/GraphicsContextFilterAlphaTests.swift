@@ -164,7 +164,7 @@ final class GraphicsContextFilterAlphaTests: XCTestCase {
                     XCTAssertEqual(child.isEmpty, kind == 0)
                     // Complete recorded Contents enter their logical receiving
                     // copy. The source remains available for another replay.
-                    XCTAssertTrue(context.drawPreparedRoot(root, sourceProfile: contents.profile))
+                    XCTAssertEqual(context.drawPreparedRoot(root, sourceProfile: contents.profile), .rendered)
                     XCTAssertEqual(root.items.map(ObjectIdentifier.init), items.map(ObjectIdentifier.init))
                     XCTAssertTrue(source.layer === child)
                     XCTAssertTrue(source.style === style)

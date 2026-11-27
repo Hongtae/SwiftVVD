@@ -50,7 +50,7 @@ extension GraphicsContext {
                 var layer = context.recordingContext(size: size)
                 layer.transform = context.transform
                 layer.deviceClipBoundingRect = context.deviceClipBoundingRect
-                layer.storage.destinationList.builder.draw(item, in: layer)
+                layer.replay(item)
                 context.clip(toLayer: layer.recording!.moveContents(), opacity: 1,
                              options: clip.mode == 1 ? .inverse : [], receivingBounds: receivingBounds)
             case let .layer(contents, opacity, options):
@@ -216,13 +216,14 @@ extension GraphicsContext {
             shared = Storage.Shared(list: storage.destinationList, environment: environment)
         }
         return GraphicsContext(storage: Storage(shared: shared, state: state,
-            inputs: storage.inputs, backend: nil, ownsState: false))
+            inputs: storage.inputs, backend: nil, stateSource: .layer))
     }
 
     func finishRecordingLayer() -> RBLayerExecutionView {
         let builder = storage.destinationList.builder
         let layer = builder.endLayer(storage.state)
-        builder.deleteState(storage.state)
+        // Closing the frame is scoped to the callback. Its Storage can still
+        // have aliases, so the slot returns to the Builder when Storage retires.
         return RBLayerExecutionView(layer: layer, profile: builder.profile)
     }
 }

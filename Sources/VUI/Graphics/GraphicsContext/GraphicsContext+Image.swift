@@ -146,7 +146,7 @@ extension GraphicsContext {
                                      state: RBDrawingStateInit(storage.state),
                                      inputs: storage.inputs,
                                      backend: storage.backend,
-                                     ownsState: true))
+                                     stateSource: .copy))
                 clipped.storage.environmentOverride = storage.environmentOverride
                 clipped.storage.opacity = storage.opacity
                 clipped.storage.blendMode = storage.blendMode
@@ -273,8 +273,8 @@ extension GraphicsContext {
                 } else {
                     coverage = .rectangles([rect], .identity)
                 }
-                drawing.drawSource(coverage: coverage,
-                                   extendedColor: format == .rgba16Float)
+                guard drawing.drawSource(coverage: coverage,
+                                         extendedColor: format == .rgba16Float) else { return }
                 self.recordContentBounds(rect)
             }
         }

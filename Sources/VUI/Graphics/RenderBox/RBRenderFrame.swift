@@ -68,7 +68,8 @@ final class RBRenderFrame {
         let buffers: RBSharedVector<Unmanaged<RBBuffer>?>.Snapshot
         let functions: RBSharedVector<Unmanaged<RBFunction>?>.Snapshot
         let textures: RBSharedVector<UInt>.Snapshot
-        let preparation: RBTexture.Preparation?
+        let encodingStatus: RBRenderPass.EncodingStatus?
+        let recordsBackdropBounds: Bool
     }
 
     unowned let device: RBDevice.Device
@@ -428,7 +429,7 @@ final class RBRenderFrame {
                                   viewport: pass.viewport, depthEnabled: pass.depthFormat.isDepthFormat,
                                   discardedAttachments: discardedAttachments, final: final, buffers: bufferSnapshot,
                                   functions: functionSnapshot, textures: textureSnapshot,
-                                  preparation: pass.preparation)
+                                  encodingStatus: pass.encodingStatus, recordsBackdropBounds: pass.recordsBackdropBounds)
         pass.initialState = .preserve
         if !final {
             // A later chunk shares the same descriptor and active encoder.
@@ -495,7 +496,7 @@ final class RBRenderFrame {
             guard let pass = createdPass else {
                 // CPU recording can fail even when the eventual submission
                 // succeeds. Invalidate only this pass's prepared output.
-                data.preparation?.failEncoding()
+                data.encodingStatus?.failEncoding()
                 queue.operations.removeAll(keepingCapacity: true)
                 Log.error("Failed to create the frame's render command encoder.")
                 return
@@ -506,9 +507,11 @@ final class RBRenderFrame {
         precondition(descriptorIdentity == ObjectIdentifier(data.descriptor))
         let pass = renderPass!
         if !queue.operations.isEmpty {
-            queue.encode(.init(device: device, renderPass: pass, buffers: data.buffers,
-                               functions: data.functions, textures: data.textures),
-                         depthEnabled: data.depthEnabled)
+            let state = RBRenderQueue.EncoderState(device: device, renderPass: pass, buffers: data.buffers,
+                                                   functions: data.functions, textures: data.textures)
+            let encoded = queue.encode(state, depthEnabled: data.depthEnabled,
+                trackingBackdrop: data.recordsBackdropBounds ? data.encodingStatus : nil)
+            if !encoded { data.encodingStatus?.failEncoding() }
         }
         if data.final {
             closeEncoder()

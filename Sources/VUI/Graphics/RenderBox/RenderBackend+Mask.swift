@@ -222,7 +222,7 @@ extension RenderBackend {
         let input = RBDisplayList.Renderable(layer: layer,
             options: .init(transform: .identity, pixels: pixels, opacity: 1, viewport: viewport),
             bounds: region, origin: .zero, initialState: .clear)
-        guard RBDisplayList.render(input, params: params, textureFactory: { texture }) == true else { return nil }
+        guard RBDisplayList.render(input, params: params, textureFactory: { texture }) == .rendered else { return nil }
         return resolveMaskTexture(deviceResources.defaultMaskTexture, texture, sourceShader: .rcImage,
             opacity: opacity, inverse: true, sourceFrame: frame)
     }
@@ -258,7 +258,7 @@ extension RenderBackend {
             options: .init(transform: .identity, pixels: .identity, opacity: 1, viewport: viewport),
             bounds: RBBounds(RBRect(viewport)), origin: .zero, initialState: .clear)
         defer { withExtendedLifetime(builder) {} }
-        guard RBDisplayList.render(input, params: params, textureFactory: { texture }) == true else { return nil }
+        guard RBDisplayList.render(input, params: params, textureFactory: { texture }) == .rendered else { return nil }
         return texture
     }
 

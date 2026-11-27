@@ -40,6 +40,8 @@ extension RBDisplayList {
         }
 
         let frame: RBRenderFrame
+        let encodingStatus: RBRenderPass.EncodingStatus
+        let recordsBackdropBounds: Bool
         var params: RBRenderParams?
         var context: UnsafeMutablePointer<TaskContext>?
         // Portable producer waits may fail independently of argument admission.
@@ -100,7 +102,12 @@ extension RBDisplayList {
             return arena
         }
 
-        init(frame: RBRenderFrame) { self.frame = frame }
+        init(frame: RBRenderFrame, encodingStatus: RBRenderPass.EncodingStatus = .init(),
+             recordsBackdropBounds: Bool = false) {
+            self.frame = frame
+            self.encodingStatus = encodingStatus
+            self.recordsBackdropBounds = recordsBackdropBounds
+        }
 
         @discardableResult
         func addTexture(params: RBRenderParams, factory: @escaping () -> Texture?,
@@ -154,45 +161,40 @@ extension RBDisplayList {
         deinit { precondition(finished && context == nil) }
     }
 
+    enum RenderResult: Equatable {
+        case rejected     // Command replay is still possible.
+        case rendered
+        case incomplete(encodedBounds: CGRect) // Destination pixels covered by surviving commands.
+        case failed       // Encoding may have begun. Do not replay.
+    }
+
     // Published image Contents already own their pixel-space preparation.
     // Tasks borrow that root; copying it would prepare its filters again.
     static func render(_ contents: Contents, params: RBRenderParams,
-                       textureFactory: @escaping () -> Texture?) -> Bool? {
-        guard contents.profile.rawValue != 0 else { return nil }
+                       textureFactory: @escaping () -> Texture?) -> RenderResult {
+        guard contents.profile.rawValue != 0 else { return .rejected }
         let bounds = RBBounds(origin: .zero, size: params.size)
         let viewport = CGRect(x: 0, y: 0, width: Int(params.size.x), height: Int(params.size.y))
         let renderable = Renderable(layer: contents.rootLayer,
             options: RenderingOptions(transform: .identity, pixels: .identity,
                                       opacity: 1, viewport: viewport),
             bounds: bounds, origin: .zero, initialState: .clear)
-        defer {
-            params.frame.endEncoding()
-            withExtendedLifetime(contents) {}
-        }
-        return params.frame.device.withQueueContext {
-            let state = RenderState(frame: params.frame)
-            guard state.addTexture(params: params, factory: textureFactory, renderable: renderable) else {
-                _ = state.finish()
-                return nil
-            }
-            return state.finish()
-        }
+        defer { withExtendedLifetime(contents) {} }
+        return execute(renderable, params: params, recordsBackdropBounds: false, textureFactory: textureFactory)
     }
 
-    // Nil means preparation rejected this command family before any encoding.
-    // A false result means encoding failed and must not be replayed a second time.
     static func render(_ renderable: Renderable, params: RBRenderParams,
                        sourceProfile: Contents.Profile? = nil,
                        prepareTarget: ((RBColorInfo?) -> RBRenderParams?)? = nil,
-                       textureFactory: @escaping () -> Texture?) -> Bool? {
+                       textureFactory: @escaping () -> Texture?) -> RenderResult {
         var params = params
         let options = renderable.options
         guard options.opacity.isFinite, (0...1).contains(options.opacity),
               Style.isFiniteInvertible(options.transform), Style.isFiniteInvertible(options.pixels)
-        else { return nil }
+        else { return .rejected }
         guard [.bgra8Unorm, .rgba8Unorm, .rgba16Float, .bgra8Unorm_srgb].contains(params.format) ||
             params.format == .r16Float && renderable.layer.flags & 2 != 0
-        else { return nil }
+        else { return .rejected }
         var preparesLayers = renderable.layer.items.contains { $0 is LayerItem }
         var preparesUnstyledLayers = renderable.layer.items.contains {
             $0 is LayerItem && $0.style == nil
@@ -512,9 +514,9 @@ extension RBDisplayList {
                 else { return false }
                 return (item as? LayerItem)?.layer?.items.allSatisfy(canCopy) ?? true
             }
-            guard renderable.layer.items.allSatisfy(canCopy) else { return nil }
+            guard renderable.layer.items.allSatisfy(canCopy) else { return .rejected }
         } else {
-            guard renderable.layer.items.allSatisfy({ canReceive($0) }) else { return nil }
+            guard renderable.layer.items.allSatisfy({ canReceive($0) }) else { return .rejected }
         }
         // The receiving bridge keeps logical replay and pixel preparation as
         // separate copy stages. The task consumes their owned result, while
@@ -523,10 +525,7 @@ extension RBDisplayList {
         if sourceProfile != nil { logicalBuilder.setProfile(.init(rawValue: 2)) }
         let pixelBuilder = Builder()
         pixelBuilder.setProfile(.init(rawValue: 2))
-        defer {
-            params.frame.endEncoding()
-            withExtendedLifetime((logicalBuilder, pixelBuilder)) {}
-        }
+        defer { withExtendedLifetime((logicalBuilder, pixelBuilder)) {} }
         let logical = CachedTransform(builder: logicalBuilder, transform: options.transform,
                                       outerClip: options.receiverClip)
         let pixels = CachedTransform(builder: pixelBuilder, transform: options.pixels)
@@ -551,7 +550,10 @@ extension RBDisplayList {
             }
             preparesLayers = logicalLayer.items.contains { $0 is LayerItem }
             preparesUnstyledLayers = logicalLayer.items.contains { $0 is LayerItem && $0.style == nil }
-            guard logicalLayer.items.allSatisfy({ canReceive($0) }) else { return nil }
+            guard logicalLayer.items.allSatisfy({ canReceive($0) }) else {
+                params.frame.endEncoding()
+                return .rejected
+            }
         }
         let sources = sourceProfile == nil ? renderable.layer.items : logicalLayer.items
         for source in sources {
@@ -585,7 +587,10 @@ extension RBDisplayList {
         if let prepareTarget {
             guard let receiving = prepareTarget(layer.colorInfo),
                   receiving.frame === params.frame,
-                  receiving.size == params.size else { return nil }
+                  receiving.size == params.size else {
+                params.frame.endEncoding()
+                return .rejected
+            }
             params = receiving
         }
         let prepared = Renderable(layer: layer,
@@ -596,13 +601,25 @@ extension RBDisplayList {
         // Cache preparation, binding capture and Frame registration share one
         // Device scope. Collection must not purge a prepared Buffer between
         // these steps while its last-use stamp still belongs to an older Frame.
-        return params.frame.device.withQueueContext {
-            let state = RenderState(frame: params.frame)
-            guard state.addTexture(params: params, factory: textureFactory, renderable: prepared) else {
+        return execute(prepared, params: params, recordsBackdropBounds: true, textureFactory: textureFactory)
+    }
+
+    private static func execute(_ renderable: Renderable, params: RBRenderParams, recordsBackdropBounds: Bool,
+                                textureFactory: @escaping () -> Texture?) -> RenderResult {
+        let status = RBRenderPass.EncodingStatus()
+        let result: RenderResult = params.frame.device.withQueueContext {
+            let state = RenderState(frame: params.frame, encodingStatus: status,
+                                    recordsBackdropBounds: recordsBackdropBounds)
+            guard state.addTexture(params: params, factory: textureFactory, renderable: renderable) else {
                 _ = state.finish()
-                return nil
+                return .rejected
             }
-            return state.finish()
+            return state.finish() ? .rendered : .failed
         }
+        params.frame.endEncoding()
+        if result == .rendered, status.droppedCommands {
+            return .incomplete(encodedBounds: status.encodedBounds)
+        }
+        return result
     }
 }

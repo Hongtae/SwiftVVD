@@ -125,8 +125,8 @@ final class GraphicsContextColorMatrixPreparedTests: XCTestCase {
                             let child = (items.first as? RBDisplayList.LayerItem)?.layer
                             let style = items.first?.style
                             let admitted = context.drawPreparedRoot(root, sourceProfile: contents.profile)
-                            XCTAssertTrue(admitted)
-                            if !admitted { contents.draw(in: context) }
+                            XCTAssertEqual(admitted, .rendered)
+                            if admitted == .rejected { contents.draw(in: context) }
                             XCTAssertEqual(root.items.map(ObjectIdentifier.init), items.map(ObjectIdentifier.init))
                             XCTAssertTrue((root.items.first as? RBDisplayList.LayerItem)?.layer === child)
                             XCTAssertTrue(root.items.first?.style === style)

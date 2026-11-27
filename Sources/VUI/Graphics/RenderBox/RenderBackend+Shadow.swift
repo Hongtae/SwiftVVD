@@ -51,20 +51,21 @@ extension RenderBackend {
         return true
     }
 
+    @discardableResult
     func composeShadowGroup(blendMode: GraphicsContext.BlendMode,
                             shadowAbove: Bool, coordinates: DrawingCoordinates,
                             pathSource: PathSource? = nil,
-                            rasterReceiver: StyleRasterReceiver? = nil) {
+                            rasterReceiver: StyleRasterReceiver? = nil) -> Bool {
         if !shadowAbove, blendMode == .normal, let pathSource, let rasterReceiver,
            composeShadowPathGroup(pathSource, coordinates: coordinates, receiver: rasterReceiver) {
-            return
+            return true
         }
         let viewport = coordinates.viewport
         // The first item of an isolated group blends against transparency.
         if !shadowAbove, blendMode != .normal {
             guard blendIntoEmptyGroup(blendMode: blendMode, viewport: viewport) else {
                 finishShadowComposition()
-                return
+                return false
             }
         }
         renderTargets.switchTemporaryToBackdrop()
@@ -84,6 +85,7 @@ extension RenderBackend {
         }
         renderTargets.switchTemporaryToBackdrop()
         finishShadowComposition()
+        return encoded
     }
 
     private func composeShadowPathGroup(_ path: PathSource, coordinates: DrawingCoordinates,

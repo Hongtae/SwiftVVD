@@ -65,6 +65,10 @@ final class RBRenderQueueFailureOrderTests: XCTestCase {
                         XCTAssertNotNil(witness.source)
                         contents!.draw(in: drawing)
                         drawing.finish()
+                        let visibleBounds = input.visible.reduce(CGRect.null) { bounds, column in
+                            bounds.union(CGRect(x: column + 4, y: 4, width: 1, height: 12))
+                        }
+                        XCTAssertEqual(drawing.contentBoundsState.bounds, visibleBounds, "scene=\(input.scene)")
                         XCTAssertFalse(drawing.drawingBackend.renderFrame.hasInvalidResults)
                         contents = nil
                         texture = drawing.backdrop

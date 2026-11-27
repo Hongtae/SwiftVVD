@@ -15,7 +15,7 @@ extension GraphicsContext {
                                            coordinates: drawingCoordinates)
     }
 
-    func drawSmoothStroke(_ path: Path, style: StrokeStyle,
+    func encodeSmoothStrokeSource(_ path: Path, style: StrokeStyle,
                           shading: Shading) -> Bool {
         guard shading.properties.count == 1 else { return false }
         let color: Color.Resolved?
@@ -47,10 +47,8 @@ extension GraphicsContext {
                 paint = .constantGradient([])
             }
         } else { return false }
-        guard drawingBackend.paintSmoothStroke(mask: mask, paint: paint,
-            coordinates: drawingCoordinates, scissor: sourceScissorRect) else { return false }
-        drawSource()
-        return true
+        return drawingBackend.paintSmoothStroke(mask: mask, paint: paint,
+            coordinates: drawingCoordinates, scissor: sourceScissorRect)
     }
 
     func encodeAnalyticStroke(renderPass: RenderCommandPass,

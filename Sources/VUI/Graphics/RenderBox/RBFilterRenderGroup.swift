@@ -153,7 +153,8 @@ extension RBFilter {
                         viewport: pass.viewport, deviceResources: params.deviceResources,
                         uploadBufferArena: params.uploadBufferArena, extraAttachments: .layer,
                         allocatesOptionalAttachments: false, colorSpace: requestedColor,
-                        backdropResource: view.resource) else { return false }
+                        backdropResource: view.resource, encodingStatus: pass.encodingStatus,
+                        recordsBackdropBounds: pass.recordsBackdropBounds) else { return false }
                     for attachment in [RBRenderPass.Attachment.coverage, .depthStencil] {
                         if let resource = pass.attachments[attachment.rawValue].owner?.resource {
                             reopened.setAttachment(attachment, texture: resource, makeAliasable: false)
@@ -177,7 +178,7 @@ extension RBFilter {
                         width: Int(packed.size.x), height: Int(packed.size.y)),
                     deviceResources: params.deviceResources, uploadBufferArena: params.uploadBufferArena,
                     colorSpace: requestedColor,
-                    backdropResource: temporaryResource) else { return false }
+                    backdropResource: temporaryResource, encodingStatus: pass.encodingStatus) else { return false }
                 defer { temporary.finish() }
                 var sourcePass = filteredPass
                 var destinationPass = temporary

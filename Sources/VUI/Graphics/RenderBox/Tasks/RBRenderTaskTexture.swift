@@ -191,7 +191,7 @@ extension RBDisplayList.RenderState {
                     backdrop: texture!, viewport: viewport, deviceResources: params.deviceResources,
                     uploadBufferArena: params.uploadBufferArena, initialState: initialState,
                     extraAttachments: extraAttachments(), colorSpace: colorSpace,
-                    backdropResource: resource) else { return false }
+                    backdropResource: resource, encodingStatus: state.encodingStatus) else { return false }
                 let rendered = renderTasks(in: pass, state: state, minimumLevel: level)
                 pass.finish()
                 if !rendered { return false }
@@ -250,7 +250,8 @@ extension RBDisplayList.RenderState {
                     backdrop: texture!, viewport: viewport, deviceResources: params.deviceResources,
                     uploadBufferArena: params.uploadBufferArena, initialState: initialState,
                     extraAttachments: extraAttachments(),
-                    colorSpace: params.workingColorSpace, backdropResource: resource) else { return false }
+                    colorSpace: params.workingColorSpace, backdropResource: resource,
+                    encodingStatus: state.encodingStatus, recordsBackdropBounds: state.recordsBackdropBounds) else { return false }
                 if initialState == .clear {
                     (first as? RBDisplayList.LayerTask)?.clearsRegion = false
                 }

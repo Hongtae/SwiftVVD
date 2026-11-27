@@ -42,6 +42,28 @@ final class GraphicsContextVectorVisibilityTests: XCTestCase {
         XCTAssertEqual(buffer.descriptors.count, 2)
     }
 
+    func testFailedVectorCompositionDoesNotPublishGlyphBounds() throws {
+        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+        let queue = try XCTUnwrap(device.renderQueue())
+        let buffer = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
+        let context = try context(buffer, msaa: false)
+        let source = context.sourceTexture
+        buffer.onDidEndRenderEncoding = { _, descriptor in
+            if descriptor.colorAttachments.first?.renderTarget === source {
+                buffer.rejectNextRenderEncoder = true
+            }
+        }
+        let rect = CGRect(x: 0, y: 0, width: 16, height: 12)
+        let drawing = GraphicsContext.TextDrawing(contents: .vectorGlyphs([Path(rect)]),
+            origin: .zero, scale: 1, frame: rect, snapOrigin: false, snappingOrigin: nil, clipBounds: false)
+        context.draw(drawing, shading: .color(.red))
+        buffer.onDidEndRenderEncoding = nil
+        XCTAssertEqual(buffer.encoders.count, 1)
+        XCTAssertFalse(buffer.rejectNextRenderEncoder)
+        XCTAssertTrue(context.contentBoundingRect.isNull)
+        XCTAssertFalse(context.contentBoundsState.hasCompositableContent)
+    }
+
     func testVectorRejectionKeepsOpaqueOrderAndTranslucentGroups() throws {
         guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
         let queue = try XCTUnwrap(device.renderQueue())

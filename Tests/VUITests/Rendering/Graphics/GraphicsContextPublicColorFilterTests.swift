@@ -275,14 +275,12 @@ final class GraphicsContextPublicColorFilterTests: XCTestCase {
                 root.appendItem(RBDisplayList.LayerItem(layer: child, profile: .init(rawValue: 0)))
             } else { root = child }
             let contents = RBDisplayList.Contents(rootLayer: root, profile: .init(rawValue: UInt8(sourceProfile)))
-            let builder = RBDisplayList.Builder()
-            builder.setProfile(.init(rawValue: UInt8(receiverProfile)))
-            _ = builder.drawPreparedCommands(contents, in: context)
+            _ = context.drawPreparedCommands(contents, receivingProfile: .init(rawValue: UInt8(receiverProfile)))
             XCTAssertEqual(item.copies, expectedCopies,
                            "source \(sourceProfile), receiver \(receiverProfile), child \(nested), blend \(blend)")
             XCTAssertTrue(item.style === original.style)
             XCTAssertEqual(item.fill.value.components, original.fill.value.components)
-            withExtendedLifetime((contents, builder)) {}
+            withExtendedLifetime(contents) {}
         }
         withExtendedLifetime((owner, context)) {}
     }

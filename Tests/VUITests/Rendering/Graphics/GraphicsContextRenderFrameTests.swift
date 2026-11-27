@@ -2916,7 +2916,7 @@ final class GraphicsContextRenderFrameTests: XCTestCase {
                 receiver.clear(with: .green)
                 receiver.finish()
                 let firstPass = commands.descriptors.count
-                XCTAssertEqual(RBDisplayList.render(contents, params: params, textureFactory: { target }), true)
+                XCTAssertEqual(RBDisplayList.render(contents, params: params, textureFactory: { target }), .rendered)
                 let expected = scale == 1 ? SIMD2(45, 23) : SIMD2(82, 42)
                 XCTAssertTrue(commands.descriptors.dropFirst(firstPass).contains { pass in
                     guard let texture = pass.colorAttachments.first?.renderTarget else { return false }
@@ -2968,11 +2968,11 @@ final class GraphicsContextRenderFrameTests: XCTestCase {
                 colorSpace: .sRGB, workingColorSpace: .sRGB)
             let rendered = RBDisplayList.render(contents, params: params, textureFactory: { target })
             complete(commands)
-            XCTAssertEqual(rendered, true)
+            XCTAssertEqual(rendered, .rendered)
             let mask = commands.descriptors.compactMap { $0.colorAttachments.first?.renderTarget }
                 .first { $0.pixelFormat == .r16Float }
             XCTAssertNotNil(mask)
-            guard rendered == true, let mask else { continue }
+            guard rendered == .rendered, let mask else { continue }
             let extent = scale == 1 ? SIMD2(13, 12) : SIMD2(24, 22)
             XCTAssertEqual(SIMD2(mask.width, mask.height), extent)
             let staging = try XCTUnwrap(device.makeCPUAccessible(texture: mask))

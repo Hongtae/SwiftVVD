@@ -170,7 +170,7 @@ extension RenderBackend {
                                              backend: backend) else { return nil }
         return backend.renderFrame.withQueueContext {
             receiver.clear(with: .clear)
-            var rendered: Bool?
+            var result = RBDisplayList.RenderResult.rejected
             // Linear targets use the receiver that checks each paint and blend
             // against the destination format before preparing a root task.
             if let published, published.profile.rawValue != 0, output.mode.workingColorSpace == .sRGB {
@@ -181,16 +181,18 @@ extension RenderBackend {
                     format: target.pixelFormat, size: SIMD2(Int32(target.width), Int32(target.height)),
                     colorSpace: backend.renderTargets.colorSpace,
                     workingColorSpace: output.mode.workingColorSpace)
-                rendered = RBDisplayList.render(published, params: params, textureFactory: { target })
+                result = RBDisplayList.render(published, params: params, textureFactory: { target })
             }
-            if let rendered {
-                if !rendered {
-                    guard backend.renderFrame.hasInvalidResults else { return nil }
-                    receiver.finish()
-                    return (receiver, backend.renderTargets.backdrop)
-                }
-            } else {
+            switch result {
+            case .rendered, .incomplete:
+                // Encoder loss drops its commands; the image can still publish surviving pixels.
+                break
+            case .rejected:
                 contents.draw(in: receiver)
+            case .failed:
+                guard backend.renderFrame.hasInvalidResults else { return nil }
+                receiver.finish()
+                return (receiver, backend.renderTargets.backdrop)
             }
             let texture: Texture
             if prefersMask {

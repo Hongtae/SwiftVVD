@@ -227,14 +227,27 @@ final class RBRenderQueue {
             && first.minX < second.maxX && first.minY < second.maxY
     }
 
-    func encode(_ state: EncoderState, depthEnabled: Bool = true) {
-        defer { operations.removeAll(keepingCapacity: true) }
+    @discardableResult
+    func encode(_ state: EncoderState, depthEnabled: Bool = true,
+                trackingBackdrop status: RBRenderPass.EncodingStatus? = nil) -> Bool {
+        var backdrop = CGRect.null
+        defer {
+            if !backdrop.isNull { status?.includeBackdrop(backdrop) }
+            operations.removeAll(keepingCapacity: true)
+        }
         do {
             for index in scheduled(depthEnabled: depthEnabled) {
-                try operations[index].encode(state)
+                let operation = operations[index]
+                try operation.encode(state)
+                // The scheduling mask assigns bit 1 to the backdrop. Other
+                // attachments can contain intermediate geometry in the same pass.
+                if status != nil, operation.write & 2 != 0 {
+                    backdrop = backdrop.union(operation.bounds)
+                }
             }
+            return true
         } catch EncodingFailure.unavailablePipeline {
-            return
+            return false
         } catch {
             preconditionFailure("Unexpected render queue encoding failure: \(error)")
         }

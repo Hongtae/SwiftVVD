@@ -194,7 +194,7 @@ final class RBChildPaintTaskTests: XCTestCase {
                 for item in root.items { discardCommands(item) }
                 context.finish()
                 let encoderCount = commands.encoders.count
-                XCTAssertFalse(context.drawPreparedRoot(root, recordsContentBounds: false))
+                XCTAssertEqual(context.drawPreparedRoot(root, recordsContentBounds: false), .rejected)
                 XCTAssertEqual(commands.encoders.count, encoderCount)
                 complete(commands)
                 withExtendedLifetime(contents) {}
@@ -451,7 +451,7 @@ final class RBChildPaintTaskTests: XCTestCase {
                     XCTAssertEqual(group.layer?.items.count, 2)
                     if transport == 2 {
                         for item in root.items { discardCommands(item) }
-                        XCTAssertTrue(context.drawPreparedRoot(root, recordsContentBounds: false), "typed scene \(scene)")
+                        XCTAssertEqual(context.drawPreparedRoot(root, recordsContentBounds: false), .rendered, "typed scene \(scene)")
                     } else {
                         contents.draw(in: context)
                         XCTAssertNotNil(group.recording)

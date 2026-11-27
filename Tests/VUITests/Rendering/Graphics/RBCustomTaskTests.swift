@@ -278,7 +278,7 @@ final class RBCustomTaskTests: XCTestCase {
                             options: .init(transform: .identity, pixels: .init(scaleX: 4, y: 4), opacity: 1,
                                            viewport: CGRect(origin: .zero, size: size)), bounds: bounds,
                             origin: scene == 12 ? SIMD2(5, 7) : SIMD2(20, 24), initialState: .clear),
-                            params: params, textureFactory: { context.backdrop }), true)
+                            params: params, textureFactory: { context.backdrop }), .rendered)
                     } else { contents.draw(in: context) }
                     withExtendedLifetime(contents) {}
                 } else { draw(&context, scene: scene, shader: shader, rejected: rejected, image: image) }

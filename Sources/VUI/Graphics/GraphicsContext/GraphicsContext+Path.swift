@@ -275,7 +275,7 @@ extension GraphicsContext {
                         blendState: .opaque, primitive: primitive, customFill: item.fill)
                     pass.end()
                     if encoded {
-                        receiver.drawSource(coverage: .primitive(primitive, coversMesh: !style.isAntialiased))
+                        guard receiver.drawSource(coverage: .primitive(primitive, coversMesh: !style.isAntialiased)) else { return }
                         recordContentBounds(path.boundingBoxOfPath)
                         return
                     }
@@ -393,7 +393,7 @@ extension GraphicsContext {
                     sourceEncoded = context.encodePrimitive(renderPass: pass, primitive: source,
                         transform: transform, blendState: .opaque, mayDiscardAlpha: false)
                     pass.end()
-                    if sourceEncoded { context.drawSource(coverage: .primitive(source)) }
+                    if sourceEncoded { sourceEncoded = context.drawSource(coverage: .primitive(source)) }
                 }
                 if !input.drawWithExtendedFilterInput(bounds: path.boundingBoxOfPath,
                     // This closure encodes an already resolved Primitive and
@@ -490,7 +490,7 @@ extension GraphicsContext {
                     let alpha = primitive.color.w
                     let color = alpha == 0 ? SIMD4<Float>.zero : SIMD4(
                         primitive.color.x / alpha, primitive.color.y / alpha, primitive.color.z / alpha, alpha)
-                    drawSource(primitive: primitive, colorOperations: true, colorInput: color)
+                    guard drawSource(primitive: primitive, colorOperations: true, colorInput: color) else { return }
                     recordContentBounds(path.boundingBoxOfPath)
                     return
                 }
@@ -543,8 +543,8 @@ extension GraphicsContext {
                 let alpha = primitive.color.w
                 let color = alpha == 0 ? SIMD4<Float>.zero : SIMD4(
                     primitive.color.x / alpha, primitive.color.y / alpha, primitive.color.z / alpha, alpha)
-                drawSource(colorOperations: true, colorInput: color,
-                           sourceBounds: path.boundingBoxOfPath.applying(transform))
+                guard drawSource(colorOperations: true, colorInput: color,
+                                 sourceBounds: path.boundingBoxOfPath.applying(transform)) else { return true }
                 recordContentBounds(path.boundingBoxOfPath, transparent: alpha == 0)
                 return true
             }
@@ -633,11 +633,11 @@ extension GraphicsContext {
                     if encoded {
                         // Hard replacement and destination-in cover the expanded
                         // mesh, including transparent corners outside the shape.
-                        (receiving ?? self).drawSource(coverage: .primitive(
+                        guard (receiving ?? self).drawSource(coverage: .primitive(
                             primitive, coversMesh: drawsHardReplacement || drawsHardDestinationIn),
                             colorOperations: true,
                             colorInput: SIMD4(resolvedColor.red, resolvedColor.green,
-                                              resolvedColor.blue, resolvedColor.opacity))
+                                              resolvedColor.blue, resolvedColor.opacity)) else { return }
                         recordContentBounds(path.boundingBoxOfPath)
                         return
                     }
@@ -657,7 +657,7 @@ extension GraphicsContext {
                     stencil: .ignore, blendState: .opaque, primitive: primitive, imagePaint: image.paint)
                 pass.end()
                 if encoded {
-                    drawSource(coverage: .primitive(primitive, coversMesh: !style.isAntialiased))
+                    guard drawSource(coverage: .primitive(primitive, coversMesh: !style.isAntialiased)) else { return }
                     recordContentBounds(path.boundingBoxOfPath)
                     return
                 }
@@ -677,9 +677,9 @@ extension GraphicsContext {
                     constantColor: gradient.constantColor)
                 pass.end()
                 if encoded {
-                    drawSource(coverage: .primitive(primitive, coversMesh: drawsHardReplacement),
-                               colorOperations: shading.supportsColorOperations,
-                               colorInput: shading.resolvedColorInput)
+                    guard drawSource(coverage: .primitive(primitive, coversMesh: drawsHardReplacement),
+                                     colorOperations: shading.supportsColorOperations,
+                                     colorInput: shading.resolvedColorInput) else { return }
                     recordContentBounds(path.boundingBoxOfPath)
                     return
                 }
@@ -748,9 +748,9 @@ extension GraphicsContext {
                                 color: RecordedColor(color.resolveHDR(in: environment)))
                             if drawingBackend.renderPathSource(source.coverage, color: source.color,
                                 coordinates: drawingCoordinates) {
-                                drawSource(coverage: .fill(path, style), pathSource: source,
-                                           colorOperations: resolved.supportsColorOperations,
-                                           colorInput: resolved.resolvedColorInput)
+                                guard drawSource(coverage: .fill(path, style), pathSource: source,
+                                                 colorOperations: resolved.supportsColorOperations,
+                                                 colorInput: resolved.resolvedColorInput) else { return }
                                 recordContentBounds(path.boundingBoxOfPath, transparent: isTransparentNormalSource(resolved))
                                 return
                             }
@@ -780,9 +780,9 @@ extension GraphicsContext {
                         }
                         pass.end()
                         guard masked.applyMaskToSource() else { return }
-                        (receiving ?? self).drawSource(coverage: .fill(path, style, mask: mask),
-                                   colorOperations: resolved.supportsColorOperations,
-                                   colorInput: resolved.resolvedColorInput)
+                        guard (receiving ?? self).drawSource(coverage: .fill(path, style, mask: mask),
+                                                             colorOperations: resolved.supportsColorOperations,
+                                                             colorInput: resolved.resolvedColorInput) else { return }
                         recordContentBounds(path.boundingBoxOfPath,
                                             transparent: isTransparentNormalSource(resolved))
                         return
@@ -816,7 +816,7 @@ extension GraphicsContext {
                     if !style.isEOFilled, drawSolidRoundedSource(path: path,
                         geometry: prepared, color: color,
                         antialiased: !environment.disableMSAA && style.isAntialiased) {
-                        drawSource()
+                        guard drawSource() else { return }
                         recordContentBounds(path.boundingBoxOfPath)
                         return
                     }
@@ -860,9 +860,9 @@ extension GraphicsContext {
                 }
                 guard drawingBackend.endSourcePass(renderPass, scissor: sourceScissorRect,
                                                    target: sourceTexture) else { return }
-                self.drawSource(coverage: .fill(path, style),
-                                colorOperations: resolved.supportsColorOperations,
-                                colorInput: resolved.resolvedColorInput)
+                guard self.drawSource(coverage: .fill(path, style),
+                                      colorOperations: resolved.supportsColorOperations,
+                                      colorInput: resolved.resolvedColorInput) else { return }
                 self.recordContentBounds(path.boundingBoxOfPath,
                                          transparent: isTransparentNormalSource(resolved))
             } else {
@@ -987,7 +987,8 @@ extension GraphicsContext {
                                     bounds strokeBounds: CGRect) {
         if drawStrokeRoot(path, shading: shading, style: style, isAntialiased: isAntialiased,
                           primitiveIsAntialiased: primitiveIsAntialiased, bounds: strokeBounds) { return }
-        if isAntialiased, drawSmoothStroke(path, style: style, shading: shading) {
+        if isAntialiased, encodeSmoothStrokeSource(path, style: style, shading: shading) {
+            guard drawSource() else { return }
             recordContentBounds(strokeBounds, transparent: isTransparentNormalSource(shading))
             return
         }
@@ -1070,10 +1071,10 @@ extension GraphicsContext {
             pass.end()
             if encoded {
                 if !replacesPlane {
-                    output.drawSource(coverage: .primitive(primitive, coversMesh: !primitive.isAntialiased),
-                               colorOperations: shading.supportsColorOperations,
-                               colorInput: shading.resolvedColorInput,
-                               sourceBounds: strokeBounds.applying(transform))
+                    guard output.drawSource(coverage: .primitive(primitive, coversMesh: !primitive.isAntialiased),
+                                            colorOperations: shading.supportsColorOperations,
+                                            colorInput: shading.resolvedColorInput,
+                                            sourceBounds: strokeBounds.applying(transform)) else { return }
                 }
                 recordContentBounds(strokeBounds, transparent: isTransparentNormalSource(shading))
                 return
@@ -1095,8 +1096,8 @@ extension GraphicsContext {
                 stencil: .ignore, blendState: .opaque, primitive: primitive, imagePaint: image.paint)
             pass.end()
             if encoded {
-                output.drawSource(coverage: .primitive(primitive, coversMesh: !primitive.isAntialiased),
-                    sourceBounds: strokeBounds.applying(transform))
+                guard output.drawSource(coverage: .primitive(primitive, coversMesh: !primitive.isAntialiased),
+                                        sourceBounds: strokeBounds.applying(transform)) else { return }
                 recordContentBounds(strokeBounds, transparent: false)
                 return
             }
@@ -1135,10 +1136,10 @@ extension GraphicsContext {
             pass.end()
             if encoded {
                 // Smooth line coverage preserves the receiving mesh's uncovered pixels.
-                output.drawSource(coverage: .primitive(primitive,
+                guard output.drawSource(coverage: .primitive(primitive,
                                                      coversMesh: !hasMask && !primitive.isAntialiased,
                                                      includesPlaneAlpha: hasMask),
-                    sourceBounds: strokeBounds.applying(transform))
+                    sourceBounds: strokeBounds.applying(transform)) else { return }
                 recordContentBounds(strokeBounds, transparent: false)
                 return
             }
@@ -1176,9 +1177,9 @@ extension GraphicsContext {
                 let alpha = primitive.color.w
                 let color = alpha == 0 ? SIMD4<Float>.zero : SIMD4(
                     primitive.color.x / alpha, primitive.color.y / alpha, primitive.color.z / alpha, alpha)
-                drawSource(coverage: .primitive(primitive, coversMesh: !primitive.isAntialiased),
-                           colorOperations: true, colorInput: color,
-                           sourceBounds: strokeBounds.applying(transform))
+                guard drawSource(coverage: .primitive(primitive, coversMesh: !primitive.isAntialiased),
+                                 colorOperations: true, colorInput: color,
+                                 sourceBounds: strokeBounds.applying(transform)) else { return }
                 recordContentBounds(strokeBounds,
                                      transparent: isTransparentNormalSource(shading))
                 return
@@ -1201,8 +1202,8 @@ extension GraphicsContext {
                                              coversViewport: true)
                 guard drawingBackend.endSourcePass(renderPass, scissor: sourceScissorRect,
                                                    target: sourceTexture) else { return }
-                self.drawSource(coverage: .stroke(path, style, antialiased: isAntialiased),
-                                colorOperations: resolved.supportsColorOperations, colorInput: resolved.resolvedColorInput)
+                guard self.drawSource(coverage: .stroke(path, style, antialiased: isAntialiased),
+                                      colorOperations: resolved.supportsColorOperations, colorInput: resolved.resolvedColorInput) else { return }
                 self.recordContentBounds(strokeBounds,
                                          transparent: isTransparentNormalSource(resolved))
             } else {

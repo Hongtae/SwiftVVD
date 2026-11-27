@@ -257,7 +257,7 @@ final class RBLayerMaskTaskTests: XCTestCase {
                 let rendered = RBDisplayList.render(.init(layer: try XCTUnwrap(owner.rootLayer), options: options,
                     bounds: bounds(scene), origin: (32..<64).contains(scene) ? SIMD2(1, 2) : .zero,
                     initialState: .clear), params: params, textureFactory: { texture })
-                XCTAssertEqual(rendered, true, "scene \(scene) must reach task execution")
+                XCTAssertEqual(rendered, .rendered, "scene \(scene) must reach task execution")
                 for descriptor in commands.descriptors.dropFirst(before) {
                     let target = try XCTUnwrap(descriptor.colorAttachments[0].renderTarget)
                     let depth = descriptor.depthStencilAttachment

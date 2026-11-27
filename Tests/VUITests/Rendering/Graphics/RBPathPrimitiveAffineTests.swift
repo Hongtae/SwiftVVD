@@ -168,7 +168,7 @@ final class RBPathPrimitiveAffineTests: XCTestCase {
                 let item = source.copy(using: builder)
                 let layer = RBDisplayList.Layer(flags: 0x100)
                 layer.appendItem(item)
-                XCTAssertTrue(receiver.drawPreparedRoot(layer, recordsContentBounds: false))
+                XCTAssertEqual(receiver.drawPreparedRoot(layer, recordsContentBounds: false), .rendered)
                 withExtendedLifetime(builder) {}
             } else {
                 receiver.opacity = 0.73

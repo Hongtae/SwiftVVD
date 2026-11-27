@@ -647,7 +647,7 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
                 XCTAssertEqual(RBDisplayList.render(.init(layer: layer,
                     options: .init(transform: .identity, pixels: .identity, opacity: 1, viewport: viewport),
                     bounds: RBBounds(RBRect(viewport)), origin: .zero, initialState: .clear),
-                    params: params, textureFactory: { targets.backdrop }), true, "scene=\(scene)")
+                    params: params, textureFactory: { targets.backdrop }), .rendered, "scene=\(scene)")
                 let encoders = commands.encoders
                 let planes = encoders.flatMap(\.drawFragmentConstantUpdates).compactMap { value -> Data? in
                     guard let value, value.count == 44,
@@ -750,7 +750,7 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
                     options: .init(transform: .identity, pixels: .identity, opacity: 1, viewport: viewport),
                     bounds: RBBounds(RBRect(viewport)), origin: .zero, initialState: .clear),
                     params: params, textureFactory: { targets.backdrop })
-                XCTAssertEqual(result, true, "scene=\(scene)")
+                XCTAssertEqual(result, .rendered, "scene=\(scene)")
                 XCTAssertEqual(commands.descriptors.count - passCount, 1, "scene=\(scene)")
                 let encoder = try XCTUnwrap(commands.encoders.last)
                 XCTAssertEqual(encoder.indexBindings.count, 3, "mask, coverage and paint scene=\(scene)")
@@ -959,7 +959,7 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
                 XCTAssertEqual(RBDisplayList.render(.init(layer: layer,
                     options: .init(transform: .identity, pixels: .identity, opacity: 1, viewport: viewport),
                     bounds: RBBounds(RBRect(viewport)), origin: .zero, initialState: .clear),
-                    params: params, textureFactory: { targets.backdrop }), true)
+                    params: params, textureFactory: { targets.backdrop }), .rendered)
                 XCTAssertEqual(commands.encoders.last?.indexBindings.map(\.instances), [2, 2, 1, 1])
                 withExtendedLifetime(owner) {}
             }
