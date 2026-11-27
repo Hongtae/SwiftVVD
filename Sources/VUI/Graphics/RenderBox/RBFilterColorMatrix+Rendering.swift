@@ -22,6 +22,19 @@ extension RBFilter.ColorMatrix {
         return function.materialize(options: options).isFinite
     }
 
+    // Custom paint receivers support these leading functions. Each receiver
+    // selects its own supported chain before materializing the matrix.
+    var canRenderPreparedCustomPaint: Bool {
+        let supported = function is RBColorStyle.MatrixFn<RBColorStyle.Matrix> ||
+            function is RBColorStyle.MatrixFn<RBColorStyle.Brightness> ||
+            function is RBColorStyle.MatrixFn<RBColorStyle.Saturation> ||
+            function is RBColorStyle.MatrixFn<RBColorStyle.Contrast> ||
+            function is RBColorStyle.MatrixFn<RBColorStyle.HueRotation> ||
+            function is RBColorStyle.MatrixFn<RBColorStyle.AlphaMultiply> ||
+            function is RBColorStyle.MatrixFn<RBColorStyle.ColorMultiply>
+        return supported && canRenderPrepared
+    }
+
     private func globals() -> (state: UInt32, constants: Data) {
         let matrix = function.materialize(options: options)
         var columns = matrix.columns

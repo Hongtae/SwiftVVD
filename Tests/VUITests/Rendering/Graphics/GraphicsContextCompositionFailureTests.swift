@@ -552,7 +552,7 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         finish(commands)
     }
 
-    func testInverseImageClipUploadFailurePreservesPreviousClip() throws {
+    func testInverseImageClipUploadFailureRetainsPriorTextureAndClosesCoverage() throws {
         let device = try XCTUnwrap(makeGraphicsDeviceContext())
         let queue = try XCTUnwrap(device.renderQueue())
         for allowed in [0, 1] {
@@ -562,15 +562,18 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
                 $0.fill(Path(CGRect(x: 0, y: 0, width: 2, height: 2)), with: .color(.white))
             })
             let mask = context.maskTexture
-            let bounds = context.clipBoundingRect
+            let sibling = context
             let count = context.recordedClips.count
             context.clipToLayer(options: .inverse) {
                 $0.draw(image, in: CGRect(x: 2, y: 2, width: 8, height: 4),
                     style: FillStyle(antialiased: false))
             }
             XCTAssertTrue(context.maskTexture === mask)
-            XCTAssertEqual(context.clipBoundingRect, bounds)
-            XCTAssertEqual(context.recordedClips.count, count)
+            XCTAssertTrue(context.clipBoundingRect.isNull)
+            XCTAssertEqual(context.recordedClips.count, count + 1)
+            XCTAssertTrue(context.drawingBackend.renderFrame.hasInvalidResults)
+            XCTAssertFalse(sibling.clipBoundingRect.isNull)
+            XCTAssertEqual(sibling.recordedClips.count, count)
             XCTAssertFalse(commands.encoders.isEmpty)
             XCTAssertTrue(commands.encoders.allSatisfy(\.isCompleted))
             XCTAssertTrue(commands.status == .ready)

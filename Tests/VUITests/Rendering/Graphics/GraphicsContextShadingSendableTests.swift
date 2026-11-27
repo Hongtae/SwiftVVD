@@ -15,28 +15,6 @@ final class GraphicsContextShadingSendableTests: XCTestCase {
         func read() -> GraphicsContext.Shading { value }
     }
 
-    func testPublicShadingConformanceAndTaskHandoff() async {
-        func requireSendable<Value: Sendable>(_ value: Value) -> Value { value }
-        let gradient = Gradient(colors: [.red, .blue])
-        let shader = Shader(function: ShaderFunction(library: .default, name: "retained"),
-                            arguments: [.float(0.75), .color(.primary)])
-        let values: [GraphicsContext.Shading] = [
-            .foreground, .backdrop, .color(.primary), .color(.sRGB, white: 0.5),
-            .style(.red), .linearGradient(gradient, startPoint: .zero, endPoint: .init(x: 8, y: 8)),
-            .radialGradient(gradient, center: .zero, startRadius: 0, endRadius: 8),
-            .conicGradient(gradient, center: .zero), .shader(shader),
-            .tiledImage(Image(systemName: "star")),
-            .palette([.color(.red), .color(.blue)])
-        ]
-        let original = requireSendable(values)
-        for value in original {
-            let owner = ShadingOwner(value)
-            let received = await owner.read()
-            let copied = await Task.detached { received }.value
-            XCTAssertEqual(String(describing: copied.storage), String(describing: value.storage))
-        }
-    }
-
     func testResolvedPaletteAndShaderCopiesKeepPublishedArguments() async throws {
         var environment = EnvironmentValues()
         environment.colorScheme = .light

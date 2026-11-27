@@ -400,20 +400,10 @@ extension RBDisplayList {
                 if group.style == nil, child.scale == 0,
                    let matrix = child.firstFilter as? GenericFilter<RBFilter.ColorMatrix>,
                    matrix.next == nil,
-                   matrix.filter.options.isEmpty || matrix.filter.options == .linearColor,
-                   !matrix.filter.isPremultiplied ||
-                    matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Matrix>,
-                   matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Matrix> ||
-                    matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Brightness> ||
-                    matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Saturation> ||
-                    matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Contrast> ||
-                    matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.HueRotation> ||
-                    matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.AlphaMultiply> ||
-                    matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.ColorMultiply>,
                    matrix.filter.function.next == nil ||
                     matrix.filter.options.isEmpty && !matrix.filter.isPremultiplied &&
                         matrix.filter.function.isBrightnessContrastPair,
-                   matrix.canRenderPrepared,
+                   matrix.filter.canRenderPreparedCustomPaint,
                    let paint = child.singleItem,
                    paint.style == nil, paint.blendMode == .normal,
                    paint is GenericItem1<RBCoverage.Primitive, RBFill.Custom> ||

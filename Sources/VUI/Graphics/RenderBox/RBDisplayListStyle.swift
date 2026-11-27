@@ -798,17 +798,8 @@ extension RBDisplayList {
                group.alpha == 1, group.blendMode == .normal, group.effect.isEmpty,
                let child = group.layer, child.scale == 0, child.flags == 0x80,
                let matrix = child.firstFilter as? GenericFilter<RBFilter.ColorMatrix>,
-               matrix.next == nil, matrix.canRenderPrepared,
-               matrix.filter.options.isEmpty || matrix.filter.options == .linearColor,
-               !matrix.filter.isPremultiplied ||
-                matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Matrix>,
-               matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Brightness> ||
-                matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Saturation> ||
-                matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Contrast> ||
-                matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.HueRotation> ||
-                matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.AlphaMultiply> ||
-                matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.ColorMultiply> ||
-                matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Matrix>,
+               matrix.next == nil,
+               matrix.filter.canRenderPreparedCustomPaint,
                matrix.filter.function.next == nil, let source = child.singleItem {
                 customSource = source
             } else {

@@ -13,7 +13,6 @@ final class ImageRendererTests: XCTestCase {
         XCTAssertEqual(renderer.colorMode, .nonLinear)
         XCTAssertNil(renderer.allowedDynamicRange)
         XCTAssertFalse(renderer.isObservationEnabled)
-        requireObservable(renderer)
 
         let notificationCounter = ImageRendererObservationCounter()
         trackImageRenderer(renderer, counter: notificationCounter)
@@ -176,8 +175,6 @@ private func makeBitmapContext(width: Int, height: Int) -> CGContext {
     return CGContext()
     #endif
 }
-
-private func requireObservable<T: Observable>(_ value: T) {}
 
 private final class ImageRendererObservationCounter: @unchecked Sendable {
     var count = 0

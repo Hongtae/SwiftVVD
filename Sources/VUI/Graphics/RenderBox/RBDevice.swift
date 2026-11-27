@@ -571,13 +571,9 @@ final class RBDevice: @unchecked Sendable {
                 coverageFormat: renderPass.coverageFormat, layerFormat: renderPass.layerFormat,
                 colorOutput: colorOutput, effectFlags: effectFlags)
             guard let state = try renderPipelineState(key: .custom(function.identifier, key),
-                frameID: frameID, age: age, make: { try backend.makeRenderState(deviceResources: deviceResources,
-                colorFormat: renderPass.colorFormat, depthFormat: renderPass.depthFormat,
-                blendState: blendState, sampleCount: renderPass.sampleCount,
-                dithersColor: dithersColor, primitiveKind: primitiveKind, paintBlend: paintBlend, taskMasked: taskMasked,
-                accumulatorCoverage: accumulatorCoverage,
-                coverageFormat: renderPass.coverageFormat,
-                layerFormat: renderPass.layerFormat, colorOutput: colorOutput, effectFlags: effectFlags) }) else {
+                frameID: frameID, age: age, make: {
+                    try backend.makeRenderState(for: key, deviceResources: deviceResources)
+                }) else {
                 throw ShaderLibrary.BackendError.pipelineCreationFailed(function.info.name)
             }
             return (backend, state)

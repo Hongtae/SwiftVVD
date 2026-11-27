@@ -9,6 +9,84 @@ import Foundation
 import VVD
 
 extension RBRenderPass {
+    func makePathGradientOperation(bounds plane: CGRect, globals: RBShader.GradientGlobals, state: SIMD2<UInt32>,
+                                   stencil: RBStencilState, masked: Bool, blend: RBBlendFunction,
+                                   params: RBRenderParams) -> RBRenderQueue.Operation? {
+        let sx = 2 / Float(viewport.width), sy = -2 / Float(viewport.height)
+        let x = Float(plane.minX - viewport.minX), y = Float(plane.minY - viewport.minY)
+        let planeGlobals: [Float] = [Float(plane.width) * sx, -0.0, 0, Float(plane.height) * sy,
+            Float(-1).addingProduct(x, sx), Float(1).addingProduct(y, sy), self.depth, 0, 0]
+        var bytes = planeGlobals.withUnsafeBytes { Data($0) }
+        bytes.append(globals.data)
+        let extended = masked || blend != .normal
+        let factors = blend == .normal ? colorBlend : blend.colorBlendState(partialCoverage: true)
+        let blending = SIMD2<UInt32>(blend.function, (masked ? 1 : 0) | (factors == nil ? 4 : 0))
+        guard let region = bytes.withUnsafeBytes({ params.uploadBufferArena.copy($0, alignment: 4) }),
+              let pipeline = params.deviceResources.renderState(frame: frame, shader: extended ? .pathBlendGradientTask : .pathGradientTask,
+                colorFormat: colorFormat, depthFormat: depthFormat,
+                blendState: factors ?? .opaque, sampleCount: 1, hasPassAttachments: true,
+                coverageFormat: coverageFormat,
+                layerFormat: layerFormat, colorOutput: outputAttachment),
+              let depth = params.deviceResources.depthStencilState(
+                depth: depthFormat.isDepthFormat ? .read : .none, stencil: stencil),
+              let scissor else { return nil }
+        let identifier = frame.bufferID(region.resource)
+        let offset = region.offset, length = region.size
+        bufferBindings[0] = .init(identifier: identifier, offset: offset, length: length)
+        let stops = bufferBindings[3]
+        let index = device.indexRegions[2]
+        let indexID = frame.bufferID(index.resource), indexOffset = index.offset
+        let buffers = commandBuffers, textures = commandTextures
+        let attachments: UInt8 = (outputAttachment == 2 ? 4 : 2) | 8 | (stencil == .none ? 0 : 1)
+        let resources = params.deviceResources
+        let logicalState = state.x
+        return RBRenderQueue.Operation(bounds: plane,
+            state: state,
+            scissor: commandScissor(scissor), indexBufferID: indexID,
+            buffers: buffers, read: attachments | (masked ? 0x10 : 0), write: attachments, flags: 0x40,
+            stencil: stencil, stencilReference: 0, textures: textures, encode: { state in
+                guard let encoder = state.renderPass?.encoder else {
+                    preconditionFailure("A gradient paint requires its active pass.")
+                }
+                let globals = state.buffer(at: identifier)!
+                // Inline palettes do not have a logical stop operand. The
+                // dynamic portable shader still requires a valid descriptor;
+                // its inline branch never reads that binding.
+                let stopBuffer = state.buffer(at: stops.identifier == 0 ? identifier : stops.identifier)!
+                let layout = ShaderBindingSetLayout(bindings: [
+                    ShaderBinding(binding: 0, type: .storageBuffer, arrayLength: 1),
+                    ShaderBinding(binding: 1, type: .storageBuffer, arrayLength: 1)
+                ])
+                guard let bindings = globals.buffer.device.makeShaderBindingSet(layout: layout) else {
+                    throw RBRenderQueue.EncodingFailure.unavailablePipeline
+                }
+                bindings.setBuffer(stopBuffer.buffer, offset: stops.identifier == 0 ? offset : Int(stops.offset),
+                    length: stops.identifier == 0 ? length : Int(stops.length), binding: 0)
+                bindings.setBuffer(resources.gradientNoiseBuffer, offset: 0, length: 4096, binding: 1)
+                encoder.setRenderPipelineState(pipeline)
+                encoder.setDepthStencilState(depth)
+                encoder.setStencilReferenceValue(0)
+                encoder.setCullMode(.none)
+                encoder.setFrontFacing(.clockwise)
+                encoder.setScissorRect(ScissorRect(x: Int(scissor.x), y: Int(scissor.y),
+                    width: Int(scissor.z), height: Int(scissor.w)))
+                encoder.setResource(bindings, index: 0)
+                encoder.pushConstant(stages: [.vertex, .fragment], offset: 0,
+                    data: UnsafeRawBufferPointer(start: globals.contents.advanced(by: offset), count: length))
+                withUnsafeBytes(of: logicalState) {
+                    encoder.pushConstant(stages: [.vertex, .fragment], offset: 92, data: $0)
+                }
+                if extended {
+                    withUnsafeBytes(of: blending) {
+                        encoder.pushConstant(stages: .fragment, offset: 96, data: $0)
+                    }
+                }
+                encoder.drawIndexed(indexCount: 4, indexType: .uint16,
+                    indexBuffer: state.buffer(at: indexID)!.buffer, indexBufferOffset: indexOffset,
+                    instanceCount: 1, baseVertex: 0, baseInstance: 0)
+            })
+    }
+
     func renderPrimitive(_ coverage: RBCoverage.Primitive, gradient: RBFill.Gradient,
                          transform: CGAffineTransform, alpha: Float, masked: Bool = false,
                          blend: RBBlendFunction = .normal, params: RBRenderParams) -> Bool {

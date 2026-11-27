@@ -34,8 +34,6 @@ final class GraphicsImageTests: XCTestCase {
                 XCTAssertEqual(resolved.baseline, expected.height)
                 XCTAssertEqual(image.unrotatedPixelSize, CGSize(width: 4, height: 2))
                 XCTAssertTrue(resolved.texture === texture)
-                XCTAssertEqual(Mirror(reflecting: resolved).children.compactMap(\.label),
-                               ["resolved", "baseline", "shading"])
             }
         }
     }

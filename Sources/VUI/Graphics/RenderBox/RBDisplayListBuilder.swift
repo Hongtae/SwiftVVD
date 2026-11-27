@@ -1108,17 +1108,7 @@ extension RBDisplayList {
                 guard blur != nil, blur?.next == nil else { return false }
             } else { return false }
             if let matrix {
-                guard matrix.canRenderPrepared,
-                      matrix.filter.options.isEmpty || matrix.filter.options == .linearColor,
-                      !matrix.filter.isPremultiplied ||
-                        matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Matrix>,
-                      matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Brightness> ||
-                        matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Saturation> ||
-                        matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Contrast> ||
-                        matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.HueRotation> ||
-                        matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.AlphaMultiply> ||
-                        matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.ColorMultiply> ||
-                        matrix.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Matrix>,
+                guard matrix.filter.canRenderPreparedCustomPaint,
                       matrix.filter.function.next == nil else { return false }
             }
             guard scale == 0 || scale == 1, blur?.canRenderPrepared == true,
@@ -1142,17 +1132,8 @@ extension RBDisplayList {
                       wrapper.effect.isEmpty, let child = wrapper.layer,
                       child.scale == 0, child.flags == 0x80,
                       let color = child.firstFilter as? GenericFilter<RBFilter.ColorMatrix>,
-                      color.next == nil, color.canRenderPrepared,
-                      color.filter.options.isEmpty || color.filter.options == .linearColor,
-                      !color.filter.isPremultiplied ||
-                        color.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Matrix>,
-                      color.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Brightness> ||
-                        color.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Saturation> ||
-                        color.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Contrast> ||
-                        color.filter.function is RBColorStyle.MatrixFn<RBColorStyle.HueRotation> ||
-                        color.filter.function is RBColorStyle.MatrixFn<RBColorStyle.AlphaMultiply> ||
-                        color.filter.function is RBColorStyle.MatrixFn<RBColorStyle.ColorMultiply> ||
-                        color.filter.function is RBColorStyle.MatrixFn<RBColorStyle.Matrix>,
+                      color.next == nil,
+                      color.filter.canRenderPreparedCustomPaint,
                       color.filter.function.next == nil,
                       let input = child.singleItem, input.style == nil, input.clip == nil,
                       input.alpha == 1, input.blendMode == .normal else { return false }

@@ -50,40 +50,23 @@ extension RBFunction {
             }!
         }
 
-        func makeRenderState(
-            deviceResources: RenderDeviceResources,
-            colorFormat: PixelFormat,
-            depthFormat: PixelFormat,
-            blendState: BlendState,
-            sampleCount: Int,
-            dithersColor: Bool = false,
-            primitiveKind: UInt32? = nil,
-            paintBlend: UInt32? = nil,
-            taskMasked: Bool? = nil,
-            accumulatorCoverage: RBShader.AccumulatorCoverageState? = nil,
-            coverageFormat: PixelFormat = .rg16Float,
-            layerFormat: PixelFormat = .invalid,
-            colorOutput: Int = 0,
-            effectFlags: UInt8 = 0
-        ) throws -> RenderPipelineState? {
-            precondition(colorOutput == 0 || (colorOutput == 2 || colorOutput == 1 && effectFlags != 0) && taskMasked != nil)
-            precondition(paintBlend == nil || (primitiveKind != nil || accumulatorCoverage != nil) && taskMasked != nil &&
-                         (colorOutput == 0 || colorOutput == 2))
+        func makeRenderState(for key: RenderStateKey,
+                             deviceResources: RenderDeviceResources) throws -> RenderPipelineState? {
+            precondition(key.colorOutput == 0 || (key.colorOutput == 2 || key.colorOutput == 1 && key.effectFlags != 0) && key.taskMasked != nil)
+            precondition(key.paintBlend == nil || (key.primitiveKind != nil || key.accumulatorCoverage != nil) &&
+                         key.taskMasked != nil && (key.colorOutput == 0 || key.colorOutput == 2))
+            let fragment = try fragmentOutputFunction(
+                dithersColor: key.dithersColor, primitiveKind: key.primitiveKind,
+                paintBlend: key.paintBlend, taskMasked: key.taskMasked,
+                accumulatorCoverage: key.accumulatorCoverage, colorOutput: key.colorOutput,
+                effectFlags: key.effectFlags, device: function.device)
             return deviceResources.makeCustomRenderState(
-                fragmentFunction: try fragmentOutputFunction(
-                    dithersColor: dithersColor, primitiveKind: primitiveKind, paintBlend: paintBlend, taskMasked: taskMasked,
-                    accumulatorCoverage: accumulatorCoverage, colorOutput: colorOutput, effectFlags: effectFlags,
-                    device: function.device),
-                colorFormat: colorFormat,
-                depthFormat: depthFormat,
-                blendState: blendState,
-                sampleCount: sampleCount,
-                vertexPosition: usesVertexPosition,
-                primitiveCoverage: primitiveKind != nil, accumulatorCoverage: accumulatorCoverage != nil,
-                hasPassAttachments: taskMasked != nil, coverageFormat: coverageFormat,
-                layerFormat: layerFormat, colorOutput: colorOutput,
-                effect: effectFlags != 0
-            )
+                fragmentFunction: fragment, colorFormat: key.colorFormat,
+                depthFormat: key.depthFormat, blendState: key.blendState, sampleCount: key.sampleCount,
+                vertexPosition: usesVertexPosition, primitiveCoverage: key.primitiveKind != nil,
+                accumulatorCoverage: key.accumulatorCoverage != nil, hasPassAttachments: key.taskMasked != nil,
+                coverageFormat: key.coverageFormat, layerFormat: key.layerFormat,
+                colorOutput: key.colorOutput, effect: key.effectFlags != 0)
         }
 
         private func fragmentOutputFunction(

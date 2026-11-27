@@ -354,82 +354,12 @@ struct RBPathRenderer {
                 alpha: alpha, in: pass, params: params) else { return false }
             var logicalState = 19 | (coverage.rawValue << 6)
             gradient.pointee.setFillState(&logicalState, alpha: alpha)
-            let sx = 2 / Float(pass.viewport.width), sy = -2 / Float(pass.viewport.height)
-            let x = Float(plane.minX - pass.viewport.minX), y = Float(plane.minY - pass.viewport.minY)
-            let globals: [Float] = [Float(plane.width) * sx, -0.0, 0, Float(plane.height) * sy,
-                Float(-1).addingProduct(x, sx), Float(1).addingProduct(y, sy), pass.depth, 0, 0]
-            var bytes = globals.withUnsafeBytes { Data($0) }
-            bytes.append(prepared.data)
-            let extended = masked || blend != .normal
-            let factors = blend == .normal ? pass.colorBlend : blend.colorBlendState(partialCoverage: true)
             let blendBits = blend == .normal ? pass.blendStateBits(opaque: false) :
                 (blend == .plusLighter ? 11 : blend.function) << 16
-            let blendState = blendBits | (masked ? 16384 : 0)
-            let blending = SIMD2<UInt32>(blend.function, (masked ? 1 : 0) | (factors == nil ? 4 : 0))
-            guard let region = bytes.withUnsafeBytes({ params.uploadBufferArena.copy($0, alignment: 4) }),
-                  let pipeline = params.deviceResources.renderState(frame: pass.frame, shader: extended ? .pathBlendGradientTask : .pathGradientTask,
-                    colorFormat: pass.colorFormat, depthFormat: pass.depthFormat,
-                    blendState: factors ?? .opaque, sampleCount: 1, hasPassAttachments: true,
-                    coverageFormat: pass.coverageFormat,
-                    layerFormat: pass.layerFormat, colorOutput: pass.outputAttachment),
-                  let depth = params.deviceResources.depthStencilState(
-                    depth: pass.depthFormat.isDepthFormat ? .read : .none, stencil: stencil),
-                  let scissor = pass.scissor else { return false }
-            let identifier = pass.frame.bufferID(region.resource)
-            let offset = region.offset, length = region.size
-            pass.bufferBindings[0] = .init(identifier: identifier, offset: offset, length: length)
-            let stops = pass.bufferBindings[3]
-            let index = pass.device.indexRegions[2]
-            let indexID = pass.frame.bufferID(index.resource), indexOffset = index.offset
-            let buffers = pass.commandBuffers, textures = pass.commandTextures
-            let attachments: UInt8 = (pass.outputAttachment == 2 ? 4 : 2) | 8 | (stencil == .none ? 0 : 1)
-            let resources = params.deviceResources
-
-            pass.draw(.init(bounds: plane,
-                state: SIMD2(logicalState, blendState),
-                scissor: pass.commandScissor(scissor), indexBufferID: indexID,
-                buffers: buffers, read: attachments | (masked ? 0x10 : 0), write: attachments, flags: 0x40,
-                stencil: stencil, stencilReference: 0, textures: textures, encode: { state in
-                    guard let encoder = state.renderPass?.encoder else {
-                        preconditionFailure("A Path paint requires its active pass.")
-                    }
-                    let globals = state.buffer(at: identifier)!
-                    // Inline palettes do not have a logical stop operand. The
-                    // dynamic portable shader still requires a valid descriptor;
-                    // its inline branch never reads that binding.
-                    let stopBuffer = state.buffer(at: stops.identifier == 0 ? identifier : stops.identifier)!
-                    let layout = ShaderBindingSetLayout(bindings: [
-                        ShaderBinding(binding: 0, type: .storageBuffer, arrayLength: 1),
-                        ShaderBinding(binding: 1, type: .storageBuffer, arrayLength: 1)
-                    ])
-                    guard let bindings = globals.buffer.device.makeShaderBindingSet(layout: layout) else {
-                        throw RBRenderQueue.EncodingFailure.unavailablePipeline
-                    }
-                    bindings.setBuffer(stopBuffer.buffer, offset: stops.identifier == 0 ? offset : Int(stops.offset),
-                        length: stops.identifier == 0 ? length : Int(stops.length), binding: 0)
-                    bindings.setBuffer(resources.gradientNoiseBuffer, offset: 0, length: 4096, binding: 1)
-                    encoder.setRenderPipelineState(pipeline)
-                    encoder.setDepthStencilState(depth)
-                    encoder.setStencilReferenceValue(0)
-                    encoder.setCullMode(.none)
-                    encoder.setFrontFacing(.clockwise)
-                    encoder.setScissorRect(ScissorRect(x: Int(scissor.x), y: Int(scissor.y),
-                        width: Int(scissor.z), height: Int(scissor.w)))
-                    encoder.setResource(bindings, index: 0)
-                    encoder.pushConstant(stages: [.vertex, .fragment], offset: 0,
-                        data: UnsafeRawBufferPointer(start: globals.contents.advanced(by: offset), count: length))
-                    withUnsafeBytes(of: logicalState) {
-                        encoder.pushConstant(stages: [.vertex, .fragment], offset: 92, data: $0)
-                    }
-                    if extended {
-                        withUnsafeBytes(of: blending) {
-                            encoder.pushConstant(stages: .fragment, offset: 96, data: $0)
-                        }
-                    }
-                    encoder.drawIndexed(indexCount: 4, indexType: .uint16,
-                        indexBuffer: state.buffer(at: indexID)!.buffer, indexBufferOffset: indexOffset,
-                        instanceCount: 1, baseVertex: 0, baseInstance: 0)
-                }))
+            let state = SIMD2(logicalState, blendBits | (masked ? 16384 : 0))
+            guard let operation = pass.makePathGradientOperation(bounds: plane, globals: prepared, state: state,
+                stencil: stencil, masked: masked, blend: blend, params: params) else { return false }
+            pass.draw(operation)
             pass.bufferBindings[3] = .init()
             return true
         }

@@ -136,10 +136,6 @@ final class RBStrokeTaskTests: XCTestCase {
             try record()
             let operations = Array(try XCTUnwrap(pass.queue).operations.dropFirst())
             XCTAssertEqual(operations.map { [$0.state.x, $0.state.y] }, fixture.states, "scene \(fixture.scene)")
-            let line = try XCTUnwrap(operations.first)
-            let buffer = line.buffers[0]
-            let resource = try XCTUnwrap(frame.bufferSnapshot[Int(buffer.identifier)]?.takeUnretainedValue())
-            XCTAssertEqual(Data(bytes: resource.contents.advanced(by: Int(buffer.offset)), count: 44), fixture.globals)
             XCTAssertEqual(operations.last?.buffers.count, 1)
             XCTAssertEqual(pass.bufferBindings[1].identifier, 0)
             pass.finish()
@@ -147,6 +143,11 @@ final class RBStrokeTaskTests: XCTestCase {
             commands.addCompletedHandler { _ in done.fulfill() }
             XCTAssertNoThrow(try commands.commit())
             wait(for: [done], timeout: 15)
+            // Queued operations use logical buffer IDs. Compare the globals
+            // actually submitted with the stroke coverage draw, before its cap word.
+            let constants = commands.encoders.flatMap(\.drawFragmentConstantUpdates).compactMap { $0 }
+            let globals = try XCTUnwrap(constants.first { $0.count == fixture.globals.count + 4 })
+            XCTAssertEqual(globals.prefix(fixture.globals.count), fixture.globals, "scene \(fixture.scene)")
             let pixels = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
             let expected = references.subdata(in: fixture.scene * 16384..<(fixture.scene + 1) * 16384)
             let maximum = zip(pixels, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
