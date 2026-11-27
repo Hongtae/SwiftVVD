@@ -129,9 +129,19 @@ public class GraphicsDeviceContext: @unchecked Sendable {
         precondition(timeout.isFinite, "timeout must be finite")
         let timeout = max(timeout, 0.0)
 
-        guard let queue = copyQueue() else {
+        guard let copyQueue = copyQueue() else {
             fatalError("Unable to make command queue")
         }
+#if DEBUG && ENABLE_VULKAN
+        // Khronos layer 1.4.363 can report a false hazard when a different
+        // queue reads the image. Restore direct copyQueue() use when removing
+        // VulkanImage.workaround_syncval_1_4_363_readbackQueue(defaultingTo:) after the SDK update.
+        // https://github.com/KhronosGroup/Vulkan-ValidationLayers/pull/13718
+        let image = (texture as? VulkanImageView)?.image
+        let queue = image?.workaround_syncval_1_4_363_readbackQueue(defaultingTo: copyQueue) ?? copyQueue
+#else
+        let queue = copyQueue
+#endif
 
         let pixelFormat = texture.pixelFormat
         let bpp = pixelFormat.bytesPerPixel

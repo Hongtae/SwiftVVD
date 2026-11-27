@@ -718,7 +718,17 @@ final class VulkanSwapChain: SwapChain, @unchecked Sendable {
                     submitInfo.pSignalSemaphoreInfos = signalSemaphoreInfo
 
                     return self.queue.withVkQueue { queue in
+#if DEBUG
+                        // Affected validation layers lose synchronized-present history
+                        // across this semaphore relay. An empty predecessor preserves it.
+                        // Remove when fixed validation layers are the supported baseline.
+                        // https://github.com/KhronosGroup/Vulkan-ValidationLayers/issues/13117
+                        var predecessor = VkSubmitInfo2()
+                        predecessor.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2
+                        return vkQueueSubmit2(queue, 2, [predecessor, submitInfo], fence)
+#else
                         vkQueueSubmit2(queue, 1, &submitInfo, fence)
+#endif
                     }
                 }
             }

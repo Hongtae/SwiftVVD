@@ -426,6 +426,37 @@ final class VulkanImage {
         self.layoutLock.withLock { self.layoutInfo.layout }
     }
 
+#if DEBUG
+    // When a submit waits on a later timeline signal, Khronos layer 1.4.363
+    // can still report its writes as pending after the host observes its fence.
+    // Reuse the last queue for the readback barrier and copy only when it can
+    // perform the copy and no queue family ownership transfer is pending or needed.
+    //
+    // TODO(Vulkan SDK): When upgrading from 1.4.363.1, confirm the packaged layer
+    // includes the fence fix below. Disable this workaround and rerun both tests
+    // on independent queues in Debug with synchronization validation enabled:
+    //   testPendingBitmapUploadAndCachedViewWaitForRealProducerQueue
+    //   testCopyWaitsForTheDefaultMaskFromAnotherQueue
+    // If both pass without hazards, remove this method and its call in
+    // GraphicsDeviceContext.makeCPUAccessible(texture:timeout:).
+    // https://github.com/KhronosGroup/Vulkan-ValidationLayers/pull/13718
+    func workaround_syncval_1_4_363_readbackQueue(defaultingTo queue: any CommandQueue) -> any CommandQueue {
+        // The SDK's enumerated layer version also covers Debug runs with validation disabled.
+        guard let copyQueue = queue as? VulkanCommandQueue,
+              let device = device as? VulkanGraphicsDevice,
+              device.instance.layers["VK_LAYER_KHRONOS_validation"]?.specVersion == VK_MAKE_VERSION(1, 4, 363) else {
+            return queue
+        }
+        return device.submissionLock.withLock {
+            layoutLock.withLock {
+                guard pendingOwnership == nil, let lastQueue = layoutInfo.queue,
+                      lastQueue.family === copyQueue.family, lastQueue.flags.contains(.copy) else { return queue }
+                return lastQueue
+            }
+        }
+    }
+#endif
+
     var width: Int       { Int(self.extent.width) }
     var height: Int      { Int(self.extent.height) }
     var depth: Int       { Int(self.extent.depth) }
