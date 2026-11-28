@@ -156,7 +156,7 @@ final class RBDefaultLibrary: Sendable {
         shaderFunctions[.passPlane] = try loadFragmentFunction(primitiveOutputUsesFloat16
             ? "pass_plane.16.frag" : "pass_plane.frag")
         if !primitiveOutputUsesFloat16 && device.features.contains(.colorAttachmentInput) {
-            shaderFunctions[.passPlaneSourceOver] = try loadFragmentFunction("pass_plane_source_over.p16c.frag")
+            shaderFunctions[.passPlaneSourceOver] = try loadFragmentFunction("pass_plane_source_over.frag")
         }
         shaderFunctions[.vertexColorLinear] = try loadFragmentFunction("vertex_color_linear.frag")
         shaderFunctions[.solidColor] = ShaderFunctions(

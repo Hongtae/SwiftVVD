@@ -14,6 +14,7 @@ extension RBDisplayList.Layer {
         static let preserveInput = Self(rawValue: 1)
         static let outsetInput = Self(rawValue: 2)
         static let root = Self(rawValue: 4)
+        static let thresholdColor = Self(rawValue: 8)
     }
 
     private struct MaskInput {
@@ -43,7 +44,7 @@ extension RBDisplayList.Layer {
             flags.contains(.root) ? params.workingColorSpace : params.colorSpace
         guard let task = RBDisplayList.LayerTask(heap: state.heap, layer: self, options: options, bounds: input,
             format: format, outputBounds: output, scale: scale,
-            colorSpace: colorSpace) else { return nil }
+            colorSpace: colorSpace, suppliesThresholdColor: flags.contains(.thresholdColor)) else { return nil }
         let previous = state.params
         state.params = RBRenderParams(frame: params.frame, commandBuffer: params.commandBuffer,
             deviceResources: params.deviceResources, uploadBufferArena: params.uploadBufferArena,
@@ -150,6 +151,10 @@ extension RBDisplayList.LayerTask {
         var input = context.pointee.bounds
         var output = RBBounds(origin: .zero, size: .zero)
         var flags: RBDisplayList.Layer.TaskFlag = item.blendMode.mayDiscardAlpha ? [] : .outsetInput
+        // A separate threshold effect consumes the child's stored color, including its descendants.
+        if suppliesThresholdColor || item.effect.layerEffect is RBDisplayList.GenericEffect<RBAlphaThresholdEffect> {
+            flags.insert(.thresholdColor)
+        }
         guard layer.computeROI(effect: item.effect, input: &input, output: &output,
             flags: &flags, root: context.pointee.rootBounds) else { return .init(item) }
         let childOptions = RBDisplayList.RenderingOptions(transform: .identity, pixels: .identity,

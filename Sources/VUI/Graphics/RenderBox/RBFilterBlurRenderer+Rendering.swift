@@ -43,6 +43,7 @@ extension RBFilter.BlurRenderer: RBFilter.MultipassRenderer {
         let constants: Data
         let kind: UInt32
         if step.resampling == 0 {
+            let storesUNorm8 = pass.colorFormat == .rgba8Unorm || pass.colorFormat == .bgra8Unorm
             let globals = Globals(offsets0: step.kernel.offsets.lowHalf,
                 offsets1: step.kernel.offsets.highHalf, weights0: step.kernel.weights.lowHalf,
                 weights1: step.kernel.weights.highHalf,
@@ -53,7 +54,7 @@ extension RBFilter.BlurRenderer: RBFilter.MultipassRenderer {
                 pairCount: step.kernel.pairCount,
                 // Opaque normalization belongs to the final Y operation,
                 // before a remaining upscale samples its result.
-                sourceOptions: sourceOptions | (opaque && remaining == 0 ? 8 : 0))
+                sourceOptions: sourceOptions | (opaque && remaining == 0 ? 8 : 0) | (storesUNorm8 ? 32 : 0))
             constants = withUnsafeBytes(of: globals) { Data($0) }
             shader = .taskBlur
             kind = step.kernel.kind

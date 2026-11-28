@@ -66,6 +66,8 @@ float4 task_blur(FragmentInput input, float4 position : SV_Position) : SV_Target
         // rounding here changes the following UNORM12 storage bucket.
         return float4(srgb8Store(color.rgb), color.a);
     }
+    if ((constants.sourceOptions & 32u) != 0)
+        return round(saturate(color) * 255.0) / 255.0;
     // Other targets retain their existing attachment conversion without an
     // additional Half narrowing before the final store.
     return color;

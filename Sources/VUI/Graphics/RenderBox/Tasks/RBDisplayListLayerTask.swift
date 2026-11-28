@@ -18,6 +18,7 @@ extension RBDisplayList {
             let scale: Float
             let outputBounds: RBBounds
             var pendingFilter: Unmanaged<LayerFilter>? = nil
+            let suppliesThresholdColor: Bool
             var flags: UInt8 = 0
             var firstItem: RBListNode<ItemReference>?
             var clipInfos: [ClipInfo] = []
@@ -31,6 +32,7 @@ extension RBDisplayList {
         var options: RenderingOptions { payload.pointee.options }
         var scale: Float { payload.pointee.scale }
         var outputBounds: RBBounds { payload.pointee.outputBounds }
+        var suppliesThresholdColor: Bool { payload.pointee.suppliesThresholdColor }
         // The retained Layer owns the chain; this cursor does not acquire a
         // second filter owner. Its source remains alive with the scoped task.
         var pendingFilter: LayerFilter? { payload.pointee.pendingFilter?.takeUnretainedValue() }
@@ -202,7 +204,7 @@ extension RBDisplayList {
 
         init?(heap: RBHeap.Storage, layer: Layer, options: RenderingOptions, bounds: RBBounds,
               format: PixelFormat = .rgba8Unorm, outputBounds: RBBounds? = nil,
-              scale: Float = 1, colorSpace: RBColorSpace? = nil) {
+              scale: Float = 1, colorSpace: RBColorSpace? = nil, suppliesThresholdColor: Bool = false) {
             guard options.opacity.isFinite, (0...1).contains(options.opacity),
                   Style.isFiniteInvertible(options.transform),
                   Style.isFiniteInvertible(options.pixels) else { return nil }
@@ -218,7 +220,7 @@ extension RBDisplayList {
                 colorSpace: colorSpace ?? RBRenderParams.defaultColorSpace(for: format), mipLevels: 1)
             payload = heap.emplace(Payload(base: base, layer: layer,
                 inputOrigin: bounds.origin, options: options, scale: scale,
-                outputBounds: outputBounds ?? bounds))
+                outputBounds: outputBounds ?? bounds, suppliesThresholdColor: suppliesThresholdColor))
             let offset = MemoryLayout<Payload>.offset(of: \.base)!
             super.init(heap: heap, storage: UnsafeMutableRawPointer(payload)
                 .advanced(by: offset).assumingMemoryBound(to: RBRenderTask.Storage.self))
@@ -469,7 +471,7 @@ extension RBDisplayList {
                 // Limit attachment reads to this task when a native Half output is unavailable.
                 let previousBlend = pass.blendsThresholdInput
                 pass.blendsThresholdInput = (pass.colorFormat == .rgba8Unorm || pass.colorFormat == .bgra8Unorm)
-                    && pass.deviceResources.hasSourceOverPlane && containsAlphaThreshold
+                    && pass.deviceResources.hasSourceOverPlane && (suppliesThresholdColor || containsAlphaThreshold)
                 defer {
                     pass.scale = previousScale
                     pass.blendsThresholdInput = previousBlend

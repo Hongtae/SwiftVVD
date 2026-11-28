@@ -198,6 +198,47 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
     }
 
     @MainActor
+    func testThresholdDistinguishesTwoHalfOpacityDrawsFromAlpha192() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            let commands = try XCTUnwrap(queue.makeCommandBuffer())
+            let viewport = CGRect(x: 0, y: 0, width: 32, height: 8)
+            var environment = EnvironmentValues()
+            environment.disableMSAA = true
+            var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: environment,
+                viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
+                resolution: viewport.size, commandBuffer: commands))
+            let clear = try XCTUnwrap(context.beginRenderPass(viewport: viewport, renderTarget: context.backdrop,
+                loadAction: .clear, clearColor: .clear, useStencil: false, useMSAA: false))
+            clear.end()
+            // The overlap must land in the same band as a single stored alpha of 191.
+            context.addFilter(.alphaThreshold(min: 190.5 / 255, max: 191.5 / 255, color: .white))
+            context.addFilter(.blur(radius: 0.5))
+            context.drawLayer { child in
+                let draws: [(Int, Double)] = [
+                    (0, 0.5), (0, 0.5), (8, 190.0 / 255), (16, 191.0 / 255), (24, 192.0 / 255)
+                ]
+                for (x, alpha) in draws {
+                    child.fill(Path(CGRect(x: x, y: 0, width: 8, height: 8)),
+                               with: .color(.white.opacity(alpha)), style: .init(antialiased: false))
+                }
+            }
+            context.finish()
+            let done = expectation(description: "Threshold overlap")
+            commands.addCompletedHandler { _, error in
+                XCTAssertNil(error)
+                done.fulfill()
+            }
+            try commands.commit()
+            wait(for: [done], timeout: 30)
+            let pixels = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
+            let row = 4 * 32
+            let alphas = [4, 12, 20, 28].map { (x: Int) in pixels[(row + x) * 4 + 3] }
+            XCTAssertEqual(alphas, [255, 0, 255, 0])
+        }
+    }
+
+    @MainActor
     func testNestedThresholdUsesPreparedLayerTasks() async throws {
         try await withGraphicsTestDeviceContext { device in
             try checkOriginalLayerInputs([27], verifiesPreparedTasks: true, device: device)
@@ -424,8 +465,7 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
                                 XCTAssertEqual(SIMD2(target.width, target.height), expected, key)
                             }
                             let constants = commands.encoders.flatMap(\.drawFragmentConstantUpdates).compactMap { $0 }
-                            // The first 100 bytes retain the blur operands; the
-                            // final word carries the portable source encoding.
+                            // Both axes sample plain UNORM8 (bit 0) and store to plain UNORM8 (bit 5).
                             let blur = constants.filter { $0.count == 104 }
                             XCTAssertEqual(blur.count, 2, key)
                             for (axis, data) in blur.enumerated() {
@@ -435,7 +475,7 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
                                 XCTAssertEqual(direction, axis == 0 ? SIMD2(1, 0) : SIMD2(0, 1), key)
                                 XCTAssertEqual(data.withUnsafeBytes {
                                     $0.loadUnaligned(fromByteOffset: 100, as: UInt32.self)
-                                }, 1, key)
+                                }, 1 | 32, key)
                             }
                             let thresholds = constants.filter { data in
                                 data.count == 32 && data.withUnsafeBytes {
