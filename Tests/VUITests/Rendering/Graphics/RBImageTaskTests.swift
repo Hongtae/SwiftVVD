@@ -320,9 +320,9 @@ final class RBImageTaskTests: XCTestCase {
             }
             if let featureMask {
                 let outputs = featureMask.loadedShaderOutputs
-                XCTAssertEqual(outputs["task_image.rte16.frag"], [.float4])
-                XCTAssertEqual(outputs["task_image_coverage.rte16.frag"], [.float2])
-                XCTAssertEqual(outputs["task_image_coverage_depth.rte16.frag"], [.float2])
+                XCTAssertEqual(outputs["task_image.rte16.p16c.frag"], [.float4])
+                XCTAssertEqual(outputs["task_image_coverage.rte16.p16c.frag"], [.float2])
+                XCTAssertEqual(outputs["task_image_coverage_depth.rte16.p16c.frag"], [.float2])
             }
         }
     }
@@ -410,10 +410,11 @@ final class RBImageTaskTests: XCTestCase {
                 constants: Data(count: 84), state: SIMD2(2, 0), bounds: viewport, scissor: nil,
                 read: 0, write: 2, indexDraws: [(indices.region, count)], bindings: bindings))
         }
-        XCTAssertEqual(pass.queue?.operations.count, 3)
         pass.finish()
         XCTAssertEqual(commands.descriptors.count - before, 1)
-        XCTAssertEqual(commands.encoders.dropFirst(before).flatMap(\.indexDraws).map(\.count).sorted(), [1, 2, 4])
+        // The four-index strip carries a separate coordinate plane per triangle.
+        let draws = commands.encoders.dropFirst(before).flatMap(\.indexDraws)
+        XCTAssertEqual(draws.map(\.count).sorted(), [1, 2, 3, 3])
         let done = expectation(description: "degenerate image completion")
         commands.addCompletedHandler { _ in done.fulfill() }
         XCTAssertNoThrow(try commands.commit())

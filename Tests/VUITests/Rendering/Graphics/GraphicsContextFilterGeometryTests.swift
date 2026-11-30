@@ -349,7 +349,7 @@ final class GraphicsContextFilterGeometryTests: XCTestCase {
                 let parameters = (0..<8).map { kernel.offsets[$0] } +
                     (0..<8).map { kernel.weights[$0] } +
                     [17, 31, pass % 2 == 0 ? 1 : 0, pass % 2 == 0 ? 0 : 1]
-                let flags = [kernel.pairCount, UInt32(0)]
+                let flags = [kernel.pairCount, RenderBackend.usesRGBA8LinearFiltering(texture) ? 128 : UInt32(0)]
                 let constants = parameters.withUnsafeBytes { Array($0) } +
                     flags.withUnsafeBytes { Array($0) } +
                     Array(repeating: UInt8(0), count: 12)
@@ -639,7 +639,7 @@ private extension GraphicsContext {
             (0..<8).map { kernel.weights[$0] } +
             [Float(texture.width), Float(texture.height),
              blurPass % 2 == 0 ? 1 : 0, blurPass % 2 == 0 ? 0 : 1]
-        let flags = [kernel.pairCount, UInt32(0)]
+        let flags = [kernel.pairCount, RenderBackend.usesRGBA8LinearFiltering(texture) ? 128 : UInt32(0)]
         // These reference draws have no padded receiving-origin displacement
         // and use the uploaded texture coordinates (pixel sample scale zero).
         let blurParameters = parameters.withUnsafeBytes { Array($0) } +
@@ -688,12 +688,15 @@ private extension GraphicsContext {
         guard let bindings = commandBuffer.device.makeShaderBindingSet(
             layout: ShaderBindingSetLayout(bindings: [
                 ShaderBinding(binding: 0, type: .textureSampler, arrayLength: 1),
-                ShaderBinding(binding: 1, type: .storageBuffer, arrayLength: 1)
+                ShaderBinding(binding: 1, type: .storageBuffer, arrayLength: 1),
+                ShaderBinding(binding: 2, type: .storageBuffer, arrayLength: 1)
             ])) else { return false }
         bindings.setSamplerState(deviceResources.pixelSampler, binding: 0)
         bindings.setTexture(texture, binding: 0)
         let noise = deviceResources.gradientNoiseBuffer
         bindings.setBuffer(noise, offset: 0, length: noise.length, binding: 1)
+        let transport = deviceResources.srgbTransportBuffer ?? noise
+        bindings.setBuffer(transport, offset: 0, length: transport.length, binding: 2)
         encoder.setResource(bindings, index: 0)
 
         encoder.pushConstant(stages: .fragment, offset: 0, data: blurParameters)

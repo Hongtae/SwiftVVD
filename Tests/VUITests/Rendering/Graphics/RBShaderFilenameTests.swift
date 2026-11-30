@@ -18,7 +18,10 @@ final class RBShaderFilenameTests: XCTestCase {
                 XCTAssertEqual(library.primitiveOutputUsesFloat16, selected.isSuperset(of: required))
                 XCTAssertTrue(device.rejectedHalfStageIOShaders.isEmpty)
                 XCTAssertFalse(library.shaderFunctions.isEmpty)
-                let keys = Set(library.shaderFunctions.keys)
+                var keys = Set(library.shaderFunctions.keys)
+                let usesSourceOverPlane = keys.remove(.passPlaneSourceOver) != nil
+                XCTAssertEqual(usesSourceOverPlane,
+                    !library.primitiveOutputUsesFloat16 && selected.contains(.colorAttachmentInput))
                 if let catalogKeys { XCTAssertEqual(keys, catalogKeys) }
                 else { catalogKeys = keys }
                 XCTAssertEqual(library.shaderFunctions[.image]?.vertexFunction.functionName, "default_vertex")

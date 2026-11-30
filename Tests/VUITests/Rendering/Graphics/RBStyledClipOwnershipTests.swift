@@ -54,6 +54,18 @@ final class RBStyledClipOwnershipTests: XCTestCase {
     }
 
     private func checkPayload(_ style: RBDisplayList.Style, family: Int) throws {
+        func checkMultiplyColor(_ color: RecordedColor) {
+            if style.filterOptions.contains(.linearColor) {
+                let resolved = Color.Resolved(red: tint.x, green: tint.y, blue: tint.z, opacity: tint.w)
+                let expected = SIMD4<Float16>(Float16(resolved.linearRed), Float16(resolved.linearGreen),
+                                              Float16(resolved.linearBlue), Float16(resolved.opacity))
+                XCTAssertEqual(color.components, SIMD4<Float>(expected))
+                XCTAssertEqual(color.colorSpace, .linearSRGB)
+            } else {
+                XCTAssertEqual(color.components, tint)
+                XCTAssertEqual(color.colorSpace, .sRGB)
+            }
+        }
         switch family {
         case 0:
             let style = try XCTUnwrap(style as? RBDisplayList.FilterStyle<RBFilter.GaussianBlur>)
@@ -69,12 +81,10 @@ final class RBStyledClipOwnershipTests: XCTestCase {
             XCTAssertEqual(style.options, .shadowOnly)
         case 2:
             let style = try XCTUnwrap(style as? RBDisplayList.ColorFilterStyle<RBColorStyle.ColorMultiply>)
-            XCTAssertEqual(style.filter.color.components, tint)
-            XCTAssertEqual(style.filter.color.colorSpace, .sRGB)
+            checkMultiplyColor(style.filter.color)
         case 3:
             let style = try XCTUnwrap(style as? RBDisplayList.ColorFilterStyle<RBColorStyle.AlphaMultiply>)
-            XCTAssertEqual(style.filter.color.components, tint)
-            XCTAssertEqual(style.filter.color.colorSpace, .sRGB)
+            checkMultiplyColor(style.filter.color)
         case 4, 5:
             let style = try XCTUnwrap(style as? RBDisplayList.ColorMatrixStyle)
             XCTAssertEqual(style.matrix, matrix)

@@ -75,7 +75,8 @@ final class RBLayerTransferTests: XCTestCase {
         }
         for (key, name): (_Shader, String) in [
             (.primitiveColorHard, "primitive_color_hard.rte16.p16c"), (.taskImage, "task_image.rte16.p16c"),
-            (.taskImageCoverage, "task_image_coverage.rte16"), (.taskImageCoverageDepth, "task_image_coverage_depth.rte16"),
+            (.taskImageCoverage, "task_image_coverage.rte16.p16c"),
+            (.taskImageCoverageDepth, "task_image_coverage_depth.rte16.p16c"),
             (.taskColorMatrix, "task_color_matrix.rte16"), (.taskThreshold, "task_threshold.p16c")
         ] {
             functions[key] = .init(vertexFunction: vertex, fragmentFunction: try function(name + ".frag"))

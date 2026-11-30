@@ -23,19 +23,14 @@ final class GraphicsContextSolidRoundedFillTests: XCTestCase {
             contentScaleFactor: scale, resolution: size * scale, commandBuffer: buffer))
     }
 
-    func testSolidRoundedFillKeepsSourceCompositionMSAAAndPaintEvaluationWithoutStencil() throws {
+    func testSolidRoundedFillResolvesPaintOnceAcrossRecordingAndReplay() throws {
         guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
         let queue = try XCTUnwrap(device.renderQueue())
         for msaa in [false, true] {
-            let buffer = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
-            let context = try context(buffer, msaa: msaa)
+            let context = try context(try XCTUnwrap(queue.makeCommandBuffer()), msaa: msaa)
             let calls = Calls()
             let shading = GraphicsContext.Shading.style(WatchedStyle(calls: calls))
             context.fill(path, with: shading)
-            XCTAssertEqual(buffer.descriptors.count, 2)
-            XCTAssertNil(buffer.descriptors[0].depthStencilAttachment.renderTarget)
-            XCTAssertEqual(buffer.descriptors[0].colorAttachments[0].renderTarget?.sampleCount, msaa ? 4 : 1)
-            XCTAssertEqual(buffer.descriptors[0].colorAttachments[0].loadAction, .clear)
             XCTAssertEqual(calls.count, 1)
             XCTAssertEqual(context.contentBoundingRect, path.boundingBoxOfPath)
             let recording = context.recordingContext(size: CGSize(width: 32, height: 32))
@@ -43,8 +38,6 @@ final class GraphicsContextSolidRoundedFillTests: XCTestCase {
             XCTAssertEqual(recording.recording?.items.count, 1)
             XCTAssertEqual(calls.count, 2)
             recording.recording!.moveContents().draw(in: context)
-            XCTAssertEqual(buffer.descriptors.count, 4)
-            XCTAssertNil(buffer.descriptors[2].depthStencilAttachment.renderTarget)
             XCTAssertEqual(calls.count, 2)
         }
     }

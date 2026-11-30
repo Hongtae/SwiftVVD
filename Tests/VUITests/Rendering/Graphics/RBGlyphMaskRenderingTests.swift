@@ -876,10 +876,7 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
                     }
                     XCTAssertEqual(pass.bufferBindings[1].identifier, 0)
                     XCTAssertEqual(pass.bufferBindings[2].identifier, 0)
-                    commands.onCreateRenderEncoder = {
-                        rbFrame.device.withQueueContext { XCTAssertNil(rbFrame.device.glyphLock().builder) }
-                    }
-                    defer { commands.onCreateRenderEncoder = nil }
+                    rbFrame.device.withQueueContext { XCTAssertNil(rbFrame.device.glyphLock().builder) }
                     pass.finish()
                     XCTAssertEqual(commands.encoders.last?.indexBindings.map(\.instances), grouped ? [2, 1, 1] : [2, 1])
                     withExtendedLifetime(owner) {}
@@ -949,10 +946,7 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
                     XCTAssertTrue(b.resource === d.resource)
                     XCTAssertFalse(a.resource === b.resource)
                 }
-                commands.onCreateRenderEncoder = {
-                    rbFrame.device.withQueueContext { XCTAssertNil(rbFrame.device.glyphLock().builder) }
-                }
-                defer { commands.onCreateRenderEncoder = nil }
+                rbFrame.device.withQueueContext { XCTAssertNil(rbFrame.device.glyphLock().builder) }
                 let params = RBRenderParams(frame: rbFrame, commandBuffer: commands,
                     deviceResources: context.deviceResources, uploadBufferArena: arena,
                     format: .rgba8Unorm, size: SIMD2(64, 64))
@@ -960,6 +954,7 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
                     options: .init(transform: .identity, pixels: .identity, opacity: 1, viewport: viewport),
                     bounds: RBBounds(RBRect(viewport)), origin: .zero, initialState: .clear),
                     params: params, textureFactory: { targets.backdrop }), .rendered)
+                rbFrame.device.withQueueContext { XCTAssertNil(rbFrame.device.glyphLock().builder) }
                 XCTAssertEqual(commands.encoders.last?.indexBindings.map(\.instances), [2, 2, 1, 1])
                 withExtendedLifetime(owner) {}
             }
@@ -1124,8 +1119,10 @@ final class RBGlyphMaskRenderingTests: XCTestCase {
                     .compactMap { $0 }.last)
                 let operand = operands[scene]
                 XCTAssertEqual(operand.scene, scene)
-                XCTAssertEqual(constants.count, 148, "Gradient transport scene=\(scene)")
-                let defined = Data(constants.enumerated().map {
+                // The shared geometry, paint and state words precede the
+                // backend viewport parameters used by the vertex shader.
+                XCTAssertGreaterThanOrEqual(constants.count, operand.globals.count)
+                let defined = Data(constants.prefix(operand.globals.count).enumerated().map {
                     operand.mask.contains($0.offset) ? $0.element : 0
                 })
                 XCTAssertEqual(defined, operand.globals, "Gradient operands scene=\(scene)")

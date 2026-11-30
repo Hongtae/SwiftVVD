@@ -52,10 +52,10 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
             XCTAssertFalse(cached === deviceResources)
             XCTAssertEqual(cached.primitiveOutputUsesFloat16, half)
             let outputs = device.loadedShaderOutputs.filter {
-                ($0.key.hasPrefix("primitive_") && $0.key.hasSuffix(".frag") &&
-                 !["primitive_image.rte16.wout.frag", "primitive_image_blend.rte16.wout.frag",
-                   "primitive_image_line.frag"].contains($0.key))
-                    || $0.key.hasPrefix("plane_color")
+                let name = $0.key
+                return name.hasPrefix("plane_color") ||
+                    (name.hasPrefix("primitive_") && name.hasSuffix(".frag") &&
+                     !name.hasSuffix(".wout.frag") && name != "primitive_image_line.frag")
             }
             func shaderName(_ base: String, halfArithmetic: Bool = false) -> String {
                 let name = base + (halfArithmetic && half ? "_half" : "")

@@ -583,7 +583,8 @@ final class GraphicsContextRecordingTests: XCTestCase {
     func testGeneratedImageReturnsWhileTheGPUQueueIsStillBlocked() throws {
         let device = try device()
         let queue = try XCTUnwrap(device.renderQueue())
-        _ = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         let gate = try XCTUnwrap(device.device.makeSemaphore())
         let unblockQueue = try XCTUnwrap(device.device.makeCommandQueue(flags: .render))
         let unblock = try XCTUnwrap(unblockQueue.makeCommandBuffer())
@@ -595,7 +596,7 @@ final class GraphicsContextRecordingTests: XCTestCase {
         XCTAssertNoThrow(try blocker.commit())
 
         let returned = expectation(description: "image resolution returns before GPU completion")
-        let resource = Mutex<Texture?>(nil)
+        let header = Mutex<ImageTexture?>(nil)
         DispatchQueue.global().async {
             let size = CGSize(width: 12, height: 8)
             let bounds = CGRect(origin: .zero, size: size)
@@ -606,17 +607,20 @@ final class GraphicsContextRecordingTests: XCTestCase {
                 child.fill(Path(bounds), with: .color(.sRGBLinear, red: 1, green: 0, blue: 0))
             }
             let resolved = context.resolve(image)
-            resource.withLock { $0 = resolved.texture }
+            if case let .texture(resource) = resolved.resolved.contents {
+                header.withLock { $0 = resource }
+            }
             returned.fulfill()
         }
         wait(for: [returned], timeout: 2)
         XCTAssertEqual(blocker.status, .committed)
         // Release the GPU even when the nonblocking assertion fails.
         XCTAssertNoThrow(try unblock.commit())
-        if let texture = resource.withLock({ $0 }) {
-            XCTAssertEqual(Array(try pixels(texture, device: device).prefix(4)), [255, 0, 0, 255])
-        } else {
-            XCTFail("Resolution must publish the texture without waiting for GPU completion")
-        }
+        // Resolution publishes the header. Accessing its backing is a
+        // separate operation that waits for the producer's submission.
+        let resource = try XCTUnwrap(header.withLock { $0 })
+        RBDevice.sharedDevice(device.device).rbDevice.withQueueContext {}
+        let texture = try XCTUnwrap(resource.texture)
+        XCTAssertEqual(Array(try pixels(texture, device: device).prefix(4)), [255, 0, 0, 255])
     }
 }

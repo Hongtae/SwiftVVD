@@ -405,7 +405,7 @@ private extension GraphicsContext {
     // unbounded, with the original clear, resolve and ordinary composition.
     func referenceUnboundedGeneralFill(_ path: Path, with shading: Shading, style: FillStyle) {
         if shading.properties.isEmpty { return }
-        if drawWithExtendedFilterInput(bounds: path.boundingBoxOfPath, content: {
+        if drawWithExtendedFilterInput(bounds: path.boundingBoxOfPath, preparesStyle: false, content: {
             $0.referenceUnboundedGeneralFill(path, with: shading, style: style)
         }) { return }
         if isSourceBoundsOutsideDestination(path.boundingBoxOfPath) {

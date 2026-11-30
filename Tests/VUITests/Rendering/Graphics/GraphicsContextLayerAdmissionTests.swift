@@ -316,6 +316,8 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
             device = originalDevice
         }
         let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         let optionalAttachments = device.device.features.contains(.transientAttachmentMemory)
         for variant in variants {
             for scale in [1, 2] {

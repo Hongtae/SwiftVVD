@@ -24,7 +24,7 @@ final class RBRenderQueueFailureOrderTests: XCTestCase {
         try await services.register(try XCTUnwrap(deviceContext))
         do {
             let queue = try XCTUnwrap(deviceContext!.renderQueue())
-            let url = try XCTUnwrap(Bundle.module.url(forResource: "promoted_values", withExtension: "spv"))
+            let url = try XCTUnwrap(Bundle.module.url(forResource: "queue_stripe", withExtension: "spv"))
             let fixture = try XCTUnwrap(Bundle.module.url(forResource: "custom_queue_failure", withExtension: "json"))
             let cases = try JSONDecoder().decode([QueueFailure].self, from: Data(contentsOf: fixture))
             for provider in [false, true] {
@@ -148,6 +148,8 @@ final class RBRenderQueueFailureOrderTests: XCTestCase {
             }
             let references = try XCTUnwrap(output.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
             XCTAssertEqual(references.count, cases.count * 24 * 20 * 4)
+            let prefix = try XCTUnwrap(cases.first { $0.name == "prefix" })
+            let prefixAndTail = try XCTUnwrap(cases.first { $0.name == "prefix-tail" })
             for recorded in [false, true] {
                 let renderDevice = RBDevice(device: queue.device)
                 let libraries = (0..<7).map { _ in ShaderLibrary(data: source) }
@@ -170,7 +172,12 @@ final class RBRenderQueueFailureOrderTests: XCTestCase {
                     XCTAssertFalse(drawing.drawingBackend.renderFrame.hasInvalidResults)
                     try complete(commands)
                     let actual = try read(drawing.backdrop, pitch: 256, queue: queue)
-                    let reference = references.subdata(in: (input.scene * 1920)..<((input.scene + 1) * 1920))
+                    // A cold signature failure drops the tail in the same queued batch.
+                    // Individual backend draws submit the blue tail in a subsequent root.
+                    let independentTail = !recorded && input.bad != nil && input.control == prefix.scene
+                    let referenceScene = independentTail ? prefixAndTail.scene : input.scene
+                    let start = referenceScene * 1920
+                    let reference = references.subdata(in: start..<(start + 1920))
                     var maximum = 0
                     for y in 0..<20 {
                         for x in 0..<96 {
@@ -186,7 +193,7 @@ final class RBRenderQueueFailureOrderTests: XCTestCase {
                         let name = "\(recorded ? "recorded" : "immediate")-\(input.scene)"
                         try actual.write(to: root.appendingPathComponent(name + ".rgba"))
                         try JSONSerialization.data(withJSONObject: ["scene": input.scene, "name": input.name,
-                            "recorded": recorded, "maximum": maximum, "width": 24, "height": 20,
+                            "recorded": recorded, "referenceScene": referenceScene, "maximum": maximum, "width": 24, "height": 20,
                             "pitch": 256], options: [.sortedKeys])
                             .write(to: root.appendingPathComponent(name + ".json"))
                     }
@@ -2002,9 +2009,11 @@ final class RBRenderQueueFailureOrderTests: XCTestCase {
         witness.wrapper = library.rbLibrary
         witness.source = library.rbLibrary.library
         for column in 0..<input.count {
+            // Use exact UNORM8 codes so the full-buffer guard measures writes
+            // and queue order independently of rounding at channel midpoints.
             let shader = Shader(function: ShaderFunction(library: library,
-                name: column == input.missing ? "missing_queue_function" : "promoted_values"),
-                arguments: [.float(Float(column & 1)), .float(0.25)])
+                name: column == input.missing ? "missing_queue_function" : "queue_stripe"),
+                arguments: [.float(Float(column & 1)), .float(64.0 / 255.0)])
             context.fill(Path(CGRect(x: column + 4, y: 4, width: 1, height: 12)),
                 with: .shader(shader), style: .init(antialiased: false))
         }
