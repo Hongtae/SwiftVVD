@@ -466,6 +466,8 @@ private struct RBPathLineBounds {
         let third = Float(bitPattern: 0x3eaaaaab)
         curve((current + twice) * third, (p + twice) * third, p, w)
     }
+    var coverageBounds: RBRect { RBRect(lower: lo, upper: hi) }
+
     var rect: CGRect {
         guard hi.x > lo.x, hi.y > lo.y else { return .null }
         var size = hi - lo
@@ -487,6 +489,7 @@ final class RBPathFixedWidthLineBounds: RBPathConsumer {
     }
     private func point(_ p: SIMD2<Double>) -> SIMD2<Float> { SIMD2(Float(p.x), Float(p.y)) }
     var rect: CGRect { bounds.rect }
+    var coverageBounds: RBRect { bounds.coverageBounds }
     func endpath() { bounds.end() }
     func closepath() { bounds.close() }
     func moveto(_ p: SIMD2<Double>) { bounds.move(point(p), halfWidth) }

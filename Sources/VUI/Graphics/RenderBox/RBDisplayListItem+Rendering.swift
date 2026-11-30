@@ -108,10 +108,15 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         let factors = maskedCopy ? nil : blend == .normal ? pass.colorBlend :
             blend.colorBlendState(partialCoverage: masked || lowering.mode != 1 && lowering.kind != 1)
         let shaderBlend = factors == nil
+        // Scalar ellipse masks interpolate from framebuffer endpoints on the
+        // raster grid. Keep the receiving viewport and its derivative quads.
+        let rasterViewport = pass.usesScalarColor && lowering.kind == 5
+            ? pass.viewport
+            : hardViewport ?? RBPrimitiveRaster.viewport(for: lowering, in: pass.viewport)
         let draw = RBPrimitiveColorDraw(lowering: lowering, color: color,
                                        transform: pixels.concatenating(pass.pixelToClip), viewport: pass.viewport,
                                        separateCoverageAlpha: shaderBlend,
-                                       rasterViewport: hardViewport ?? RBPrimitiveRaster.viewport(for: lowering, in: pass.viewport))
+                                       rasterViewport: rasterViewport)
         var constants = draw.constants
         if masked { constants.append(Data(count: max(0, 40 - constants.count))) }
         let shader: _Shader

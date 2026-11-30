@@ -89,6 +89,32 @@ final class RBShape {
                     }
                     return data != nil
                 }
+            case let .ellipse(rect):
+                if Self.representable(rect), rect.width == rect.height,
+                   style.lineWidth.isFinite, Float(style.lineWidth).isFinite,
+                   style.lineWidth <= 0 || Float(style.lineWidth) > 0 {
+                    if style.lineWidth <= 0 {
+                        replace(with: .primitive(Self.emptyPrimitive()))
+                        return true
+                    }
+                    let radius = rect.width * 0.5
+                    let halfWidth = style.lineWidth * 0.5
+                    let filled = halfWidth >= radius
+                    let outerRadius = filled ? radius + halfWidth : radius
+                    // The circle center uses the authored origin and the
+                    // unsigned radius, including when the extent is negative.
+                    let circle = CGRect(x: rect.origin.x + radius - outerRadius,
+                                        y: rect.origin.y + radius - outerRadius,
+                                        width: 2 * outerRadius, height: 2 * outerRadius)
+                    if Self.representable(circle),
+                       var primitive = RBCoverage.Primitive(path: Path(ellipseIn: circle)) {
+                        primitive.mode = UInt8(renderingMode)
+                        primitive.strokeWidth = filled ? 0 : Float(style.lineWidth)
+                        primitive.blurDistance = Float(renderingModeArgument)
+                        replace(with: .primitive(primitive))
+                        return true
+                    }
+                }
             case let .rect(rect):
                 if Self.representable(rect), rect.size.width > 0, rect.size.height > 0,
                    style.lineJoin == .miter,

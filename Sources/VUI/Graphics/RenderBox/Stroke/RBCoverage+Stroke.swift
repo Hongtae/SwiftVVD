@@ -66,7 +66,7 @@ extension RBCoverage {
             let consumer = RBPathFixedWidthLineBounds(width: width, cap: cap,
                                                       join: join, miterLimit: miterLimit)
             path.map(to: consumer, transform: transform?.pointee)
-            return RBRect(consumer.rect)
+            return consumer.coverageBounds
         }
 
         func map<Consumer: RBStrokeLineConsumer>(

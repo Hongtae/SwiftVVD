@@ -50,7 +50,14 @@ half4 taskImageColor(FragmentInput input)
     // Nearest and repeating samplers consume the interpolated coordinate.
     // Rebuilding an affine plane can cross an exact texel or tile boundary.
     const uint nearestCoordinates = 1u << 6;
-    [branch] if ((constants.imageFlags & (tiledCoordinates | nearestCoordinates)) == 0u)
+#ifdef IMAGE_COVERAGE
+    // An inverse mask extends the quad to the clip bounds. Its extrapolated
+    // UVs follow the rasterized triangles across the original image edge.
+    const uint interpolatedCoordinates = tiledCoordinates | nearestCoordinates | 16u;
+#else
+    const uint interpolatedCoordinates = tiledCoordinates | nearestCoordinates;
+#endif
+    [branch] if ((constants.imageFlags & interpolatedCoordinates) == 0u)
     {
         float2 samplePosition = input.rasterPosition.xy - asfloat(affineCoordinates.Load2(24));
         coordinate = roundFusedMultiplyAdd(samplePosition.xx, asfloat(affineCoordinates.Load2(0)),

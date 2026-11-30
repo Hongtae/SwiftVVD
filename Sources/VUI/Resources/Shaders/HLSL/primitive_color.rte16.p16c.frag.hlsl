@@ -93,19 +93,6 @@ PRIMITIVE_OUTPUT_TYPE primitive_color(FragmentInput input) : COLOR_OUTPUT
     if (constants.strokeRadius > 0.0) d = abs(d) - constants.strokeRadius;
 #endif
 
-#ifdef RASTER_IMAGE_COORDINATES
-    if (constants.kind == 2 && constants.mode == 0)
-    {
-        // The distance and subtraction stay widened through division. Only
-        // its result enters the Half cubic; narrowing either operand first
-        // changes coverage before low-alpha filtering.
-        float a = roundHalf(roundHalf(fwidth(d)) * 0.5);
-        float t = saturate(roundHalf((a - d) / roundHalf(a + a)));
-        float value = cubic(t);
-        return PRIMITIVE_OUTPUT_TYPE(value, value, value, value);
-    }
-#endif
-
     float coverage;
     if (constants.mode == 2)
     {
@@ -123,7 +110,9 @@ PRIMITIVE_OUTPUT_TYPE primitive_color(FragmentInput input) : COLOR_OUTPUT
     else
     {
         float a = roundHalf(roundHalf(fwidth(d)) * 0.5);
-        float t = saturate(roundHalf(roundHalf(a - roundHalf(d)) / roundHalf(a + a)));
+        // Preserve the signed distance through division. Narrowing its
+        // numerator early can move a filtered edge to the next UNORM code.
+        float t = saturate(roundHalf((a - d) / roundHalf(a + a)));
         coverage = cubic(t);
     }
 #ifdef INVERTED_COVERAGE

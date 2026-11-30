@@ -73,8 +73,8 @@ final class GraphicsContextStrokeLayerTests: XCTestCase {
     }
 
     @MainActor
-    func testSingleSegmentGradientStrokeCompleteBuffers() async throws {
-        try await checkScenes(Array(50..<54))
+    func testLineAndCircleStrokeCompleteBuffers() async throws {
+        try await checkScenes(Array(50..<54) + Array(58..<62) + Array(140..<143))
     }
 
     @MainActor
@@ -219,6 +219,16 @@ final class GraphicsContextStrokeLayerTests: XCTestCase {
 func strokeLayerScene(_ context: inout GraphicsContext, scene: Int) {
     let plain = FillStyle(antialiased: false)
     context.fill(Path(CGRect(x: 0, y: 0, width: 32, height: 32)), with: .color(.blue), style: plain)
+    if scene >= 140 {
+        // A diameter-wide stroke fills its disk. Signed and zero extents
+        // still define a circle center for a positive-width stroke.
+        let rectangles = [CGRect(x: 8, y: 8, width: 16, height: 16),
+                          CGRect(x: 8, y: 8, width: -16, height: -16),
+                          CGRect(x: 12, y: 12, width: 0, height: 0)]
+        context.stroke(Path(ellipseIn: rectangles[scene - 140]), with: .color(.white),
+                       style: .init(lineWidth: scene == 140 ? 16 : 6, lineCap: .square))
+        return
+    }
     if scene >= 134 {
         context.blendMode = .copy
         context.drawLayer { layer in
@@ -643,4 +653,7 @@ private let strokeLayerReferences = [
     "KLUv/WAAD0UAAAgAAQD894EQ",
     "KLUv/WAAD10AACAAiP//AQD5518i",
     "KLUv/WAAD90AACAA/wAAB6CwPnAtd+3xdVsNHcuBakwaBlWVAQ==",
+    "KLUv/WAAD10CACgAiP///xmg8FkDYBSFZUkHt3/6kPagkyYPCpXkH1zTdjg9GIhU7wNLVf/8/6T2qWIAhTGVpnDcJnlA+s/ICfqLTNorTXVQBCBDCg==",
+    "KLUv/WAADx0DAHAAiP//////////AIj//x6A8KUxN4YLqzoxSC8e9BsMUPHw0hk8TycDZpVwk3GwoO6kP0jp6oDU8Tn71fQwLcF5mH5CFEAGk2pgKHZoefj0eyPZSWrxae9h4splji9NNVRXBg==",
+    "KLUv/WAADzUBACAAiP//C4Dg5QEhgP+E2fNfoN7XAKF2kEIjHhgKamwPCbwtwX9l",
 ]
