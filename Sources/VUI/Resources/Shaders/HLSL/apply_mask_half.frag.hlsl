@@ -6,10 +6,17 @@
 //
 
 #include "blend.hlsli"
+#include "half_rounding.hlsli"
+
+float4 roundMaskColor(float4 color)
+{
+    return float4(round_to_half_rte(color.r), round_to_half_rte(color.g),
+                  round_to_half_rte(color.b), round_to_half_rte(color.a));
+}
 
 float4 apply_mask_half(FragmentInput input) : SV_Target0
 {
-    float4 color = f16tof32(f32tof16(sampleSource(input.textureCoordinate)) & 0xffffu);
-    float coverage = f16tof32(f32tof16(sampleDestination(input.textureCoordinate).r) & 0xffffu);
-    return f16tof32(f32tof16(color * coverage) & 0xffffu);
+    float4 color = roundMaskColor(sampleSource(input.textureCoordinate));
+    float coverage = round_to_half_rte(sampleDestination(input.textureCoordinate).r);
+    return roundMaskColor(color * coverage);
 }

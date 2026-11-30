@@ -47,6 +47,43 @@ final class GraphicsContextImageFilteredLayerTests: XCTestCase {
         withExtendedLifetime((host, rendererHost, receiver)) {}
     }
 
+    func testHalfMaskProductUsesNearestEven() throws {
+        // A Half product can round up while the final RGBA8 value stays the same.
+        let device = try makeGraphicsTestDeviceContext()
+        let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+        let size = 4
+        let viewport = CGRect(x: 0, y: 0, width: size, height: size)
+        let context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
+            environment: .init(), viewport: viewport, contentOffset: .zero,
+            contentScaleFactor: 1, resolution: viewport.size, commandBuffer: commands,
+            colorFormat: .rgba16Float))
+        let backend = context.drawingBackend
+        let source = backend.renderTargets.source
+        let mask = try XCTUnwrap(device.device.makeTexture(descriptor: .init(textureType: .type2D,
+            pixelFormat: .r16Float, width: size, height: size, usage: [.renderTarget, .sampled])))
+        let paint: [Float16] = [0.1611328125, 0.452880859375, 0.37109375, 0.65673828125]
+        let coverage = Float16(0.06494140625)
+        let input = try XCTUnwrap(context.beginRenderPass(viewport: viewport, renderTarget: source,
+            loadAction: .clear, clearColor: .init(r: Double(paint[0]), g: Double(paint[1]),
+                b: Double(paint[2]), a: Double(paint[3])), useStencil: false, useMSAA: false))
+        input.end()
+        let coveragePass = try XCTUnwrap(context.beginRenderPass(viewport: viewport, renderTarget: mask,
+            loadAction: .clear, clearColor: .init(r: Double(coverage), g: 0, b: 0, a: 0),
+            useStencil: false, useMSAA: false))
+        coveragePass.end()
+        XCTAssertTrue(backend.applyMask(to: source, mask: mask, viewport: viewport, clip: nil))
+        let done = expectation(description: "masked Half paint readback")
+        commands.addCompletedHandler { _ in done.fulfill() }
+        try commands.commit()
+        wait(for: [done], timeout: 10)
+        let output = try XCTUnwrap(device.makeCPUAccessible(texture: backend.renderTargets.source))
+        let elements = try XCTUnwrap(output.contents()).assumingMemoryBound(to: Float16.self)
+        let expected = paint.map { Float16(Float($0) * Float(coverage)) }
+        for pixel in 0..<(size * size) {
+            XCTAssertEqual(Array(UnsafeBufferPointer(start: elements.advanced(by: pixel * 4), count: 4)), expected)
+        }
+    }
+
     func testCompleteCanvasAndSurfaceImageCallbacks() throws {
         try checkCompleteImageCallbacks(disableHalf: false)
     }
