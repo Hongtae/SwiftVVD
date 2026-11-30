@@ -891,7 +891,8 @@ extension RBDisplayList {
             guard inverse.invert() else { return nil }
             let relative = RBAffineTransform(style.transform) * inverse
             guard let coverage = source.coverage.makeShadow(relative: relative.cgAffineTransform,
-                radius: style.radius, alpha: &alpha) else { return nil }
+                radius: style.radius, inverted: style.options.contains(.invertsAlpha),
+                alpha: &alpha) else { return nil }
             let output = style.makePrimitive(using: builder, coverage: coverage, alpha: alpha,
                 transform: source.transform, itemAlpha: Float(source.alpha), blendMode: source.blendMode)
             output.style = source.style

@@ -185,6 +185,7 @@ extension RBDisplayList {
 
     static func render(_ renderable: Renderable, params: RBRenderParams,
                        sourceProfile: Contents.Profile? = nil,
+                       preparedLayerContents: Bool = false,
                        prepareTarget: ((RBColorInfo?) -> RBRenderParams?)? = nil,
                        textureFactory: @escaping () -> Texture?) -> RenderResult {
         var params = params
@@ -512,9 +513,13 @@ extension RBDisplayList {
         // separate copy stages. The task consumes their owned result, while
         // the source layer remains available for replay and metadata.
         let logicalBuilder = Builder()
-        if sourceProfile != nil { logicalBuilder.setProfile(.init(rawValue: 2)) }
+        if let sourceProfile {
+            logicalBuilder.setProfile(.init(rawValue: 2))
+            logicalBuilder.copiesPreparedLayerContents = sourceProfile.rawValue != 0
+        }
         let pixelBuilder = Builder()
         pixelBuilder.setProfile(.init(rawValue: 2))
+        pixelBuilder.copiesPreparedLayerContents = sourceProfile != nil || preparedLayerContents
         defer { withExtendedLifetime((logicalBuilder, pixelBuilder)) {} }
         let logical = CachedTransform(builder: logicalBuilder, transform: options.transform,
                                       outerClip: options.receiverClip)
@@ -534,6 +539,11 @@ extension RBDisplayList {
             // prepares children before the outer transform and Style draw.
             for source in renderable.layer.items {
                 if sourceProfile.rawValue == 0, source.hasNoEffect() { continue }
+                // A spatial filter receives the selected original group. Preparing
+                // a disjoint descendant first can create ink from transparent input.
+                if sourceProfile.rawValue == 0, source is LayerItem,
+                   source.style is FilterStyle<RBFilter.GaussianBlur>,
+                   source.styledBounds(source.style, flags: []).isEmpty { continue }
                 let item = source.copy(using: logicalBuilder)
                 item.applyTransform(logical, applyingOuterState: true)
                 logicalBuilder.draw(item, in: logicalLayer)

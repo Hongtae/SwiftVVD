@@ -32,6 +32,7 @@ extension GraphicsContext {
                               color: BackendColor,
                               clipOpacity: Float? = nil,
                               inverse: Bool = false,
+                              hasNonrectangularClip: Bool = false,
                               usesImageAlpha: Bool? = nil,
                               compositing: BlendMode? = nil) -> Bool {
         guard var primitive = FilledPrimitive(
@@ -136,6 +137,26 @@ extension GraphicsContext {
         encoder.setResource(transferBindings, index: 1)
         var mapping = ImageTextureMapping(image: image, frame: rect)
         if let usesImageAlpha { mapping.usesImageAlpha = usesImageAlpha ? 1 : 0 }
+        // When a tilted tiled image meets an existing coverage mask, its
+        // paint plane supplies the sample coordinate independently of the
+        // expanded mesh used to combine the coverages.
+        let isAxisAligned = (imageMatrix.b == 0 && imageMatrix.c == 0) ||
+            (imageMatrix.a == 0 && imageMatrix.d == 0)
+        let evaluatesPaintPlane = clipOpacity != nil && !inverse && mapping.mode == 1 &&
+            hasNonrectangularClip &&
+            image.image.interpolation == .low && !isAxisAligned &&
+            RBDisplayList.Style.isFiniteInvertible(imageMatrix)
+        var viewportToClip = SIMD4<Float>.zero
+        if evaluatesPaintPlane {
+            mapping.orientationX = SIMD2(Float(imageMatrix.a), Float(imageMatrix.b))
+            mapping.orientationY = SIMD2(Float(imageMatrix.c), Float(imageMatrix.d))
+            mapping.orientationOffset = SIMD2(Float(imageMatrix.tx), Float(imageMatrix.ty))
+            let scaleX = 2 / viewport.width
+            let scaleY = -2 / viewport.height
+            viewportToClip = SIMD4(Float(scaleX), Float(scaleY),
+                                   Float(-1 - viewport.minX * scaleX),
+                                   Float(1 - viewport.minY * scaleY))
+        }
         var tint = clipOpacity.map { BackendColor($0, $0, $0, $0) } ?? color
         if compositing != nil {
             let alpha = Float16(opacity)
@@ -150,6 +171,7 @@ extension GraphicsContext {
             | (RenderBackend.usesRGBA8LinearFiltering(prepared.gpuTexture,
                 interpolation: image.image.interpolation) ? 128 : 0)
             | (compositing.map { UInt32($0.rawValue) << 8 } ?? 0)
+            | (evaluatesPaintPlane ? 1 << 16 : 0)
         let constants = (tint.float4, lowering.edges.x, lowering.edges.y,
                          lowering.kind, flags)
         if clipOpacity != nil {
@@ -165,6 +187,9 @@ extension GraphicsContext {
         }
         withUnsafeBytes(of: constants) {
             encoder.pushConstant(stages: .fragment, offset: 80, data: $0)
+        }
+        withUnsafeBytes(of: viewportToClip) {
+            encoder.pushConstant(stages: .fragment, offset: 112, data: $0)
         }
         encoder.setCullMode(.none)
         encoder.setVertexBuffer(buffer.buffer, offset: buffer.offset, index: 0)

@@ -369,7 +369,7 @@ extension RBDisplayList {
 
         init(heap: RBHeap.Storage? = nil, contents: any RBLayerExecutionContents, effect: Layer.Effect = .init(), opacity: Float, mode: UInt8,
              command: GraphicsContext.DrawingClip, ownsPrimaryLayer: Bool = false) {
-            var bounds = RBRect(contents.boundingRect)
+            var bounds = contents.clipBounds
             if mode != 1 { effect.apply(to: &bounds) }
             super.init(heap: heap, bounds: mode == 1 ? .infinite : bounds.applying(command.transform),
                        mode: mode, flags: 2, command: command,
@@ -391,8 +391,8 @@ extension RBDisplayList {
 
         override func contains(_ query: RBRect) -> Bool {
             guard mode == 1 else { return false }
-            guard opacity != 0, let layer = contents.rootLayer else { return true }
-            var bounds = RBRect(layer.boundingRect)
+            guard opacity != 0, contents.rootLayer != nil else { return true }
+            var bounds = contents.clipBounds
             effect.apply(to: &bounds)
             return !bounds.intersects(query)
         }
@@ -761,6 +761,7 @@ extension RBDisplayList {
             // Color primitive conversion is available in this execution path.
             guard mode <= 1, !inverse, opacity > 0, opacity <= 1,
                   contents.rootLayer?.firstFilter == nil, let item = contents.singleItem,
+                  item.recording != nil,
                   (mode == 0 && builder.profile.rawValue != 0) ||
                     (builder.profile.rawValue <= 2 && item.clip == nil &&
                      Style.isFiniteInvertible(command.transform) &&

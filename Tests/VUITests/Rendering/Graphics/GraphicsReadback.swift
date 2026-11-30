@@ -149,6 +149,13 @@ func readGraphicsRGBA8(_ texture: Texture, device: GraphicsDeviceContext,
             }
         }
     }
+    if texture.pixelFormat == .bgra8Unorm {
+        let bytes = UnsafeRawBufferPointer(start: data, count: count * 4)
+        return (0..<count).flatMap { pixel -> [UInt8] in
+            let offset = pixel * 4
+            return [bytes[offset + 2], bytes[offset + 1], bytes[offset], bytes[offset + 3]]
+        }
+    }
     XCTAssertEqual(texture.pixelFormat, .rgba8Unorm)
     return Array(UnsafeRawBufferPointer(start: data, count: count * 4))
 }

@@ -49,6 +49,7 @@ final class RenderBackend {
     // Alpha-only layers retain floating-point input precision even when
     // their parent ultimately writes a normalized color target.
     var discardsColor = false
+    let usesSuppliedColorFormat: Bool
     let initialColorFormat: PixelFormat
     let colorInfo: RenderColorInfo
     var colorMatrixBindings: ShaderBindingSet?
@@ -62,7 +63,7 @@ final class RenderBackend {
 
     init?(renderTargets: RenderTargetSet,
           commandBuffer: CommandBuffer, renderFrame: RBRenderFrame?,
-          device: RBDevice.Device? = nil,
+          device: RBDevice.Device? = nil, usesSuppliedColorFormat: Bool = true,
           uploadBufferArena: RenderUploadBufferArena?,
           pathGeometryScratch: StencilPathGeometryScratch?, colorInfo: RenderColorInfo? = nil) {
         guard let deviceResources = RenderDeviceResources.sharedInstance(
@@ -85,6 +86,7 @@ final class RenderBackend {
         self.device = device
         self.renderFrame = renderFrame ?? RBRenderFrame(device: device, commandBuffer: commandBuffer)
         self.renderTargets = renderTargets
+        self.usesSuppliedColorFormat = usesSuppliedColorFormat
         self.initialColorFormat = renderTargets.colorFormat
         self.colorInfo = colorInfo ?? RenderColorInfo()
         self.deviceResources = deviceResources

@@ -258,7 +258,7 @@ final class GraphicsContextEffectCompositionTests: XCTestCase {
                         CGRect(x:16,y:4,width:8,height:8), reviewShape]
         for recorded in [false, true] {
             for i in 0..<6 {
-                _ = try render(recorded: recorded) { c in
+                let pixels = try render(recorded: recorded) { c in
                     c.clipToLayer { l in
                         switch i {
                         case 0: l.addFilter(.shadow(color: .white, radius: 0, x: 8, options: .shadowOnly))
@@ -272,6 +272,22 @@ final class GraphicsContextEffectCompositionTests: XCTestCase {
                     }
                     XCTAssertEqual(c.clipBoundingRect, expected[i], "style \(i), recorded \(recorded)")
                     c.fill(Path(reviewFull), with: .color(.white))
+                }
+                if i == 3 {
+                    var reference = [UInt8](repeating: 255, count: 32 * 24 * 4)
+                    for y in 4..<12 {
+                        for x in 8..<16 {
+                            let first = 4 * (y * 32 + x)
+                            reference.replaceSubrange(first..<first + 4, with: [0, 0, 0, 0])
+                        }
+                    }
+                    for (x, y) in [(7, 3), (16, 3), (7, 12), (16, 12)] {
+                        let first = 4 * (y * 32 + x)
+                        reference.replaceSubrange(first..<first + 4, with: [215, 215, 215, 215])
+                    }
+                    let peak = zip(reference, pixels).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                    XCTAssertEqual(pixels.count, reference.count)
+                    XCTAssertLessThanOrEqual(peak, 2, "inverted shadow, recorded \(recorded)")
                 }
             }
         }

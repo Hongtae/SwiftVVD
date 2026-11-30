@@ -108,6 +108,7 @@ extension GraphicsContext {
               RBDisplayList.Style.isFiniteInvertible(transform), let source = contents.rootLayer else { return false }
         let copying = RBDisplayList.Builder()
         copying.setProfile(builder.profile)
+        copying.copiesPreparedLayerContents = contents.profile.rawValue != 0
         let copy = source.copy(using: copying)
         copy.applyTransform(RBDisplayList.CachedTransform(builder: copying, transform: transform))
         let wrapper = RBDisplayList.LayerItem(layer: copy, profile: copying.profile)
@@ -126,7 +127,8 @@ extension GraphicsContext {
         // The copy already consumed the logical receiving transform. Keep
         // the complete source's color-range eligibility for pixel preparation.
         let singleColorSource = contents.profile.rawValue != 0 && source.permitsSingleColorFunctionSource
-        return receiver.drawPreparedRoot(root, fromSingleColorFunctionSource: singleColorSource) != .rejected
+        return receiver.drawPreparedRoot(root, fromSingleColorFunctionSource: singleColorSource,
+                                         preparedLayerContents: true) != .rejected
     }
 
     // Immediate layer drawing and recorded replay share the same prepared

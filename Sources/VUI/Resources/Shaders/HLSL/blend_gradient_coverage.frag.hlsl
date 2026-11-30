@@ -22,13 +22,14 @@ float4 blend_gradient_coverage(FragmentInput input) : SV_Target0
     half4 dst = half4(sampleDestination(input.textureCoordinate));
     half coverage = half(coverageTexture.Sample(coverageSampler, input.textureCoordinate).r) *
                     half(input.color.a);
+    bool normalizes = input.color.b != 0 || (input.color.r != 0 && frameColorInfo.extendedRange == 0);
     float4 result;
     if (input.color.g == 0)
     {
         half4 covered = src * coverage;
         // Normalized fixed-function receiving clamps the covered source
         // before source-over, including negative filtered gradient colors.
-        if (input.color.r != 0 && frameColorInfo.extendedRange == 0)
+        if (normalizes)
             covered = saturate(covered);
         result = float4(covered) + float4(dst) * (1.0 - float(covered.a));
     }
@@ -46,7 +47,7 @@ float4 blend_gradient_coverage(FragmentInput input) : SV_Target0
     }
     // Working storage can be floating while each receiving draw still owns
     // an SDR export. Later paint must consume that exported destination.
-    if (input.color.r != 0 && frameColorInfo.extendedRange == 0)
+    if (normalizes)
         result = round(saturate(result) * 255.0) / 255.0;
     return result;
 }

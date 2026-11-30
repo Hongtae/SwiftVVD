@@ -11,6 +11,7 @@ import VVD
 extension RenderBackend {
     static func makeRoot(renderTargets: RenderTargetSet,
                          commandBuffer: CommandBuffer,
+                         usesSuppliedColorFormat: Bool = true,
                          renderFrame: RBRenderFrame? = nil,
                          uploadBufferArena: RenderUploadBufferArena? = nil,
                          pathGeometryScratch: StencilPathGeometryScratch? = nil,
@@ -27,7 +28,8 @@ extension RenderBackend {
         // tracking. An explicit Frame keeps its own logical device identity.
         return RenderBackend(renderTargets: renderTargets,
                              commandBuffer: commandBuffer, renderFrame: renderFrame,
-                             device: device, uploadBufferArena: uploadBufferArena,
+                             device: device, usesSuppliedColorFormat: usesSuppliedColorFormat,
+                             uploadBufferArena: uploadBufferArena,
                              pathGeometryScratch: pathGeometryScratch, colorInfo: colorInfo)
     }
 
@@ -45,7 +47,7 @@ extension RenderBackend {
             Log.error("Failed to make root render targets.")
             return nil
         }
-        return makeRoot(renderTargets: targets, commandBuffer: commandBuffer,
+        return makeRoot(renderTargets: targets, commandBuffer: commandBuffer, usesSuppliedColorFormat: false,
                         renderFrame: renderFrame, uploadBufferArena: uploadBufferArena,
                         pathGeometryScratch: pathGeometryScratch, colorInfo: colorInfo)
     }
@@ -62,7 +64,7 @@ extension RenderBackend {
         // another logical device uses the same physical GPU.
         return RenderBackend(renderTargets: targets,
                              commandBuffer: commandBuffer, renderFrame: renderFrame,
-                             uploadBufferArena: uploadBufferArena,
+                             usesSuppliedColorFormat: usesSuppliedColorFormat, uploadBufferArena: uploadBufferArena,
                              pathGeometryScratch: pathGeometryScratch, colorInfo: colorInfo)
     }
 

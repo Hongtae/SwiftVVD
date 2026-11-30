@@ -22,6 +22,7 @@ struct Constants
     float2 edges;
     uint kind;
     uint flags;
+    float4 viewportToClip;
 #endif
 };
 

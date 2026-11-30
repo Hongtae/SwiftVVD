@@ -37,7 +37,8 @@ extension GraphicsContext {
             }
         }
 
-        func apply(to context: inout GraphicsContext, receivingBounds: CGRect? = nil) {
+        func apply(to context: inout GraphicsContext, receivingBounds: CGRect? = nil,
+                   hasNonrectangularPaintClip: Bool = false) {
             switch contents {
             case let .path(path, style, options):
                 context.storage.shared.shape.setPath(path, style: style, shapeDistance: context.storage.shapeDistance)
@@ -52,7 +53,8 @@ extension GraphicsContext {
                 layer.deviceClipBoundingRect = context.deviceClipBoundingRect
                 layer.replay(item)
                 context.clip(toLayer: layer.recording!.moveContents(), opacity: 1,
-                             options: clip.mode == 1 ? .inverse : [], receivingBounds: receivingBounds)
+                             options: clip.mode == 1 ? .inverse : [], receivingBounds: receivingBounds,
+                             hasNonrectangularPaintClip: hasNonrectangularPaintClip)
             case let .layer(contents, opacity, options):
                 let size = CGSize(width: context.viewport.width / context.contentScaleFactor,
                                   height: context.viewport.height / context.contentScaleFactor)
@@ -64,7 +66,8 @@ extension GraphicsContext {
                 effect.applyTransform(RBDisplayList.CachedTransform(
                     builder: context.storage.destinationList.builder, transform: context.transform))
                 context.clip(toLayer: layer.recording!.moveContents(), opacity: opacity,
-                             options: options, receivingBounds: receivingBounds, effect: effect)
+                             options: options, receivingBounds: receivingBounds, effect: effect,
+                             hasNonrectangularPaintClip: hasNonrectangularPaintClip)
             case let .glyphs(clip):
                 if context.applyGlyphClip(clip, command: self, layerBounds: clip.bounds.cgRect) { return }
                 guard let mask = clip.recordedGlyphMask else {
@@ -268,7 +271,13 @@ extension RBDisplayList.Item {
     func prepareRecordedColor(in context: GraphicsContext) -> Bool {
         guard context.recording == nil else { return true }
         if let recording, recording.preservesColorFunctionRange {
-            guard context.preserveExtendedColor() else { return false }
+            let prepared: Bool
+            if case .resolved(.fillGradient)? = recording.shading?.storage {
+                prepared = context.prepareGradientColorFunctionTarget()
+            } else {
+                prepared = context.preserveColorFunctionRange(recording.color)
+            }
+            guard prepared else { return false }
             if let color = recording.color {
                 context.drawingBackend.colorInfo.include(color.components, linear: color.colorSpace == .linearSRGB)
             }

@@ -155,6 +155,9 @@ extension GraphicsContext {
                 mask.shading = nil
                 let clipCount = clipped.recordedClips.count
                 clipped.clipToLayer { layer in
+                    // This child supplies the intrinsic image alpha. The receiving
+                    // paint owns any clip captured by its filters.
+                    layer.deviceClipBoundingRect = rect.applying(layer.transform)
                     layer.draw(mask, in: rect, style: style)
                 }
                 guard clipped.recordedClips.count > clipCount else { return }

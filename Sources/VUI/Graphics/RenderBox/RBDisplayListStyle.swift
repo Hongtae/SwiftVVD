@@ -487,6 +487,11 @@ extension RBDisplayList {
         }
 
         func canPreparePrimitive(_ source: GenericItem<RBCoverage.Primitive, RBFill.Color>) -> Bool {
+            let coverage = source.coverage
+            let inverseWithoutBlur = radius == 0 && options == [.shadowOnly, .invertsAlpha] &&
+                next == nil && clip == nil && coverage.mode <= 1
+            let ordinaryBlur = radius > 0 && (options.isEmpty || options == .shadowOnly) &&
+                coverage.mode == 1
             if let next {
                 guard options.isEmpty, clip == nil,
                       let blur = next as? FilterStyle<RBFilter.GaussianBlur>,
@@ -506,14 +511,13 @@ extension RBDisplayList {
                 }
             }
             guard Self.isFiniteInvertible(transform), filterOptions.isEmpty,
-                  options.isEmpty || options == .shadowOnly,
-                  blendMode == .normal, radius.isFinite, radius > 0,
+                  inverseWithoutBlur || ordinaryBlur, blendMode == .normal, radius.isFinite,
                   offset.x.isFinite, offset.y.isFinite,
                   source.clip == nil, Self.isFiniteInvertible(source.transform),
                   transform.a == source.transform.a, transform.b == source.transform.b,
                   transform.c == source.transform.c, transform.d == source.transform.d,
                   source.alpha == 1, source.blendMode == .normal,
-                  source.coverage.kind == 2, source.coverage.mode == 1,
+                  source.coverage.kind == 2,
                   source.coverage.flags == 0, source.coverage.aspect == 1,
                   source.coverage.strokeWidth == 0, source.coverage.blurDistance == 0,
                   source.fill.value.colorSpace == .sRGB, source.fill.value.components.w == 1,

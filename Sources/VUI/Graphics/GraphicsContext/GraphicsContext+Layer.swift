@@ -163,6 +163,12 @@ extension GraphicsContext {
                            transform contentsTransform: CGAffineTransform = .identity,
                            effect: RBDisplayList.Layer.Effect = .init(),
                            isMaskPlane: Bool = false) {
+        let bounds = contents.boundingRect.applying(contentsTransform)
+        if !drawingBackend.copiesLayerContents, blendMode.mayDiscardAlpha,
+           storage.state.pointee.style != nil,
+           isSourceBoundsOutsideDestination(bounds.applying(transform.inverted())) {
+            return
+        }
         // A lone backdrop reads the receiving destination through its clip.
         // An isolated destructive group still composites its transparent exterior.
         if effect.isEmpty, blendMode.mayDiscardAlpha,
@@ -207,14 +213,8 @@ extension GraphicsContext {
             receiver.transform = .identity
             receiver.record(bounds: source.boundingRect, .layer(source, frame: nil))
         }) { return }
-        let bounds = contents.boundingRect.applying(contentsTransform)
-        if !drawingBackend.copiesLayerContents, blendMode.mayDiscardAlpha {
-            if storage.state.pointee.style == nil {
-                if bounds.isNull || bounds.isEmpty { return }
-            } else if isSourceBoundsOutsideDestination(bounds.applying(transform.inverted())) {
-                return
-            }
-        }
+        if !drawingBackend.copiesLayerContents, blendMode.mayDiscardAlpha,
+           storage.state.pointee.style == nil, bounds.isNull || bounds.isEmpty { return }
         // Move compatible functions into child paints without flattening
         // its group. Keep group opacity, clipping and destination blending at
         // the existing raster/composite boundary.
@@ -238,8 +238,7 @@ extension GraphicsContext {
                   }) else { return false }
             var items = contents.items
             for item in items {
-                guard item.state.style == nil,
-                      item.state.blendMode == .normal,
+                guard item.recording != nil, item.style == nil, item.blendMode == .normal,
                       Float16(item.state.opacity) == 1,
                       RBDisplayList.Style.isFiniteInvertible(item.state.transform),
                       case let .fill(path, shading, _) = item.contents,
@@ -248,7 +247,7 @@ extension GraphicsContext {
                       let color = item.color,
                       FilledPrimitive(path: path, color: color.resolved)?.aspect == 1 else { return false }
             }
-            if styles.allSatisfy({ style in
+            if blendMode.mayDiscardAlpha, styles.allSatisfy({ style in
                 let matrix = style.colorMatrixFunction!.colorMatrix(options: style.filterOptions)
                 return [matrix.a1, matrix.a2, matrix.a3].allSatisfy { Float16($0) == 0 }
             }) {
@@ -261,7 +260,6 @@ extension GraphicsContext {
                 clips += style.clipValues
                 clipBounds = clipBounds.intersectionBounds(style.clipBoundingRect)
             }
-            guard preserveExtendedColor() else { return true }
             for index in items.indices {
                 // Lower into an independent command so replay preserves the
                 // retained group's original paint and prepared item payload.
@@ -271,6 +269,7 @@ extension GraphicsContext {
                     paint.appendColorFunction(style.colorMatrixFunction!, options: style.filterOptions,
                                               isPremultiplied: style.isPremultipliedColorFilter)
                 }
+                guard preserveColorFunctionRange(paint.value) else { return true }
                 drawingBackend.colorInfo.include(paint.value.components,
                                                  linear: paint.value.colorSpace == .linearSRGB)
                 item.color = paint.value
@@ -307,8 +306,7 @@ extension GraphicsContext {
         // receiving viewport for destructive blend modes.
         func primitiveBounds(_ contents: any RBLayerExecutionContents,
                              transform: CGAffineTransform) -> CGRect? {
-            guard let item = contents.singleItem,
-                  item.state.blendMode == .normal,
+            guard let item = contents.singleItem, item.recording != nil, item.blendMode == .normal,
                   RBDisplayList.Style.isFiniteInvertible(item.state.transform),
                   item.state.style?.executionStyles.allSatisfy({
                       $0.isIdentityColorFilter && RBDisplayList.Style.isFiniteInvertible($0.transform)

@@ -55,8 +55,8 @@ extension GraphicsContext {
         path: Path, shading: Shading, content: (GraphicsContext, Shading) -> Void
     ) -> Bool {
         guard case .rect = path.storage,
-              blendMode == .normal, Float16(opacity) == 1,
-              let first = storage.state.pointee.style,
+              Float16(opacity) == 1, let first = storage.state.pointee.style,
+              blendMode == .normal || blendMode == .copy && first.next == nil,
               shading.properties.count == 1,
               case let .color(color) = shading.properties[0] else { return false }
         var paint = RBFill.Color(value: RecordedColor(color.resolve(in: environment)))
@@ -70,8 +70,10 @@ extension GraphicsContext {
               !style.hasClip, style.clips.isEmpty,
               style.clipBoundingRect.contains(paintBounds),
               Float16(function.colorMatrix(options: style.filterOptions).a5) == 0 {
-            paint.appendColorFunction(function, options: style.filterOptions,
-                                      isPremultiplied: style.isPremultipliedColorFilter)
+            if !style.isIdentityColorFilter {
+                paint.appendColorFunction(function, options: style.filterOptions,
+                                          isPremultiplied: style.isPremultipliedColorFilter)
+            }
             let matrix = function.colorMatrix(options: style.filterOptions)
             transparentInput = transparentInput &&
                 [matrix.a1, matrix.a2, matrix.a3].allSatisfy { Float16($0) == 0 }
@@ -80,11 +82,11 @@ extension GraphicsContext {
             remaining = style.next
         }
         guard remaining !== first else { return false }
-        if transparentInput && remaining == nil {
+        if transparentInput && remaining == nil && blendMode.mayDiscardAlpha {
             recordContentBounds(path.boundingBoxOfPath, transparent: true)
             return true
         }
-        guard preserveExtendedColor() else { return true }
+        guard preserveColorFunctionRange(paint.value) else { return true }
         drawingBackend.colorInfo.include(paint.value.components,
                                          linear: paint.value.colorSpace == .linearSRGB)
         var output = self
@@ -136,7 +138,7 @@ extension GraphicsContext {
             remaining = style.next
         }
         guard remaining !== first else { return false }
-        guard preserveExtendedColor() else { return true }
+        guard prepareGradientColorFunctionTarget() else { return true }
         for stop in paint.stops {
             drawingBackend.colorInfo.include(stop.value.components,
                                              linear: stop.value.colorSpace == .linearSRGB)
@@ -162,6 +164,11 @@ extension GraphicsContext {
             recordContentBounds(bounds)
             return
         }
+        if storage.state.pointee.style is RBDisplayList.ColorMatrixStyle,
+           shading.properties.count == 1, case .color = shading.properties[0],
+           drawWithPreparedStyle(includingColorMatrix: true, content: {
+               $0.draw(shading: shading, bounds: bounds)
+           }) { return }
         if drawPlaneRoot(shading: shading, bounds: bounds) { return }
         if drawWithGradientColorFunctions(shading: shading, content: {
             $0.draw(shading: $1, bounds: bounds)
@@ -255,11 +262,13 @@ extension GraphicsContext {
             // Clip coverage interpolates the completed nonlinear blend. It
             // cannot move into paint alpha before the blend's epsilon test.
             guard let composite = drawing.beginRenderPassCompositionTarget() else { return }
+            let fixedNormalized = drawing.drawingBackend.usesSuppliedColorFormat &&
+                [.rgba8Unorm, .bgra8Unorm].contains(composite.colorFormat)
             let encoded = drawing.drawingBackend.encodeBlendTexturesCommand(renderPass: composite,
                 source: paint, backdrop: drawing.backdrop,
                 textureFrame: drawing.viewport, shader: .blendGradientCoverage,
                 color: (drawing.drawingBackend.initialColorFormat == .rgba8Unorm ? 1 : 0,
-                        Float(drawing.blendMode.rawValue), 0, 1),
+                        Float(drawing.blendMode.rawValue), fixedNormalized ? 1 : 0, 1),
                 coverage: drawing.maskTexture)
             composite.end()
             if encoded { drawing.renderTargets.switchCompositedToBackdrop() }

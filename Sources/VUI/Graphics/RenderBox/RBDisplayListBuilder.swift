@@ -32,6 +32,9 @@ extension RBDisplayList {
         // The execution adapter needs original commands until it can admit
         // their complete task input. CPU recording prepares both profiles.
         var preservesExecutionCommands = false
+        // Transport copies of a prepared layer must preserve the result of
+        // its first-item blend reduction across coordinate spaces.
+        var copiesPreparedLayerContents = false
 
         var heap: RBHeap.Storage {
             ensureContents()
@@ -211,7 +214,8 @@ extension RBDisplayList {
             }
             guard let simplified = item.simplify(using: self) else { return }
             if profile.rawValue != 0, let wrapper = simplified as? LayerItem,
-               wrapper.blendMode == .normal, let child = wrapper.layer, !child.isEmpty,
+               wrapper.blendMode == .normal || wrapper.blendMode == .copy,
+               let child = wrapper.layer, !child.isEmpty,
                child.items.allSatisfy({ $0.style == nil }) {
                 let factor = lowerColorFilters(in: child, extractingAlpha: true)
                 if factor != 1 {
@@ -220,7 +224,8 @@ extension RBDisplayList {
                 }
                 // A remaining child Style still owns its input. Moving the group
                 // clip onto the child would apply it before the filter.
-                if wrapper.alpha == 1, wrapper.clip == nil || wrapper.clip?.isRectangular == true,
+                if wrapper.blendMode == .normal, wrapper.alpha == 1,
+                   wrapper.clip == nil || wrapper.clip?.isRectangular == true,
                    wrapper.effect.isEmpty, child.scale == 0, child.flags & 0x484f == 0,
                    child.firstFilter == nil {
                     if let clip = wrapper.clip {
@@ -241,13 +246,15 @@ extension RBDisplayList {
                 }
             }
             if profile.rawValue != 0, let wrapper = simplified as? LayerItem,
-               wrapper.blendMode == .normal, let child = wrapper.layer,
-               let merged = mergeLayerItem(child, effect: wrapper.effect, flags: 0) {
+               let child = wrapper.layer,
+               let merged = mergeLayerItem(child, effect: wrapper.effect,
+                                           flags: wrapper.blendMode.mayDiscardAlpha ? 0 : 1) {
                 merged.alpha = Float16(Float(merged.alpha) * Float(wrapper.alpha))
                 if merged.recording != nil {
                     merged.recording!.state.opacity = Double(merged.alpha)
                 }
                 merged.blendMode = wrapper.blendMode
+                if merged.recording != nil { merged.recording!.state.blendMode = wrapper.blendMode }
                 merged.clip = joinClipLists(merged.clip, wrapper.clip)
                 layer.append(merged, using: self)
                 wrapper.destroy()
@@ -577,11 +584,26 @@ extension RBDisplayList {
         // Recorded commands admit primitive color or sampled paint. Typed
         // paints retain alpha-producing matrices as separate Layer filters.
         func canLowerColorMatrix(_ item: Item, style: ColorMatrixStyle) -> Bool {
+            // A matrix with an alpha offset can paint the cleared attachment
+            // of an empty child. Preserve the Layer as its filter input.
+            let group = item as? LayerItem
+            let filtersEmptyLayer = group?.layer?.isEmpty == true && group?.layer?.firstFilter == nil &&
+                group?.effect.isEmpty == true && Float16(style.matrix.a5) != 0
+            if item.blendMode == .copy,
+               let paint = item as? GenericItem1<RBCoverage.Primitive, RBFill.Color>,
+               paint.coverage.kind == 2, paint.coverage.mode == 1, paint.coverage.flags == 0,
+               !style.isPremultiplied, !style.usesDefaultColorSpace, style.next == nil,
+               style.clip == nil, item.clip == nil, Style.isFiniteInvertible(style.transform),
+               Float16(style.matrix.a5) == 0, !style.isIdentityColorFilter {
+                // The converted paint belongs to a normal child. The outer
+                // copy replaces the destination with that child's clear border.
+                return true
+            }
             guard style.next == nil, item.recording == nil || style.clips.isEmpty,
                   !style.usesDefaultColorSpace, Style.isFiniteInvertible(style.transform),
                   item.blendMode == .normal,
                   item is LayerItem || !style.isPremultiplied && Float16(style.matrix.a5) != 0,
-                  item.hasSampledColorFilterInput || item.hasPrimitiveColorFilterInput ||
+                  filtersEmptyLayer || item.hasSampledColorFilterInput || item.hasPrimitiveColorFilterInput ||
                     item.recording == nil && (item is LayerItem ||
                         item is GenericItem1<RBCoverage.Path, RBFill.Color> ||
                         item is GenericItem1<RBCoverage.Primitive, RBFill.Color> ||
@@ -638,7 +660,7 @@ extension RBDisplayList {
         // receive the outer filter chain without copying its owned nodes.
         func mergeLayerItem(_ layer: Layer, effect: Layer.Effect, flags: UInt8) -> Item? {
             guard canMergeLayerItem(layer, effect: effect, flags: flags) else { return nil }
-            if layer.firstFilter != nil || layer.flags & 0x144f != 0 {
+            if flags & 1 != 0 || layer.firstFilter != nil || layer.flags & 0x144f != 0 {
                 let item = layer.singleItem as! LayerItem
                 let child = item.layer!
                 child.moveFilters(from: layer)
@@ -652,8 +674,9 @@ extension RBDisplayList {
         // Command adapters query admission before allocating a receiving copy.
         // Extraction itself remains exclusive to the prepared Builder.
         func canMergeLayerItem(_ layer: Layer, effect: Layer.Effect, flags: UInt8) -> Bool {
-            guard flags == 0, effect.isEmpty, layer.scale == 0,
-                  let item = layer.singleItem, item.style == nil, item.blendMode == .normal
+            guard flags <= 1, effect.isEmpty, layer.scale == 0,
+                  let item = layer.singleItem, item.headerFlags & 0x1c == 0,
+                  item.style == nil, item.blendMode == .normal
             else { return false }
             let permitsRecordedLayer: Bool
             if let child = (item as? LayerItem)?.layer,
@@ -666,7 +689,7 @@ extension RBDisplayList {
             } else {
                 permitsRecordedLayer = item.recording == nil || !preservesExecutionCommands
             }
-            if layer.firstFilter == nil, layer.flags & 0x144f == 0,
+            if flags & 1 == 0, layer.firstFilter == nil, layer.flags & 0x144f == 0,
                item is GenericItem1<RBCoverage.Primitive, RBFill.Color> ||
                   item is GenericItem1<RBCoverage.Path, RBFill.Color> ||
                   item is GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color> ||
@@ -1255,7 +1278,17 @@ extension RBDisplayList {
             copy.headroom = headroom
             var current = firstItem
             while let item = current {
-                builder.draw(item.copy(using: builder), in: copy)
+                let child = item.copy(using: builder)
+                // A copied singleton may just have consumed its Style and produced
+                // a filtered LayerItem. Its wrapper still needs normal preparation.
+                let copiedSingleton = (child as? LayerItem)?.layer?.singleItem
+                let preparedSingleton = copiedSingleton != nil && copiedSingleton?.style == nil &&
+                    (item as? LayerItem)?.layer?.singleItem?.style != nil
+                if builder.copiesPreparedLayerContents, child.style == nil, !preparedSingleton {
+                    copy.appendItem(child)
+                } else {
+                    builder.draw(child, in: copy)
+                }
                 current = item.next
             }
             var filter = firstFilter

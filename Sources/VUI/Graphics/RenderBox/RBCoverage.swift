@@ -73,24 +73,27 @@ enum RBCoverage {
         }
 
         func makeShadow(relative: CGAffineTransform, radius: Float,
-                        alpha: inout Float) -> Self? {
-            // The connected receiver currently covers ordinary hard rectangles.
-            // Other shapes and inner shadows retain their command execution.
-            guard kind == 2, mode == 1, flags == 0, aspect == 1,
+                        inverted: Bool, alpha: inout Float) -> Self? {
+            guard kind == 2, flags == 0, aspect == 1,
                   strokeWidth == 0, blurDistance == 0,
                   [relative.a, relative.b, relative.c, relative.d,
                    relative.tx, relative.ty].allSatisfy(\.isFinite),
-                  radius.isFinite, radius > 0, rect.size.x > 0, rect.size.y > 0,
+                  radius.isFinite, rect.size.x > 0, rect.size.y > 0,
                   [rect.origin.x, rect.origin.y, rect.size.x, rect.size.y].allSatisfy(\.isFinite)
             else { return nil }
+            var result = self
+            result.kind = 3
+            if radius == 0, inverted, mode <= 1 {
+                result.flags = 7
+                return result
+            }
+            guard mode == 1, !inverted else { return nil }
             let radius = radius * RBAffineTransform(relative).scale()
             guard radius.isFinite, radius > 0 else { return nil }
-            var result = self
             let minimum = min(rect.size.x, rect.size.y)
             result.cornerRadii = SIMD4(repeating: min(Float(1.8) * radius, minimum * 0.5))
             result.blurDistance = radius
-            result.kind = 3
-            result.flags |= 6
+            result.flags = 6
             let diameter = Float(2.8) * radius
             if minimum < diameter {
                 let fraction = minimum / diameter

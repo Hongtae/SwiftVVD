@@ -806,6 +806,57 @@ final class GraphicsContextImageFilteredLayerTests: XCTestCase {
     }
 
     @MainActor
+    func testImageContrastOnSuppliedDrawable() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+            defer { withExtendedLifetime(resources) {} }
+            let texture = try XCTUnwrap(VVD.Image(width: 4, height: 2, pixelFormat: .rgba8,
+                data: Data(filteredImageBytes())).makeTexture(commandQueue: queue))
+            let image = VUI.Image(decorative: texture, scale: 1, orientation: .up)
+            let referencePixels = try decode(references)
+            let size = CGSize(width: 32, height: 32)
+            let viewport = CGRect(origin: .zero, size: size)
+            for scene in [336, 337, 340, 341, 768, 769, 772, 773, 1200, 1201, 1204, 1205] {
+                let native = referencePixels[(scene * 4096)..<((scene + 1) * 4096)]
+                for msaa in [false, true] {
+                    for recorded in [false, true] {
+                        let commands = try XCTUnwrap(queue.makeCommandBuffer())
+                        let targets = try XCTUnwrap(RenderTargetSet(device: device.device,
+                            resolution: size, colorFormat: .bgra8Unorm))
+                        let backend = try XCTUnwrap(RenderBackend.makeRoot(renderTargets: targets,
+                            commandBuffer: commands))
+                        var environment = EnvironmentValues()
+                        environment.disableMSAA = !msaa
+                        var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
+                            environment: environment, viewport: viewport, contentOffset: .zero,
+                            contentScaleFactor: 1, backend: backend))
+                        context.clear(with: .clear)
+                        if recorded {
+                            var recorder = context.recordingContext(size: size)
+                            draw(&recorder, image: image, scene: scene)
+                            recorder.recording!.moveContents().draw(in: context)
+                        } else {
+                            draw(&context, image: image, scene: scene)
+                        }
+                        let target = context.backdrop
+                        let done = expectation(description: "supplied drawable readback")
+                        commands.addCompletedHandler { _ in done.fulfill() }
+                        try commands.commit()
+                        wait(for: [done], timeout: 10)
+                        let pixels = try readGraphicsRGBA8(target, device: device)
+                        XCTAssertEqual(pixels.count, native.count)
+                        let maximum = zip(pixels, native).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                        let key = "scene \(scene), MSAA \(msaa), recorded \(recorded)"
+                        XCTAssertEqual(target.pixelFormat, .bgra8Unorm, key)
+                        XCTAssertLessThanOrEqual(maximum, 2, "\(key), max \(maximum)")
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testExistingFiltersAndNestedLayerReceiving() async throws {
         try await withGraphicsTestDeviceContext { device in
             let queue = try XCTUnwrap(device.renderQueue())

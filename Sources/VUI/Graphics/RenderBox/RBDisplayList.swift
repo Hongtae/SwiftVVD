@@ -187,6 +187,17 @@ extension RBLayerExecutionContents {
     var items: [RBDisplayList.Item] { rootLayer?.items ?? [] }
     var singleItem: RBDisplayList.Item? { rootLayer?.singleItem }
     var boundingRect: CGRect { rootLayer?.boundingRect ?? .null }
+    var clipBounds: RBRect {
+        if rootLayer?.firstFilter == nil, let item = singleItem,
+           let shadow = item.style as? RBDisplayList.ShadowStyle,
+           shadow.options == [.shadowOnly, .invertsAlpha], shadow.radius == 0,
+           shadow.next == nil, shadow.clip == nil, item.clip == nil {
+            // A command list can retain the Style until replay. Its inverse
+            // coverage already contributes outside the recorded primitive.
+            return .infinite
+        }
+        return RBRect(boundingRect)
+    }
     var isEmpty: Bool { rootLayer?.isEmpty ?? true }
     var hasCompositableContent: Bool {
         if let filter = rootLayer?.singleOperationColorMatrixFilter,

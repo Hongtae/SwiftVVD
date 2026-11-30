@@ -14,7 +14,8 @@ extension GraphicsContext {
     // they have a task implementation; no target roles may change in a root.
     func drawPreparedRoot(_ layer: RBDisplayList.Layer, recordsContentBounds: Bool = true,
                           sourceProfile: RBDisplayList.Contents.Profile? = nil,
-                          fromSingleColorFunctionSource: Bool = false) -> RBDisplayList.RenderResult {
+                          fromSingleColorFunctionSource: Bool = false,
+                          preparedLayerContents: Bool = false) -> RBDisplayList.RenderResult {
         let receiverClip = storage.state.pointee.clip
         // An explicitly reset raster mask supersedes the retained clip.
         guard recording == nil, layer.firstFilter == nil, storage.state.pointee.style == nil,
@@ -66,12 +67,14 @@ extension GraphicsContext {
         var receivingInfo: RBColorInfo?
         var receivingFormat = target.pixelFormat
         let result = RBDisplayList.render(renderable, params: params,
-            sourceProfile: sourceProfile, prepareTarget: { info in
+            sourceProfile: sourceProfile, preparedLayerContents: preparedLayerContents, prepareTarget: { info in
                 // Receiving copies rebuild metadata from their prepared paints.
                 // Select storage after that copy; allocate only once the task
                 // has passed admission and asks for its output texture.
                 receivingInfo = info
-                if let info, info.flags & 2 != 0 { receivingFormat = .rgba16Float }
+                if !backend.usesSuppliedColorFormat, let info, info.flags & 2 != 0 {
+                    receivingFormat = .rgba16Float
+                }
                 let receiving = backend.renderTargets.backdrop
                 return RBRenderParams(frame: backend.renderFrame, commandBuffer: backend.commandBuffer,
                     deviceResources: backend.deviceResources, uploadBufferArena: backend.uploadBufferArena,
@@ -364,7 +367,17 @@ extension GraphicsContext {
         let item = RBDisplayList.GenericItem(coverage: coverage, fill: paint, transform: .identity, clip: nil)
         let layer = RBDisplayList.Layer(flags: 0x100)
         layer.appendItem(item)
-        switch drawPreparedRoot(layer, recordsContentBounds: false) {
+        var receiver = self
+        if blendMode != .normal, storage.state.pointee.clip == nil, opacity.isFinite,
+           (0...1).contains(opacity) {
+            // Blend the image sample with its draw opacity before storing color.
+            // An intermediate normalized texture would quantize the sample first.
+            item.blendMode = blendMode
+            item.alpha = Float16(opacity)
+            receiver.blendMode = .normal
+            receiver.opacity = 1
+        }
+        switch receiver.drawPreparedRoot(layer, recordsContentBounds: false) {
         case .incomplete, .failed: return true
         case .rendered: break
         case .rejected:
@@ -409,6 +422,18 @@ extension GraphicsContext {
     }
 
     func drawPlaneRoot(shading: Shading, bounds: CGRect) -> Bool {
+        if storage.state.pointee.style == nil, storage.state.pointee.clip != nil,
+           storage.state.pointee.maskTexture !== deviceResources.defaultMaskTexture,
+           RBFill.Gradient.canRecord(shading) {
+            // The plane owns the image clip, paint transform, opacity and blend.
+            // Submit them together so coverage mixes with the receiving color.
+            let command = RBDisplayList.Item.Recording(state: DrawingState(self),
+                contents: .shading(shading, bounds), geometryBounds: bounds)
+            let item = RBDisplayList.Item.make(recording: command, using: storage.destinationList.builder.heap)
+            let source = RBDisplayList.Layer(flags: 0x100)
+            source.appendItem(item)
+            return layerReplayReceiver().drawPreparedRoot(source, sourceProfile: .init(rawValue: 0)) != .rejected
+        }
         guard shading.properties.count == 1, case let .color(color) = shading.properties[0] else { return false }
         var coverage = RBCoverage.Primitive()
         coverage.kind = 1

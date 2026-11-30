@@ -60,18 +60,22 @@ half4 primitive_image(FragmentInput input, float4 position : SV_Position) : SV_T
             ? (d < width ? 1.0 : 0.0)
             : float((t * t) * mad(t, half(-2.0), half(3.0)));
     }
+    float2 paintPosition = (constants.flags & (1u << 16)) != 0
+        ? mad(position.xy, constants.viewportToClip.xy, constants.viewportToClip.zw)
+        : input.color.xy;
+    float2 coordinate = imageCoordinate(paintPosition);
     half4 sampled;
 #ifdef QUADRATIC_IMAGE_SAMPLING
     uint imageWidth, imageHeight;
     imageTexture.GetDimensions(imageWidth, imageHeight);
     float2 size = float2(imageWidth, imageHeight);
-    sampled = reconstructQuadraticImage(imageCoordinate(input.color.xy), size,
+    sampled = reconstructQuadraticImage(coordinate, size,
         float4(0.5, 0.5, size - 0.5), true, (constants.flags & 128u) != 0);
 #else
     if ((constants.flags & 128u) != 0)
-        sampled = half4(sampleRGBA8Linear(imageTexture, imageCoordinate(input.color.xy)));
+        sampled = half4(sampleRGBA8Linear(imageTexture, coordinate));
     else
-        sampled = half4(sampleImage(imageCoordinate(input.color.xy)));
+        sampled = half4(sampleImage(coordinate));
 #endif
     if ((constants.flags & 2) != 0)
     {

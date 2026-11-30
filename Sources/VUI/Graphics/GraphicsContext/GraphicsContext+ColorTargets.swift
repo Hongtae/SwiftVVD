@@ -21,6 +21,28 @@ extension GraphicsContext {
         return !changesColor || preserveExtendedColor()
     }
 
+    func preserveColorFunctionRange(_ color: RecordedColor?) -> Bool {
+        // Nonfinite paint is prepared in the receiving color space. Normalized
+        // storage converts the source before blending with the backdrop.
+        if drawingBackend.usesSuppliedColorFormat, let color,
+           color.components.indices.contains(where: { !color.components[$0].isFinite }) {
+            return true
+        }
+        if !drawingBackend.usesSuppliedColorFormat, let color,
+           color.components.indices.allSatisfy({ color.components[$0].isFinite }) {
+            var info = RBColorInfo()
+            info.color(color)
+            if info.flags & 2 == 0 { return true }
+        }
+        return preserveExtendedColor()
+    }
+
+    func prepareGradientColorFunctionTarget() -> Bool {
+        // Filtered stops can extend the paint range without changing a
+        // supplied attachment. The receiving blend handles conversion.
+        return drawingBackend.usesSuppliedColorFormat || preserveExtendedColor()
+    }
+
     @discardableResult
     func preserveExtendedColor() -> Bool {
         drawingBackend.preserveExtendedColor()

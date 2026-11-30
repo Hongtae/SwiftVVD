@@ -11,11 +11,10 @@ import VVD
 extension RBLayerExecutionContents {
     var isEmptyAlphaMask: Bool {
         if !hasCompositableContent { return true }
-        guard rootLayer?.firstFilter == nil, items.count == 1,
-              let item = items.first else { return false }
-        if item.state.style == nil, (0...27).contains(item.state.blendMode.rawValue),
-           item.state.blendMode.blendingIntoZero == .clear { return true }
-        guard let shadow = item.state.style as? RBDisplayList.ShadowStyle,
+        guard rootLayer?.firstFilter == nil, let item = singleItem else { return false }
+        if item.style == nil, (0...27).contains(item.blendMode.rawValue),
+           item.blendMode.blendingIntoZero == .clear { return true }
+        guard let shadow = item.style as? RBDisplayList.ShadowStyle,
               shadow.next == nil,
               shadow.options.contains(.shadowOnly),
               shadow.options.subtracting([.shadowOnly, .shadowAbove, .disablesGroup, .invertsAlpha]).isEmpty,
@@ -412,7 +411,8 @@ extension GraphicsContext {
     mutating func clip(toLayer contents: any RBLayerExecutionContents,
                        opacity: Double, options: ClipOptions,
                        receivingBounds: CGRect? = nil,
-                       effect: RBDisplayList.Layer.Effect = .init(), rasterizeMask: Bool = true) {
+                       effect: RBDisplayList.Layer.Effect = .init(), rasterizeMask: Bool = true,
+                       hasNonrectangularPaintClip: Bool = false) {
         let contents: any RBLayerExecutionContents = {
             let builder = storage.destinationList.builder
             guard recording == nil, let source = contents.rootLayer,
@@ -434,9 +434,10 @@ extension GraphicsContext {
                   item.style == nil, item.clip == nil, item.blendMode == .normal
             else { return }
         }
+        let layerBounds = contents.clipBounds.cgRect
         let bounds = contents.hasCompositableContent ? (effect.projection.map {
-            Self.projectiveBounds(contents.boundingRect, applying: $0.value.projectionTransform) ?? .infinite
-        } ?? contents.boundingRect) : .null
+            Self.projectiveBounds(layerBounds, applying: $0.value.projectionTransform) ?? .infinite
+        } ?? layerBounds) : .null
         if recording != nil {
             // Child commands already carry the inherited transform. Replay adds
             // only the receiving transform, including when the closure reset it.
@@ -542,10 +543,13 @@ extension GraphicsContext {
                 contents: .layer(contents, opacity, options), effect: effect))
             return
         }
+        let commandInput = contents.singleItem.flatMap { item in
+            item.recording == nil ? nil : item
+        }
         // A child bounded by the inherited clip can still supply image alpha
         // directly throughout the receiving domain.
         let removedShadow: Bool = {
-            guard let item = contents.singleItem,
+            guard let item = commandInput,
                   let shadow = item.state.style as? RBDisplayList.ShadowStyle,
                   shadow.next == nil, shadow.clips.isEmpty,
                   shadow.options.subtracting([.disablesGroup, .invertsAlpha]).isEmpty,
@@ -556,7 +560,7 @@ extension GraphicsContext {
             return true
         }()
         let directShadow: RBDisplayList.ShadowStyle? = {
-            guard let item = contents.singleItem,
+            guard let item = commandInput,
                   let shadow = item.state.style as? RBDisplayList.ShadowStyle,
                   shadow.next == nil, shadow.radius == 0,
                   shadow.options.contains(.shadowOnly),
@@ -571,7 +575,7 @@ extension GraphicsContext {
             return shadow
         }()
         if effect.projection == nil, contents.rootLayer?.firstFilter == nil,
-           options.subtracting(.inverse).isEmpty, (0...1).contains(opacity), let item = contents.singleItem,
+           options.subtracting(.inverse).isEmpty, (0...1).contains(opacity), let item = commandInput,
            item.state.style == nil || directShadow != nil || removedShadow,
            (item.state.clips.isEmpty || !options.contains(.inverse)),
            item.state.blendMode == .normal,
@@ -613,7 +617,9 @@ extension GraphicsContext {
                 style: style,
                 transform: imageTransform,
                 opacity: Float(Float16(Float(Float16(itemOpacity)) * Float(opacity))) * imageAlpha,
-               inverse: options.contains(.inverse)),
+                inverse: options.contains(.inverse),
+                hasNonrectangularClip: hasNonrectangularPaintClip ||
+                    storage.state.pointee.clip?.isRectangular == false),
                 let mask = item.state.clips.isEmpty ? imageMask :
                     clipped._resolveR8MaskTexture(clipped.maskTexture, imageMask),
                 let combined = _resolveR8MaskTexture(self.maskTexture, mask)
@@ -674,7 +680,7 @@ extension GraphicsContext {
                     return [matrix.a1, matrix.a2, matrix.a3].allSatisfy { Float16($0) == 0 }
                 }
             }
-        } else if effect.projection == nil, let item = contents.singleItem,
+        } else if effect.projection == nil, let item = commandInput,
            item.state.style?.executionStyles.allSatisfy({
                $0.colorMatrixFunction != nil
            }) ?? true {
@@ -713,7 +719,7 @@ extension GraphicsContext {
         } else {
             pixelExtent = nil
         }
-        if effect.projection == nil, let item = contents.singleItem,
+        if effect.projection == nil, let item = commandInput,
            let styles = item.state.style?.executionStyles, styles.count == 1,
            let blur = styles[0] as? RBDisplayList.FilterStyle<RBFilter.GaussianBlur>,
            blur.clips.isEmpty {
@@ -723,7 +729,7 @@ extension GraphicsContext {
             default: break
             }
         }
-        if effect.projection == nil, let item = contents.singleItem,
+        if effect.projection == nil, let item = commandInput,
            let styles = item.state.style?.executionStyles, styles.count == 1,
            let shadow = styles[0] as? RBDisplayList.ShadowStyle,
            shadow.options.subtracting([.shadowAbove, .shadowOnly, .disablesGroup, .invertsAlpha]).isEmpty,
@@ -877,7 +883,7 @@ extension GraphicsContext {
     // quantizing it through a color layer before the paint consumes the mask.
     private func makeImageClipMask(_ image: ImageDrawing, rect: CGRect,
                                    style: FillStyle, transform: CGAffineTransform, opacity: Float,
-                                   inverse: Bool) -> Texture? {
+                                   inverse: Bool, hasNonrectangularClip: Bool) -> Texture? {
         var drawing = self
         drawing.transform = transform
         guard let source = drawing.prepareImage(image, rect: rect) else { return nil }
@@ -898,7 +904,8 @@ extension GraphicsContext {
             style: style,
             color: .white,
             clipOpacity: alpha,
-            inverse: inverse) ? texture : nil
+            inverse: inverse,
+            hasNonrectangularClip: hasNonrectangularClip) ? texture : nil
     }
 
     func resolvingClips(_ clip: RBDisplayList.ClipNode?,
@@ -948,7 +955,7 @@ extension GraphicsContext {
             guard clip.effect.projection == nil,
                   case let .layer(contents, opacity, options) = clip.contents,
                   contents.rootLayer?.firstFilter == nil,
-                  options.subtracting(.inverse).isEmpty, (0...1).contains(opacity), let item = contents.singleItem, item.state.style == nil,
+                  options.subtracting(.inverse).isEmpty, (0...1).contains(opacity), let item = contents.singleItem, item.recording != nil, item.state.style == nil,
                   item.state.clips.isEmpty, item.state.blendMode == .normal,
                   (0...1).contains(item.state.opacity),
                   RBDisplayList.Style.isFiniteInvertible(item.state.transform),
@@ -969,6 +976,10 @@ extension GraphicsContext {
         var context = self
         context.copyOnWrite()
         let style = context.storage.state.pointee.style
+        // Styles retain paint clips while clip rasterization uses neutral state.
+        let hasNonrectangularPaintClip = style?.executionStyles.contains {
+            $0.clip?.isRectangular == false
+        } == true
         context.storage.state.pointee.style = nil
         context.storage.state.pointee.maskTexture = nil
         context.storage.state.pointee.maskCoverageRect = nil
@@ -983,7 +994,13 @@ extension GraphicsContext {
                options == .inverse,
                clips.contains(where: {
                    if case .item = $0.drawingCommand.contents { return true }
-                   return false
+                   // An immediate bitmap mask can still own its single image
+                   // through a LayerClip when replay has reduced it to an ItemClip.
+                   guard let layer = $0 as? RBDisplayList.LayerClip, layer.effect.isEmpty,
+                         layer.contents.rootLayer?.firstFilter == nil,
+                         let image = layer.contents.singleItem as? RBDisplayList.GenericItem<RBCoverage.Primitive, RBFill.Image>
+                   else { return false }
+                   return image.style == nil && image.clip == nil && image.blendMode == .normal
                }),
                let primitive = source as? RBDisplayList.GenericClip<RBCoverage.Primitive> {
                 let pixels = CGAffineTransform(translationX: contentOffset.x, y: contentOffset.y)
@@ -1024,7 +1041,8 @@ extension GraphicsContext {
                     context.storage.state.pointee.replaceLastClip(with: source)
                 }
             } else {
-                clip.apply(to: &context, receivingBounds: solidFillCoverage ? primitiveBounds : nil)
+                clip.apply(to: &context, receivingBounds: solidFillCoverage ? primitiveBounds : nil,
+                           hasNonrectangularPaintClip: hasNonrectangularPaintClip)
             }
             if context.recordedClips.count == count {
                 if case let .path(path, _, options) = clip.contents,
@@ -1113,7 +1131,8 @@ extension GraphicsContext.DrawingClip {
         guard effect.projection == nil,
               case let .layer(contents, opacity, options) = self.contents,
               contents.rootLayer?.firstFilter == nil,
-              options.isEmpty, (0...1).contains(opacity), let item = contents.singleItem, item.state.style == nil,
+              options.isEmpty, (0...1).contains(opacity), let item = contents.singleItem,
+              item.recording != nil, item.style == nil,
               item.state.clips.isEmpty, item.state.blendMode == .normal,
               (0...1).contains(item.state.opacity),
               RBDisplayList.Style.isFiniteInvertible(item.state.transform),
