@@ -31,7 +31,7 @@ struct RBAlphaThresholdEffect {
 
     private func render(in pass: RBRenderPass, bounds: CGRect,
                         scissor: SIMD4<UInt32>?, shader: _Shader,
-                        readsCompletedPass: Bool = false) -> Bool {
+                        isolatesDerivativeQuads: Bool = false) -> Bool {
         let rgba = color.components
         let alpha = Float(Float16(rgba.w))
         let tint = SIMD4(
@@ -52,7 +52,7 @@ struct RBAlphaThresholdEffect {
                         state: state, bounds: bounds, scissor: scissor, read: attachment,
                         write: attachment, rasterViewport: viewport)
         }
-        guard readsCompletedPass else {
+        guard isolatesDerivativeQuads else {
             return append(pass.planeVertices(bounds, transform: pass.pixelToClip,
                                              color: SIMD4(repeating: 1)), bounds: bounds, scissor: scissor)
         }
@@ -151,13 +151,17 @@ extension RBAlphaThresholdEffect: RBLayerFilterValue {
     func render(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
                 group: RBFilter.RenderGroup, offset: SIMD2<Int32>) -> Bool {
         precondition(canRenderPrepared && pass.colorSpace == .sRGB)
-        // A resumed task consumes the completed multipass filter's pixels.
-        // Inline and first-filter threshold draws retain their plane geometry.
+        // Threshold derivatives need the original plane or completed filter
+        // values. A single triangle keeps the helper reads on that input.
         let task = state.context?.pointee.task
         let filter = group.currentFilter?.takeUnretainedValue()
         let readsCompletedPass = filter != nil && task?.pendingFilter === filter && task?.layer.firstFilter !== filter
+        let readsOwnOpaqueRectangles = filter != nil && task?.layer.firstFilter === filter &&
+            task?.hasOpaqueRectangleThresholdInput == true
         return render(in: pass, bounds: pass.bounds.rect.cgRect, scissor: pass.scissor,
-                      shader: .taskThreshold, readsCompletedPass: readsCompletedPass)
+                      shader: .taskThreshold,
+                      isolatesDerivativeQuads: readsCompletedPass || group.isolatesThresholdDerivativeQuads ||
+                          readsOwnOpaqueRectangles)
     }
     func executionStyle(bounds: CGRect, using builder: RBDisplayList.Builder) -> RBDisplayList.Style {
         let style = RBDisplayList.AlphaThresholdStyle(builder: builder, effect: self,

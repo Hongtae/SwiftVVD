@@ -55,6 +55,7 @@ extension RBFilter {
         }
 
         let params: RBRenderParams
+        let isolatesThresholdDerivativeQuads: Bool
         private(set) var entries: [MultipassInfo] = []
         // Source filters stay in their Layer chain. A Group borrows identity
         // while it owns the renderers created by those filter calls.
@@ -63,7 +64,10 @@ extension RBFilter {
         private var temporaryOwner: RBTexture.Owner?
         var temporaryResource: RBTexture? { temporaryOwner?.resource }
 
-        init(params: RBRenderParams) { self.params = params }
+        init(params: RBRenderParams, isolatesThresholdDerivativeQuads: Bool = false) {
+            self.params = params
+            self.isolatesThresholdDerivativeQuads = isolatesThresholdDerivativeQuads
+        }
 
         func addMultipassRenderer(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
                                   renderer: any MultipassRenderer, origin: SIMD2<Int32>,

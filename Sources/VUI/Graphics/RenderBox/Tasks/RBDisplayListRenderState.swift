@@ -345,6 +345,10 @@ extension RBDisplayList {
                 // Its outer LayerItem owns the effect even when the child has no Threshold filter.
                 let thresholdEffect = group.effect.layerEffect as? GenericEffect<RBAlphaThresholdEffect>
                 let hasThreshold = group.style is AlphaThresholdStyle || containsThreshold(child) || thresholdEffect != nil
+                // The outer layer owns opacity even when its sole child has
+                // already lowered Threshold onto an attachment filter.
+                let wrapsPreparedThreshold = preparedLayerContents && child.firstFilter == nil &&
+                    (child.singleItem as? LayerItem)?.layer?.hasSingleHardRectangleThreshold == true
                 // A connected color filter keeps the complete child target
                 // transition, including a plain Primitive source.
                 let hasColorFilter = child.firstFilter is GenericFilter<RBFilter.ColorMatrix>
@@ -372,7 +376,7 @@ extension RBDisplayList {
                     hasPrimitiveBlur = false
                 }
                 if !inChild, group.style == nil, group.blendMode != .copy,
-                   !containsPreparedPaint(child), !hasThreshold,
+                   !containsPreparedPaint(child), !hasThreshold, !wrapsPreparedThreshold,
                    !(group.effect.layerEffect is GenericEffect<RBCustomEffect>) {
                     let primitiveColors = child.items.allSatisfy {
                         $0 is GenericItem<RBCoverage.Primitive, RBFill.Color>

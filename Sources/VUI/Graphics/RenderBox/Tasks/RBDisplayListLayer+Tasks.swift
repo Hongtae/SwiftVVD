@@ -9,6 +9,18 @@ import Foundation
 import VVD
 
 extension RBDisplayList.Layer {
+    var hasSingleHardRectangleThreshold: Bool {
+        guard let threshold = firstFilter as? RBDisplayList.GenericFilter<RBAlphaThresholdEffect>,
+              threshold.next == nil,
+              let paint = singleItem as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color>,
+              paint.style == nil, paint.blendMode == .normal,
+              paint.coverage.kind == 2, paint.coverage.mode == 1, paint.coverage.flags == 0,
+              paint.coverage.strokeWidth == 0, paint.coverage.blurDistance == 0,
+              paint.clip?.isRectangular != false else { return false }
+        let transform = paint.transform
+        return (transform.b == 0 && transform.c == 0) || (transform.a == 0 && transform.d == 0)
+    }
+
     struct TaskFlag: OptionSet {
         let rawValue: UInt8
         static let preserveInput = Self(rawValue: 1)
@@ -138,6 +150,51 @@ extension RBDisplayList.Layer {
 }
 
 extension RBDisplayList.LayerTask {
+    var hasOpaqueRectangleThresholdInput: Bool {
+        // The finite threshold range excludes both binary source endpoints.
+        guard clearsRegion, options.opacity == 1,
+              let threshold = layer.firstFilter as? RBDisplayList.GenericFilter<RBAlphaThresholdEffect>,
+              threshold.next == nil, threshold.filter.minimum > 0, threshold.filter.maximum < 1,
+              threshold.filter.color.components.w == 1,
+              Self.hasHardRectangleClips(options.receiverClip) else { return false }
+        var hasPaint = false
+        // Use the prepared stream so a child that samples a separate
+        // texture cannot qualify as a hard rectangle in the receiver.
+        for reference in items {
+            guard Self.hasHardRectangleClips(reference.clip) else { return false }
+            switch reference {
+            case let .recorded(item):
+                guard let paint = item.takeUnretainedValue() as?
+                        RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color>,
+                      paint.alpha == 1, paint.fill.value.components.w == 1,
+                      paint.style == nil, paint.blendMode == .normal,
+                      Self.isHardRectangle(paint.coverage) else { return false }
+                hasPaint = true
+            case let .spill(pointer):
+                let spill = pointer.pointee
+                guard spill.alpha == 1, spill.filter == nil,
+                      spill.starts || spill.blend == .normal else { return false }
+            }
+        }
+        return hasPaint
+    }
+
+    private static func hasHardRectangleClips(_ head: RBDisplayList.ClipNode?) -> Bool {
+        var node = head
+        while let current = node {
+            guard let rectangle = current.clip as? RBDisplayList.GenericClip<RBCoverage.Primitive>,
+                  rectangle.mode == 0, rectangle.alpha == 1,
+                  isHardRectangle(rectangle.coverage) else { return false }
+            node = current.next
+        }
+        return true
+    }
+
+    private static func isHardRectangle(_ coverage: RBCoverage.Primitive) -> Bool {
+        coverage.kind == 2 && coverage.mode == 1 && coverage.flags == 0 &&
+            coverage.strokeWidth == 0 && coverage.blurDistance == 0
+    }
+
     fileprivate func prepareChild(_ item: RBDisplayList.LayerItem,
                                   state: RBDisplayList.RenderState,
                                   tail: inout RBListNode<RBDisplayList.ItemReference>?,
@@ -187,11 +244,14 @@ extension RBDisplayList.LayerTask {
                 if let clip = item.clip { bounds.intersect(RBBounds(clip.bounds)) }
             }
             let begin = state.heap.emplace(RBDisplayList.SpillItem(starts: true, flags: layer.flags,
-                alpha: 1, blend: .layerStart(flags: layer.flags), bounds: bounds, clip: nil, filter: nil))
+                alpha: 1, blend: .layerStart(flags: layer.flags), bounds: bounds, clip: nil, filter: nil,
+                isolatesThresholdDerivativeQuads: false))
             let end = state.heap.emplace(RBDisplayList.SpillItem(starts: false, flags: layer.flags,
                 alpha: item.alpha, blend: RBBlendFunction(blendMode: item.blendMode)!, bounds: bounds,
                 clip: item.clip.map { .passUnretained($0) },
-                filter: layer.firstFilter.map { .passUnretained($0) }))
+                filter: layer.firstFilter.map { .passUnretained($0) },
+                isolatesThresholdDerivativeQuads: layer.hasSingleHardRectangleThreshold ||
+                    child.hasOpaqueRectangleThresholdInput))
             appendItem(.spill(begin), tail: &tail)
             count += 1
             appendTask(state, source: child, tail: &tail, count: &count)

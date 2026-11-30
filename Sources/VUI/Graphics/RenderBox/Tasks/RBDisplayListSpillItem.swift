@@ -79,6 +79,7 @@ extension RBDisplayList {
         let bounds: RBBounds
         var clip: Unmanaged<ClipNode>?
         let filter: Unmanaged<LayerFilter>?
+        let isolatesThresholdDerivativeQuads: Bool
 
         func render(_ state: RenderState, in pass: RBRenderPass, offset: SIMD2<Int32>,
                     masked: Bool, blend: RBBlendFunction) -> Bool {
@@ -98,7 +99,8 @@ extension RBDisplayList {
                 guard let params = state.params else {
                     preconditionFailure("An inline filter requires receiving parameters.")
                 }
-                let group = RBFilter.RenderGroup(params: params)
+                let group = RBFilter.RenderGroup(params: params,
+                    isolatesThresholdDerivativeQuads: isolatesThresholdDerivativeQuads)
                 defer { group.destroy() }
                 var current: LayerFilter? = filter.takeUnretainedValue()
                 while let value = current {
