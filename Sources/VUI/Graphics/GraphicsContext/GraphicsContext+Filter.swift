@@ -634,13 +634,15 @@ extension GraphicsContext {
             }
             guard let sampling = projectionFilterSamplingTransform(matrix, styleTransform: styleTransform)
             else { return false }
-            // A projected item covers the projection of its integral source task.
             // A mask plane covers the receiver and supplies no finite item extent.
             let scissor = projectionInput.flatMap { bounds -> ScissorRect? in
                 let pixels = viewTransform.concatenating(CGAffineTransform(
                     a: viewport.width * 0.5, b: 0, c: 0, d: -viewport.height * 0.5,
                     tx: viewport.midX, ty: viewport.midY))
-                let input = bounds.applying(pixels).integral
+                var input = bounds.applying(pixels).integral
+                // A retained identity layer samples the source task's
+                // one-texel transparent border through the quadratic kernel.
+                if matrix.isIdentity { input = input.insetBy(dx: -1, dy: -1) }
                 let pixelProjection = ProjectionTransform(pixels.inverted()).concatenating(matrix)
                     .concatenating(ProjectionTransform(pixels))
                 guard let coverage = Self.projectiveBounds(input, applying: pixelProjection) else { return nil }

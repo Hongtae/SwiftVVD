@@ -52,7 +52,7 @@ final class RBProjectionStyleTests: XCTestCase {
         XCTAssertEqual(copiedStyle.transform, receivingTransform)
     }
 
-    func testPreparedAffineCopyTransformsPrimitivesAndRetainedLayerBounds() throws {
+    func testPreparedAffineCopyTransformsPrimitivesAndTransfersGroup() throws {
         let affine = CGAffineTransform(a: 1.25, b: 0.125, c: 0.25, d: 0.75, tx: 1, ty: 2)
         for grouped in [false, true] {
             let source = RBDisplayList(viewport: viewport)
@@ -79,18 +79,15 @@ final class RBProjectionStyleTests: XCTestCase {
             XCTAssertTrue(sourceItem.style === sourceStyle)
             XCTAssertEqual(root.boundingRect, originalBounds)
             XCTAssertEqual(original.transform, .identity)
-            let primitives: [RBDisplayList.Item]
-            if grouped {
-                let sourceLayer = try XCTUnwrap((sourceItem as? RBDisplayList.LayerItem)?.layer)
-                let copiedLayer = try XCTUnwrap((copiedItem as? RBDisplayList.LayerItem)?.layer)
-                XCTAssertFalse(sourceLayer === copiedLayer)
-                XCTAssertEqual(copiedItem.state.transform, .identity)
-                XCTAssertEqual(copiedLayer.boundingRect, CGRect(x: 4, y: 3.75, width: 8.75, height: 4.5))
-                XCTAssertEqual(copiedItem.geometryBounds, copiedLayer.boundingRect)
-                XCTAssertTrue(sourceLayer.items.allSatisfy { $0.state.transform == .identity })
-                primitives = copiedLayer.items
-            } else {
-                primitives = copied.items
+            let sourceLayer = grouped
+                ? try XCTUnwrap((sourceItem as? RBDisplayList.LayerItem)?.layer) : root
+            let primitives = copied.items
+            XCTAssertEqual(sourceLayer.items.count, 2)
+            XCTAssertEqual(primitives.count, 2)
+            XCTAssertEqual(copied.boundingRect, CGRect(x: 4, y: 3.75, width: 8.75, height: 4.5))
+            for (source, primitive) in zip(sourceLayer.items, primitives) {
+                XCTAssertFalse(source === primitive)
+                XCTAssertEqual(source.state.transform, .identity)
             }
             for primitive in primitives {
                 XCTAssertNil(primitive.style)

@@ -66,9 +66,17 @@ final class GraphicsContextLayerScopeTests: XCTestCase {
         }
     }
 
-    func testPublicLayerScopesAcrossThrowingReplayAndMSAA() throws {
-        let device = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testPublicLayerScopesAcrossThrowingReplayAndMSAA() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkPublicLayerScopes(device)
+        }
+    }
+
+    private func checkPublicLayerScopes(_ device: GraphicsDeviceContext) throws {
         let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         for input in 0..<47 {
             let compressed = try XCTUnwrap(Data(base64Encoded: scopeReferences[input]))
             let stream = OutputStream.toMemory()

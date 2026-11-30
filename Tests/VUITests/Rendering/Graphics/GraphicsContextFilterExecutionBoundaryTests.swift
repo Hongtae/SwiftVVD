@@ -4,36 +4,49 @@ import XCTest
 @testable import VUI
 
 final class GraphicsContextFilterExecutionBoundaryTests: XCTestCase {
-    func testCompatibleGaussianChainUsesCombinedVariance() throws {
-        try checkScenes(Array(0..<12))
+    @MainActor
+    func testCompatibleGaussianChainUsesCombinedVariance() async throws {
+        try await checkScenes(Array(0..<12))
     }
 
-    func testPublicLayerRetainsContributingOperationOutsideCapturedClip() throws {
-        try checkScenes([12, 14, 16, 17])
+    @MainActor
+    func testPublicLayerRetainsContributingOperationOutsideCapturedClip() async throws {
+        try await checkScenes([12, 14, 16, 17])
     }
 
-    func testDirectDrawOutsideCapturedClipIsRejected() throws {
-        try checkScenes([13, 15])
+    @MainActor
+    func testDirectDrawOutsideCapturedClipIsRejected() async throws {
+        try await checkScenes([13, 15])
     }
 
-    func testNonpositiveBlurDoesNotGroupDestructiveCoverage() throws {
-        try checkScenes([18, 19, 21, 22, 23, 24, 25, 26, 27, 29])
+    @MainActor
+    func testNonpositiveBlurDoesNotGroupDestructiveCoverage() async throws {
+        try await checkScenes([18, 19, 21, 22, 23, 24, 25, 26, 27, 29])
     }
 
-    func testIdentityProjectionRetainsRasterBoundary() throws {
-        try checkScenes([20, 28])
+    @MainActor
+    func testIdentityProjectionRetainsRasterBoundary() async throws {
+        try await checkScenes([20, 28])
     }
 
-    func testSelectionAndLayerNegativeControls() throws {
-        try checkScenes([30, 31, 32, 33, 34, 35, 36, 38, 39])
+    @MainActor
+    func testSelectionAndLayerNegativeControls() async throws {
+        try await checkScenes([30, 31, 32, 33, 34, 35, 36, 38, 39])
     }
 
-    func testTransparentPrimitiveLayerReplay() throws {
-        try checkScenes([37])
+    @MainActor
+    func testTransparentPrimitiveLayerReplay() async throws {
+        try await checkScenes([37])
     }
 
-    private func checkScenes(_ scenes: [Int], comparePixels: Bool = true) throws {
-        let device = try makeGraphicsTestDeviceContext()
+    @MainActor
+    private func checkScenes(_ scenes: [Int]) async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkScenes(scenes, device: device)
+        }
+    }
+
+    private func checkScenes(_ scenes: [Int], device: GraphicsDeviceContext) throws {
         let size = CGSize(width: 32, height: 32)
         var retainedDeviceResources: AnyObject?
         for scene in scenes {
@@ -85,10 +98,8 @@ final class GraphicsContextFilterExecutionBoundaryTests: XCTestCase {
                     try Data(actual).write(to: folder.appendingPathComponent("vui-\(scene)-\(recorded).rgba"))
                 }
                 let maximum = zip(actual, reference).map { abs(Int($0) - Int($1)) }.max()!
-                if comparePixels {
-                    XCTAssertLessThanOrEqual(maximum, 2,
-                        "scene \(scene), recorded \(recorded), maximum \(maximum)")
-                }
+                XCTAssertLessThanOrEqual(maximum, 2,
+                    "scene \(scene), recorded \(recorded), maximum \(maximum)")
                 if recorded { XCTAssertTrue(actual == immediate, "scene \(scene), replay differs") }
                 else { immediate = actual }
             }
