@@ -12,6 +12,7 @@ final class RBRenderFrame {
     private final class RecordingCompletion: @unchecked Sendable {
         let device: RBDevice.Device
         let frameID: UInt32
+        var textureResidencies: [ObjectIdentifier: RBResource.RecordingResidency] = [:]
 
         init(device: RBDevice.Device, frameID: UInt32) {
             self.device = device
@@ -74,6 +75,7 @@ final class RBRenderFrame {
 
     unowned let device: RBDevice.Device
     let commandBuffer: CommandBuffer?
+    private let recording: RecordingCompletion?
     let frameID: UInt32
     let age: UInt32
     private let buffers = RBSharedVector<Unmanaged<RBBuffer>?>()
@@ -125,7 +127,10 @@ final class RBRenderFrame {
         // is finally discarded; releasing Frame alone is too early.
         if let commandBuffer {
             let completion = RecordingCompletion(device: device, frameID: frameID)
+            recording = completion
             commandBuffer.addCompletedHandler { _ in completion.completed() }
+        } else {
+            recording = nil
         }
     }
 
@@ -294,11 +299,20 @@ final class RBRenderFrame {
         return function.index
     }
 
+    func useTexture(_ texture: RBTexture) {
+        dispatchPrecondition(condition: .onQueue(device.queue))
+        if texture.ownerContext == nil { texture.ownerContext = device }
+        texture.setFrameID(frameID, age: age)
+        if let recording, let backing = texture.purgeableBacking {
+            let residency = backing.retainRecordingResidency()
+            recording.textureResidencies[ObjectIdentifier(residency)] = residency
+        }
+    }
+
     func textureID(_ texture: RBTexture?) -> UInt32 {
         dispatchPrecondition(condition: .onQueue(device.queue))
         guard let texture else { return 0 }
-        if texture.ownerContext == nil { texture.ownerContext = device }
-        texture.setFrameID(frameID, age: age)
+        useTexture(texture)
         if texture.index == 0 {
             let owns = texture.recyclingDevice == nil
             if owns { texture.retainOwner() }

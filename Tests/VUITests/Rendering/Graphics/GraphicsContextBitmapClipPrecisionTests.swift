@@ -4,19 +4,15 @@ import XCTest
 @testable import VUI
 
 final class GraphicsContextBitmapClipPrecisionTests: XCTestCase {
-    private var device: GraphicsDeviceContext!
-    private var retainedDeviceResources: AnyObject?
-    override func setUpWithError() throws { device = try XCTUnwrap(makeGraphicsDeviceContext()) }
-    override func tearDownWithError() throws { retainedDeviceResources = nil; device = nil }
-
-    private func render(_ scene: Int, recorded: Bool) throws -> [UInt8] {
+    private func render(_ scene: Int, recorded: Bool, device: GraphicsDeviceContext,
+                        retainedResources: inout AnyObject?) throws -> [UInt8] {
         let queue = try XCTUnwrap(device.renderQueue())
         let commands = try XCTUnwrap(queue.makeCommandBuffer())
         let size = CGSize(width: 12, height: 8)
         var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
             viewport: CGRect(origin: .zero, size: size), contentOffset: .zero,
             contentScaleFactor: 1, resolution: size, commandBuffer: commands))
-        retainedDeviceResources = context.deviceResources
+        retainedResources = context.deviceResources
         context.clear(with: .clear)
         if recorded {
             var recorder = context.recordingContext(size: size)
@@ -32,16 +28,19 @@ final class GraphicsContextBitmapClipPrecisionTests: XCTestCase {
         return try readGraphicsRGBA8(context.backdrop, device: device)
     }
 
-    func testImageClipPreservesHalfCoverageAndProductRounding() throws {
-        try check(Array(0..<8) + Array(12..<16))
+    @MainActor
+    func testImageClipPreservesHalfCoverageAndProductRounding() async throws {
+        try await check(Array(0..<8) + Array(12..<16))
     }
 
-    func testInverseImageClipPreservesOutsideCoverage() throws {
-        try check(Array(8..<12))
+    @MainActor
+    func testInverseImageClipPreservesOutsideCoverage() async throws {
+        try await check(Array(8..<12))
     }
 
-    func testInverseImageClipGeometryAndOpacity() throws {
-        try check(Array(16..<48))
+    @MainActor
+    func testInverseImageClipGeometryAndOpacity() async throws {
+        try await check(Array(16..<48))
     }
 
     func testInverseImageClipKeepsExpandedDistanceGeometry() throws {
@@ -56,11 +55,19 @@ final class GraphicsContextBitmapClipPrecisionTests: XCTestCase {
         XCTAssertEqual(lowering.expandedWidth * lowering.reciprocalHeight, 1.1428571939468384)
     }
 
-    private func check(_ scenes: [Int]) throws {
+    @MainActor
+    private func check(_ scenes: [Int]) async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try check(scenes, device: device)
+        }
+    }
+
+    private func check(_ scenes: [Int], device: GraphicsDeviceContext) throws {
+        var retainedResources: AnyObject?
         for scene in scenes {
             let expected = Array(try XCTUnwrap(Data(base64Encoded: references[scene])))
-            let first = try render(scene, recorded: false)
-            let second = try render(scene, recorded: true)
+            let first = try render(scene, recorded: false, device: device, retainedResources: &retainedResources)
+            let second = try render(scene, recorded: true, device: device, retainedResources: &retainedResources)
             if let directory = ProcessInfo.processInfo.environment["VUI_BITMAP_CLIP_CAPTURE_DIRECTORY"] {
                 try Data(first).write(to: URL(fileURLWithPath: directory).appendingPathComponent("\(scene).rgba"))
             }

@@ -27,7 +27,7 @@ extension RBDevice.Device {
         }
         guard let texture = source.texture.makeTextureView(pixelFormat: format) else { return nil }
         let view = RBTexture(texture: texture, colorSpace: colorSpace, usage: source.usage,
-                             viewSource: source.texture)
+                             viewSource: source)
         view.ownerContext = self
         let owner = RBTexture.Owner(view)
         sharedTextureViews.append(RBTexture.Owner(view))
@@ -134,7 +134,7 @@ extension RBDevice.Device {
         while let entry = node {
             let texture = entry.owner!.resource
             if Int32(bitPattern: texture.frameID &- completed) > 0 { break }
-            if texture.age <= threshold { texture.setVolatile(true) }
+            if texture.age <= threshold { texture.makeVolatileIfUnrecorded() }
             else { nextCollection = min(nextCollection, texture.age &- threshold) }
             node = entry.next
         }

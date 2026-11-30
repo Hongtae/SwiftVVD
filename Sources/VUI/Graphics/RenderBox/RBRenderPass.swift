@@ -118,14 +118,14 @@ final class RBRenderPass {
         if attachment.ownerContext == nil { attachment.ownerContext = frame.device }
         let backdropOwner = RBTexture.Owner(attachment)
         precondition(attachment.texture === backdrop)
-        frame.device.withQueueContext { attachment.setFrameID(frame.frameID, age: frame.age) }
+        frame.device.withQueueContext { frame.useTexture(attachment) }
         func allocateAttachment(format: PixelFormat, colorSpace: RBColorSpace, usage: UInt8) -> RBTexture.Owner? {
             frame.device.withQueueContext {
                 guard let allocation = frame.allocatePassAttachment(format: format, size: size,
                     colorSpace: colorSpace, usage: usage) else { return nil }
                 let owner = RBTexture.Owner(allocation.resource)
                 withExtendedLifetime(allocation) {
-                    owner.resource.setFrameID(frame.frameID, age: frame.age)
+                    frame.useTexture(owner.resource)
                 }
                 return owner
             }
@@ -229,7 +229,7 @@ final class RBRenderPass {
             attachments[index].pixelFormat = texture.texture.pixelFormat
             attachments[index].mipLevel = 0
             attachments[index].makeAliasable = makeAliasable
-            texture.setFrameID(frame.frameID, age: frame.age)
+            frame.useTexture(texture)
         }
     }
 

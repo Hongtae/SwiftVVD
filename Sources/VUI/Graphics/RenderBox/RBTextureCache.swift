@@ -349,7 +349,7 @@ final class RBTextureCache {
                 let resource = texture.parent ?? texture
                 if !resource.isVolatile {
                     let threshold = volatile ?? recent
-                    if texture.age <= threshold { resource.setVolatile(true) }
+                    if texture.age <= threshold { resource.makeVolatileIfUnrecorded() }
                     else { nextCollection = min(nextCollection, texture.age &- threshold) }
                 }
             }

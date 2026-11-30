@@ -608,11 +608,12 @@ final class RBSharedTexturePoolTests: XCTestCase {
             commandQueue: queue, renderDevice: owner.rbDevice))
         let readback = try XCTUnwrap(gpu.makeBuffer(length: 32768,
             storageMode: .shared, cpuCacheMode: .defaultCache))
-        let firstCommands = try XCTUnwrap(queue.makeCommandBuffer())
+        var firstCommands = queue.makeCommandBuffer()
+        weak var recording = firstCommands as AnyObject?
         var frame: RBRenderFrame? = RBRenderFrame(device: owner.rbDevice, commandBuffer: firstCommands)
         var allocation = try XCTUnwrap(frame!.allocateTaskTexture(format: .rgba8Unorm,
             size: SIMD2(240, 16), mipLevels: 1, colorSpace: .sRGB,
-            commandBuffer: firstCommands)) as RBTexture.Owner?
+            commandBuffer: try XCTUnwrap(firstCommands))) as RBTexture.Owner?
         weak let resource = allocation?.resource
         let originalGPU = try XCTUnwrap(resource?.texture)
         let bytesAllocated = try XCTUnwrap(resource?.allocatedSize)
@@ -622,17 +623,30 @@ final class RBSharedTexturePoolTests: XCTestCase {
         let frameID = frame!.frameID
         let age = frame!.age
         owner.rbDevice.withQueueContext { _ = frame!.textureID(resource) }
-        let fill = try XCTUnwrap(firstCommands.makeCopyCommandEncoder())
-        fill.fill(buffer: readback, offset: 0, length: 32768, value: 0xa5)
-        fill.endEncoding()
+        do {
+            let fill = try XCTUnwrap(firstCommands?.makeCopyCommandEncoder())
+            fill.fill(buffer: readback, offset: 0, length: 32768, value: 0xa5)
+            fill.endEncoding()
+        }
         owner.rbDevice.withQueueContext { allocation = nil }
         frame = nil
         let completed = DispatchSemaphore(value: 0)
-        firstCommands.addCompletedHandler { _ in completed.signal() }
-        XCTAssertNoThrow(try firstCommands.commit())
+        firstCommands?.addCompletedHandler { _ in completed.signal() }
+        XCTAssertNoThrow(try XCTUnwrap(firstCommands).commit())
         let didComplete = await Self.wait(completed, until: .now() + 30)
         XCTAssertTrue(didComplete)
         if !didComplete { _ = await Self.wait(completed, until: .distantFuture) }
+        owner.rbDevice.withQueueContext {
+            var next = UInt32.max
+            owner.rbDevice.pruneTextures(completed: frameID, now: age &+ 2, nextCollection: &next)
+            XCTAssertFalse(resource!.isVolatile)
+        }
+        firstCommands = nil
+        let deadline = ContinuousClock.now + .seconds(5)
+        while recording != nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        XCTAssertNil(recording)
         try owner.rbDevice.withQueueContext {
             var next = UInt32.max
             owner.rbDevice.pruneTextures(completed: frameID, now: age &+ 2, nextCollection: &next)
@@ -647,7 +661,7 @@ final class RBSharedTexturePoolTests: XCTestCase {
 #endif
             allocation = try XCTUnwrap(owner.rbDevice.allocateSharedTexture(format: .rgba8Unorm,
                 size: SIMD2(240, 16), mipLevels: 1, colorSpace: .linearSRGB, usage: 1,
-                commandQueue: firstCommands.commandQueue))
+                commandQueue: queue))
             XCTAssertTrue(allocation?.resource === resource)
             XCTAssertTrue(allocation?.resource.texture === originalGPU)
             XCTAssertEqual(allocation?.resource.allocatedSize, bytesAllocated)

@@ -91,7 +91,15 @@ final class RBRenderFrameFailureTests: XCTestCase {
                             bounds: RBBounds(origin: .zero, size: SIMD2(8, 8))), label)
                         pass.finish()
                     }
-                    let pixels = try XCTUnwrap(Self.readback([target], device: gpu, commands: commands).first)
+                    let pixels = try XCTUnwrap(Self.readback([target], device: gpu, commands: commands) {
+                        // A completed command buffer can be submitted again after
+                        // its released scratch attachments reach collection age.
+                        owner.rbDevice.withQueueContext {
+                            var next = UInt32.max
+                            owner.rbDevice.pruneTextures(completed: owner.rbDevice.completedBufferFrameID,
+                                                        now: frame.age &+ 2, nextCollection: &next)
+                        }
+                    }.first)
                     XCTAssertEqual(Array(pixels), Self.greenPixels, label)
                     try Self.capture(pixels, name: "policy-\(restricted)-\(mask)")
                     observations.append(["mask": mask, "specialized": specialized,
@@ -504,7 +512,8 @@ final class RBRenderFrameFailureTests: XCTestCase {
     }
 
     private static func readback(_ textures: [Texture], device: GraphicsDevice,
-                                 commands: CommandBuffer) throws -> [Data] {
+                                 commands: CommandBuffer,
+                                 afterFirstSubmission: (() -> Void)? = nil) throws -> [Data] {
         let buffers = try textures.map { _ in
             try XCTUnwrap(device.makeBuffer(length: 256*8, storageMode: .shared, cpuCacheMode: .defaultCache))
         }
@@ -533,7 +542,8 @@ final class RBRenderFrameFailureTests: XCTestCase {
                 }
                 return Data((0..<8).flatMap { Array(UnsafeBufferPointer(start: memory+$0*256, count: 32)) })
             }
-            if submission > 0 { XCTAssertEqual(actual, result) }
+            if submission == 0 { afterFirstSubmission?() }
+            else { XCTAssertEqual(actual, result) }
             result = actual
         }
         return result

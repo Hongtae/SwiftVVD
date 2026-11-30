@@ -81,7 +81,7 @@ extension RBDevice.Device {
         var node = freeBuffers.first
         while let entry = node {
             let buffer = entry.owner!.resource
-            if buffer.age <= threshold { buffer.setVolatile(true) }
+            if buffer.age <= threshold { buffer.makeVolatileIfUnrecorded() }
             else { nextCollection = min(nextCollection, buffer.age &- threshold) }
             node = entry.next
         }

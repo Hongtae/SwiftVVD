@@ -17,6 +17,24 @@ class RBResource {
     var index: UInt32 = 0
     private(set) var ownerCount = 0
     private(set) var isVolatile = false
+    // All recordings using this backing share a token. The collector can
+    // discard its own owner even while GPU commands still retain the storage.
+    final class RecordingResidency: Sendable {}
+    private weak var recordingResidency: RecordingResidency?
+    var purgeableBacking: RBResource? { canPurge ? self : parent?.purgeableBacking }
+
+    func retainRecordingResidency() -> RecordingResidency {
+        precondition(canPurge)
+        if let recordingResidency { return recordingResidency }
+        let residency = RecordingResidency()
+        recordingResidency = residency
+        return residency
+    }
+
+    func makeVolatileIfUnrecorded() {
+        if recordingResidency == nil { setVolatile(true) }
+    }
+
     let canPurge: Bool
     // Unpooled owners also retire on their logical Device queue. This weak
     // bridge is independent of whether the resource has a recycling target.
@@ -217,6 +235,8 @@ final class RBTexture: RBResource {
     // The backend view retains its backing wrapper. This weak identity is
     // used by the Device view list without adding a logical Resource parent.
     weak var viewSource: (any Texture)?
+    private weak var viewBacking: RBResource?
+    override var purgeableBacking: RBResource? { viewBacking ?? super.purgeableBacking }
     weak var recyclingDevice: RBDevice.Device?
     // Scratch storage can be reused before completion only on this queue.
     // Retain its identity so another queue cannot acquire the same address.
@@ -227,14 +247,15 @@ final class RBTexture: RBResource {
 
     init(texture: Texture?, colorSpace: RBColorSpace? = nil, heap: RBResourceHeap? = nil,
          parent: RBResource? = nil, sharedUsage: UInt8? = nil, usage: UInt8 = 6, swizzle: UInt8 = 0,
-         viewSource: (any Texture)? = nil) {
+         viewSource: RBTexture? = nil) {
         precondition(heap == nil || parent == nil)
         self.colorSpace = colorSpace
         self.sharedUsage = sharedUsage
         self.usage = sharedUsage ?? usage
         self.swizzle = swizzle
         self.isView = parent is RBTexture || viewSource != nil
-        self.viewSource = viewSource
+        self.viewSource = viewSource?.gpuTexture
+        self.viewBacking = viewSource?.purgeableBacking
         let isTransient = texture?.isTransient ?? false
         self.allocatedSize = isTransient ? 0 : UInt32(truncatingIfNeeded: texture?.allocatedSize ?? 0)
         // Finish the optional owner construction before delegating initialization.

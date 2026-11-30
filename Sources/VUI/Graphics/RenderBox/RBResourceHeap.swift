@@ -106,7 +106,7 @@ extension RBDevice.Device {
         while let entry = node {
             let heap = entry.owner!.resource
             if Int32(bitPattern: heap.frameID &- completed) > 0 { break }
-            if heap.age <= threshold { heap.setVolatile(true) }
+            if heap.age <= threshold { heap.makeVolatileIfUnrecorded() }
             else { nextCollection = min(nextCollection, heap.age &- threshold) }
             node = entry.next
         }
