@@ -11,7 +11,8 @@ final class GraphicsContextFilterAlphaTests: XCTestCase {
     override func tearDownWithError() throws { retainedDeviceResources = nil; device = nil }
 
     private func render(bits: UInt16, extended: Bool, layer: Bool, linear: Bool,
-                        recorded: Bool, amplified: Bool = false, constant: Bool = false) throws -> [UInt8] {
+                        recorded: Bool, amplified: Bool = false, constant: Bool = false,
+                        appliesColorMatrix: Bool = true, backdropExtent: CGFloat = 1) throws -> [UInt8] {
         let queue = try XCTUnwrap(device.renderQueue())
         let commands = try XCTUnwrap(queue.makeCommandBuffer())
         let size = CGSize(width: 8, height: 8)
@@ -24,7 +25,8 @@ final class GraphicsContextFilterAlphaTests: XCTestCase {
             if extended {
                 var tag = original
                 tag.addFilter(.brightness(0.5))
-                tag.fill(Path(CGRect(x: 0, y: 0, width: 1, height: 1)), with: .color(.white))
+                tag.fill(Path(CGRect(x: 0, y: 0, width: backdropExtent, height: backdropExtent)),
+                         with: .color(.white))
             }
             var context = original
             var matrix = ColorMatrix()
@@ -33,7 +35,9 @@ final class GraphicsContextFilterAlphaTests: XCTestCase {
                 matrix.a4 = 128
                 if constant { matrix.r1 = 0; matrix.g2 = 0; matrix.b3 = 0; matrix.b5 = 1 }
             } else { matrix.a4 = 0; matrix.a5 = 1 }
-            context.addFilter(.colorMatrix(matrix), options: linear ? .linearColor : [])
+            if appliesColorMatrix {
+                context.addFilter(.colorMatrix(matrix), options: linear ? .linearColor : [])
+            }
             let fill = { (c: inout GraphicsContext) in
                 c.fill(Path(CGRect(x: 2, y: 2, width: 4, height: 4)),
                     with: .color(Color(.sRGB, red: 0, green: 0, blue: 1,
@@ -124,6 +128,21 @@ final class GraphicsContextFilterAlphaTests: XCTestCase {
                     }
                 }
             }
+        }
+    }
+
+    func testCopyWithoutColorMatrixPreservesBackdropAfterFormatPromotion() throws {
+        // The bright white draw promotes storage before the recorded copy.
+        // The faint blue rectangle rounds to zero in the 8-bit readback.
+        let expected: [UInt8] = (0..<64).flatMap { index -> [UInt8] in
+            let inside = (2..<6).contains(index % 8) && (2..<6).contains(index / 8)
+            return [UInt8](repeating: inside ? 0 : 255, count: 4)
+        }
+        for recorded in [false, true] {
+            let actual = try render(bits: 0x1000, extended: true, layer: false, linear: false,
+                                    recorded: recorded, amplified: true, appliesColorMatrix: false,
+                                    backdropExtent: 8)
+            XCTAssertEqual(actual, expected, "recorded \(recorded)")
         }
     }
 

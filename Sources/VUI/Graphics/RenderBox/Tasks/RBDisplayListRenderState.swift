@@ -224,7 +224,7 @@ extension RBDisplayList {
         }
         let singleColorSource = sourceProfile.map { $0.rawValue != 0 } == true &&
             renderable.layer.permitsSingleColorFunctionSource
-        let extendedTarget = params.format == .rgba16Float && params.workingColorSpace == .sRGB
+        var extendedTarget: Bool { params.format == .rgba16Float && params.workingColorSpace == .sRGB }
         let preparesExtendedTarget = prepareTarget != nil && params.workingColorSpace == .sRGB
         func canReceive(_ source: Item, inChild: Bool = false, allowsChildPaint: Bool = true,
                         allowsInnerPaintFilter: Bool = false) -> Bool {
@@ -260,6 +260,18 @@ extension RBDisplayList {
                       renderable.layer.flags & 2 == 0, params.workingColorSpace == .sRGB,
                       [.rgba8Unorm, .bgra8Unorm].contains(params.format) else { return false }
             }
+            // A color function can promote the backdrop before the next
+            // command copies its converted rectangle and transparent border.
+            let floatingCopy: Bool
+            if extendedTarget, let group = source as? LayerItem, group.blendMode == .copy,
+               group.effect.isEmpty, group.style == nil, group.clip == nil,
+               let child = group.layer, child.firstFilter == nil,
+               let paint = child.singleItem as? GenericItem1<RBCoverage.Primitive, RBFill.Color> {
+                floatingCopy = paint.coverage.kind == 2 && paint.coverage.mode == 1 &&
+                    paint.coverage.flags == 0 && paint.coverage.strokeWidth == 0 &&
+                    paint.coverage.blurDistance == 0 && paint.style == nil && paint.clip == nil &&
+                    paint.blendMode == .normal
+            } else { floatingCopy = false }
             if source.blendMode != .normal {
                 let customMultiply = source.blendMode == .multiply &&
                     (source is GenericItem1<RBCoverage.Primitive, RBFill.Custom> ||
@@ -291,7 +303,7 @@ extension RBDisplayList {
                          source is GenericItem1<RBCoverage.Primitive, RBFill.Gradient> ||
                          source is GenericItem1<RBCoverage.Primitive, RBFill.Custom>),
                       renderable.layer.flags & 2 == 0, params.workingColorSpace == .sRGB,
-                      [.rgba8Unorm, .bgra8Unorm].contains(params.format) else { return false }
+                      floatingCopy || [.rgba8Unorm, .bgra8Unorm].contains(params.format) else { return false }
             }
             let image = (source as? GenericItem1<RBCoverage.Path, RBFill.Image>)?.fill.image ??
                 (source as? GenericItem1<RBCoverage.Primitive, RBFill.Image>)?.fill.image
@@ -453,7 +465,7 @@ extension RBDisplayList {
                 let floatingPrimitiveBlur = hasPrimitiveBlur && extendedTarget && params.colorSpace == .sRGB
                 guard group.effect.isEmpty || thresholdEffect?.canRenderPrepared == true,
                       child.scale == 0 || hasImageBlur || hasThresholdBlur || hasPrimitiveBlur || hasCustomBlur,
-                      ordinaryTarget || floatingImageBlur || floatingPrimitiveBlur else { return false }
+                      ordinaryTarget || floatingCopy || floatingImageBlur || floatingPrimitiveBlur else { return false }
                 // Multiple filtered paints retain a middle task with separate
                 // Spill scopes. A single filtered paint keeps its command
                 // receiver until its root target transition is supported.
@@ -595,7 +607,20 @@ extension RBDisplayList {
                 params.frame.endEncoding()
                 return .rejected
             }
+            let targetChanged = receiving.format != params.format ||
+                receiving.workingColorSpace != params.workingColorSpace || receiving.colorSpace != params.colorSpace
             params = receiving
+            if targetChanged {
+                // Paint metadata can promote the target after logical admission.
+                // Check the pixel items against that format before creating tasks.
+                let items = layer.items
+                preparesLayers = items.contains { $0 is LayerItem }
+                preparesUnstyledLayers = items.contains { $0 is LayerItem && $0.style == nil }
+                guard items.allSatisfy({ canReceive($0) }) else {
+                    params.frame.endEncoding()
+                    return .rejected
+                }
+            }
         }
         let prepared = Renderable(layer: layer,
             options: RenderingOptions(transform: .identity, pixels: .identity,

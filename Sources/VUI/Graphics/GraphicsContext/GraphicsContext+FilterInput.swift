@@ -13,8 +13,12 @@ extension GraphicsContext {
     // Builder consume supported Styles before the raster execution adapter.
     func drawWithPreparedStyle(includingColorMatrix: Bool = false,
                                content: (GraphicsContext) -> Void) -> Bool {
-        guard recording == nil,
-              storage.destinationList.builder.canPrepare(storage.state.pointee.style,
+        let builder = storage.destinationList.builder
+        guard recording == nil, builder.profile.rawValue != 0 else { return false }
+        let state = storage.state.pointee
+        let copyMatrix = includingColorMatrix && blendMode == .copy && state.maskTexture == nil &&
+            state.clipScissorRect == nil ? state.style as? RBDisplayList.ColorMatrixStyle : nil
+        guard copyMatrix.map({ !$0.isIdentityColorFilter }) == true || builder.canPrepare(state.style,
                   blendMode: blendMode, includingColorMatrix: includingColorMatrix,
                   includingGaussianBlur: true)
         else { return false }
@@ -36,6 +40,13 @@ extension GraphicsContext {
         // filters. Prepared commands return to the outermost output domain.
         if let outer = storage.state.pointee.style?.executionStyles.last {
             receiver.deviceClipBoundingRect = outer.clipBoundingRect
+        }
+        if let copyMatrix {
+            // Copy replaces the destination over the converted child's full
+            // extent. Keep the original paint until its receiving copy.
+            guard let source = contents.contents, let item = source.rootLayer.singleItem,
+                  builder.canLowerColorMatrix(item, style: copyMatrix) else { return false }
+            return receiver.drawPreparedRoot(source.rootLayer, sourceProfile: source.profile) != .rejected
         }
         if storage.state.pointee.style is RBDisplayList.ColorMatrixStyle ||
             storage.state.pointee.style is RBDisplayList.FilterStyle<RBFilter.GaussianBlur> {
