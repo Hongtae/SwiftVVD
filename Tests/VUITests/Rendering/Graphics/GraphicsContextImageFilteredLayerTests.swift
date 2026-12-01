@@ -84,19 +84,29 @@ final class GraphicsContextImageFilteredLayerTests: XCTestCase {
         }
     }
 
-    func testCompleteCanvasAndSurfaceImageCallbacks() throws {
-        try checkCompleteImageCallbacks(disableHalf: false)
+    @MainActor
+    func testCompleteCanvasAndSurfaceImageCallbacks() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkCompleteImageCallbacks(device, disableHalf: false)
+        }
     }
 
-    func testCompleteCanvasAndSurfaceImageCallbacksWithoutHalfFeatures() throws {
-        try checkCompleteImageCallbacks(disableHalf: true)
+    @MainActor
+    func testCompleteCanvasAndSurfaceImageCallbacksWithoutHalfFeatures() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkCompleteImageCallbacks(device, disableHalf: true)
+        }
     }
 
-    private func checkCompleteImageCallbacks(disableHalf: Bool) throws {
-        var device = try makeGraphicsTestDeviceContext()
+    private func checkCompleteImageCallbacks(_ context: GraphicsDeviceContext,
+                                             disableHalf: Bool) throws {
+        let device: GraphicsDeviceContext
         if disableHalf {
-            device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(device.device,
-                features: device.device.features.subtracting([.float16Arithmetic, .float16InputOutput])))
+            let backend = context.device
+            device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(backend,
+                features: backend.features.subtracting([.float16Arithmetic, .float16InputOutput])))
+        } else {
+            device = context
         }
         let queue = try XCTUnwrap(device.renderQueue())
         let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
