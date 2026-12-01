@@ -86,7 +86,7 @@ extension GraphicsContext {
                            texcoord: ((x - 0.5) * unitWidth, y - 0.5),
                            color: (u, v, 0, 0))
         }
-        let vertices = [vertex(1, 0), vertex(0, 0), vertex(1, 1), vertex(0, 1)]
+        let authored = [vertex(1, 0), vertex(0, 0), vertex(1, 1), vertex(0, 1)]
         let softwareCompositing = compositing != nil && compositing != .normal
         let quadraticSampling: Bool
         if image.image.interpolation == .high, image.image.resizingInfo == nil,
@@ -106,6 +106,31 @@ extension GraphicsContext {
             shader = softwareCompositing ? .imagePrimitiveBlendQuadratic : .imagePrimitiveQuadratic
         } else {
             shader = softwareCompositing ? .imagePrimitiveBlend : .imagePrimitive
+        }
+        var mapping = ImageTextureMapping(image: image, frame: rect)
+        if let usesImageAlpha { mapping.usesImageAlpha = usesImageAlpha ? 1 : 0 }
+        // When a tilted tiled image meets an existing coverage mask, its
+        // paint plane supplies the sample coordinate independently of the
+        // expanded mesh used to combine the coverages.
+        let isAxisAligned = (imageMatrix.b == 0 && imageMatrix.c == 0) ||
+            (imageMatrix.a == 0 && imageMatrix.d == 0)
+        let evaluatesPaintPlane = clipOpacity != nil && !inverse && mapping.mode == 1 &&
+            hasNonrectangularClip &&
+            image.image.interpolation == .low && !isAxisAligned &&
+            RBDisplayList.Style.isFiniteInvertible(imageMatrix)
+        var vertices = authored
+        var rasterViewport: CGRect?
+        // A clipped edge can move the interpolated coordinate across a tile
+        // boundary. Cut the triangles before snapping their new endpoints so
+        // the backend interpolates from the same raster positions.
+        if clipOpacity != nil, !inverse, mapping.mode == 1,
+           image.image.interpolation == .low, !evaluatesPaintPlane,
+           let expanded = RBPrimitiveRaster.guardViewport(for: authored, in: viewport) {
+            let polygons = RBPrimitiveRaster.guardClippedPolygons(authored,
+                triangles: [[0, 1, 2], [2, 1, 3]], viewport: viewport, rasterViewport: expanded)
+            vertices = RBPrimitiveRaster.triangleStrip(for: polygons)
+            if vertices.isEmpty { return true }
+            rasterViewport = expanded
         }
         let prepared = source
         guard prepared.gpuTexture != nil || deviceResources.device.features.contains(.nullResourceBindings),
@@ -135,17 +160,6 @@ extension GraphicsContext {
         if softwareCompositing { bindings.setTexture(backdrop, binding: 1) }
         encoder.setResource(bindings, index: 0)
         encoder.setResource(transferBindings, index: 1)
-        var mapping = ImageTextureMapping(image: image, frame: rect)
-        if let usesImageAlpha { mapping.usesImageAlpha = usesImageAlpha ? 1 : 0 }
-        // When a tilted tiled image meets an existing coverage mask, its
-        // paint plane supplies the sample coordinate independently of the
-        // expanded mesh used to combine the coverages.
-        let isAxisAligned = (imageMatrix.b == 0 && imageMatrix.c == 0) ||
-            (imageMatrix.a == 0 && imageMatrix.d == 0)
-        let evaluatesPaintPlane = clipOpacity != nil && !inverse && mapping.mode == 1 &&
-            hasNonrectangularClip &&
-            image.image.interpolation == .low && !isAxisAligned &&
-            RBDisplayList.Style.isFiniteInvertible(imageMatrix)
         var viewportToClip = SIMD4<Float>.zero
         if evaluatesPaintPlane {
             mapping.orientationX = SIMD2(Float(imageMatrix.a), Float(imageMatrix.b))
@@ -193,10 +207,11 @@ extension GraphicsContext {
         }
         encoder.setCullMode(.none)
         encoder.setVertexBuffer(buffer.buffer, offset: buffer.offset, index: 0)
-        encoder.draw(vertexStart: 0,
-                     vertexCount: vertices.count,
-                     instanceCount: 1,
-                     baseInstance: 0)
+        if let rasterViewport {
+            RBPrimitiveRaster.setViewport(rasterViewport, on: encoder)
+        }
+        encoder.draw(vertexStart: 0, vertexCount: vertices.count, instanceCount: 1, baseInstance: 0)
+        if rasterViewport != nil { RBPrimitiveRaster.setViewport(viewport, on: encoder) }
         return true
     }
 

@@ -64,12 +64,27 @@ extension RBDisplayList.GenericClip where Coverage == RBCoverage.Primitive {
         let shader: _Shader = pass.clipDepthState == .write
             ? (mode == 1 ? .primitiveCoverageInverseDepth : .primitiveCoverageDepth)
             : (mode == 1 ? .primitiveCoverageInverse : .primitiveCoverage)
+        var vertices = draw.vertices
+        var rasterViewport = draw.rasterViewport
+        var indexDraws = pass.device.primitiveIndexDraws(hasInnerMesh: draw.hasInnerMesh)
+        let axisAligned = (pixels.b == 0 && pixels.c == 0) || (pixels.a == 0 && pixels.d == 0)
+        let clipsToGuardPlanes = (mode == 0 && !axisAligned) || (mode == 1 && first)
+        if clipsToGuardPlanes, lowering.kind == 2, lowering.mode == 1,
+           !draw.hasInnerMesh, rasterViewport == nil,
+           let expanded = RBPrimitiveRaster.guardViewport(for: vertices, in: pass.viewport) {
+            let polygons = RBPrimitiveRaster.guardClippedPolygons(vertices,
+                triangles: [[1, 0, 2], [2, 0, 3]], viewport: pass.viewport, rasterViewport: expanded)
+            vertices = RBPrimitiveRaster.triangleStrip(for: polygons)
+            if vertices.isEmpty { return true }
+            rasterViewport = expanded
+            indexDraws = [(pass.device.indexRegions[0], vertices.count)]
+        }
         return pass.append(shader: shader,
-            vertices: draw.vertices, blend: blend, constants: constants,
+            vertices: vertices, blend: blend, constants: constants,
             state: SIMD2(4, UInt32(mode == 1 ? (first ? 21 : 22) : (first ? 19 : 20)) << 16),
             bounds: draw.bounds, scissor: scissor, read: first ? 0 : 1, write: 1,
-            indexDraws: pass.device.primitiveIndexDraws(hasInnerMesh: draw.hasInnerMesh),
-            depthState: pass.clipDepthState, rasterViewport: draw.rasterViewport)
+            indexDraws: indexDraws,
+            depthState: pass.clipDepthState, rasterViewport: rasterViewport)
     }
 
     private var pixelTransform: CGAffineTransform {

@@ -85,6 +85,8 @@ float4 halfColor(float4 value) { return f16tof32(f32tof16(value) & 0xffffu); }
 float3 halfColor(float3 value) { return f16tof32(f32tof16(value) & 0xffffu); }
 float halfColor(float value) { return f16tof32(f32tof16(value) & 0xffffu); }
 
+#include "half_rounding.hlsli"
+
 float halfFraction(float value)
 {
     const float upper = f16tof32(0x3bff);
@@ -102,7 +104,9 @@ float4 ditherGradient(float4 color, FragmentInput input)
         (packed >> 16) & 255u, (packed >> 8) & 255u, packed & 255u) / 255.0);
     float3 offset = halfColor(mad(
         noise, f16tof32(0x2004), f16tof32(0x9c04)));
-    color.rgb = halfColor(mad(offset, color.a, color.rgb));
+    float3 dithered = mad(offset, color.a, color.rgb);
+    color.rgb = float3(round_to_half_rte(dithered.r), round_to_half_rte(dithered.g),
+                       round_to_half_rte(dithered.b));
     return color;
 }
 

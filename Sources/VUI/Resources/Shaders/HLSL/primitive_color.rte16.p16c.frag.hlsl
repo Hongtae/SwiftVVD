@@ -71,6 +71,10 @@ float cubic(float t) { return roundHalf(roundHalf(t * t) * roundHalf(mad(t, -2.0
 
 #include "primitive_distance.hlsli"
 
+#ifdef COVERAGE_INVERSE
+#include "half_rounding.hlsli"
+#endif
+
 PRIMITIVE_OUTPUT_TYPE primitive_color(FragmentInput input) : COLOR_OUTPUT
 {
     if (constants.kind == 1) return PRIMITIVE_OUTPUT_TYPE(input.color);
@@ -103,7 +107,13 @@ PRIMITIVE_OUTPUT_TYPE primitive_color(FragmentInput input) : COLOR_OUTPUT
 #if defined(INVERTED_COVERAGE) || defined(HARD_COVERAGE)
     else if (constants.mode == 1)
     {
+#ifdef COVERAGE_INVERSE
+        // The inverse edge decision uses the rounded Half derivative and
+        // threshold. Preserve both conversions in a Float32 shader interface.
+        float a = round_to_half_rte(round_to_half_rte(fwidth(d)) * 0.5);
+#else
         float a = roundHalf(roundHalf(fwidth(d)) * 0.5);
+#endif
         coverage = d < a ? 1.0 : 0.0;
     }
 #endif
