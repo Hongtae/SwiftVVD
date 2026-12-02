@@ -511,7 +511,7 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
                                                         0.08709716796875, 0.3701171875]
                                 let packet = color.withUnsafeBytes { Data($0) }
                                 XCTAssertEqual(constants.filter {
-                                    $0.count == 44 && $0.suffix(8) == packet
+                                    ($0.count == 44 || $0.count == 48) && $0[36..<44] == packet
                                 }.count, 1, key)
                             }
                             if let matrix = matrices.first {

@@ -61,6 +61,13 @@ PathColorOutput path_blend_color_task() {
         result.color = BLEND_ROUND(lerp(target, blended, BLEND_VALUE(coverage)));
     } else {
         result.color = BLEND_ROUND(source * BLEND_VALUE(coverage));
+#if COLOR_INPUT == 2
+        if ((paint.flags & 16) && all(colorInput.SubpassLoad() == 0.0)) {
+            // Source-over has no destination contribution for clear RGBA.
+            // Choose the UNORM8 code before the attachment converts it.
+            result.color = round(saturate(result.color) * 255.0) / 255.0;
+        }
+#endif
     }
     result.coverage = 0;
     return result;

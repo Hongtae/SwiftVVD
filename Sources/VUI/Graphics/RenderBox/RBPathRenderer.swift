@@ -287,11 +287,18 @@ struct RBPathRenderer {
             bytes.append(withUnsafeBytes(of: prepared) { Data($0) })
             let extended = masked || blend != .normal
             let factors = blend == .normal ? pass.colorBlend : blend.colorBlendState(partialCoverage: true)
+            let roundsClearLayerStore = masked && blend == .normal &&
+                pass.outputAttachment == 2 && pass.layerFormat == .rgba8Unorm
             if extended {
                 var function = blend.function
-                var flags: UInt32 = (masked ? 1 : 0) | (coverage == .evenOdd ? 2 : 0) | (factors == nil ? 4 : 0)
+                var flags: UInt32 = (masked ? 1 : 0) | (coverage == .evenOdd ? 2 : 0) |
+                    (factors == nil ? 4 : 0) | (roundsClearLayerStore ? 16 : 0)
                 withUnsafeBytes(of: &function) { bytes.append(contentsOf: $0) }
                 withUnsafeBytes(of: &flags) { bytes.append(contentsOf: $0) }
+            } else if coverage == .evenOdd && pass.outputAttachment == 2 &&
+                        !params.deviceResources.primitiveOutputUsesFloat16 {
+                var roundsClearStore: UInt32 = pass.layerFormat == .rgba8Unorm ? 1 : 0
+                withUnsafeBytes(of: &roundsClearStore) { bytes.append(contentsOf: $0) }
             }
             guard let region = bytes.withUnsafeBytes({ params.uploadBufferArena.copy($0, alignment: 4) }),
                   let pipeline = params.deviceResources.renderState(frame: pass.frame,
