@@ -525,7 +525,7 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
                                 XCTAssertEqual(words, expectedMatrix, key)
                             }
                             let thresholds = constants.filter { data in
-                                data.count == 32 && data.withUnsafeBytes {
+                                data.count == 64 && data.withUnsafeBytes {
                                     $0.loadUnaligned(fromByteOffset: 16, as: Float.self) == 2 &&
                                     $0.loadUnaligned(fromByteOffset: 20, as: Float.self) == -0.5
                                 }

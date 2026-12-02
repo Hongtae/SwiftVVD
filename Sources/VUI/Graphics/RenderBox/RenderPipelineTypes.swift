@@ -115,6 +115,7 @@ enum _Shader {
     case textureThreshold
     case textureThresholdMasked
     case taskThreshold
+    case taskThresholdNeighbors
     case filterSrgbToLinear
     case filterLinearToSrgb
     case filterResolveLinear
@@ -246,7 +247,7 @@ extension _Shader {
         case .primitiveColor, .primitiveColorHard, .primitiveColorStroke, .primitiveColorInverse,
              .primitiveMaskedColor, .taskImage, .pathColorTask, .pathEvenOddColorTask, .pathBlendColorTask,
              .glyphColorMaskTask, .glyphColorPlaneTask,
-             .primitiveGradientTask, .pathGradientTask, .pathImageTask, .taskColorMatrix, .taskThreshold, .textureThreshold, .textureThresholdMasked, .layerImage, .layerImageMasked, .layerImageFiltered, .layerImageFilteredMasked: true
+             .primitiveGradientTask, .pathGradientTask, .pathImageTask, .taskColorMatrix, .taskThreshold, .taskThresholdNeighbors, .textureThreshold, .textureThresholdMasked, .layerImage, .layerImageMasked, .layerImageFiltered, .layerImageFilteredMasked: true
         default: false
         }
     }

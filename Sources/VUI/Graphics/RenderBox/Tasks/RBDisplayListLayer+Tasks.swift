@@ -150,6 +150,23 @@ extension RBDisplayList.Layer {
 }
 
 extension RBDisplayList.LayerTask {
+    var thresholdPredecessorItem: RBDisplayList.Item? {
+        // The inline child completes its matrix and Spill before the
+        // task's final source-over rectangle.
+        guard clearsRegion,
+              pendingFilter is RBDisplayList.GenericFilter<RBAlphaThresholdEffect>,
+              pendingFilter === layer.firstFilter, pendingFilter?.next == nil,
+              let first = firstItem, case let .spill(begin) = first.value, begin.pointee.starts,
+              let paint = first.next, paint.value.recordedItem != nil,
+              let spill = paint.next, case let .spill(end) = spill.value, !end.pointee.starts,
+              let matrix = end.pointee.filter?.takeUnretainedValue(),
+              matrix is RBDisplayList.GenericFilter<RBFilter.ColorMatrix>, matrix.next == nil,
+              let last = spill.next, last.next == nil,
+              let plane = last.value.recordedItem as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color>,
+              plane.style == nil, plane.blendMode == .normal else { return nil }
+        return plane
+    }
+
     var hasOpaqueRectangleThresholdInput: Bool {
         // The finite threshold range excludes both binary source endpoints.
         guard clearsRegion, options.opacity == 1,
@@ -245,13 +262,16 @@ extension RBDisplayList.LayerTask {
             }
             let begin = state.heap.emplace(RBDisplayList.SpillItem(starts: true, flags: layer.flags,
                 alpha: 1, blend: .layerStart(flags: layer.flags), bounds: bounds, clip: nil, filter: nil,
-                isolatesThresholdDerivativeQuads: false))
+                isolatesThresholdDerivativeQuads: false,
+                tracksThresholdPredecessors: layer.firstFilter is RBDisplayList.GenericFilter<RBAlphaThresholdEffect> &&
+                    layer.firstFilter?.next == nil))
             let end = state.heap.emplace(RBDisplayList.SpillItem(starts: false, flags: layer.flags,
                 alpha: item.alpha, blend: RBBlendFunction(blendMode: item.blendMode)!, bounds: bounds,
                 clip: item.clip.map { .passUnretained($0) },
                 filter: layer.firstFilter.map { .passUnretained($0) },
                 isolatesThresholdDerivativeQuads: layer.hasSingleHardRectangleThreshold ||
-                    child.hasOpaqueRectangleThresholdInput))
+                    child.hasOpaqueRectangleThresholdInput,
+                tracksThresholdPredecessors: false))
             appendItem(.spill(begin), tail: &tail)
             count += 1
             appendTask(state, source: child, tail: &tail, count: &count)

@@ -31,7 +31,8 @@ struct RBAlphaThresholdEffect {
 
     private func render(in pass: RBRenderPass, bounds: CGRect,
                         scissor: SIMD4<UInt32>?, shader: _Shader,
-                        isolatesDerivativeQuads: Bool = false) -> Bool {
+                        isolatesDerivativeQuads: Bool = false,
+                        predecessor: RBThresholdNeighborCoverage.Plane? = nil) -> Bool {
         let rgba = color.components
         let alpha = Float(Float16(rgba.w))
         let tint = SIMD4(
@@ -42,17 +43,36 @@ struct RBAlphaThresholdEffect {
         let constants = (tint, scale, bias,
                          UInt32(maximum == .infinity ? 1 : 0),
                          sourceChannel | (pass.usesScalarColor ? 4 : 0))
-        let data = withUnsafeBytes(of: constants) { Data($0) }
+        var data = withUnsafeBytes(of: constants) { Data($0) }
+        var receivingShader = shader
+        var bindings: ShaderBindingSet?
+        let layerOutput = pass.outputAttachment == 2
+        let format = layerOutput ? pass.layerFormat : pass.colorFormat
+        let plane = layerOutput
+            ? pass.thresholdPredecessors.flatMap { $0.count == 2 ? $0[1] : nil }
+            : predecessor
+        if shader == .taskThreshold, !isolatesDerivativeQuads, sourceChannel == 3,
+           [.rgba8Unorm, .bgra8Unorm].contains(format), let scissor,
+           scissor.z > 0 && scissor.w > 0, bounds == CGRect(
+              x: Int(scissor.x), y: Int(scissor.y), width: Int(scissor.z), height: Int(scissor.w)),
+           let plane {
+            let coverage = RBThresholdNeighborCoverage(bounds: scissor, predecessor: plane)
+            guard let source = pass.thresholdNeighborBindings(coverage) else { return false }
+            let tiles = SIMD4(coverage.origin.x, coverage.origin.y, coverage.width, UInt32(0))
+            withUnsafeBytes(of: (scissor, tiles)) { data.append(contentsOf: $0) }
+            receivingShader = .taskThresholdNeighbors
+            bindings = source
+        }
         let state = SIMD2(36 | sourceChannel << 6 | (maximum == .infinity ? 512 : 0),
                           pass.blendStateBits(opaque: true))
         let attachment: UInt8 = pass.outputAttachment == 2 ? 4 : 2
         func append(_ vertices: [_Vertex], bounds: CGRect, scissor: SIMD4<UInt32>?,
                     viewport: CGRect? = nil) -> Bool {
-            pass.append(shader: shader, vertices: vertices, blend: .opaque, constants: data,
+            pass.append(shader: receivingShader, vertices: vertices, blend: .opaque, constants: data,
                         state: state, bounds: bounds, scissor: scissor, read: attachment,
-                        write: attachment, rasterViewport: viewport)
+                        write: attachment, bindings: bindings, rasterViewport: viewport)
         }
-        guard isolatesDerivativeQuads else {
+        guard isolatesDerivativeQuads || receivingShader == .taskThresholdNeighbors else {
             return append(pass.planeVertices(bounds, transform: pass.pixelToClip,
                                              color: SIMD4(repeating: 1)), bounds: bounds, scissor: scissor)
         }
@@ -158,10 +178,12 @@ extension RBAlphaThresholdEffect: RBLayerFilterValue {
         let readsCompletedPass = filter != nil && task?.pendingFilter === filter && task?.layer.firstFilter !== filter
         let readsOwnOpaqueRectangles = filter != nil && task?.layer.firstFilter === filter &&
             task?.hasOpaqueRectangleThresholdInput == true
+        let predecessor = filter != nil && task?.layer.firstFilter === filter
+            ? task?.thresholdPredecessor : nil
         return render(in: pass, bounds: pass.bounds.rect.cgRect, scissor: pass.scissor,
                       shader: .taskThreshold,
                       isolatesDerivativeQuads: readsCompletedPass || group.isolatesThresholdDerivativeQuads ||
-                          readsOwnOpaqueRectangles)
+                          readsOwnOpaqueRectangles, predecessor: predecessor)
     }
     func executionStyle(bounds: CGRect, using builder: RBDisplayList.Builder) -> RBDisplayList.Style {
         let style = RBDisplayList.AlphaThresholdStyle(builder: builder, effect: self,

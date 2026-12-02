@@ -80,6 +80,7 @@ extension RBDisplayList {
         var clip: Unmanaged<ClipNode>?
         let filter: Unmanaged<LayerFilter>?
         let isolatesThresholdDerivativeQuads: Bool
+        let tracksThresholdPredecessors: Bool
 
         func render(_ state: RenderState, in pass: RBRenderPass, offset: SIMD2<Int32>,
                     masked: Bool, blend: RBBlendFunction) -> Bool {
@@ -90,7 +91,7 @@ extension RBDisplayList {
             }
             if starts {
                 precondition(self.blend.rawValue == 6 && pass.outputAttachment == 0)
-                pass.pushLayer()
+                pass.pushLayer(tracksThresholdPredecessors: tracksThresholdPredecessors)
                 context.pointee.bounds.intersect(bounds)
                 return true
             }

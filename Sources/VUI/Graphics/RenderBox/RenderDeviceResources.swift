@@ -266,7 +266,7 @@ class RenderDeviceResources {
                 rs.shader == .layerImageFilteredMasked ||
                 rs.shader == .taskBlur || rs.shader == .taskBlurResample ||
                 rs.shader == .imageLevel || rs.shader == .textureCopy ||
-                rs.shader == .taskColorMatrix || rs.shader == .taskResolveAlpha || rs.shader == .taskThreshold || rs.shader == .textureThreshold || rs.shader == .textureThresholdMasked ||
+                rs.shader == .taskColorMatrix || rs.shader == .taskResolveAlpha || rs.shader == .taskThreshold || rs.shader == .taskThresholdNeighbors || rs.shader == .textureThreshold || rs.shader == .textureThresholdMasked ||
                 rs.shader == .imageCoverageMask ||
                 rs.shader == .tiledImagePrimitive ||
                 rs.shader == .passPlane || rs.shader == .passPlaneSourceOver ||

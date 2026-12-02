@@ -82,6 +82,7 @@ final class RBRenderPass {
     let colorSpace: RBColorSpace
     var blendsThresholdInput = false
     private(set) var outputAttachment = 0
+    private(set) var thresholdPredecessors: [RBThresholdNeighborCoverage.Plane]?
     var queue: RBRenderQueue?
     var readMask: UInt8 = 0
     var writeMask: UInt8 = 0
@@ -298,6 +299,19 @@ final class RBRenderPass {
         rasterViewport: CGRect? = nil
     ) -> Bool {
         precondition(!isFinished)
+        let target: UInt8 = outputAttachment == 2 ? 4 : 2
+        if thresholdPredecessors != nil && write & target != 0 {
+            let sourceOverPlane = outputAttachment == 2 ? shader == .layerPlane :
+                shader == .passPlane || shader == .passPlaneSourceOver
+            if sourceOverPlane, read & target != 0, state.y == blendStateBits(opaque: false),
+               vertices.count == 4, thresholdPredecessors!.count < 2,
+               let plane = RBThresholdNeighborCoverage.Plane(vertices: vertices,
+                   viewport: rasterViewport ?? viewport, scissor: scissor) {
+                thresholdPredecessors!.append(plane)
+            } else {
+                thresholdPredecessors = nil
+            }
+        }
         let depthRole: RBDepthState = depthFormat.isDepthFormat ? depthState : .none
         var commandState = state
         if write & 1 != 0 {
@@ -486,12 +500,32 @@ final class RBRenderPass {
         return true
     }
 
-    func pushLayer() {
+    func pushLayer(tracksThresholdPredecessors: Bool = false) {
         outputAttachment = 2
+        thresholdPredecessors = tracksThresholdPredecessors ? [] : nil
     }
 
     func popLayer() {
         outputAttachment = 0
+        thresholdPredecessors = nil
+    }
+
+    func captureThresholdPredecessor(_ render: () -> Bool) -> (Bool, RBThresholdNeighborCoverage.Plane?) {
+        precondition(outputAttachment == 0 && thresholdPredecessors == nil)
+        thresholdPredecessors = []
+        defer { thresholdPredecessors = nil }
+        let rendered = render()
+        return (rendered, thresholdPredecessors?.count == 1 ? thresholdPredecessors?.first : nil)
+    }
+
+    func thresholdNeighborBindings(_ coverage: RBThresholdNeighborCoverage) -> ShaderBindingSet? {
+        guard let region = coverage.cells.withUnsafeBytes({ uploadBufferArena.copyTransport($0, alignment: 256) }),
+              let bindings = deviceResources.device.makeShaderBindingSet(layout: .init(bindings: [
+                .init(binding: 0, type: .storageBuffer, arrayLength: 1)
+              ])) else { return nil }
+        bindings.setBuffer(region.buffer, offset: region.offset, length: region.size, binding: 0)
+        _ = frame.transportBufferID(region.resource)
+        return bindings
     }
 
     func blendStateBits(opaque: Bool) -> UInt32 {

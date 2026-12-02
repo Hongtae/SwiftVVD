@@ -368,6 +368,9 @@ final class RBDefaultLibrary: Sendable {
         shaderFunctions[.taskThreshold] = ShaderFunctions(vertexFunction: vertexFunction,
             fragmentFunction: try loadShader("task_threshold.p16c.frag"),
             layerFragmentFunction: try loadShader("layer_threshold.p16c.frag"))
+        shaderFunctions[.taskThresholdNeighbors] = ShaderFunctions(vertexFunction: vertexFunction,
+            fragmentFunction: try loadShader("task_threshold_neighbors.p16c.frag"),
+            layerFragmentFunction: try loadShader("inline_threshold.p16c.frag"))
 
         // load blend functions
         shaderFunctions[.blendNormal] = try loadFragmentFunction("blend_normal.frag")

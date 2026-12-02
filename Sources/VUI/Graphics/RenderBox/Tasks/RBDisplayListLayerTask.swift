@@ -18,6 +18,7 @@ extension RBDisplayList {
             let scale: Float
             let outputBounds: RBBounds
             var pendingFilter: Unmanaged<LayerFilter>? = nil
+            var thresholdPredecessor: RBThresholdNeighborCoverage.Plane? = nil
             let suppliesThresholdColor: Bool
             var flags: UInt8 = 0
             var firstItem: RBListNode<ItemReference>?
@@ -36,6 +37,7 @@ extension RBDisplayList {
         // The retained Layer owns the chain; this cursor does not acquire a
         // second filter owner. Its source remains alive with the scoped task.
         var pendingFilter: LayerFilter? { payload.pointee.pendingFilter?.takeUnretainedValue() }
+        var thresholdPredecessor: RBThresholdNeighborCoverage.Plane? { payload.pointee.thresholdPredecessor }
 
         var flags: UInt8 {
             get { payload.pointee.flags }
@@ -259,6 +261,7 @@ extension RBDisplayList {
         override func postprocess(in pass: RBRenderPass, group: RBFilter.RenderGroup,
                                   state: RenderState) -> Bool {
             precondition(!needsPostprocess && mipLevels == 1)
+            defer { payload.pointee.thresholdPredecessor = nil }
             return withTaskContext(state) {
                 let previousScale = pass.scale
                 var restoresScale = true
@@ -449,6 +452,7 @@ extension RBDisplayList {
         }
 
         override func render(in pass: RBRenderPass, state: RenderState) -> Bool {
+            payload.pointee.thresholdPredecessor = nil
             let inputBounds = RBBounds(origin: inputOrigin, size: size)
             var context = RenderState.TaskContext(previous: state.context, task: self,
                                                   rootBounds: inputBounds, bounds: inputBounds)
@@ -477,6 +481,7 @@ extension RBDisplayList {
                     pass.blendsThresholdInput = previousBlend
                 }
 
+                let predecessor = thresholdPredecessorItem
                 var countdown: Int32 = 1
                 for item in items {
                     var bounds = current.pointee.bounds
@@ -500,8 +505,16 @@ extension RBDisplayList {
                     }
                     pass.bounds = RBBounds(origin: bounds.origin &+ offset, size: bounds.size)
                     let blend = item.blend
-                    guard item.render(state, in: pass, offset: offset, masked: masked, blend: blend)
-                    else { return false }
+                    if let predecessor, item.recordedItem === predecessor, !masked, pass.outputAttachment == 0 {
+                        let (rendered, plane) = pass.captureThresholdPredecessor {
+                            item.render(state, in: pass, offset: offset, masked: masked, blend: blend)
+                        }
+                        guard rendered else { return false }
+                        payload.pointee.thresholdPredecessor = plane
+                    } else {
+                        guard item.render(state, in: pass, offset: offset, masked: masked, blend: blend)
+                        else { return false }
+                    }
                     countdown -= 1
                     if countdown == 0 {
                         pass.depth += 1
