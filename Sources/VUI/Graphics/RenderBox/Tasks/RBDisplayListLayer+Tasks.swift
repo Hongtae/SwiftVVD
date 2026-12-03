@@ -167,14 +167,14 @@ extension RBDisplayList.LayerTask {
         return plane
     }
 
-    var hasOpaqueRectangleThresholdInput: Bool {
-        // The finite threshold range excludes both binary source endpoints.
+    var hasHardRectangleThresholdInput: Bool {
         guard clearsRegion, options.opacity == 1,
               let threshold = layer.firstFilter as? RBDisplayList.GenericFilter<RBAlphaThresholdEffect>,
               threshold.next == nil, threshold.filter.minimum > 0, threshold.filter.maximum < 1,
               threshold.filter.color.components.w == 1,
               Self.hasHardRectangleClips(options.receiverClip) else { return false }
-        var hasPaint = false
+        var paintCount = 0
+        var allOpaque = true
         // Use the prepared stream so a child that samples a separate
         // texture cannot qualify as a hard rectangle in the receiver.
         for reference in items {
@@ -183,17 +183,20 @@ extension RBDisplayList.LayerTask {
             case let .recorded(item):
                 guard let paint = item.takeUnretainedValue() as?
                         RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color>,
-                      paint.alpha == 1, paint.fill.value.components.w == 1,
+                      paint.alpha == 1, (0...1).contains(paint.fill.value.components.w),
                       paint.style == nil, paint.blendMode == .normal,
                       Self.isHardRectangle(paint.coverage) else { return false }
-                hasPaint = true
+                paintCount += 1
+                allOpaque = allOpaque && paint.fill.value.components.w == 1
             case let .spill(pointer):
                 let spill = pointer.pointee
                 guard spill.alpha == 1, spill.filter == nil,
                       spill.starts || spill.blend == .normal else { return false }
             }
         }
-        return hasPaint
+        // A second translucent plane can make the in-place filter depend
+        // on the earlier triangle's store in its derivative helper lanes.
+        return paintCount == 1 || (paintCount > 1 && allOpaque)
     }
 
     private static func hasHardRectangleClips(_ head: RBDisplayList.ClipNode?) -> Bool {
@@ -270,7 +273,7 @@ extension RBDisplayList.LayerTask {
                 clip: item.clip.map { .passUnretained($0) },
                 filter: layer.firstFilter.map { .passUnretained($0) },
                 isolatesThresholdDerivativeQuads: layer.hasSingleHardRectangleThreshold ||
-                    child.hasOpaqueRectangleThresholdInput,
+                    child.hasHardRectangleThresholdInput,
                 tracksThresholdPredecessors: false))
             appendItem(.spill(begin), tail: &tail)
             count += 1

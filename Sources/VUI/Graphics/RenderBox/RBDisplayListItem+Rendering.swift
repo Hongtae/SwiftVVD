@@ -374,7 +374,7 @@ extension RBDisplayList.LayerItem {
                    paint.blendMode == .normal, primitive.alpha == 1,
                    primitive.transform.a == paint.transform.a, primitive.transform.b == paint.transform.b,
                    primitive.transform.c == paint.transform.c, primitive.transform.d == paint.transform.d,
-                   paint.fill.value.colorSpace == .sRGB, paint.fill.value.components.w == 1 {
+                   paint.fill.value.colorSpace == .sRGB {
                     // The ending Spill consumes the mask after the retained
                     // paint and its Threshold, including a single hard source.
                     let hardShapes = [paint.coverage, primitive.coverage].allSatisfy {

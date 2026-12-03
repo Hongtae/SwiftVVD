@@ -67,15 +67,15 @@ final class GraphicsContextStyleCropTests: XCTestCase {
         if scene / 16 % 3 == 2 { context.clip(to: clip, style: .init(antialiased: false)) }
     }
 
-    private func fill(_ context: inout GraphicsContext, ordinal: Int) {
+    private func fill(_ context: inout GraphicsContext, ordinal: Int, opacity: Double = 1) {
         context.fill(Path(CGRect(x: [8, 70, 160][ordinal], y: 14, width: 9, height: 11)),
                      with: .color(Color(.sRGB, red: ordinal == 0 ? 1 : 0,
                                         green: ordinal == 1 ? 1 : 0,
-                                        blue: ordinal == 2 ? 1 : 0)),
+                                        blue: ordinal == 2 ? 1 : 0, opacity: opacity)),
                      style: .init(antialiased: false))
     }
 
-    private func draw(_ context: inout GraphicsContext, scene: Int) {
+    private func draw(_ context: inout GraphicsContext, scene: Int, paintOpacity: Double = 1) {
         if scene >= 96 {
             _ = drawEmptyControl(&context, scene: scene - 96)
             return
@@ -87,10 +87,10 @@ final class GraphicsContextStyleCropTests: XCTestCase {
                 _ = child.clipBoundingRect
                 if scene >= 48 { child.translateBy(x: -3, y: 2) }
                 _ = child.clipBoundingRect
-                for ordinal in 0..<3 { self.fill(&child, ordinal: ordinal) }
+                for ordinal in 0..<3 { self.fill(&child, ordinal: ordinal, opacity: paintOpacity) }
             }
         } else {
-            for ordinal in 0..<3 { fill(&context, ordinal: ordinal) }
+            for ordinal in 0..<3 { fill(&context, ordinal: ordinal, opacity: paintOpacity) }
         }
     }
 
@@ -1652,7 +1652,20 @@ final class GraphicsContextStyleCropTests: XCTestCase {
         }
     }
 
-    private func checkPixels(device: GraphicsDeviceContext, disableHalf: Bool) throws {
+    @MainActor
+    func testPartialAlphaThresholdAcrossCanvasAndSurface() async throws {
+        for (opacity, references) in StyleCropReferences.partialThresholdImages {
+            for disableHalf in [false, true] {
+                try await withGraphicsTestDeviceContext { device in
+                    try checkPixels(device: device, disableHalf: disableHalf,
+                                    paintOpacity: opacity, thresholdReferences: references)
+                }
+            }
+        }
+    }
+
+    private func checkPixels(device: GraphicsDeviceContext, disableHalf: Bool,
+                             paintOpacity: Double = 1, thresholdReferences: [Int: String]? = nil) throws {
         var device = device
         if disableHalf {
             device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(device.device,
@@ -1660,13 +1673,14 @@ final class GraphicsContextStyleCropTests: XCTestCase {
         }
         let output = ProcessInfo.processInfo.environment["VUI_STYLE_CROP_CAPTURE_DIRECTORY"]
             .map { URL(fileURLWithPath: $0) }
-        let scenes = ProcessInfo.processInfo.environment["VUI_STYLE_CROP_SCENES"]
+        let scenes = thresholdReferences?.keys.sorted() ?? ProcessInfo.processInfo.environment["VUI_STYLE_CROP_SCENES"]
             .map { $0.split(separator: ",").compactMap { Int($0) } } ?? Array(0..<104)
         precondition(!scenes.isEmpty && scenes.allSatisfy { (0..<104).contains($0) })
         var retained: RenderDeviceResources?
         for scene in scenes {
             let size = scene < 96 ? self.size : CGSize(width: 32, height: 24)
-            let reference = scene < 96 ? StyleCropReferences.images[scene] : StyleCropReferences.emptyImages[scene - 96]
+            let reference = thresholdReferences?[scene] ??
+                (scene < 96 ? StyleCropReferences.images[scene] : StyleCropReferences.emptyImages[scene - 96])
             let compressed = try XCTUnwrap(Data(base64Encoded: reference))
             let stream = OutputStream.toMemory()
             guard case .success = decompress(input: InputStream(data: compressed), output: stream, algorithm: .zstd)
@@ -1676,7 +1690,8 @@ final class GraphicsContextStyleCropTests: XCTestCase {
             for msaa in [false, true] {
                 var first: [UInt8]?
                 for surface in [false, true] {
-                    let key = "scene-\(scene)-surface-\(surface)-float-\(disableHalf)-msaa-\(msaa)"
+                    let prefix = thresholdReferences == nil ? "" : "opacity-\(paintOpacity)-"
+                    let key = "\(prefix)scene-\(scene)-surface-\(surface)-float-\(disableHalf)-msaa-\(msaa)"
                     let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(device.renderQueue()?.makeCommandBuffer()))
                     var environment = EnvironmentValues()
                     environment[EnvironmentValues.PlatformColorSchemeKey.self] = .light
@@ -1692,7 +1707,7 @@ final class GraphicsContextStyleCropTests: XCTestCase {
                         callbacks += 1
                         XCTAssertEqual(proposed, size, key)
                         XCTAssertNil(context.storage.backend, key)
-                        self.draw(&context, scene: scene)
+                        self.draw(&context, scene: scene, paintOpacity: paintOpacity)
                         XCTAssertEqual(commands.encoders.count, initial, key)
                     }
                     let rendererHost = TestViewRendererHost()

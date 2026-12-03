@@ -176,14 +176,14 @@ extension RBAlphaThresholdEffect: RBLayerFilterValue {
         let task = state.context?.pointee.task
         let filter = group.currentFilter?.takeUnretainedValue()
         let readsCompletedPass = filter != nil && task?.pendingFilter === filter && task?.layer.firstFilter !== filter
-        let readsOwnOpaqueRectangles = filter != nil && task?.layer.firstFilter === filter &&
-            task?.hasOpaqueRectangleThresholdInput == true
+        let readsOwnRectangles = filter != nil && task?.layer.firstFilter === filter &&
+            task?.hasHardRectangleThresholdInput == true
         let predecessor = filter != nil && task?.layer.firstFilter === filter
             ? task?.thresholdPredecessor : nil
         return render(in: pass, bounds: pass.bounds.rect.cgRect, scissor: pass.scissor,
                       shader: .taskThreshold,
                       isolatesDerivativeQuads: readsCompletedPass || group.isolatesThresholdDerivativeQuads ||
-                          readsOwnOpaqueRectangles, predecessor: predecessor)
+                          readsOwnRectangles, predecessor: predecessor)
     }
     func executionStyle(bounds: CGRect, using builder: RBDisplayList.Builder) -> RBDisplayList.Style {
         let style = RBDisplayList.AlphaThresholdStyle(builder: builder, effect: self,
