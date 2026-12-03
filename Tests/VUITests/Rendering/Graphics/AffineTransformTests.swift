@@ -22,6 +22,48 @@ final class AffineTransformTests: XCTestCase {
         [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height]
     }
 
+    private func components(_ transform: VUI.AffineTransform) -> [CGFloat] {
+        [transform.a, transform.b, transform.c, transform.d, transform.tx, transform.ty]
+    }
+
+    func testConcatenationRetainsFusedBasisAndTranslationResiduals() {
+        let delta: CGFloat = 0x1p-27
+        let lhs = VUI.AffineTransform(a: 1 + delta, b: -1, c: 0, d: 1,
+                                      tx: 1 + delta, ty: -1)
+        let rhs = VUI.AffineTransform(a: 1 - delta, b: 0, c: 1, d: 1, tx: 0, ty: 0)
+        assertComponents(components(lhs.concatenating(rhs)),
+                         [-0x1p-54, -1, 1, 1, -0x1p-54, -1])
+    }
+
+    func testInversionUsesTheFusedDeterminantAndAnExactZeroCheck() {
+        let delta: CGFloat = 0x1p-27
+        let small = VUI.AffineTransform(a: 0x1p-53, b: 0, c: 0, d: 2, tx: 3, ty: 4)
+        assertComponents(components(small.inverted()),
+                         [0x1p53, -0.0, -0.0, 0.5, -3 * 0x1p53, -2])
+
+        let cancelling = VUI.AffineTransform(a: 1 + delta, b: 1, c: 1, d: 1 - delta,
+                                             tx: 0, ty: 0)
+        assertComponents(components(cancelling.inverted()),
+                         [-0x1p54 + 0x1p27, 0x1p54, 0x1p54, -0x1p54 - 0x1p27, 0, 0])
+
+        let singular = VUI.AffineTransform(a: 1, b: 2, c: 2, d: 4, tx: 7, ty: -11)
+        assertComponents(components(singular.inverted()), components(singular))
+    }
+
+    func testInverseTranslationRetainsFusedResidualAndSignedZeros() {
+        let delta: CGFloat = 0x1p-27
+        let affine = VUI.AffineTransform(a: 1, b: 0, c: 1 + delta, d: 1, tx: 1, ty: 1 - delta)
+        assertComponents(components(affine.inverted()),
+                         [1, -0.0, -1 - delta, 1, -0x1p-54, -1 + delta])
+        assertComponents(components(VUI.AffineTransform.identity.inverted()),
+                         [1, -0.0, -0.0, 1, 0, 0])
+    }
+
+    func testInverseEvaluatesAnUnorderedDeterminant() {
+        let affine = VUI.AffineTransform(a: .nan, b: 0, c: 0, d: 1, tx: 0, ty: 0)
+        assertComponents(components(affine.inverted()), [.nan, .nan, .nan, .nan, .nan, .nan])
+    }
+
     func testIdentityTransformPreservesNonSquareRectangleBounds() {
         let rect = CGRect(x: 2, y: 10, width: 3, height: 7)
 

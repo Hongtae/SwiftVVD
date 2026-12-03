@@ -83,29 +83,28 @@ public struct AffineTransform: Equatable, Sendable {
     public static var identity: Self { .init(a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: 0.0, ty: 0.0) }
 
     public func concatenating(_ t2: Self) -> Self {
-        let a = self.a * t2.a + self.b * t2.c
-        let b = self.a * t2.b + self.b * t2.d
-        let c = self.c * t2.a + self.d * t2.c
-        let d = self.c * t2.b + self.d * t2.d
-        let tx = self.tx * t2.a + self.ty * t2.c + t2.tx
-        let ty = self.tx * t2.b + self.ty * t2.d + t2.ty
+        let a = (self.b * t2.c).addingProduct(self.a, t2.a)
+        let b = (self.b * t2.d).addingProduct(self.a, t2.b)
+        let c = (self.d * t2.c).addingProduct(self.c, t2.a)
+        let d = (self.d * t2.d).addingProduct(self.c, t2.b)
+        let tx = t2.tx + (self.ty * t2.c).addingProduct(self.tx, t2.a)
+        let ty = t2.ty + (self.ty * t2.d).addingProduct(self.tx, t2.b)
         return .init(a: a, b: b, c: c, d: d, tx: tx, ty: ty)
     }
 
     public func inverted() -> Self {
-        let det = self.a * self.d - self.b * self.c
-        if abs(det) > .ulpOfOne {
-            let inv = 1.0 / det
-            let a = self.d * inv
-            let b = -self.b * inv
-            let c = -self.c * inv
-            let d = self.a * inv
-            let tx = -(self.tx * a + self.ty * c)
-            let ty = -(self.tx * b + self.ty * d)
-            return .init(a: a, b: b, c: c, d: d, tx: tx, ty: ty)
-        }
-        // cannot be inverted, return unchanged.
-        return self
+        let determinant = (-(b * c)).addingProduct(a, d)
+        guard determinant != 0 else { return self }
+
+        let reciprocal = 1.0 / determinant
+        let inverseA = d * reciprocal
+        let scaledB = b * reciprocal
+        let scaledC = c * reciprocal
+        let inverseD = a * reciprocal
+        let inverseX = (-(tx * inverseA)).addingProduct(scaledC, ty)
+        let inverseY = (-(ty * inverseD)).addingProduct(scaledB, tx)
+        return .init(a: inverseA, b: -scaledB, c: -scaledC, d: inverseD,
+                     tx: inverseX, ty: inverseY)
     }
 
     public func rotated(by angle: CGFloat) -> Self {
