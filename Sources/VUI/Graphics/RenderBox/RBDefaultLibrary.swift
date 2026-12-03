@@ -100,7 +100,8 @@ final class RBDefaultLibrary: Sendable {
             fragmentFunction: try loadShader(primitiveOutputUsesFloat16
                 ? "path_exterior\(pathMathSuffix).16.frag" : "path_exterior_accumulate\(pathMathSuffix).frag"))
         shaderFunctions[.pathEdgesTask] = ShaderFunctions(
-            vertexFunction: try loadShader("path_edges_task.vert"), fragmentFunction: nil)
+            vertexFunction: try loadShader("path_edges_task.vert"),
+            fragmentFunction: try loadShader("path_edges_task.frag"))
         shaderFunctions[.pathInteriorTask] = ShaderFunctions(
             vertexFunction: try loadShader("path_interior_task.vert"),
             fragmentFunction: try loadShader(primitiveOutputUsesFloat16

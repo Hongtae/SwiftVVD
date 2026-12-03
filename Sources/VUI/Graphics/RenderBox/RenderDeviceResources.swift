@@ -278,8 +278,7 @@ class RenderDeviceResources {
                 rs.shader == .strokeLinesSmooth ||
                 rs.shader == .strokeJoinsSmooth ||
                 rs.shader == .pathExterior ? .triangleStrip : .triangle
-        if rs.shader == .pathEdgesTask { pipelineDescriptor.primitiveTopology = .line }
-        if rs.shader == .pathExteriorTask || rs.shader.isPathPaint || rs.shader.isStrokeTask || rs.shader.isGlyphTask || rs.shader.isPathCoverageTask || rs.shader == .primitiveGradientTask || rs.shader == .primitiveBlendGradientTask {
+        if rs.shader == .pathEdgesTask || rs.shader == .pathExteriorTask || rs.shader.isPathPaint || rs.shader.isStrokeTask || rs.shader.isGlyphTask || rs.shader.isPathCoverageTask || rs.shader == .primitiveGradientTask || rs.shader == .primitiveBlendGradientTask {
             pipelineDescriptor.primitiveTopology = .triangleStrip
         }
         pipelineDescriptor.triangleFillMode = .fill

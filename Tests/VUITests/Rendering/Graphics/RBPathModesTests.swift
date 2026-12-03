@@ -5,8 +5,6 @@ import VVD
 final class RBPathModesTests: XCTestCase {
     private var retainedResources: RenderDeviceResources?
 
-    override func tearDownWithError() throws { retainedResources = nil }
-
     private static var path: Path {
         var path = Path(roundedRect: CGRect(x: 3.25, y: 4.5, width: 21.5, height: 19.25), cornerRadius: 3.5)
         path.addRoundedRect(in: CGRect(x: 4.25, y: 5.5, width: 19.5, height: 17.25),
@@ -71,9 +69,16 @@ final class RBPathModesTests: XCTestCase {
         }
     }
 
-    func testPublicHardAndAntialiasedPathReceiving() throws {
+    @MainActor
+    func testPublicHardAndAntialiasedPathReceiving() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            defer { retainedResources = nil }
+            try checkPublicHardAndAntialiasedPathReceiving(device)
+        }
+    }
+
+    private func checkPublicHardAndAntialiasedPathReceiving(_ device: GraphicsDeviceContext) throws {
         let expected = try references("path_modes")
-        let device = try makeGraphicsTestDeviceContext()
         let queue = try XCTUnwrap(device.renderQueue())
         var ordinal = 0
         for profile in 0..<4 { for scale in [1, 8] { for paint in [0, 1] { for clipped in [false, true] {
@@ -111,9 +116,16 @@ final class RBPathModesTests: XCTestCase {
         XCTAssertEqual(ordinal, expected.count)
     }
 
-    func testDepthOnlyPathReceiverUsesNoStencilResources() throws {
+    @MainActor
+    func testDepthOnlyPathReceiverUsesNoStencilResources() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            defer { retainedResources = nil }
+            try checkDepthOnlyPathReceiverUsesNoStencilResources(device)
+        }
+    }
+
+    private func checkDepthOnlyPathReceiverUsesNoStencilResources(_ device: GraphicsDeviceContext) throws {
         let expected = try references("path_no_stencil")
-        let device = try makeGraphicsTestDeviceContext()
         let queue = try XCTUnwrap(device.renderQueue())
         var ordinal = 0
         for profile in 0..<4 { for scale in [1, 8] { for paint in [0, 1] { for clipped in [false, true] {

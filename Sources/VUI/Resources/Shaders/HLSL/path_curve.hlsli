@@ -45,9 +45,9 @@ float4 path_raster_position(float4 position) {
 
 // Edge marking and interior triangles share Bernstein evaluation. The
 // exterior integration uses a different polynomial evaluation order.
-float4 path_curve_position(uint edge_id, uint endpoint) {
+float4 path_curve_position(uint edge_id, uint endpoint, out bool valid) {
     float2 position = globals.center;
-    bool valid = endpoint == 2;
+    valid = endpoint == 2;
     if (endpoint != 2 && globals.contains_lines != 0) {
         if (int(edge_id) < int(segments.Load(0))) {
             float2 p0 = asfloat(segments.Load2((edge_id + 1) * 8));
@@ -94,4 +94,9 @@ float4 path_curve_position(uint edge_id, uint endpoint) {
     return path_raster_position(float4(mad(position.x, globals.pixel_scale.x, -1),
                   mad(position.y, -globals.pixel_scale.y, 1),
                   globals.depth * 2.3283064365386963e-10, 1));
+}
+
+float4 path_curve_position(uint edge_id, uint endpoint) {
+    bool valid;
+    return path_curve_position(edge_id, endpoint, valid);
 }

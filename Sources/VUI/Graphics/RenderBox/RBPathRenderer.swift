@@ -101,7 +101,7 @@ struct RBPathRenderer {
         if mode == 1 {
             stages = [(.pathInteriorTask, 1, 63, 21, marksStencil ? .pathMark : .none, marksStencil ? 1 : 0)]
         } else if interior {
-            stages = [(.pathEdgesTask, 0, 64, 32, .pathMark, 1),
+            stages = [(.pathEdgesTask, 0, 64, 13, .pathMark, 1),
                       (.pathInteriorTask, 1, 63, 21, .pathTest, 2),
                       (.pathExteriorTask, 2, 64, 13, .pathTest, 3)]
         } else {
@@ -143,11 +143,12 @@ struct RBPathRenderer {
         pass.bufferBindings[0] = .init(identifier: globalsID, offset: globalsOffset, length: globalsSize)
         pass.bufferBindings[1] = .init(identifier: segmentID, offset: segmentOffset, length: segmentSize)
         for (stageIndex, stage) in stages.enumerated() {
-            let index = pass.device.indexRegions[stage.index]
+            let marking = stage.shader == .pathEdgesTask
+            // The mark operation keeps its state slot and shares the exterior strip indices.
+            let index = pass.device.indexRegions[marking ? 2 : stage.index]
             let indexID = pass.frame.bufferID(index.resource), indexOffset = index.offset
             let pipeline = pipelines[stageIndex]!, depth = depths[stageIndex]!
             let instanceCount = (edgeCount + stage.edges - 1) / stage.edges
-            let marking = stage.shader == .pathEdgesTask
             let ordered = resources.usesOrderedPathAccumulation && !marking
             let read: UInt8 = (marking ? 0 : interior ? 9 : 8) | (depthRole == .read ? 0x20 : 0)
             let write: UInt8 = marking ? 1 : stage.stencil != .none ? 9 : 8

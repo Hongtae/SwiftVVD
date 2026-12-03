@@ -82,7 +82,7 @@ final class RBLayerTransferTests: XCTestCase {
             functions[key] = .init(vertexFunction: vertex, fragmentFunction: try function(name + ".frag"))
         }
         for (key, vertexName, fragmentName): (_Shader, String, String?) in [
-            (.pathEdgesTask, "path_edges_task", nil),
+            (.pathEdgesTask, "path_edges_task", "path_edges_task"),
             (.pathInteriorTask, "path_interior_task", "path_interior_task.16"),
             (.pathExteriorTask, "path_exterior", "path_exterior_task.16"),
             (.pathColorTask, "path_paint_task", "path_color_task"),

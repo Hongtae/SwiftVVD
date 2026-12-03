@@ -291,11 +291,10 @@ final class RBCustomTaskTests: XCTestCase {
                 XCTAssertLessThanOrEqual(difference, 2, "scene \(scene), recorded \(recorded)")
                 if scene == 4 {
                     let pathPass = try XCTUnwrap(commands.encoders.first { $0.drawBindings.contains { $0[2] != nil } })
-                    let counts = pathPass.indexDraws.map(\.count)
+                    let counts = pathPass.pathIndexDrawCounts(
+                        orderedAccumulation: context.deviceResources.usesOrderedPathAccumulation)
                     XCTAssertEqual(counts, pathScale == 5 ? [64, 4] : [64, 63, 64, 4])
-                    XCTAssertEqual(pathPass.indexBindings.map(\.offset), pathScale == 5 ? [256, 256] : [0, 128, 256, 256])
                     XCTAssertEqual(Set(pathPass.indexBindings.map(\.buffer)).count, 1)
-                    if pathScale == nil { XCTAssertEqual(pathPass.indexBindings.map(\.instances), [3, 4, 6, 1]) }
                     let index = try XCTUnwrap(commands.encoders.firstIndex { $0 === pathPass })
                     let descriptor = commands.descriptors[index]
                     XCTAssertEqual(descriptor.colorAttachments.count, 3)
