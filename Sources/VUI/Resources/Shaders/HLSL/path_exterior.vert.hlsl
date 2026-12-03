@@ -5,6 +5,9 @@
 //  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
+#include "float32_fma.hlsli"
+#include "path_edge_reciprocal.hlsli"
+
 struct PathGlobals {
     float2 matrix0;
     float2 matrix1;
@@ -80,8 +83,9 @@ ExteriorVertex path_exterior(uint vertex_id : SV_VertexID, uint instance_id : SV
     p1 = mad(p1.x, globals.matrix0, mad(p1.y, globals.matrix1, globals.matrix2));
     float2 delta = p1 - p0;
     if (!(abs(delta.y) > 0.0001)) return output;
-    float slope = delta.x / delta.y;
-    float intercept = mad(p0.y, -slope, p0.x);
+    float slope = divide_path_edge(delta.x, delta.y);
+    // Round the intercept once using the rounded slope.
+    float intercept = fused_multiply_add(p0.y, -slope, p0.x);
     bool positive = delta.y > 0;
     float2 bounds = positive ? float2(p0.y, p1.y) : float2(p1.y, p0.y);
     float x = corner == 0 || corner == 3 ? min(p0.x, p1.x) - 0.5 : globals.right_edge + 0.5;
