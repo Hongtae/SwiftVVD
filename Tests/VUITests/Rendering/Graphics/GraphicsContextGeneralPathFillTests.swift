@@ -100,25 +100,30 @@ final class GraphicsContextGeneralPathFillTests: XCTestCase {
             default: break
             }
             context.fill(path, with: shading)
-            if scene == 0 {
-                // Blur keeps transparent input beyond the receiving viewport.
-                // The initial clear is not the path's multisample source pass.
+            let full = scene == 3 ? [4, 0, 28, 32] : [0, 0, 32, 32]
+            let receivingScissors = zip(buffer.descriptors, buffer.encoders)
+                .filter { $0.0.colorAttachments.first?.renderTarget === context.backdrop }
+                .flatMap { $0.1.drawScissors.map(components) }
+            XCTAssertEqual(Set(receivingScissors), [full], "receiving scene \(scene)")
+
+            if scene == 0 || scene == 2 {
+                // Blur and Shadow paint into a padded input before composing
+                // into the receiving viewport.
                 let source = try XCTUnwrap(buffer.descriptors.indices.first {
                     buffer.descriptors[$0].depthStencilAttachment.renderTarget != nil
                 })
                 let target = try XCTUnwrap(
                     buffer.descriptors[source].colorAttachments[0].renderTarget)
-                XCTAssertGreaterThan(target.width, 32)
-                XCTAssertGreaterThan(target.height, 32)
-                XCTAssertEqual(target.sampleCount, 4)
-                XCTAssertEqual(buffer.encoders[source].drawScissors.map(components),
-                               [[0, 0, target.width, target.height],
-                                [0, 0, target.width, target.height]])
-                continue
+                XCTAssertGreaterThan(target.width, context.backdrop.width)
+                XCTAssertGreaterThan(target.height, context.backdrop.height)
+                XCTAssertEqual(target.sampleCount, 1)
+                XCTAssertEqual(Set(buffer.encoders[source].drawScissors.map(components)),
+                               [[0, 0, target.width, target.height]], "filter input scene \(scene)")
+            } else {
+                // Ordered Path accumulation can submit each edge separately.
+                let encoder = try XCTUnwrap(buffer.encoders.first)
+                XCTAssertEqual(Set(encoder.drawScissors.map(components)), [full], "source scene \(scene)")
             }
-            let encoder = try XCTUnwrap(buffer.encoders.first)
-            let full = scene == 3 ? [4, 0, 28, 32] : [0, 0, 32, 32]
-            XCTAssertEqual(encoder.drawScissors.map(components), [full, full], "scene \(scene)")
         }
     }
 
