@@ -356,6 +356,7 @@ extension RBDisplayList {
                 // A separate Threshold samples the child texture after its filters.
                 // Its outer LayerItem owns the effect even when the child has no Threshold filter.
                 let thresholdEffect = group.effect.layerEffect as? GenericEffect<RBAlphaThresholdEffect>
+                let customEffect = group.effect.layerEffect as? GenericEffect<RBCustomEffect>
                 let hasThreshold = group.style is AlphaThresholdStyle || containsThreshold(child) || thresholdEffect != nil
                 // The outer layer owns opacity even when its sole child has
                 // already lowered Threshold onto an attachment filter.
@@ -389,7 +390,7 @@ extension RBDisplayList {
                 }
                 if !inChild, group.style == nil, group.blendMode != .copy,
                    !containsPreparedPaint(child), !hasThreshold, !wrapsPreparedThreshold,
-                   !(group.effect.layerEffect is GenericEffect<RBCustomEffect>) {
+                   customEffect == nil {
                     let primitiveColors = child.items.allSatisfy {
                         $0 is GenericItem<RBCoverage.Primitive, RBFill.Color>
                     }
@@ -463,7 +464,8 @@ extension RBDisplayList {
                 let floatingImageBlur = hasImageBlur && params.format == .rgba16Float &&
                     params.workingColorSpace == .linearSRGB && params.colorSpace == .linearSRGB
                 let floatingPrimitiveBlur = hasPrimitiveBlur && extendedTarget && params.colorSpace == .sRGB
-                guard group.effect.isEmpty || thresholdEffect?.canRenderPrepared == true,
+                guard group.effect.isEmpty || thresholdEffect?.canRenderPrepared == true ||
+                        customEffect?.canRenderPrepared == true,
                       child.scale == 0 || hasImageBlur || hasThresholdBlur || hasPrimitiveBlur || hasCustomBlur,
                       ordinaryTarget || floatingCopy || floatingImageBlur || floatingPrimitiveBlur else { return false }
                 // Multiple filtered paints retain a middle task with separate

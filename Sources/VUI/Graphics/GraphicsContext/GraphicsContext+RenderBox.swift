@@ -183,6 +183,7 @@ extension GraphicsContext {
 
     func drawCustomRoot(_ path: Path, shading: Shading, style: FillStyle) -> Bool {
         guard case .resolved(.shader) = shading.storage else { return false }
+        let builder = storage.destinationList.builder
         var state = DrawingState(self)
         state.transform = .identity
         state.opacity = 1
@@ -190,9 +191,20 @@ extension GraphicsContext {
         state.style = nil
         let item = RBDisplayList.Item.make(recording: .init(state: state,
             contents: .fill(path, shading, style), geometryBounds: path.boundingBoxOfPath),
-            using: storage.destinationList.builder.heap)
+            using: builder.heap)
         guard item is RBDisplayList.GenericItem<RBCoverage.Primitive, RBFill.Custom>
             || item is RBDisplayList.GenericItem<RBCoverage.Path, RBFill.Custom> else { return false }
+        let current = storage.state.pointee
+        // Keep the Custom paint and its color function on the prepared
+        // Layer attachment, where both use the receiver's color precision.
+        if current.maskTexture == nil, current.clipScissorRect == nil,
+           blendMode == .normal, let colorStyle = current.style,
+           colorStyle.next == nil || colorStyle.canPrepareBrightnessContrastChain,
+           let function = colorStyle.colorMatrixFunction,
+           builder.canApplyColorFunction(function, style: colorStyle, to: item),
+           drawWithPreparedStyle(preparesCustomColor: true, content: {
+               $0.drawPreparedFill(path, shading: shading, style: style)
+           }) { return true }
         return drawPreparedItem(item) {
             recordContentBounds(path.boundingBoxOfPath, transparent: Float16(opacity) == 0)
         }
