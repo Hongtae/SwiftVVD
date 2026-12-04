@@ -2863,8 +2863,12 @@ final class GraphicsContextRenderFrameTests: XCTestCase {
                 }
                 let resolved = receiver.resolve(image)
                 XCTAssertEqual(callbacks, 1, key)
-                XCTAssertNotNil(resolved.texture, key)
-                XCTAssertTrue(receiver.resolve(image).texture === resolved.texture, key)
+                // Inspect the published backing after the asynchronous producer has encoded it.
+                let producer = receiver.storage.inputs.renderDevice ?? RBDevice.sharedDevice(device.device)
+                producer.rbDevice.withQueueContext {}
+                let texture = resolved.texture
+                XCTAssertNotNil(texture, key)
+                XCTAssertTrue(receiver.resolve(image).texture === texture, key)
                 XCTAssertEqual(callbacks, 1, key)
                 receiver.draw(resolved, in: CGRect(origin: .zero, size: size))
                 let target = receiver.backdrop

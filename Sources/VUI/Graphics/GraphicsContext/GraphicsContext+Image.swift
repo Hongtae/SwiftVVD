@@ -134,11 +134,11 @@ extension GraphicsContext {
         }
         if recording == nil, storage.state.pointee.style != nil,
            isSourceBoundsOutsideDestination(rect) { return }
-        if image.hasRasterSource || image.svg != nil, rect.width > 0, rect.height > 0, let shading = image.shading {
+        if let shading = image.shading, rect.width > 0, rect.height > 0 {
             switch shading.storage {
             case .color:
                 break
-            default:
+            case _ where image.hasRasterSource || image.svg != nil:
                 // General paint uses a clip layer; a concrete color can sample
                 // image alpha directly without changing that coverage contract.
                 var clipped = GraphicsContext(
@@ -166,6 +166,8 @@ extension GraphicsContext {
                 let paint = clipped.storage.shared.setShading(prepared, in: clipped)
                 clipped.draw(shading: paint, bounds: rect)
                 return
+            default:
+                break
             }
         }
         if recording != nil {

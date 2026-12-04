@@ -1563,9 +1563,11 @@ final class RBCustomEffectTests: XCTestCase {
         let device = try makeGraphicsTestDeviceContext()
         let queue = try XCTUnwrap(device.renderQueue())
         retainedResources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        let renderDevice = RBDevice.sharedDevice(queue.device)
         let source = GraphicsContext(recording: RBDisplayList(viewport: viewport), environment: .init(),
             inputs: .init(sceneResources: SceneResources(), viewport: viewport,
-                          contentScaleFactor: 1, resourceCommandQueue: queue))
+                          contentScaleFactor: 1, resourceCommandQueue: queue,
+                          renderDevice: renderDevice))
         let url = try XCTUnwrap(Bundle.module.url(forResource: "custom_effect_task", withExtension: "zst"))
         let stream = OutputStream.toMemory()
         guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
@@ -1590,13 +1592,17 @@ final class RBCustomEffectTests: XCTestCase {
                 let image = try XCTUnwrap(generated ? source.renderImage(size: viewport.size, renderer: callback) :
                     source.rasterizeImage(size: viewport.size, imageScale: 1, prefersMask: false, renderer: callback))
                 XCTAssertNil(callbackStorage)
+                // Join the asynchronous producer before ordering the GPU readback.
+                renderDevice.rbDevice.withQueueContext {}
                 let completion = try XCTUnwrap(queue.makeCommandBuffer())
                 let done = expectation(description: "Recorded image production")
                 completion.addCompletedHandler { _ in done.fulfill() }
                 XCTAssertNoThrow(try completion.commit())
                 wait(for: [done], timeout: 15)
-                let pixels = try readGraphicsRGBA8(try XCTUnwrap(image.texture), device: device, clampsRGBToAlpha: false)
+                let texture = try XCTUnwrap(image.texture, "scene \(scene), generated \(generated)")
+                let pixels = try readGraphicsRGBA8(texture, device: device, clampsRGBToAlpha: false)
                 let expected = reference[scene * 2304..<(scene + 1) * 2304]
+                XCTAssertEqual(pixels.count, expected.count)
                 let maximum = zip(pixels, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
                 XCTAssertLessThanOrEqual(maximum, 2, "scene \(scene), generated \(generated)")
                 outputs.append(pixels)

@@ -439,6 +439,7 @@ final class GraphicsContextRecordingTests: XCTestCase {
     func testGeneratedImagesResolveAtDisplayScaleAndReplayAfterTheirCallbackIsReleased() throws {
         let device = try device()
         let queue = try XCTUnwrap(device.renderQueue())
+        let renderDevice = RBDevice.sharedDevice(queue.device)
         for (scale, releasePaintFirst): (CGFloat, Bool) in
             [(1, false), (2, false), (3, false), (1, true), (2, true), (3, true)] {
             var environment = EnvironmentValues()
@@ -475,6 +476,8 @@ final class GraphicsContextRecordingTests: XCTestCase {
                 let resolved = context!.resolve(image)
                 XCTAssertEqual(calls, 2)
                 XCTAssertEqual(resolved.size, CGSize(width: 12, height: 8))
+                // Direct CPU readback follows submission on the resource queue.
+                renderDevice.rbDevice.withQueueContext {}
                 let resource = try XCTUnwrap(resolved.texture)
                 texture = resource as AnyObject
                 XCTAssertEqual(resource.width, Int(12 * scale))
