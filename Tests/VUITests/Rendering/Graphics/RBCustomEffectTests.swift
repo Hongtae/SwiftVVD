@@ -611,8 +611,12 @@ final class RBCustomEffectTests: XCTestCase {
         return VUI.Image(provider: EffectBitmapProvider(graphics))
     }
 
-    func testImageSiblingsKeepCompleteCustomMaskDomains() throws {
-        let originalDevice = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testImageSiblingsKeepCompleteCustomMaskDomains() async throws {
+        try await withCustomDevice(checkImageSiblings)
+    }
+
+    private func checkImageSiblings(_ originalDevice: GraphicsDeviceContext) throws {
         let device: GraphicsDeviceContext
         if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
             device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
@@ -636,7 +640,10 @@ final class RBCustomEffectTests: XCTestCase {
         }
         let reference = try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
         XCTAssertEqual(reference.count, 3600 * 2304)
-        for group in 0..<225 {
+        let linearOnly = ProcessInfo.processInfo.environment["VUI_CUSTOM_IMAGE_SIBLING_LINEAR_ONLY"] == "1"
+        let groupsPerVariant = 2 * blends.count
+        let firstGroup = linearOnly ? 1 + 2 * groupsPerVariant : 0
+        for group in firstGroup..<(1 + 4 * groupsPerVariant) {
             for scene in stride(from: 0, to: 16, by: 2) {
                 var outputs: [[UInt8]] = []
                 for framed in [false, true] {

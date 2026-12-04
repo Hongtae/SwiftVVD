@@ -13,8 +13,9 @@ struct PathImage {
     float m00; float m01; float m10; float m11; float m20; float m21;
     uint tint0; uint tint1;
     float windowX; float windowY; float windowWidth; float windowHeight;
-    uint unused0; uint unused1; uint unused2; uint unused3;
-    uint unused4; uint unused5; uint unused6; uint unused7;
+    float rasterM00; float rasterM01; float rasterM10; float rasterM11;
+    float rasterM20; float rasterM21;
+    float viewportX; float viewportY;
     uint imageFlags;
     uint state;
 #ifdef IMAGE_BLEND

@@ -401,7 +401,10 @@ struct RBPathRenderer {
                 (blend == .plusLighter ? 11 : blend.function) << 16
             let blendState = blendBits | (masked ? 16384 : 0)
             // One transport word keeps the complete push-constant range at 128 bytes.
-            let blending = blend.function | (masked ? 256 : 0) | (factors == nil ? 1024 : 0)
+            let filtersRGBA8 = extended && RenderBackend.usesRGBA8LinearFiltering(texture.gpuTexture,
+                interpolation: image.pointee.image.interpolation)
+            let blending = blend.function | (masked ? 256 : 0) | (factors == nil ? 1024 : 0) |
+                (filtersRGBA8 ? 2048 : 0)
             guard let region = RBFill.setImageGlobals(bytes, maximumSize: 196, in: pass, params: params),
                   let pipeline = params.deviceResources.renderState(frame: pass.frame, shader: extended ? .pathBlendImageTask : .pathImageTask,
                     colorFormat: pass.colorFormat, depthFormat: pass.depthFormat,

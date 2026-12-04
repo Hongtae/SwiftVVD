@@ -10,8 +10,7 @@ import VVD
 
 extension RBShader {
     struct ImageGlobals {
-        // Initialize inactive union storage for transport, without making it
-        // part of the image's coordinate or color semantics.
+        // Zero the optional raster-coordinate payload for interpolated draws.
         var data = Data(count: 84)
         var flags: UInt32 = 0
     }
@@ -107,6 +106,16 @@ extension RBFill.Image {
         store(tint, at: 24)
         store(window.origin, at: 32)
         store(window.size, at: 40)
+        if RenderBackend.usesRGBA8LinearFiltering(texture.gpuTexture, interpolation: image.interpolation) {
+            // Carry the authored pixel-to-image map without rounding it at the
+            // plane vertices before the shader selects a repeat tile.
+            let rasterMatrix: [Float] = [
+                Float(inverse.x.x), Float(inverse.x.y), Float(inverse.y.x), Float(inverse.y.y),
+                Float(inverse.origin.x), Float(inverse.origin.y),
+                Float(pass.viewport.minX), Float(pass.viewport.minY)
+            ]
+            rasterMatrix.withUnsafeBytes { globals.data.replaceSubrange(48..<80, with: $0) }
+        }
         globals.flags = coordinateMode | 16 | (tint == SIMD4(repeating: 1) ? 0 : 1024)
         store(globals.flags, at: 80)
         pass.textureBindings[0] = .init(identifier: pass.frame.textureID(texture),
