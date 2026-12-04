@@ -3105,12 +3105,20 @@ final class GraphicsContextRenderFrameTests: XCTestCase {
 
     func testNativeLayerAndFilterOutputsAcrossReplayAndMSAA() throws {
         for scene in 0..<6 {
-            let compressed = try XCTUnwrap(Data(base64Encoded: frameInitializedReferences[scene] ?? frameReferences[scene]))
-            let stream = OutputStream.toMemory()
-            guard case .success = decompress(input: InputStream(data: compressed), output: stream, algorithm: .zstd)
-            else { return XCTFail("Invalid frame reference") }
-            let reference = Array(try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data))
-            var variants: [[UInt8]] = []
+            func reference(_ encoded: String) throws -> Data {
+                let compressed = try XCTUnwrap(Data(base64Encoded: encoded))
+                let stream = OutputStream.toMemory()
+                guard case .success = decompress(input: InputStream(data: compressed),
+                                                  output: stream, algorithm: .zstd) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                return try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
+            }
+            let shared = try reference(frameInitializedReferences[scene] ?? frameReferences[scene])
+            // Each direct child of scene 5 has its own attachment. The
+            // recorded siblings share one attachment with different quad origins.
+            let direct = scene == 5 ? try reference(frameSeparateSiblingReference) : shared
+            var first: [Bool: [UInt8]] = [:]
             for msaa in [false, true] {
                 for recorded in [false, true] {
                     var root = try context()
@@ -3123,10 +3131,15 @@ final class GraphicsContextRenderFrameTests: XCTestCase {
                     let target = root.backdrop
                     complete(root.commandBuffer)
                     let pixels = try readGraphicsRGBA8(target, device: device)
-                    variants.append(pixels)
+                    let reference = recorded ? shared : direct
                     XCTAssertEqual(pixels.count, reference.count)
                     let maximum = zip(pixels, reference).map { abs(Int($0) - Int($1)) }.max()!
                     XCTAssertLessThanOrEqual(maximum, 2, "scene \(scene), recorded \(recorded), msaa \(msaa)")
+                    if let prior = first[recorded] {
+                        XCTAssertEqual(pixels, prior, "scene \(scene), recorded \(recorded)")
+                    } else {
+                        first[recorded] = pixels
+                    }
                     if let folder = ProcessInfo.processInfo.environment["VUI_RENDER_FRAME_CAPTURE_DIRECTORY"] {
                         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
                         try Data(pixels).write(to: URL(fileURLWithPath: folder).appendingPathComponent(
@@ -3134,7 +3147,9 @@ final class GraphicsContextRenderFrameTests: XCTestCase {
                     }
                 }
             }
-            for pixels in variants.dropFirst() { XCTAssertEqual(pixels, variants[0], "scene \(scene)") }
+            if scene != 5 {
+                XCTAssertEqual(first[false], first[true], "scene \(scene)")
+            }
         }
     }
 }
@@ -3191,6 +3206,9 @@ private func framePaint(_ context: inout GraphicsContext, scene: Int) {
     }
 }
 
+
+// Scene 5's independently submitted children, source-over in draw order.
+private let frameSeparateSiblingReference = "KLUv/WCABl0NACQSAClNTQEpTU4CKU1PAypNTwgqTVMMKkxVDipMVw8QKkxYEitMWRcrTFwaK0tfHCtLYBwrTGEYKkxeEypMWg8KKUxUBClNUCsrSmtBLUh6Si1JgUwuSIJOLkiDVy9HimovRpd6MEWigDFFpn8xRaVxMEacXC5HjU8uSIRILUh/NSxKchcqS10qLEpqay9GmJ0zQ7uvM0HHsjNBybQzQcu/NUDS0jU/4OE3PurnNj7u5TY+7dg1P+TCNEDUtTNBzMqxNELJqDNCwn0wRKQLKU1VDSpMVkEuSXqdMkO72zY/5u03PfLwNz718Tc+9vQ4Pvj5Nz37/Tg9/v44PP76OD379Dg99/HvOD704jc/6w4qTVdKLkmB7jc98zk9/v84PP/+PbM6qKFWlElTkpI6OUBgCCDlHFGUIlISTWhBQUrK/8o1iVfFaEl/nKQfIdEeu+lHLeXHm9aMV/PC9vnuy9ny9fdPNDqrx564F7rnuXbvcZc8/oiegh0aAmNUy/Rz1gwcinLT8d4qT7HHFXaxfpzPKUALX74GVr7E/WrECKDe3sSj0QvCUa/Y+M0="
 
 // These scenes read derivative helpers at the packed attachment boundary.
 // Use the explicitly zero-initialized result, independent of allocation history.

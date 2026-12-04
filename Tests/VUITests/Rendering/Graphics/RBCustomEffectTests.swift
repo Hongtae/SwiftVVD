@@ -154,15 +154,27 @@ final class RBCustomEffectTests: XCTestCase {
         }
     }
 
-    func testCustomEffectMaskAndReplay() throws {
-        let device = try makeGraphicsTestDeviceContext()
-        let url = try XCTUnwrap(Bundle.module.url(forResource: "custom_effect_task", withExtension: "zst"))
-        let stream = OutputStream.toMemory()
-        guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
-            return XCTFail("Invalid reference")
+    @MainActor
+    func testCustomEffectMaskAndReplay() async throws {
+        try await withCustomDevice(checkCustomEffectMaskAndReplay)
+    }
+
+    private func checkCustomEffectMaskAndReplay(_ device: GraphicsDeviceContext) throws {
+        func reference(_ name: String, count: Int) throws -> Data {
+            let url = try XCTUnwrap(Bundle.module.url(forResource: name, withExtension: "zst"))
+            let stream = OutputStream.toMemory()
+            guard case .success = decompress(input: try XCTUnwrap(InputStream(url: url)),
+                                              output: stream, algorithm: .zstd) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            let data = try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
+            guard data.count == count * 2304 else { throw CocoaError(.fileReadCorruptFile) }
+            return data
         }
-        let reference = try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
-        XCTAssertEqual(reference.count, 24 * 2304)
+        let shared = try reference("custom_effect_task", count: 24)
+        // Immediate execution prepares one mask per outer paint. Its
+        // reference composites the independently rendered red and blue.
+        let separate = try reference("custom_effect_separate_masks", count: 8)
         for scene in stride(from: 0, to: 16, by: 2) {
             var outputs: [[UInt8]] = []
             for transport in 0..<3 {
@@ -191,11 +203,14 @@ final class RBCustomEffectTests: XCTestCase {
                 XCTAssertNoThrow(try commands.commit())
                 wait(for: [done], timeout: 15)
                 let pixels = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
-                let nativeScene = scene + (transport == 0 ? 0 : 1)
-                let expected = reference[nativeScene * 2304..<(nativeScene + 1) * 2304]
+                let bank = transport == 0 ? separate : shared
+                let nativeScene = transport == 0 ? scene / 2 : scene + 1
+                let expected = bank[nativeScene * 2304..<(nativeScene + 1) * 2304]
                 let maximum = zip(pixels, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
                 XCTAssertLessThanOrEqual(maximum, 2, "scene \(scene), transport \(transport)")
-                print("CUSTOM_EFFECT scene=\(scene) transport=\(transport) max=\(maximum)")
+                let joint = shared[scene * 2304..<(scene + 1) * 2304]
+                let jointMaximum = zip(pixels, joint).map { abs(Int($0) - Int($1)) }.max() ?? 0
+                print("CUSTOM_EFFECT scene=\(scene) transport=\(transport) max=\(jointMaximum) scopeMax=\(maximum)")
                 outputs.append(pixels)
                 if let folder = ProcessInfo.processInfo.environment["VUI_CUSTOM_EFFECT_CAPTURE_DIRECTORY"] {
                     let directory = URL(fileURLWithPath: folder)
@@ -203,12 +218,21 @@ final class RBCustomEffectTests: XCTestCase {
                     try Data(pixels).write(to: directory.appendingPathComponent("\(scene)-\(transport).rgba"))
                 }
             }
-            for output in outputs.dropFirst() { XCTAssertTrue(outputs[0] == output, "transport scene \(scene)") }
+            XCTAssertEqual(outputs[1], outputs[2], "recorded transport scene \(scene)")
+            // For an inverse elliptical clip the blue-only mask has a
+            // different domain when the immediate receiver prepares it.
+            if scene & 6 != 6 {
+                XCTAssertEqual(outputs[0], outputs[1], "immediate transport scene \(scene)")
+            }
         }
     }
 
-    func testSurfaceCallbacksKeepTheCompleteCustomMaskDomain() throws {
-        let device = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testSurfaceCallbacksKeepTheCompleteCustomMaskDomain() async throws {
+        try await withCustomDevice(checkSurfaceCallbacksKeepTheCompleteCustomMaskDomain)
+    }
+
+    private func checkSurfaceCallbacksKeepTheCompleteCustomMaskDomain(_ device: GraphicsDeviceContext) throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "custom_effect_task", withExtension: "zst"))
         let stream = OutputStream.toMemory()
         guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
@@ -248,6 +272,14 @@ final class RBCustomEffectTests: XCTestCase {
                 try Data(pixels).write(to: directory.appendingPathComponent("\(scene).rgba"))
             }
             withExtendedLifetime(surface) {}
+        }
+    }
+
+    @MainActor
+    private func withCustomDevice(_ check: (GraphicsDeviceContext) throws -> Void) async throws {
+        try await withGraphicsTestDeviceContext { device in
+            defer { retainedResources = nil }
+            try check(device)
         }
     }
 
