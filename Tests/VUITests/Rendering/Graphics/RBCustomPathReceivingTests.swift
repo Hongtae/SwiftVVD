@@ -20,7 +20,7 @@ final class RBCustomPathReceivingTests: XCTestCase {
     }
 
     func testHardAndEvenOddCustomPathReceiving() throws {
-        try render([12, 13, 17, 18])
+        try render([12, 13, 17, 18], entryPoint: "custom_task_catalog_alias")
     }
 
     func testSingleEntryNamesInDataAndURLLibraries() throws {
@@ -52,6 +52,7 @@ final class RBCustomPathReceivingTests: XCTestCase {
     }
 
     private func render(_ kinds: [Int], library suppliedLibrary: ShaderLibrary? = nil,
+                        entryPoint: String = "custom_task",
                         missingName: String = "missing_path_function", capturePrefix: String = "") throws {
         let device = try makeGraphicsTestDeviceContext()
         // Keep the existing multi-entry catalog controls alongside the single-entry cases.
@@ -62,7 +63,7 @@ final class RBCustomPathReceivingTests: XCTestCase {
         try write([32, 64, 128, 255], to: image, commands: upload, device: device)
         complete(upload)
         let arguments: [Shader.Argument] = [.floatArray([0.25, 0.5, 0.75]), .image(Image(decorative: image, scale: 1))]
-        let shader = Shader(function: ShaderFunction(library: library, name: "custom_task"), arguments: arguments)
+        let shader = Shader(function: ShaderFunction(library: library, name: entryPoint), arguments: arguments)
         let rejected = Shader(function: shader.function, arguments: [.float2(0.25, 0.75), arguments[1]])
         let missing = Shader(function: ShaderFunction(library: library, name: missingName), arguments: arguments)
         let reference = try references()
@@ -79,8 +80,9 @@ final class RBCustomPathReceivingTests: XCTestCase {
                 retainedResources = context.deviceResources
                 let partial = kind == 10 || kind == 11
                 if partial {
-                    try write((0..<(24 * scale) * (24 * scale)).flatMap { _ in [UInt8(29), 19, 9, 255] },
-                              to: context.backdrop, commands: commands, device: device)
+                    let seed = try XCTUnwrap(context.beginRenderPassBackdropTarget(clear: true,
+                        clearColor: .init(r: 29.0 / 255, g: 19.0 / 255, b: 9.0 / 255, a: 1)))
+                    seed.end()
                 } else { context.clear(with: .clear) }
                 var recorder = context.recordingContext(size: CGSize(width: 24, height: 24))
                 Self.draw(&recorder, kind: kind, shader: shader, rejected: rejected, missing: missing)
@@ -107,10 +109,10 @@ final class RBCustomPathReceivingTests: XCTestCase {
                 let maximum = zip(result, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
                 XCTAssertLessThanOrEqual(maximum, 2, "scene \(scene), scale \(scale)")
                 if kind != 14 && kind != 15 {
-                    let pathPass = try XCTUnwrap(commands.encoders.first { encoder in
-                        encoder.indexDraws.contains { $0.count == 63 || $0.count == 64 }
-                    })
-                    let all = pathPass.indexDraws.map(\.count)
+                    let ordered = context.deviceResources.usesOrderedPathAccumulation
+                    let all = try XCTUnwrap(commands.encoders.lazy.map {
+                        $0.pathIndexDrawCounts(orderedAccumulation: ordered)
+                    }.first { $0.contains(63) || $0.contains(64) })
                     let pathCounts = Array(all.drop(while: { $0 == 4 }))
                     let expectedCounts: [Int]
                     if [1, 3, 4, 6, 19].contains(kind) { expectedCounts = [64, 63, 64] }

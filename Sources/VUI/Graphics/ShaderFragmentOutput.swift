@@ -219,6 +219,14 @@ struct ShaderFragmentOutput {
         }
     }
 
+    private mutating func appendEntryInterfaces(_ variables: [UInt32], function: UInt32) {
+        // The body is shared by every declaration of this function, including aliases.
+        for index in instructions.indices where instructions[index].opcode == Op.entryPoint &&
+            instructions[index].operands.count >= 2 && instructions[index].operands[1] == function {
+            instructions[index].operands += variables
+        }
+    }
+
     private mutating func wrap(entryPoint: String, primitiveKind: UInt32? = nil, preservesPrimitiveHalf: Bool = false,
                                masked: Bool = false, opacity: Bool = false, accumulator: Bool = false,
                                evenOdd: Bool = false, attachment: UInt32? = nil, effectFlags: UInt8 = 0,
@@ -284,17 +292,17 @@ struct ShaderFragmentOutput {
             guard interface(storage: 3, decoration: 30, value: 1, ids: interfaces) == nil else {
                 throw Failure.unsupportedInterface("location 1 is reserved for coverage")
             }
-            return try wrapAccumulator(entryIndex: entryIndex, function: function, color: color,
+            return try wrapAccumulator(function: function, color: color,
                 masked: masked, evenOdd: evenOdd, blend: paintBlend, colorAttachment: primitiveColorAttachment)
         }
         if let primitiveKind {
-            return try wrapPrimitive(entryIndex: entryIndex, function: function,
+            return try wrapPrimitive(function: function,
                                   interfaces: interfaces, color: color, kind: primitiveKind, masked: masked,
                                   preservesHalf: preservesPrimitiveHalf, blend: paintBlend,
                                   colorAttachment: primitiveColorAttachment)
         }
         if opacity {
-            return try wrapOpacity(entryIndex: entryIndex, function: function, color: color, effectFlags: effectFlags)
+            return try wrapOpacity(function: function, color: color, effectFlags: effectFlags)
         }
         let float = type(Op.typeFloat, [32])
         let uint = type(Op.typeInt, [32, 0])
@@ -312,7 +320,7 @@ struct ShaderFragmentOutput {
             let id = allocateID()
             declarations.append(Instruction(opcode: Op.variable, operands: [inputPointer, id, 1]))
             annotations.append(Instruction(opcode: Op.decorate, operands: [id, 11, 15]))
-            instructions[entryIndex].operands.append(id)
+            appendEntryInterfaces([id], function: function)
             position = Interface(variable: id, member: nil, type: float4)
         }
         var importID: UInt32
@@ -357,10 +365,9 @@ struct ShaderFragmentOutput {
             Instruction(opcode: Op.decorate, operands: [coordinateOrigin, 33, 1]),
             Instruction(opcode: Op.decorate, operands: [coordinateOrigin, 24]),
         ]
-        if header[1] >= 0x00010400,
-           let entry = instructions.firstIndex(where: {
-               $0.opcode == Op.entryPoint && $0.operands.count >= 2 && $0.operands[1] == function
-           }) { instructions[entry].operands += [noise, coordinateOrigin] }
+        if header[1] >= 0x00010400 {
+            appendEntryInterfaces([noise, coordinateOrigin], function: function)
+        }
         let zero = constant(uint, 0)
         let mask = constant(uint, 31)
         let rowStride = constant(uint, 32)
@@ -439,7 +446,7 @@ struct ShaderFragmentOutput {
         return try finish(wrapped)
     }
 
-    private mutating func wrapOpacity(entryIndex: Int, function: UInt32, color: Interface, effectFlags: UInt8) throws -> [UInt32] {
+    private mutating func wrapOpacity(function: UInt32, color: Interface, effectFlags: UInt8) throws -> [UInt32] {
         let float = type(Op.typeFloat, [32])
         let uint = type(Op.typeInt, [32, 0])
         let float2 = type(Op.typeVector, [float, 2])
@@ -458,7 +465,7 @@ struct ShaderFragmentOutput {
             Instruction(opcode: Op.decorate, operands: [opacity, 33, 3]),
             Instruction(opcode: Op.decorate, operands: [opacity, 24]),
         ]
-        if header[1] >= 0x00010400 { instructions[entryIndex].operands.append(opacity) }
+        if header[1] >= 0x00010400 { appendEntryInterfaces([opacity], function: function) }
         let importID: UInt32
         if let existing = instructions.first(where: {
             $0.opcode == Op.extInstImport && String(decoding: $0.operands.dropFirst().flatMap { word in
@@ -500,10 +507,7 @@ struct ShaderFragmentOutput {
             if !instructions.contains(where: { $0.opcode == 17 && $0.operands == [40] }) {
                 instructions.insert(Instruction(opcode: 17, operands: [40]), at: 0)
             }
-            if header[1] >= 0x00010400,
-               let entry = instructions.firstIndex(where: {
-                   $0.opcode == Op.entryPoint && $0.operands[1] == function
-               }) { instructions[entry].operands.append(variable) }
+            if header[1] >= 0x00010400 { appendEntryInterfaces([variable], function: function) }
             clip = (image, variable, coordinate)
         } else {
             clip = nil
@@ -557,7 +561,7 @@ struct ShaderFragmentOutput {
         return try finish(wrapped)
     }
 
-    private mutating func wrapAccumulator(entryIndex: Int, function: UInt32, color: Interface,
+    private mutating func wrapAccumulator(function: UInt32, color: Interface,
                                          masked: Bool, evenOdd: Bool, blend: UInt32?,
                                          colorAttachment: UInt32) throws -> [UInt32] {
         guard blend == nil || blend == 25 && (colorAttachment == 0 || colorAttachment == 2) else {
@@ -581,8 +585,8 @@ struct ShaderFragmentOutput {
         let reset = allocateID()
         declarations.append(Instruction(opcode: Op.variable, operands: [resetPointer, reset, 3]))
         annotations.append(Instruction(opcode: Op.decorate, operands: [reset, 30, 1]))
-        instructions[entryIndex].operands.append(reset)
-        if header[1] >= 0x00010400 { instructions[entryIndex].operands.append(coverage) }
+        appendEntryInterfaces([reset], function: function)
+        if header[1] >= 0x00010400 { appendEntryInterfaces([coverage], function: function) }
         if !instructions.contains(where: { $0.opcode == 17 && $0.operands == [40] }) {
             instructions.insert(Instruction(opcode: 17, operands: [40]), at: 0)
         }
@@ -601,7 +605,7 @@ struct ShaderFragmentOutput {
                 Instruction(opcode: Op.decorate, operands: [variable, 33, 4]),
                 Instruction(opcode: Op.decorate, operands: [variable, 43, colorAttachment]),
             ]
-            if header[1] >= 0x00010400 { instructions[entryIndex].operands.append(variable) }
+            if header[1] >= 0x00010400 { appendEntryInterfaces([variable], function: function) }
             destination = variable
         } else {
             destination = nil
@@ -706,7 +710,7 @@ struct ShaderFragmentOutput {
         return try finish(wrapped)
     }
 
-    private mutating func wrapPrimitive(entryIndex: Int, function: UInt32,
+    private mutating func wrapPrimitive(function: UInt32,
                                      interfaces: Set<UInt32>, color: Interface, kind: UInt32,
                                      masked: Bool, preservesHalf: Bool, blend: UInt32?,
                                      colorAttachment: UInt32) throws -> [UInt32] {
@@ -728,7 +732,7 @@ struct ShaderFragmentOutput {
         declarations.append(Instruction(opcode: Op.variable, operands: [inputPointer, position, 1]))
         annotations += [Instruction(opcode: Op.decorate, operands: [position, 30, 3]),
                         Instruction(opcode: Op.decorate, operands: [position, 13])]
-        instructions[entryIndex].operands.append(position)
+        appendEntryInterfaces([position], function: function)
 
         let importID: UInt32
         if let existing = instructions.first(where: {
@@ -784,10 +788,7 @@ struct ShaderFragmentOutput {
             Instruction(opcode: Op.decorate, operands: [geometry, 33, 1]),
             Instruction(opcode: Op.decorate, operands: [geometry, 24]),
         ]
-        if header[1] >= 0x00010400,
-           let entry = instructions.firstIndex(where: {
-               $0.opcode == Op.entryPoint && $0.operands.count >= 2 && $0.operands[1] == function
-           }) { instructions[entry].operands.append(geometry) }
+        if header[1] >= 0x00010400 { appendEntryInterfaces([geometry], function: function) }
         let zero = constant(uint, 0), one = constant(uint, 1), two = constant(uint, 2)
         let zeroFloat = constant(float, Float(0).bitPattern)
         let oneFloat = constant(float, Float(1).bitPattern)
@@ -818,10 +819,7 @@ struct ShaderFragmentOutput {
             if !instructions.contains(where: { $0.opcode == 17 && $0.operands == [40] }) {
                 instructions.insert(Instruction(opcode: 17, operands: [40]), at: 0)
             }
-            if header[1] >= 0x00010400,
-               let entry = instructions.firstIndex(where: {
-                   $0.opcode == Op.entryPoint && $0.operands[1] == function
-               }) { instructions[entry].operands.append(variable) }
+            if header[1] >= 0x00010400 { appendEntryInterfaces([variable], function: function) }
             clip = (image, variable, coordinate)
         } else {
             clip = nil
@@ -846,10 +844,7 @@ struct ShaderFragmentOutput {
             if !instructions.contains(where: { $0.opcode == 17 && $0.operands == [40] }) {
                 instructions.insert(Instruction(opcode: 17, operands: [40]), at: 0)
             }
-            if header[1] >= 0x00010400,
-               let entry = instructions.firstIndex(where: {
-                   $0.opcode == Op.entryPoint && $0.operands[1] == function
-               }) { instructions[entry].operands.append(variable) }
+            if header[1] >= 0x00010400 { appendEntryInterfaces([variable], function: function) }
             destination = (image, variable, coordinate)
         } else {
             destination = nil
