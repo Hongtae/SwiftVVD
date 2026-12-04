@@ -28,15 +28,19 @@ extension RBRenderPass {
             if outputAttachment != 0 { popLayer() }
         }
         let opaque = color.w == 1
+        let vertices = planeVertices(rect, transform: transform, color: color)
+        let predecessor = scissor == nil
+            ? RBThresholdNeighborCoverage.Plane(vertices: vertices, viewport: viewport, scissor: nil)
+            : nil
         guard append(
             shader: .layerPlane,
-            vertices: planeVertices(rect, transform: transform, color: color),
+            vertices: vertices,
             blend: opaque ? .opaque : .premultipliedAlphaBlend,
             state: SIMD2(1090, blendStateBits(opaque: opaque)),
             bounds: inputBounds, scissor: scissor,
             read: opaque ? 0 : 4, write: 4),
               effect.renderInline(in: self, bounds: outputBounds,
-                                  scissor: scissor) else { return false }
+                                  scissor: scissor, predecessor: predecessor) else { return false }
         // Filters consume the accumulated layer before the end spill switches
         // its output back to the receiving attachment.
         popLayer()

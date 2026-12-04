@@ -13,13 +13,15 @@ extension GraphicsContext {
     // Builder consume supported Styles before the raster execution adapter.
     func drawWithPreparedStyle(includingColorMatrix: Bool = false,
                                preparesCustomColor: Bool = false,
+                               preparesAlphaThreshold: Bool = false,
                                content: (GraphicsContext) -> Void) -> Bool {
         let builder = storage.destinationList.builder
         guard recording == nil, builder.profile.rawValue != 0 else { return false }
         let state = storage.state.pointee
         let copyMatrix = includingColorMatrix && blendMode == .copy && state.maskTexture == nil &&
             state.clipScissorRect == nil ? state.style as? RBDisplayList.ColorMatrixStyle : nil
-        guard preparesCustomColor || copyMatrix.map({ !$0.isIdentityColorFilter }) == true ||
+        guard preparesCustomColor || preparesAlphaThreshold ||
+                copyMatrix.map({ !$0.isIdentityColorFilter }) == true ||
                 builder.canPrepare(state.style, blendMode: blendMode,
                                    includingColorMatrix: includingColorMatrix,
                                    includingGaussianBlur: true)
@@ -50,7 +52,8 @@ extension GraphicsContext {
                   builder.canLowerColorMatrix(item, style: copyMatrix) else { return false }
             return receiver.drawPreparedRoot(source.rootLayer, sourceProfile: source.profile) != .rejected
         }
-        if preparesCustomColor || storage.state.pointee.style is RBDisplayList.ColorMatrixStyle ||
+        if preparesCustomColor || preparesAlphaThreshold ||
+            storage.state.pointee.style is RBDisplayList.ColorMatrixStyle ||
             storage.state.pointee.style is RBDisplayList.FilterStyle<RBFilter.GaussianBlur> {
             guard let source = contents.contents else { return true }
             return receiver.drawPreparedCommands(source, receivingProfile: storage.destinationList.builder.profile)

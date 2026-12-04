@@ -3030,7 +3030,6 @@ final class GraphicsContextRenderFrameTests: XCTestCase {
             var first: [UInt8]?
             for replay in [false, true] {
                 let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(device.renderQueue()?.makeCommandBuffer()))
-                commands.captureVertices = true
                 var environment = EnvironmentValues()
                 environment.disableMSAA = !msaa
                 var receiver = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: environment,
@@ -3060,8 +3059,8 @@ final class GraphicsContextRenderFrameTests: XCTestCase {
                     let texture = try XCTUnwrap(pass.colorAttachments.first?.renderTarget)
                     XCTAssertEqual(SIMD2(texture.width, texture.height), index < 3 ? SIMD2(21, 20) : SIMD2(24, 20), key)
                 }
-                let constants = commands.encoders.flatMap(\.drawFragmentConstantUpdates).compactMap { $0 }
-                XCTAssertEqual(constants.filter { $0.count == 100 }.count, 2, key)
+                let blurPasses = commands.encoders.suffix(4).dropFirst().dropLast()
+                XCTAssertEqual(blurPasses.map { $0.drawScissors.count }, [1, 1], key)
                 let pixels = try readGraphicsRGBA8(target, device: device)
                 XCTAssertEqual(pixels.count, reference.count)
                 XCTAssertLessThanOrEqual(zip(pixels, reference).map { abs(Int($0) - Int($1)) }.max()!, 2, key)

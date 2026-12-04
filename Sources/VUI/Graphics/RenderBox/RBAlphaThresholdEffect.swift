@@ -24,9 +24,13 @@ struct RBAlphaThresholdEffect {
 
     func renderInline(in pass: RBRenderPass,
                       bounds: CGRect,
-                      scissor: SIMD4<UInt32>?) -> Bool {
+                      scissor: SIMD4<UInt32>?,
+                      predecessor: RBThresholdNeighborCoverage.Plane?) -> Bool {
         precondition(pass.outputAttachment == 2)
-        return render(in: pass, bounds: bounds, scissor: scissor, shader: .layerThreshold)
+        // The clipped single-rectangle source must stay visible to the
+        // derivative helper lanes while the filter overwrites its attachment.
+        return render(in: pass, bounds: bounds, scissor: scissor, shader: .layerThreshold,
+                      isolatesDerivativeQuads: scissor != nil, predecessor: predecessor)
     }
 
     private func render(in pass: RBRenderPass, bounds: CGRect,
@@ -45,14 +49,19 @@ struct RBAlphaThresholdEffect {
                          sourceChannel | (pass.usesScalarColor ? 4 : 0))
         var data = withUnsafeBytes(of: constants) { Data($0) }
         var receivingShader = shader
+        var coverageScissor = scissor
         var bindings: ShaderBindingSet?
         let layerOutput = pass.outputAttachment == 2
         let format = layerOutput ? pass.layerFormat : pass.colorFormat
-        let plane = layerOutput
+        let plane = layerOutput && shader != .layerThreshold
             ? pass.thresholdPredecessors.flatMap { $0.count == 2 ? $0[1] : nil }
             : predecessor
-        if shader == .taskThreshold, !isolatesDerivativeQuads, sourceChannel == 3,
-           [.rgba8Unorm, .bgra8Unorm].contains(format), let scissor,
+        // A negative minimum also filters transparent pixels. Use the full
+        // pass extent to choose the derivative reads from its single plane.
+        let neighborScissor = scissor ?? (shader == .layerThreshold ? pass.scissor : nil)
+        if shader == .taskThreshold || shader == .layerThreshold,
+           !isolatesDerivativeQuads, sourceChannel == 3,
+           [.rgba8Unorm, .bgra8Unorm].contains(format), let scissor = neighborScissor,
            scissor.z > 0 && scissor.w > 0, bounds == CGRect(
               x: Int(scissor.x), y: Int(scissor.y), width: Int(scissor.z), height: Int(scissor.w)),
            let plane {
@@ -61,6 +70,7 @@ struct RBAlphaThresholdEffect {
             let tiles = SIMD4(coverage.origin.x, coverage.origin.y, coverage.width, UInt32(0))
             withUnsafeBytes(of: (scissor, tiles)) { data.append(contentsOf: $0) }
             receivingShader = .taskThresholdNeighbors
+            coverageScissor = scissor
             bindings = source
         }
         let state = SIMD2(36 | sourceChannel << 6 | (maximum == .infinity ? 512 : 0),
@@ -76,7 +86,7 @@ struct RBAlphaThresholdEffect {
             return append(pass.planeVertices(bounds, transform: pass.pixelToClip,
                                              color: SIMD4(repeating: 1)), bounds: bounds, scissor: scissor)
         }
-        guard let scissor, scissor.z > 0, scissor.w > 0 else { return true }
+        guard let scissor = coverageScissor, scissor.z > 0, scissor.w > 0 else { return true }
 
         // The threshold reads and overwrites its attachment. A second triangle
         // can see the first triangle's output in its derivative helper lanes.
@@ -176,14 +186,15 @@ extension RBAlphaThresholdEffect: RBLayerFilterValue {
         let task = state.context?.pointee.task
         let filter = group.currentFilter?.takeUnretainedValue()
         let readsCompletedPass = filter != nil && task?.pendingFilter === filter && task?.layer.firstFilter !== filter
-        let readsOwnRectangles = filter != nil && task?.layer.firstFilter === filter &&
-            task?.hasHardRectangleThresholdInput == true
+        let readsOwnPrimitives = filter != nil && task?.layer.firstFilter === filter &&
+            (task?.hasHardRectangleThresholdInput == true ||
+             task?.layer.hasSingleSmoothEllipseThreshold == true)
         let predecessor = filter != nil && task?.layer.firstFilter === filter
             ? task?.thresholdPredecessor : nil
         return render(in: pass, bounds: pass.bounds.rect.cgRect, scissor: pass.scissor,
                       shader: .taskThreshold,
                       isolatesDerivativeQuads: readsCompletedPass || group.isolatesThresholdDerivativeQuads ||
-                          readsOwnRectangles, predecessor: predecessor)
+                          readsOwnPrimitives, predecessor: predecessor)
     }
     func executionStyle(bounds: CGRect, using builder: RBDisplayList.Builder) -> RBDisplayList.Style {
         let style = RBDisplayList.AlphaThresholdStyle(builder: builder, effect: self,

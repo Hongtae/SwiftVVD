@@ -108,9 +108,12 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         let factors = maskedCopy ? nil : blend == .normal ? pass.colorBlend :
             blend.colorBlendState(partialCoverage: masked || lowering.mode != 1 && lowering.kind != 1)
         let shaderBlend = factors == nil
-        // Scalar ellipse masks interpolate from framebuffer endpoints on the
-        // raster grid. Keep the receiving viewport and its derivative quads.
-        let rasterViewport = pass.usesScalarColor && lowering.kind == 5
+        // Scalar masks and a Threshold's normalized source store depend on
+        // the ellipse coverage interpolated from the framebuffer raster grid.
+        let snapEllipse = lowering.kind == 5 &&
+            (pass.usesScalarColor || pass.snapsLayerEllipseCoverage ||
+             context.pointee.task.layer.hasSingleSmoothEllipseThreshold)
+        let rasterViewport = snapEllipse
             ? pass.viewport
             : hardViewport ?? RBPrimitiveRaster.viewport(for: lowering, in: pass.viewport)
         let draw = RBPrimitiveColorDraw(lowering: lowering, color: color,

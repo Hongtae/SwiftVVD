@@ -20,15 +20,25 @@ extension GraphicsContext {
         guard styles.count == 1,
             let style = styles[0] as? RBDisplayList.AlphaThresholdStyle,
             style.clips.isEmpty, recordedClips.isEmpty,
-            !fillStyle.isAntialiased,
-            !fillStyle.isEOFilled, case .rect = path.storage,
+            !fillStyle.isEOFilled,
             storage.state.pointee.maskTexture == nil,
             storage.state.pointee.clipScissorRect == nil,
             blendMode == .normal, opacity.isFinite, (0...1).contains(opacity),
-            transform.b == 0, transform.c == 0,
             shading.properties.count == 1,
             case let .color(color) = shading.properties[0]
         else { return false }
+        if fillStyle.isAntialiased, case .ellipse = path.storage,
+           style.effect.minimum > 0, style.effect.canRenderPrepared, style.filterOptions.isEmpty,
+           RBDisplayList.Style.isFiniteInvertible(transform),
+           RBDisplayList.Style.isFiniteInvertible(style.transform) {
+            // The prepared task stores the filtered alpha before composing
+            // the group's opacity, just as it does for a recorded ellipse.
+            return drawWithPreparedStyle(preparesAlphaThreshold: true) {
+                $0.fill(path, with: shading, style: fillStyle)
+            }
+        }
+        guard !fillStyle.isAntialiased, case .rect = path.storage,
+              transform.b == 0, transform.c == 0 else { return false }
         let resolved = color.resolve(in: environment)
         guard
             [resolved.red, resolved.green, resolved.blue, resolved.opacity]

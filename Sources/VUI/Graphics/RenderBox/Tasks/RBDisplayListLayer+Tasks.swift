@@ -9,6 +9,17 @@ import Foundation
 import VVD
 
 extension RBDisplayList.Layer {
+    var hasSingleSmoothEllipseThreshold: Bool {
+        guard let threshold = firstFilter as? RBDisplayList.GenericFilter<RBAlphaThresholdEffect>,
+              threshold.next == nil, threshold.filter.minimum > 0,
+              let paint = singleItem as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color>,
+              paint.style == nil, paint.blendMode == .normal, paint.clip == nil
+        else { return false }
+        let coverage = paint.coverage
+        return coverage.kind == 5 && coverage.mode == 0 && coverage.flags == 0 &&
+            coverage.strokeWidth == 0 && coverage.blurDistance == 0
+    }
+
     var hasSingleHardRectangleThreshold: Bool {
         guard let threshold = firstFilter as? RBDisplayList.GenericFilter<RBAlphaThresholdEffect>,
               threshold.next == nil,
@@ -151,12 +162,22 @@ extension RBDisplayList.Layer {
 
 extension RBDisplayList.LayerTask {
     var thresholdPredecessorItem: RBDisplayList.Item? {
+        guard clearsRegion,
+              let threshold = pendingFilter as? RBDisplayList.GenericFilter<RBAlphaThresholdEffect>,
+              threshold === layer.firstFilter, let first = firstItem else { return nil }
+        // Threshold reads the source plane in the same task. Subsequent
+        // Gaussian passes read the result after that task has completed.
+        if threshold.next is RBDisplayList.GenericFilter<RBFilter.GaussianBlur>,
+           first.next == nil,
+           let plane = first.value.recordedItem as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color>,
+           plane.style == nil, plane.clip == nil, plane.blendMode == .normal,
+           plane.coverage.kind == 1 || Self.isHardRectangle(plane.coverage) {
+            return plane
+        }
         // The inline child completes its matrix and Spill before the
         // task's final source-over rectangle.
-        guard clearsRegion,
-              pendingFilter is RBDisplayList.GenericFilter<RBAlphaThresholdEffect>,
-              pendingFilter === layer.firstFilter, pendingFilter?.next == nil,
-              let first = firstItem, case let .spill(begin) = first.value, begin.pointee.starts,
+        guard threshold.next == nil,
+              case let .spill(begin) = first.value, begin.pointee.starts,
               let paint = first.next, paint.value.recordedItem != nil,
               let spill = paint.next, case let .spill(end) = spill.value, !end.pointee.starts,
               let matrix = end.pointee.filter?.takeUnretainedValue(),
@@ -263,17 +284,19 @@ extension RBDisplayList.LayerTask {
                 bounds = context.pointee.bounds
                 if let clip = item.clip { bounds.intersect(RBBounds(clip.bounds)) }
             }
+            let ellipseThreshold = layer.hasSingleSmoothEllipseThreshold
             let begin = state.heap.emplace(RBDisplayList.SpillItem(starts: true, flags: layer.flags,
                 alpha: 1, blend: .layerStart(flags: layer.flags), bounds: bounds, clip: nil, filter: nil,
-                isolatesThresholdDerivativeQuads: false,
+                isolatesThresholdDerivativeQuads: false, snapsEllipseCoverage: ellipseThreshold,
                 tracksThresholdPredecessors: layer.firstFilter is RBDisplayList.GenericFilter<RBAlphaThresholdEffect> &&
                     layer.firstFilter?.next == nil))
             let end = state.heap.emplace(RBDisplayList.SpillItem(starts: false, flags: layer.flags,
                 alpha: item.alpha, blend: RBBlendFunction(blendMode: item.blendMode)!, bounds: bounds,
                 clip: item.clip.map { .passUnretained($0) },
                 filter: layer.firstFilter.map { .passUnretained($0) },
-                isolatesThresholdDerivativeQuads: layer.hasSingleHardRectangleThreshold ||
-                    child.hasHardRectangleThresholdInput,
+                isolatesThresholdDerivativeQuads: ellipseThreshold ||
+                    layer.hasSingleHardRectangleThreshold || child.hasHardRectangleThresholdInput,
+                snapsEllipseCoverage: false,
                 tracksThresholdPredecessors: false))
             appendItem(.spill(begin), tail: &tail)
             count += 1

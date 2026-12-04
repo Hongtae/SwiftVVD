@@ -82,6 +82,7 @@ final class RBRenderPass {
     let colorSpace: RBColorSpace
     var blendsThresholdInput = false
     private(set) var outputAttachment = 0
+    private(set) var snapsLayerEllipseCoverage = false
     private(set) var thresholdPredecessors: [RBThresholdNeighborCoverage.Plane]?
     var queue: RBRenderQueue?
     var readMask: UInt8 = 0
@@ -500,13 +501,15 @@ final class RBRenderPass {
         return true
     }
 
-    func pushLayer(tracksThresholdPredecessors: Bool = false) {
+    func pushLayer(tracksThresholdPredecessors: Bool = false, snapsEllipseCoverage: Bool = false) {
         outputAttachment = 2
+        snapsLayerEllipseCoverage = snapsEllipseCoverage
         thresholdPredecessors = tracksThresholdPredecessors ? [] : nil
     }
 
     func popLayer() {
         outputAttachment = 0
+        snapsLayerEllipseCoverage = false
         thresholdPredecessors = nil
     }
 
