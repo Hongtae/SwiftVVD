@@ -112,6 +112,10 @@ class RenderDeviceResources {
         if rs.colorOutput == 2 {
             guard let fragment = shader.layerFragmentFunction else { return nil }
             pipelineDescriptor.fragmentFunction = fragment
+        } else if let fragment = shader.clearStoreFragmentFunction,
+                  rs.sampleCount == 1, rs.blendState == .premultipliedAlphaBlend,
+                  (rs.shader == .layerPlane ? rs.layerFormat : rs.colorFormat) == .rgba8Unorm {
+            pipelineDescriptor.fragmentFunction = fragment
         } else {
             pipelineDescriptor.fragmentFunction = shader.fragmentFunction
         }

@@ -100,7 +100,11 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
                 "primitive_coverage_depth", "primitive_coverage_inverse_depth"]
             let attachmentShaders = ["primitive_blend_color", "primitive_masked_blend_color",
                 "primitive_blend_gradient_task"]
-            let fixedFloatShaders = ["primitive_gradient_task.rte16.p16c.frag", "primitive_gradient_task_layer.rte16.p16c.frag"]
+            var fixedFloatShaders = ["primitive_gradient_task.rte16.p16c.frag",
+                                     "primitive_gradient_task_layer.rte16.p16c.frag"]
+            if !half && device.features.contains(.colorAttachmentInput) {
+                fixedFloatShaders.append("plane_color_clear_store.frag")
+            }
             XCTAssertEqual(Set(outputs.keys), Set(colorShaders.map { shaderName($0) } + coverageShaders.map { shaderName($0) } +
                 attachmentShaders.map { shaderName($0, halfArithmetic: true) } + fixedFloatShaders))
             // Framebuffer fetch requires matching Float input/output types,

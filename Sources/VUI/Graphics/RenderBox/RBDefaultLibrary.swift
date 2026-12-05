@@ -15,6 +15,7 @@ final class RBDefaultLibrary: Sendable {
         let vertexFunction: VVD.ShaderFunction
         let fragmentFunction: VVD.ShaderFunction?
         var layerFragmentFunction: VVD.ShaderFunction? = nil
+        var clearStoreFragmentFunction: VVD.ShaderFunction? = nil
     }
 
     let shaderFunctions: [_Shader: ShaderFunctions]
@@ -156,7 +157,9 @@ final class RBDefaultLibrary: Sendable {
         shaderFunctions[.vertexColor] = try loadFragmentFunction("vertex_color.frag")
         shaderFunctions[.passPlane] = try loadFragmentFunction(primitiveOutputUsesFloat16
             ? "pass_plane.16.frag" : "pass_plane.frag")
-        if !primitiveOutputUsesFloat16 && device.features.contains(.colorAttachmentInput) {
+        let supportsWidePlaneAttachmentRead = !primitiveOutputUsesFloat16 &&
+            device.features.contains(.colorAttachmentInput)
+        if supportsWidePlaneAttachmentRead {
             shaderFunctions[.passPlaneSourceOver] = try loadFragmentFunction("pass_plane_source_over.frag")
         }
         shaderFunctions[.vertexColorLinear] = try loadFragmentFunction("vertex_color_linear.frag")
@@ -184,6 +187,10 @@ final class RBDefaultLibrary: Sendable {
         }
         shaderFunctions[.planeColor] = try loadFragmentFunction(primitiveOutputUsesFloat16
             ? "plane_color.16.frag" : "plane_color.frag")
+        if supportsWidePlaneAttachmentRead {
+            shaderFunctions[.planeColor]?.clearStoreFragmentFunction =
+                try loadShader("plane_color_clear_store.frag")
+        }
         shaderFunctions[.pathBlendColorTask] = ShaderFunctions(
             vertexFunction: try loadShader("path_paint_task.vert"),
             fragmentFunction: try loadShader(primitiveOutputUsesFloat16
@@ -304,6 +311,10 @@ final class RBDefaultLibrary: Sendable {
             try loadFragmentFunction("filter_resolve_linear.frag")
         shaderFunctions[.layerPlane] = try loadFragmentFunction(
             "layer_plane.frag")
+        if device.features.contains(.colorAttachmentInput) {
+            shaderFunctions[.layerPlane]?.clearStoreFragmentFunction =
+                try loadShader("layer_plane_clear_store.frag")
+        }
         shaderFunctions[.layerThreshold] = try loadFragmentFunction(
             "layer_threshold.p16c.frag")
         shaderFunctions[.layerSpill] = try loadFragmentFunction(primitiveOutputUsesFloat16
