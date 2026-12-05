@@ -104,6 +104,7 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
                                      "primitive_gradient_task_layer.rte16.p16c.frag"]
             if !half && device.features.contains(.colorAttachmentInput) {
                 fixedFloatShaders.append("plane_color_clear_store.frag")
+                fixedFloatShaders.append("primitive_ellipse_layer.frag")
             }
             XCTAssertEqual(Set(outputs.keys), Set(colorShaders.map { shaderName($0) } + coverageShaders.map { shaderName($0) } +
                 attachmentShaders.map { shaderName($0, halfArithmetic: true) } + fixedFloatShaders))

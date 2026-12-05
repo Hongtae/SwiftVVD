@@ -130,6 +130,10 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         } else if pass.usesScalarColor {
             shader = masked ? .primitiveMaskedScalarColor :
                 draw.shader == .primitiveColorHard ? .primitiveScalarColorHard : .primitiveScalarColor
+        } else if !masked, draw.shader == .primitiveColor, lowering.kind == 5, lowering.mode == 0,
+                  pass.outputAttachment == 2, pass.layerFormat == .rgba8Unorm,
+                  factors == .premultipliedAlphaBlend, pass.deviceResources.hasPrimitiveEllipseLayer {
+            shader = .primitiveEllipseLayer
         } else {
             shader = masked ? .primitiveMaskedColor : draw.shader
         }

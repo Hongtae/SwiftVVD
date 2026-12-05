@@ -55,6 +55,7 @@ enum _Shader {
     case primitiveConicGradient
     case planeColor
     case primitiveColor
+    case primitiveEllipseLayer
     case primitiveColorHard
     case primitiveColorStroke
     case primitiveColorInverse
@@ -244,7 +245,7 @@ extension _Shader {
 extension _Shader {
     var supportsLayerOutput: Bool {
         switch self {
-        case .primitiveColor, .primitiveColorHard, .primitiveColorStroke, .primitiveColorInverse,
+        case .primitiveColor, .primitiveEllipseLayer, .primitiveColorHard, .primitiveColorStroke, .primitiveColorInverse,
              .primitiveMaskedColor, .taskImage, .pathColorTask, .pathEvenOddColorTask, .pathBlendColorTask,
              .glyphColorMaskTask, .glyphColorPlaneTask,
              .primitiveGradientTask, .pathGradientTask, .pathImageTask, .taskColorMatrix, .taskThreshold, .taskThresholdNeighbors, .textureThreshold, .textureThresholdMasked, .layerImage, .layerImageMasked, .layerImageFiltered, .layerImageFilteredMasked: true

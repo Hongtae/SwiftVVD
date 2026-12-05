@@ -21,6 +21,7 @@ class RenderDeviceResources {
         !device.features.isSuperset(of: [.float16Arithmetic, .float16InputOutput])
     }
     var hasSourceOverPlane: Bool { shaderFunctions[.passPlaneSourceOver] != nil }
+    var hasPrimitiveEllipseLayer: Bool { shaderFunctions[.primitiveEllipseLayer] != nil }
     private let shaderFunctions: [_Shader: ShaderFunctions]
 
     let bindingLayout1: ShaderBindingSetLayout  // 1 texture layout
@@ -247,6 +248,7 @@ class RenderDeviceResources {
         }
         pipelineDescriptor.primitiveTopology =
                 rs.shader == .primitiveColor ||
+                rs.shader == .primitiveEllipseLayer ||
                 rs.shader == .primitiveColorHard ||
                 rs.shader == .primitiveColorStroke ||
                 rs.shader == .primitiveColorInverse ||

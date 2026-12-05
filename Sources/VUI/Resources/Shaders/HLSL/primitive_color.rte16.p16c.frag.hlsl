@@ -66,7 +66,12 @@ struct Constants
 [[vk::push_constant]] ConstantBuffer<Constants> constants;
 
 // Keep each coverage rounding point without requiring a 16-bit shader feature.
+#ifdef INTEGER_HALF_ROUNDING
+#include "half_rounding.hlsli"
+float roundHalf(float x) { return round_to_half_rte(x); }
+#else
 float roundHalf(float x) { return f16tof32(f32tof16(x)); }
+#endif
 float cubic(float t) { return roundHalf(roundHalf(t * t) * roundHalf(mad(t, -2.0, 3.0))); }
 
 #include "primitive_distance.hlsli"

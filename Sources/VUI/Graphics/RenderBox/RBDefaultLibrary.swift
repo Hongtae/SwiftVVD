@@ -325,6 +325,11 @@ final class RBDefaultLibrary: Sendable {
 
         // Color output is part of the pipeline identity. Coverage-only
         // functions keep attachment one regardless of the current layer.
+        if supportsWidePlaneAttachmentRead {
+            shaderFunctions[.primitiveEllipseLayer] = ShaderFunctions(
+                vertexFunction: vertexFunction, fragmentFunction: nil,
+                layerFragmentFunction: try loadShader("primitive_ellipse_layer.frag"))
+        }
         for (shader, name, halfName) in [
             (_Shader.primitiveColor, "primitive_color_layer.rte16.p16c.frag",
              "primitive_color_layer.16.rte16.p16c.frag"),
