@@ -66,7 +66,8 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         let commandState = SIMD2<UInt32>(0,
                                         blendBits | (masked ? 16384 : 0))
         let draw = RBCustomPrimitiveDraw(lowering: lowering, transform: geometry,
-                                        coordinates: coordinates, viewport: pass.viewport)
+                                        coordinates: coordinates, viewport: pass.viewport,
+                                        reconstructsLineY: coverage.kind == 7 && !masked)
         // Smooth copy/clear mixes the unmodified paint and destination using
         // geometry coverage. Hard coverage retains its fixed blend factors.
         let factors = blend == .normal ? pass.colorBlend :
@@ -95,7 +96,7 @@ private struct RBCustomPrimitiveDraw {
     let bounds: CGRect
 
     init(lowering: RBCoverage.Primitive.Lowering, transform: CGAffineTransform,
-         coordinates: [SIMD2<Float>], viewport: CGRect) {
+         coordinates: [SIMD2<Float>], viewport: CGRect, reconstructsLineY: Bool) {
         let matrix = lowering.pixelTransform ?? transform
         let sx = 2 / Float(viewport.width), sy = -2 / Float(viewport.height)
         let x = Float(matrix.tx.addingProduct(matrix.a, lowering.frame.minX)
@@ -131,8 +132,30 @@ private struct RBCustomPrimitiveDraw {
                      corner(inset.w / unitWidth, 1 - inset.w, -halfWidth + inset.w, 0.5 - inset.w)]
         }
         vertices = mesh
+        var inverseHeight: Float = 0
+        var corners = lowering.cornerRadii
+        if reconstructsLineY, lowering.kind == 3, lowering.mode == 1,
+           inset == .zero, let rasterViewport,
+           mesh[0].position.1 == mesh[1].position.1, mesh[2].position.1 == mesh[3].position.1,
+           mesh[0].position.0 == mesh[3].position.0, mesh[1].position.0 == mesh[2].position.0 {
+            // Use the snapped quad's framebuffer endpoints for the hard
+            // coverage coordinate. Paint keeps its submitted vertex values.
+            let halfViewportHeight = -0.5 * Float(rasterViewport.height)
+            let originY = Float(rasterViewport.midY)
+            let y0 = originY.addingProduct(mesh[0].position.1, halfViewportHeight)
+            let y1 = originY.addingProduct(mesh[3].position.1, halfViewportHeight)
+            let height = y1 - y0
+            let scale = 1 / height
+            if height.isFinite, scale.isFinite, scale != 0 {
+                corners.w = y0.addingProduct(0.5, height)
+                inverseHeight = scale
+            }
+        }
+        // Round coverage uses only the first radius. The fourth mode and
+        // radius components carry the signed Y scale and center for a line.
         constants = [SIMD4(lowering.edges.x, lowering.edges.y, lowering.cornerRadii.x, lowering.alpha),
-                     SIMD4(Float(lowering.kind), Float(lowering.mode), lowering.strokeRadius, 0), lowering.cornerRadii]
+                     SIMD4(Float(lowering.kind), Float(lowering.mode), lowering.strokeRadius, inverseHeight),
+                     corners]
         hasInnerMesh = inset != .zero
         bounds = CGRect(x: Int(lowering.drawBounds.origin.x), y: Int(lowering.drawBounds.origin.y),
                         width: Int(lowering.drawBounds.size.x), height: Int(lowering.drawBounds.size.y))

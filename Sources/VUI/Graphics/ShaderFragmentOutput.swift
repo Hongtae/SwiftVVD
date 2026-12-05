@@ -39,8 +39,10 @@ struct ShaderFragmentOutput {
         static let imageRead: UInt32 = 98
         static let convertFToU: UInt32 = 109
         static let convertUToF: UInt32 = 112
+        static let bitcast: UInt32 = 124
         static let iAdd: UInt32 = 128
         static let fAdd: UInt32 = 129
+        static let iSub: UInt32 = 130
         static let fSub: UInt32 = 131
         static let iMul: UInt32 = 132
         static let fMul: UInt32 = 133
@@ -51,6 +53,8 @@ struct ShaderFragmentOutput {
         static let fOrdEqual: UInt32 = 180
         static let fOrdLessThan: UInt32 = 184
         static let shiftRightLogical: UInt32 = 194
+        static let shiftLeftLogical: UInt32 = 196
+        static let bitwiseOr: UInt32 = 197
         static let bitwiseAnd: UInt32 = 199
         static let fwidth: UInt32 = 209
         static let functionReturn: UInt32 = 253
@@ -219,6 +223,21 @@ struct ShaderFragmentOutput {
         }
     }
 
+    private mutating func fragmentPosition(function: UInt32, interfaces: Set<UInt32>,
+                                           float4: UInt32, pointer: UInt32) throws -> Interface {
+        if let existing = interface(storage: 1, decoration: 11, value: 15, ids: interfaces) {
+            guard isFloat4(existing.type) else {
+                throw Failure.unsupportedInterface("fragment coordinates must contain a float4")
+            }
+            return existing
+        }
+        let id = allocateID()
+        declarations.append(Instruction(opcode: Op.variable, operands: [pointer, id, 1]))
+        annotations.append(Instruction(opcode: Op.decorate, operands: [id, 11, 15]))
+        appendEntryInterfaces([id], function: function)
+        return Interface(variable: id, member: nil, type: float4)
+    }
+
     private mutating func appendEntryInterfaces(_ variables: [UInt32], function: UInt32) {
         // The body is shared by every declaration of this function, including aliases.
         for index in instructions.indices where instructions[index].opcode == Op.entryPoint &&
@@ -310,19 +329,8 @@ struct ShaderFragmentOutput {
         let float4 = type(Op.typeVector, [float, 4])
         let outputPointer = type(Op.typePointer, [3, float4])
         let inputPointer = type(Op.typePointer, [1, float4])
-        let position: Interface
-        if let existing = interface(storage: 1, decoration: 11, value: 15, ids: interfaces) {
-            guard isFloat4(existing.type) else {
-                throw Failure.unsupportedInterface("fragment coordinates must contain a float4")
-            }
-            position = existing
-        } else {
-            let id = allocateID()
-            declarations.append(Instruction(opcode: Op.variable, operands: [inputPointer, id, 1]))
-            annotations.append(Instruction(opcode: Op.decorate, operands: [id, 11, 15]))
-            appendEntryInterfaces([id], function: function)
-            position = Interface(variable: id, member: nil, type: float4)
-        }
+        let position = try fragmentPosition(function: function, interfaces: interfaces,
+                                            float4: float4, pointer: inputPointer)
         var importID: UInt32
         if let existing = instructions.first(where: {
             $0.opcode == Op.extInstImport && String(decoding: $0.operands.dropFirst().flatMap { word in
@@ -733,6 +741,15 @@ struct ShaderFragmentOutput {
         annotations += [Instruction(opcode: Op.decorate, operands: [position, 30, 3]),
                         Instruction(opcode: Op.decorate, operands: [position, 13])]
         appendEntryInterfaces([position], function: function)
+        let pixelPosition: (input: Interface, pointer: UInt32)?
+        if kind == 3, preservesHalf, !masked {
+            let pointer = type(Op.typePointer, [1, float4])
+            let input = try fragmentPosition(function: function, interfaces: interfaces,
+                                             float4: float4, pointer: pointer)
+            pixelPosition = (input, pointer)
+        } else {
+            pixelPosition = nil
+        }
 
         let importID: UInt32
         if let existing = instructions.first(where: {
@@ -881,7 +898,21 @@ struct ShaderFragmentOutput {
                 let mode = emit(Op.load, float4, [modeAddress])
                 let cornersAddress = emit(Op.accessChain, vectorPointer, [geometry, two])
                 let corners = emit(Op.load, float4, [cornersAddress])
-                let coordinates = emit(Op.load, float2, [position])
+                var coordinates = emit(Op.load, float2, [position])
+                if let pixelPosition {
+                    let input = pixelPosition.input
+                    let address = input.member.map {
+                        emit(Op.accessChain, pixelPosition.pointer, [input.variable, constant(uint, $0)])
+                    } ?? input.variable
+                    let pixel = emit(Op.load, float4, [address])
+                    let scale = component(mode, 3)
+                    let center = component(corners, 3)
+                    let relativeY = emit(Op.fSub, float, [component(pixel, 1), center])
+                    let pixelY = emit(Op.fMul, float, [relativeY, scale])
+                    let useVarying = emit(Op.fOrdEqual, boolean, [scale, zeroFloat])
+                    let y = emit(Op.select, float, [useVarying, component(coordinates, 1), pixelY])
+                    coordinates = emit(Op.compositeConstruct, float2, [component(coordinates, 0), y])
+                }
                 let absolute = emit(Op.extInst, float2, [importID, 4, coordinates])
                 let edges = emit(Op.compositeConstruct, float2, [component(shape, 0), component(shape, 1)])
                 let q = emit(Op.fSub, float2, [absolute, edges])
@@ -993,8 +1024,44 @@ struct ShaderFragmentOutput {
                         zeroFloat, oneFloat]))
                     factor = area
                 } else {
-                    let threshold = half(emit(Op.fMul, float, [half(emit(Op.fwidth, float, [distance])), halfFloat]))
-                    let inside = emit(Op.fOrdLessThan, boolean, [distance, threshold])
+                    let width = emit(Op.fwidth, float, [distance])
+                    let threshold = half(emit(Op.fMul, float, [half(width), halfFloat]))
+                    var hardThreshold = threshold
+                    if kind == 3, preservesHalf, !masked {
+                        // Scaling the packed derivative retains the first Half
+                        // rounding through the strict prepared-coverage test.
+                        let pair = emit(Op.compositeConstruct, float2, [width, zeroFloat])
+                        let packed = emit(Op.extInst, uint, [importID, 58, pair])
+                        let magnitude = emit(Op.bitwiseAnd, uint, [packed, constant(uint, 0x7fff)])
+                        let exponent = emit(Op.shiftRightLogical, uint, [magnitude, constant(uint, 10)])
+                        let special = emit(Op.iEqual, boolean, [exponent, constant(uint, 31)])
+                        let isTiny = emit(Op.iEqual, boolean,
+                            [emit(Op.shiftRightLogical, uint, [exponent, one]), zero])
+                        let truncated = emit(Op.shiftRightLogical, uint, [magnitude, one])
+                        // Subnormal results round to nearest-even. A finite
+                        // normal result only needs an exponent decrement.
+                        let tieOdd = emit(Op.iEqual, boolean,
+                            [emit(Op.bitwiseAnd, uint, [magnitude, constant(uint, 3)]), constant(uint, 3)])
+                        let tiny = emit(Op.iAdd, uint, [truncated, emit(Op.select, uint, [tieOdd, one, zero])])
+                        let normal = emit(Op.iSub, uint, [magnitude, constant(uint, 1024)])
+                        let scaled = emit(Op.select, uint, [special, magnitude,
+                            emit(Op.select, uint, [isTiny, tiny, normal])])
+                        let scaledExponent = emit(Op.shiftRightLogical, uint, [scaled, constant(uint, 10)])
+                        let isSubnormal = emit(Op.iEqual, boolean, [scaledExponent, zero])
+                        let mantissa = emit(Op.bitwiseAnd, uint, [scaled, constant(uint, 1023)])
+                        let subnormal = emit(Op.fMul, float, [emit(Op.convertUToF, float, [mantissa]),
+                            constant(float, Float(0x1p-24).bitPattern)])
+                        let exponentOffset = emit(Op.select, uint,
+                            [special, constant(uint, 224 << 10), constant(uint, 112 << 10)])
+                        let normalBits = emit(Op.shiftLeftLogical, uint,
+                            [emit(Op.iAdd, uint, [scaled, exponentOffset]), constant(uint, 13)])
+                        let unsignedBits = emit(Op.select, uint,
+                            [isSubnormal, emit(Op.bitcast, uint, [subnormal]), normalBits])
+                        let sign = emit(Op.shiftLeftLogical, uint,
+                            [emit(Op.bitwiseAnd, uint, [packed, constant(uint, 0x8000)]), constant(uint, 16)])
+                        hardThreshold = emit(Op.bitcast, float, [emit(Op.bitwiseOr, uint, [unsignedBits, sign])])
+                    }
+                    let inside = emit(Op.fOrdLessThan, boolean, [distance, hardThreshold])
                     let hard = emit(Op.select, float, [inside, oneFloat, zeroFloat])
                     let t = half(emit(Op.extInst, float, [importID, 43,
                         half(emit(Op.fDiv, float, [half(emit(Op.fSub, float, [threshold, half(distance)])),
