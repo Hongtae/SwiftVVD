@@ -10,6 +10,9 @@
 #endif
 
 #define HARD_COVERAGE
+#if defined(IMAGE_COVERAGE) && defined(AFFINE_IMAGE_COORDINATES)
+#define IMAGE_HARD_HALF_THRESHOLD
+#endif
 #define IMAGE_PAINT
 #define primitive_color task_image_shape
 #include "primitive_color.rte16.p16c.frag.hlsl"

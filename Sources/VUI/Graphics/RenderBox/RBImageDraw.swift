@@ -14,6 +14,7 @@ struct RBImageDraw {
     let vertices: [_Vertex]
     let constants: Data
     let hasInnerMesh: Bool
+    let hasHardRectangle: Bool
     let hasPartialCoverage: Bool
     let bounds: CGRect
 
@@ -56,6 +57,7 @@ struct RBImageDraw {
         withUnsafeBytes(of: window) { constants.append(contentsOf: $0) }
         self.constants = constants
         hasInnerMesh = geometry.hasInnerMesh
+        hasHardRectangle = lowering.kind == 2 && lowering.mode == 1
         hasPartialCoverage = lowering.mode != 1 && lowering.kind != 1
         bounds = geometry.bounds
     }

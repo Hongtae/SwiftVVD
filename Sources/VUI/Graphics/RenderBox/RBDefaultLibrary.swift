@@ -16,6 +16,7 @@ final class RBDefaultLibrary: Sendable {
         let fragmentFunction: VVD.ShaderFunction?
         var layerFragmentFunction: VVD.ShaderFunction? = nil
         var clearStoreFragmentFunction: VVD.ShaderFunction? = nil
+        var layerClearStoreFragmentFunction: VVD.ShaderFunction? = nil
     }
 
     let shaderFunctions: [_Shader: ShaderFunctions]
@@ -157,6 +158,9 @@ final class RBDefaultLibrary: Sendable {
         shaderFunctions[.vertexColor] = try loadFragmentFunction("vertex_color.frag")
         shaderFunctions[.passPlane] = try loadFragmentFunction(primitiveOutputUsesFloat16
             ? "pass_plane.16.frag" : "pass_plane.frag")
+        if device.features.contains(.colorAttachmentInput) {
+            shaderFunctions[.passPlane]?.clearStoreFragmentFunction = try loadShader("pass_plane_clear_store.frag")
+        }
         let supportsWidePlaneAttachmentRead = !primitiveOutputUsesFloat16 &&
             device.features.contains(.colorAttachmentInput)
         if supportsWidePlaneAttachmentRead {
@@ -372,6 +376,11 @@ final class RBDefaultLibrary: Sendable {
         ] {
             shaderFunctions[shader]?.layerFragmentFunction = try loadShader(
                 primitiveOutputUsesFloat16 ? halfName : name)
+        }
+
+        if device.features.contains(.colorAttachmentInput) {
+            shaderFunctions[.primitiveMaskedColor]?.layerClearStoreFragmentFunction =
+                try loadShader("primitive_masked_color_layer_clear_store.rte16.p16c.frag")
         }
 
         shaderFunctions[.textureThreshold] = ShaderFunctions(vertexFunction: vertexFunction,

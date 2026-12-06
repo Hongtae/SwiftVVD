@@ -40,7 +40,7 @@ final class GraphicsContextBitmapClipPrecisionTests: XCTestCase {
 
     @MainActor
     func testInverseImageClipGeometryAndOpacity() async throws {
-        try await check(Array(16..<48))
+        try await check(Array(16...rotatedBitmapClipScene))
     }
 
     func testInverseImageClipKeepsExpandedDistanceGeometry() throws {
@@ -77,11 +77,14 @@ final class GraphicsContextBitmapClipPrecisionTests: XCTestCase {
         }
     }
 }
+private let rotatedBitmapClipScene = 48
+
 private func drawBitmapClip(_ context: inout GraphicsContext, scene: Int) {
-    let opacity = [0.125, 0.33, 0.5, 0.8][scene % 4]
+    let rotatedRectangle = scene == rotatedBitmapClipScene
+    let opacity = [0.125, 0.33, 0.5, 0.8][rotatedRectangle ? 3 : scene % 4]
     let color = Color(.sRGB, red: 0.17, green: 0.63, blue: 0.91, opacity: opacity)
     let control = scene - 16
-    let bounds = scene < 16 ? CGRect(x: 2, y: 2, width: 8, height: 4) : [
+    let bounds = scene < 16 || rotatedRectangle ? CGRect(x: 2, y: 2, width: 8, height: 4) : [
         CGRect(x: 1, y: 1, width: 6, height: 4),
         CGRect(x: 3, y: 1, width: 6, height: 6),
         CGRect(x: 2, y: 3, width: 8, height: 2),
@@ -108,7 +111,9 @@ private func drawBitmapClip(_ context: inout GraphicsContext, scene: Int) {
         let clipOpacity = scene < 16 ? (scene >= 12 ? 0.37 : 1) : (control / 8 % 2 == 0 ? 1 : 0.37)
         let inverse = scene >= 16 || (scene >= 8 && scene < 12)
         context.clipToLayer(opacity: clipOpacity, options: inverse ? .inverse : []) { mask in
-            if scene >= 16 {
+            if rotatedRectangle {
+                mask.concatenate(CGAffineTransform(a: 1, b: 0.25, c: -0.25, d: 1, tx: 0.25, ty: -0.5))
+            } else if scene >= 16 {
                 switch control % 8 {
                 case 4: mask.translateBy(x: 0.5, y: -0.5)
                 case 5: mask.scaleBy(x: 0.75, y: 1.25)
@@ -172,4 +177,5 @@ private let references = [
     "K6Hq/yuh6v8roer/K6Hq/yuh6v8roer/K6Hq/yuh6v8roer/K6Hq/yuh6v8roer/K6Hq/yuh6v8roer/K6Hq/yuh6v8roer/K6Hq/yuh6v8roer/K6Hq/yuh6v8roer/K6Hq/yuf5/8pn+j/K6Lo/yqj6v8roOj/K6Dm/yuh6v8roer/K6Hq/yuh6v8roer/K6Hq/yuf5/8pn+j/K6Lo/yqj6v8roOj/K6Dm/yuh6v8roer/K6Hq/yuh6v8roer/K6Hq/yuf5/8pn+j/K6Lo/yqj6v8roOj/K6Dm/yuh6v8roer/K6Hq/yuh6v8roer/K6Hq/yuf5/8pn+j/K6Lo/yqj6v8roOj/K6Dm/yuh6v8roer/K6Hq/yuh6v8roer/K6Hq/yuf5/8pn+j/K6Lo/yqj6v8roOj/K6Dm/yuh6v8roer/K6Hq/yuh6v8roer/K6Hq/yuf5/8pn+j/K6Lo/yqj6v8roOj/K6Dm/yuh6v8roer/K6Hq/yuh6v8roer/",
     "LJ/n/yyf5/8sn+f/LJ/n/yyf5/8sn+f/LJ/n/yyf5/8sn+f/LJ/n/yyf5/8sn+f/LJ/n/y2i6f8sn+f/LJ/n/yyf5/8sn+f/LJ/n/yyf5/8sn+f/LJ/n/yyf5/8sn+f/LJ/n/y2i6f8toun/K6Lo/yuh6P8roOf/K6Hp/yqf6P8qoOf/LJ/n/yyf5/8sn+f/LJ/n/y2i6f8toun/LKHo/yyg6P8roOf/K6Do/yuh5/8roej/LJ/n/yyf5/8sn+f/LJ/n/yyf5/8toun/LaLq/y2g5/8roen/K6Lo/yug6f8roOj/LJ/n/yyf5/8sn+f/LJ/n/yyf5/8toun/K6Hn/yqf5/8roef/K5/o/yug5/8souj/LJ/n/yyf5/8sn+f/LJ/n/y2i6f8sn+f/LJ/n/yyf5/8sn+f/LJ/n/yyf5/8sn+f/LJ/n/yyf5/8sn+f/LJ/n/yyf5/8sn+f/LJ/n/yyf5/8sn+f/LJ/n/yyf5/8sn+f/LJ/n/yyf5/8sn+f/",
     "LKDp/yyg6f8soOn/LKDp/yyg6f8soOn/LKDp/yyg6f8soOn/LKDp/yyg6f8soOn/LKDp/yyg6f8soOn/LKDp/yyg6f8soOn/LKDp/yyg6f8soOn/LKDp/yyh6f8soOn/LKDp/yyg6f8soOn/LKHo/yuh6P8soej/K6Hp/yyh6P8roef/LKHp/yyh6f8soOn/LKDp/yyg6f8soOn/LKHo/yuh6P8soej/K6Hp/yyh6P8roef/LKHp/yyh6f8soOn/LKDp/yyg6f8soOn/LKHo/yuh6P8soej/K6Hp/yyh6P8roef/LKHp/yyh6f8soOn/LKDp/yyg6f8soOn/LKHo/yuh6P8soej/K6Hp/yyh6P8roef/LKHp/yyh6f8soOn/LKDp/yyg6f8soOn/LKDp/yyg6f8soOn/LKDp/yyg6f8soOn/LKDp/yyh6f8soOn/LKDp/yyg6f8soOn/LKDp/yyg6f8soOn/LKDp/yyg6f8soOn/LKDp/yyg6f8soOn/",
+    "I4C6zCOAuswjgLrMI4C6zCOAuswjgLrMI4C6zCOAuswjgLrMI4C6zCOAuswjgLrMI4C6zAAAAAAjgLrMI4C6zCOAuswjgLrMI4C6zCOAuswjgLrMI4C6zCOAuswjgLrMI4C6zAAAAAAAAAAABxkjJw82T1YUSmx2I4C6zCOAuswjgLrMI4C6zCOAuswjgLrMI4C6zAAAAAABAgMDCSAuMxE+WmMVTnF8GV2HlB1tnawhfLPEI4C6zCOAuswjgLrMAAAAAAAAAAADCg4PCyc5PxJDYWoWUnaCGmGMmh5worIigLjKI4C6zCOAuswjgLrMAAAAAAAAAAAFERkbDS9ESxNHZnAXVnyIG2WSoB90qLgjgLrMI4C6zCOAuswjgLrMAAAAAAAAAAAHGSMnDzZPVhRKbHYYWoGOHGmXpiB4rb4jgLrMI4C6zCOAuswjgLrMI4C6zCOAuswjgLrMI4C6zBVOcXwZXYeUHW2drCF8s8QjgLrMI4C6zCOAuswjgLrM",
 ]

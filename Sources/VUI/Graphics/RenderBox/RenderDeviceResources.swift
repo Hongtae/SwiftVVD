@@ -110,11 +110,14 @@ class RenderDeviceResources {
         pipelineDescriptor.vertexFunction = positionedDepth
             ? shaderFunctions[.projectiveImage]?.vertexFunction : shader.vertexFunction
         precondition(rs.colorOutput == 0 || rs.colorOutput == 2 && rs.shader.supportsLayerOutput)
+        let canRoundClearStore = rs.sampleCount == 1 && rs.blendState == .premultipliedAlphaBlend
         if rs.colorOutput == 2 {
-            guard let fragment = shader.layerFragmentFunction else { return nil }
+            let clearStore = canRoundClearStore && rs.layerFormat == .rgba8Unorm
+                ? shader.layerClearStoreFragmentFunction : nil
+            guard let fragment = clearStore ?? shader.layerFragmentFunction else { return nil }
             pipelineDescriptor.fragmentFunction = fragment
         } else if let fragment = shader.clearStoreFragmentFunction,
-                  rs.sampleCount == 1, rs.blendState == .premultipliedAlphaBlend,
+                  canRoundClearStore,
                   (rs.shader == .layerPlane ? rs.layerFormat : rs.colorFormat) == .rgba8Unorm {
             pipelineDescriptor.fragmentFunction = fragment
         } else {

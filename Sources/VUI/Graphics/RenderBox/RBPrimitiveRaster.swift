@@ -37,19 +37,46 @@ enum RBPrimitiveRaster {
 
     private static let guardBand: Float = 1.5
 
-    static func guardViewport(for vertices: [_Vertex], in viewport: CGRect) -> CGRect? {
+    static func guardViewport(for vertices: [_Vertex], in viewport: CGRect,
+                              dyadic: Bool = false) -> CGRect? {
         guard vertices.allSatisfy({ $0.position.0.isFinite && $0.position.1.isFinite }),
               vertices.contains(where: {
                   abs($0.position.0) > guardBand || abs($0.position.1) > guardBand
               }) else { return nil }
         // The scissor continues to restrict writes to the original clip.
         // Use a wider raster viewport to keep cut vertices inside clip space.
-        let raster = viewport.insetBy(dx: -viewport.width / 2, dy: -viewport.height / 2)
+        var raster = viewport.insetBy(dx: -viewport.width / 2, dy: -viewport.height / 2)
+        if dyadic {
+            let size = self.viewport(in: raster).size
+            raster = CGRect(x: viewport.midX - size.width / 2,
+                            y: viewport.midY - size.height / 2,
+                            width: size.width, height: size.height)
+        }
         return isSupported(raster, relativeTo: viewport) ? raster : nil
     }
 
     static func guardClippedPolygons(_ input: [_Vertex], triangles: [[Int]],
                                      viewport: CGRect, rasterViewport: CGRect) -> [[_Vertex]] {
+        guardClippedPolygons(input, triangles: triangles, viewport: viewport,
+                            rasterViewport: rasterViewport, startsAtGuardCorner: false) ?? []
+    }
+
+    static func guardClippedBitmap(_ input: [_Vertex], in viewport: CGRect)
+        -> (vertices: [_Vertex], viewport: CGRect)? {
+        guard let raster = guardViewport(for: input, in: viewport, dyadic: true),
+              let polygons = guardClippedPolygons(input, triangles: [[1, 0, 2], [2, 0, 3]],
+                  viewport: viewport, rasterViewport: raster, startsAtGuardCorner: true) else {
+            return nil
+        }
+        let triangles = polygons.flatMap { polygon in
+            (1..<(polygon.count - 1)).map { [polygon[0], polygon[$0], polygon[$0 + 1]] }
+        }
+        return (triangleStrip(for: triangles), raster)
+    }
+
+    private static func guardClippedPolygons(_ input: [_Vertex], triangles: [[Int]],
+                                             viewport: CGRect, rasterViewport: CGRect,
+                                             startsAtGuardCorner: Bool) -> [[_Vertex]]? {
         typealias Interpolants = (position: SIMD2<Double>, uv: SIMD2<Double>, color: SIMD4<Double>)
         let authored: [Interpolants] = input.map {
             (.init(Double($0.position.0), Double($0.position.1)),
@@ -60,7 +87,8 @@ enum RBPrimitiveRaster {
         let planes: [(Int, Double)] = [(0, -1), (0, 1), (1, -1), (1, 1)]
         var result: [[_Vertex]] = []
         for triangle in triangles {
-            var polygon = triangle.map { authored[$0] }
+            let original = triangle.map { authored[$0] }
+            var polygon = original
             for (axis, sign) in planes {
                 guard var previous = polygon.last else { break }
                 var clipped: [Interpolants] = []
@@ -81,6 +109,24 @@ enum RBPrimitiveRaster {
                 polygon = clipped
             }
             guard polygon.count >= 3 else { continue }
+            if startsAtGuardCorner, polygon.count > 3 {
+                // Select the fan from the original triangle. Swapping the
+                // diagonal changes the planes after snapping clipped vertices.
+                let nearest = original.map(\.position).min { lhs, rhs in
+                    let left = abs(lhs.y)
+                    let right = abs(rhs.y)
+                    return left == right ? lhs.y > rhs.y : left < right
+                }!
+                let y = nearest.y >= 0 ? limit : -limit
+                let corners = polygon.indices.filter { i in
+                    polygon[i].position.y == y && abs(polygon[i].position.x) == limit
+                }
+                guard let anchor = corners.min(by: {
+                    abs(polygon[$0].position.x - nearest.x) <
+                    abs(polygon[$1].position.x - nearest.x)
+                }) else { return nil }
+                polygon = Array(polygon[anchor...]) + polygon[..<anchor]
+            }
             let vertices = polygon.map { point in
                 let position = RBPrimitiveRaster.position((Float(point.position.x), Float(point.position.y)),
                     viewport: viewport, rasterViewport: rasterViewport)

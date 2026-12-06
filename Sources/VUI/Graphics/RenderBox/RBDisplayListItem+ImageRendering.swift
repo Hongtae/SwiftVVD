@@ -77,11 +77,12 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         let encodeSRGB: UInt32 = 1 << 8
         let transfer: UInt32 = (texture.colorSpace ?? .sRGB) == pass.colorSpace ? 0 :
             pass.colorSpace == .linearSRGB ? decodeSRGB : encodeSRGB
+        let usesLinearFiltering = RenderBackend.usesRGBA8LinearFiltering(texture.gpuTexture,
+            interpolation: fill.image.interpolation)
         let flags: UInt32 = (masked ? 1 : 0) | (fill.usesImageAlpha ? 2 : 0) |
             transfer | (pass.usesScalarColor ? 8 : 0) |
             (blend.clipMode == 1 ? 16 : 0) | (!coverageOnly && blend != .normal ? blend.function << 16 : 0)
-            | (RenderBackend.usesRGBA8LinearFiltering(texture.gpuTexture,
-                interpolation: fill.image.interpolation) ? 128 : 0)
+            | (usesLinearFiltering ? 128 : 0)
         guard let bindings = pass.imageBindings(texture.gpuTexture, interpolation: fill.image.interpolation),
               let draw = RBImageDraw(coverage: coverage, image: fill, itemTransform: pixels,
                 tint: tint, viewport: pass.viewport,
@@ -101,17 +102,28 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         let blendBits = blend == .normal ? pass.blendStateBits(opaque: false) :
             (blend == .plusLighter ? 11 : blend.function) << 16
         let textureID = pass.device.withQueueContext { pass.frame.textureID(texture) }
-        return pass.append(shader: shader, vertices: draw.vertices, blend: composition,
+        var vertices = draw.vertices
+        var rasterViewport: CGRect?
+        var indices = pass.device.primitiveIndexDraws(hasInnerMesh: draw.hasInnerMesh)
+        if blend.clipMode == 1, usesLinearFiltering, draw.hasHardRectangle, !draw.hasInnerMesh,
+           let clipped = RBPrimitiveRaster.guardClippedBitmap(vertices, in: pass.viewport) {
+            vertices = clipped.vertices
+            if vertices.isEmpty { return true }
+            rasterViewport = clipped.viewport
+            indices = [(pass.device.indexRegions[0], vertices.count)]
+        }
+        return pass.append(shader: shader, vertices: vertices, blend: composition,
             constants: draw.constants,
             state: SIMD2(coverageOnly ? 4 : 7, coverageOnly
                 ? UInt32(blend.clipMode == 1 ? (blend.clipFirst == true ? 21 : 22) : (blend.clipFirst == true ? 19 : 20)) << 16
                 : blendBits | (masked ? 16384 : 0)),
             bounds: draw.bounds, scissor: scissor, read: coverageOnly ? (blend.clipFirst == true ? 0 : 1) : ((pass.outputAttachment == 2 ? 4 : 2) | (masked ? 1 : 0)),
             write: coverageOnly ? 1 : (pass.outputAttachment == 2 ? 4 : 2),
-            indexDraws: pass.device.primitiveIndexDraws(hasInnerMesh: draw.hasInnerMesh),
+            indexDraws: indices,
             bindings: bindings, depthState: coverageOnly ? pass.clipDepthState : .read,
             textures: [.init(identifier: textureID,
-                             state: fill.image.interpolation == .none ? 1 : 2)])
+                             state: fill.image.interpolation == .none ? 1 : 2)],
+            rasterViewport: rasterViewport)
     }
 }
 

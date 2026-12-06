@@ -373,7 +373,8 @@ final class RBRenderPass {
                 let indices = UnsafeBufferPointer(
                     start: draw.region.resource.contents.advanced(by: draw.region.offset)
                         .assumingMemoryBound(to: UInt16.self), count: draw.count)
-                let map = RBImageCoordinateMap(vertices: vertices, indices: indices, viewport: viewport,
+                let map = RBImageCoordinateMap(vertices: vertices, indices: indices,
+                    viewport: rasterViewport ?? viewport,
                     snapsToRasterGrid: shader == .taskImage)
                 // 256-byte slices satisfy storage-buffer offset alignment on
                 // both backends. The frame keeps their arena resource alive.
