@@ -259,6 +259,7 @@ class RenderDeviceResources {
                 rs.shader == .primitiveColorHard ||
                 rs.shader == .primitiveColorStroke ||
                 rs.shader == .primitiveColorInverse ||
+                rs.shader == .primitiveInverseRect ||
                 rs.shader == .primitiveMaskedColor ||
                 rs.shader == .primitiveBlendColor ||
                 rs.shader == .primitiveMaskedBlendColor ||

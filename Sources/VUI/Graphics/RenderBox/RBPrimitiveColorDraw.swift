@@ -107,16 +107,36 @@ struct RBPrimitiveColorDraw {
     }
 
     func encode(in pass: RenderCommandPass, backend: RenderBackend,
-                blendState: BlendState? = nil) -> Bool {
+                blendState: BlendState? = nil, clipsInverseRectangle: Bool = false) -> Bool {
+        let frame = backend.renderFrame
+        var shader = self.shader
+        var vertices = self.vertices
+        var constants = self.constants
+        var rasterViewport = self.rasterViewport
+        var indexDraws = frame.device.primitiveIndexDraws(hasInnerMesh: hasInnerMesh)
+        if clipsInverseRectangle, !hasInnerMesh, rasterViewport == nil,
+           let clipped = RBPrimitiveRaster.guardClippedQuad(vertices, in: pass.viewport) {
+            // Keep the hard-mask interpolants through guard clipping.
+            // The original scissor continues to bound the inverse draw.
+            if pass.sampleCount == 1,
+               let prepared = prepareInverseRectangle(clipped, in: pass.viewport) {
+                shader = .primitiveInverseRect
+                vertices = prepared.vertices
+                constants = prepared.constants
+            } else {
+                vertices = clipped.vertices
+            }
+            if vertices.isEmpty { return true }
+            rasterViewport = clipped.viewport
+            indexDraws = [(frame.device.indexRegions[0], vertices.count)]
+        }
         let blend = blendState ?? (backend.deviceResources.primitiveOutputUsesFloat16
             ? .premultipliedAlphaBlend : .opaque)
-        guard let pipelineState = backend.deviceResources.renderState(frame: backend.renderFrame, shader: shader,
+        guard let pipelineState = backend.deviceResources.renderState(frame: frame, shader: shader,
                   colorFormat: pass.colorFormat, depthFormat: pass.depthFormat,
                   blendState: blend, sampleCount: pass.sampleCount),
               let depth = backend.deviceResources.depthStencilState(.ignore),
               let vertexBuffer = backend.uploadBufferArena.copy(vertices) else { return false }
-        let frame = backend.renderFrame
-        let indexDraws = frame.device.primitiveIndexDraws(hasInnerMesh: hasInnerMesh)
         for draw in indexDraws { _ = frame.bufferID(draw.region.resource) }
         let encoder = pass.encoder
         if let rasterViewport { RBPrimitiveRaster.setViewport(rasterViewport, on: encoder) }
@@ -132,5 +152,47 @@ struct RBPrimitiveColorDraw {
                 instanceCount: 1, baseVertex: 0, baseInstance: 0)
         }
         return true
+    }
+
+    private func prepareInverseRectangle(_ quad: RBPrimitiveRaster.GuardClippedQuad,
+                                         in viewport: CGRect) -> (vertices: [_Vertex], constants: Data)? {
+        let sampleOrigin = SIMD2(Float(viewport.minX) + 0.5, Float(viewport.minY) + 0.5)
+        let center = SIMD2(Double(quad.viewport.midX), Double(quad.viewport.midY))
+        let scale = SIMD2(Double(quad.viewport.width) * 0.5, Double(quad.viewport.height) * -0.5)
+        let reference = SIMD2<Double>(sampleOrigin)
+        var triangles: [[_Vertex]] = []
+        triangles.reserveCapacity(quad.triangles.count)
+        for triangle in quad.triangles {
+            let points = triangle.map { center + SIMD2(Double($0.position.0), Double($0.position.1)) * scale }
+            let coordinates = triangle.map { SIMD2(Double($0.texcoord.0), Double($0.texcoord.1)) }
+            let ab = points[1] - points[0]
+            let ac = points[2] - points[0]
+            let area = ab.x * ac.y - ab.y * ac.x
+            if area == 0 { continue }
+            // Compute the affine plane from the clipped, snapped triangle.
+            // Rounding its Float coefficients after rebasing preserves the
+            // distance on either side of a hard Half threshold.
+            let uvAB = coordinates[1] - coordinates[0]
+            let uvAC = coordinates[2] - coordinates[0]
+            let dx = (uvAB * ac.y - uvAC * ab.y) / area
+            let dy = (uvAC * ab.x - uvAB * ac.x) / area
+            let offset = reference - points[0]
+            let origin = SIMD2<Float>(coordinates[0] + dx * offset.x + dy * offset.y)
+            let gradients = SIMD4(Float(dx.x), Float(dx.y), Float(dy.x), Float(dy.y))
+            guard origin.x.isFinite, origin.y.isFinite,
+                  gradients.indices.allSatisfy({ gradients[$0].isFinite }) else { return nil }
+            triangles.append(triangle.map {
+                _Vertex(position: $0.position,
+                        texcoord: (origin.x, origin.y),
+                        color: (gradients.x, gradients.y, gradients.z, gradients.w))
+            })
+        }
+        // The first two Float words of the primitive payload are its edges.
+        // The mask color is uniform, leaving the vertex color lanes available
+        // for the two derivatives of the local coordinate.
+        var payload = Data(constants.prefix(MemoryLayout<Float2>.size))
+        withUnsafeBytes(of: sampleOrigin) { payload.append(contentsOf: $0) }
+        withUnsafeBytes(of: vertices[0].color) { payload.append(contentsOf: $0) }
+        return (RBPrimitiveRaster.triangleStrip(for: triangles), payload)
     }
 }

@@ -106,7 +106,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         var rasterViewport: CGRect?
         var indices = pass.device.primitiveIndexDraws(hasInnerMesh: draw.hasInnerMesh)
         if blend.clipMode == 1, usesLinearFiltering, draw.hasHardRectangle, !draw.hasInnerMesh,
-           let clipped = RBPrimitiveRaster.guardClippedBitmap(vertices, in: pass.viewport) {
+           let clipped = RBPrimitiveRaster.guardClippedQuad(vertices, in: pass.viewport) {
             vertices = clipped.vertices
             if vertices.isEmpty { return true }
             rasterViewport = clipped.viewport

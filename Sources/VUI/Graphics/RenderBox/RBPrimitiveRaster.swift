@@ -61,8 +61,14 @@ enum RBPrimitiveRaster {
                             rasterViewport: rasterViewport, startsAtGuardCorner: false) ?? []
     }
 
-    static func guardClippedBitmap(_ input: [_Vertex], in viewport: CGRect)
-        -> (vertices: [_Vertex], viewport: CGRect)? {
+    struct GuardClippedQuad {
+        let triangles: [[_Vertex]]
+        let viewport: CGRect
+
+        var vertices: [_Vertex] { RBPrimitiveRaster.triangleStrip(for: triangles) }
+    }
+
+    static func guardClippedQuad(_ input: [_Vertex], in viewport: CGRect) -> GuardClippedQuad? {
         guard let raster = guardViewport(for: input, in: viewport, dyadic: true),
               let polygons = guardClippedPolygons(input, triangles: [[1, 0, 2], [2, 0, 3]],
                   viewport: viewport, rasterViewport: raster, startsAtGuardCorner: true) else {
@@ -71,7 +77,7 @@ enum RBPrimitiveRaster {
         let triangles = polygons.flatMap { polygon in
             (1..<(polygon.count - 1)).map { [polygon[0], polygon[$0], polygon[$0 + 1]] }
         }
-        return (triangleStrip(for: triangles), raster)
+        return GuardClippedQuad(triangles: triangles, viewport: raster)
     }
 
     private static func guardClippedPolygons(_ input: [_Vertex], triangles: [[Int]],

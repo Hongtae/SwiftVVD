@@ -6,6 +6,7 @@
 //
 
 #define HARD_COVERAGE
+#define COLOR_HARD_HALF_THRESHOLD
 #define PRIMITIVE_OUTPUT_TYPE half4
 #define primitive_color primitive_color_hard
 #include "primitive_color.rte16.p16c.frag.hlsl"

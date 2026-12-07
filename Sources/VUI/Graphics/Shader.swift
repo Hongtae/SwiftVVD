@@ -720,6 +720,7 @@ extension GraphicsContext {
             let axisY = SIMD2(Float(lowering.frame.height * matrix.c) * sx,
                               Float(lowering.frame.height * matrix.d) * sy)
             let unitWidth = lowering.expandedWidth * lowering.reciprocalHeight
+            let snapsButtLine = primitive.strokeLine?.cap == .butt && lowering.kind <= 2
             func corner(_ u: Float, _ v: Float, _ x: Float, _ y: Float) -> _Vertex {
                 let point = SIMD2(origin.x.addingProduct(v, axisY.x).addingProduct(u, axisX.x),
                                   origin.y.addingProduct(v, axisY.y).addingProduct(u, axisX.y))
@@ -727,7 +728,10 @@ extension GraphicsContext {
                     .addingProduct(point.y, Float(position.c)).addingProduct(point.x, Float(position.a)),
                     Float(position.ty)
                     .addingProduct(point.y, Float(position.d)).addingProduct(point.x, Float(position.b)))
-                return _Vertex(position: (point.x, point.y),
+                let position = (point.x, point.y)
+                let rasterPosition = snapsButtLine
+                    ? RBPrimitiveRaster.position(position, viewport: viewport) : position
+                return _Vertex(position: rasterPosition,
                     texcoord: ((point.x + 1) * 0.5, (1 - point.y) * 0.5),
                     color: (x, y, paint.x, paint.y))
             }

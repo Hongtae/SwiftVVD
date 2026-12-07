@@ -57,14 +57,26 @@ extension RenderBackend {
         }
         let matrix = CGAffineTransform(scaleX: CGFloat(primitive.aspect), y: 1)
             .concatenating(transform).concatenating(viewTransform)
-        // The floating source samples smooth ellipse coverage from the
-        // framebuffer grid before a color filter stores its normalized input.
-        let rasterViewport = renderPass.colorFormat == .rgba16Float &&
-            lowering.kind == 5 && lowering.mode == 0 && lowering.strokeRadius == 0
-            ? viewport : nil
+        let rasterViewport: CGRect?
+        if lowering.kind == 3, lowering.mode == 1, !primitive.inverted, !coversMesh {
+            // Line lowering includes the capsule's rotation in its pixel transform.
+            let rasterMatrix = lowering.pixelTransform ?? pixelTransform
+            let axisAligned = (rasterMatrix.b == 0 && rasterMatrix.c == 0) ||
+                (rasterMatrix.a == 0 && rasterMatrix.d == 0)
+            rasterViewport = axisAligned ? nil : RBPrimitiveRaster.viewport(for: lowering, in: viewport)
+        } else if renderPass.colorFormat == .rgba16Float &&
+                    lowering.kind == 5 && lowering.mode == 0 && lowering.strokeRadius == 0 {
+            // Sample the floating ellipse source before its color filter stores it.
+            rasterViewport = viewport
+        } else {
+            rasterViewport = nil
+        }
         let draw = RBPrimitiveColorDraw(lowering: lowering, color: primitive.color,
             transform: matrix, viewport: viewport, inverted: primitive.inverted,
             coversMesh: coversMesh, rasterViewport: rasterViewport)
-        return draw.encode(in: renderPass, backend: self, blendState: blendState)
+        let clipsInverseRectangle = requiresClipCoverage && primitive.inverted && !coversMesh &&
+            lowering.kind == 2 && lowering.mode == 1
+        return draw.encode(in: renderPass, backend: self, blendState: blendState,
+                           clipsInverseRectangle: clipsInverseRectangle)
     }
 }

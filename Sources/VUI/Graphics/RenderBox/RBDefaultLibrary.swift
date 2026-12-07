@@ -228,6 +228,8 @@ final class RBDefaultLibrary: Sendable {
             ? "primitive_color_stroke.16.rte16.p16c.frag" : "primitive_color_stroke.rte16.p16c.frag")
         shaderFunctions[.primitiveColorInverse] = try loadFragmentFunction(primitiveOutputUsesFloat16
             ? "primitive_color_inverse.16.rte16.p16c.frag" : "primitive_color_inverse.rte16.p16c.frag")
+        shaderFunctions[.primitiveInverseRect] = try loadFragmentFunction(primitiveOutputUsesFloat16
+            ? "primitive_inverse_rect.16.frag" : "primitive_inverse_rect.frag")
         for (shader, name, halfName) in [
             (_Shader.primitiveMaskedColor, "primitive_masked_color.rte16.p16c.frag",
              "primitive_masked_color.16.rte16.p16c.frag"),

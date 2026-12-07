@@ -67,6 +67,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
                                         blendBits | (masked ? 16384 : 0))
         let draw = RBCustomPrimitiveDraw(lowering: lowering, transform: geometry,
                                         coordinates: coordinates, viewport: pass.viewport,
+                                        snapsButtLine: coverage.kind == 6 && lowering.kind <= 2,
                                         reconstructsLineY: coverage.kind == 7 && !masked)
         // Smooth copy/clear mixes the unmodified paint and destination using
         // geometry coverage. Hard coverage retains its fixed blend factors.
@@ -96,7 +97,8 @@ private struct RBCustomPrimitiveDraw {
     let bounds: CGRect
 
     init(lowering: RBCoverage.Primitive.Lowering, transform: CGAffineTransform,
-         coordinates: [SIMD2<Float>], viewport: CGRect, reconstructsLineY: Bool) {
+         coordinates: [SIMD2<Float>], viewport: CGRect, snapsButtLine: Bool,
+         reconstructsLineY: Bool) {
         let matrix = lowering.pixelTransform ?? transform
         let sx = 2 / Float(viewport.width), sy = -2 / Float(viewport.height)
         let x = Float(matrix.tx.addingProduct(matrix.a, lowering.frame.minX)
@@ -116,7 +118,10 @@ private struct RBCustomPrimitiveDraw {
                 .addingProduct(point.x, coordinates[0].x),
                 coordinates[2].y.addingProduct(point.y, coordinates[1].y).addingProduct(point.x, coordinates[0].y))
             let position = (point.x, point.y)
-            let rasterPosition = rasterViewport != nil || lowering.kind == 2 && lowering.strokeRadius > 0
+            // Attribute interpolation uses the framebuffer grid. Evaluate the
+            // paint first so snapping the vertex preserves its paint value.
+            let rasterPosition = rasterViewport != nil || snapsButtLine ||
+                lowering.kind == 2 && lowering.strokeRadius > 0
                 ? RBPrimitiveRaster.position(position, viewport: viewport, rasterViewport: rasterViewport) : position
             return _Vertex(position: rasterPosition,
                 texcoord: ((point.x + 1) * 0.5, (1 - point.y) * 0.5), color: (x, y, paint.x, paint.y))

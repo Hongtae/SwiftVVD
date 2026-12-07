@@ -61,6 +61,7 @@ enum _Shader {
     case primitiveColorHard
     case primitiveColorStroke
     case primitiveColorInverse
+    case primitiveInverseRect
     case primitiveMaskedColor
     case primitiveBlendColor
     case primitiveMaskedBlendColor
