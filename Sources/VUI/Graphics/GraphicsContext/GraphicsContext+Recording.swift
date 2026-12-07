@@ -69,7 +69,7 @@ extension GraphicsContext {
                              options: options, receivingBounds: receivingBounds, effect: effect,
                              hasNonrectangularPaintClip: hasNonrectangularPaintClip)
             case let .glyphs(clip):
-                if context.applyGlyphClip(clip, command: self, layerBounds: clip.bounds.cgRect) { return }
+                if context.applyGlyphClip(clip, layerBounds: clip.bounds.cgRect) { return }
                 guard let mask = clip.recordedGlyphMask else {
                     preconditionFailure("A Glyph Clip requires its active batch executor.")
                 }
@@ -305,6 +305,23 @@ extension RBDisplayList.Item {
         // Environment overrides write directly to storage, so detach before
         // installing captured state even when transform and opacity match.
         context.copyOnWrite()
+        if context.recording == nil, context.storage.state.pointee.style == nil,
+           context.storage.state.pointee.clip == nil, context.storage.state.pointee.maskTexture == nil,
+           context.storage.state.pointee.clipScissorRect == nil,
+           let item = self as? RBDisplayList.LayerItem, item.style == nil,
+           item.effect.isEmpty, item.blendMode == .normal,
+           let captured = item.clip, let layer = item.layer,
+           let filter = layer.singleOperationColorMatrixFilter,
+           let child = layer.singleItem, child.hasSampledColorFilterInput, child.clip == nil,
+           filter.filter.function.test(.alphaIdentity, flags: filter.filter.colorFlags) {
+            // The wrapper owns the filter's output coverage. Install it
+            // on the executing Style after separating it from the source.
+            var state = self.state
+            state.clip = nil
+            state.apply(to: &context)
+            context.replay(layer, filterClip: transform.transformClip(captured, includeOuter: false))
+            return
+        }
         state.apply(to: &context)
         if context.recording == nil, state.style == nil {
             context.storage.state.pointee.clip = transform.transformClip(state.clip)

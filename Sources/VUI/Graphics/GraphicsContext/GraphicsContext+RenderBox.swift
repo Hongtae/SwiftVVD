@@ -361,7 +361,8 @@ extension GraphicsContext {
         let item = RBDisplayList.GenericItem(coverage: coverage, fill: RBFill.Color(value: paint),
                                              transform: .identity, clip: nil)
         var receiver = self
-        if blendMode != .normal, storage.state.pointee.clip == nil {
+        let clip = storage.state.pointee.clip
+        if blendMode != .normal, clip == nil || clip?.isGlyphClipWithRectangularTail == true {
             // Apply the blend to the covered primitive once, as in recorded drawing.
             item.blendMode = blendMode
             receiver.blendMode = .normal
@@ -380,8 +381,9 @@ extension GraphicsContext {
         let layer = RBDisplayList.Layer(flags: 0x100)
         layer.appendItem(item)
         var receiver = self
-        if blendMode != .normal, storage.state.pointee.clip == nil, opacity.isFinite,
-           (0...1).contains(opacity) {
+        let clip = storage.state.pointee.clip
+        if blendMode != .normal, clip == nil || blendMode == .difference && clip?.isRectangular == true,
+           opacity.isFinite, (0...1).contains(opacity) {
             // Blend the image sample with its draw opacity before storing color.
             // An intermediate normalized texture would quantize the sample first.
             item.blendMode = blendMode

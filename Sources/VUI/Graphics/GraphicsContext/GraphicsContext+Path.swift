@@ -556,9 +556,11 @@ extension GraphicsContext {
         var resolvedShading: Shading?
         var primitiveItem: RBDisplayList.GenericItem<RBCoverage.Primitive, RBFill.Color>?
         let receiving: GraphicsContext?
+        let receivesNormalizedMask = colorFormat == .rgba8Unorm ||
+            (colorFormat == .bgra8Unorm && blendMode == .normal)
         if storage.state.pointee.style == nil, (blendMode == .normal || blendMode == .copy),
            opacity.isFinite, (0...1).contains(opacity),
-           colorFormat == .rgba8Unorm, !recordedClips.isEmpty,
+           receivesNormalizedMask, !recordedClips.isEmpty,
            maskTexture !== deviceResources.defaultMaskTexture || storage.state.pointee.clipScissorRect != nil,
            RBDisplayList.Style.isFiniteInvertible(transform),
            shading.properties.count == 1, case let .color(color) = shading.properties[0] {
@@ -613,7 +615,7 @@ extension GraphicsContext {
            (!hasFilters || drawsNormalPrimitive),
            (!style.isEOFilled || drawsNormalPrimitive || drawsDestructivePath || drawsReplacementPrimitive),
            (style.isAntialiased || drawsHardReplacement || drawsHardDestinationIn || drawsNormalPrimitive),
-           (colorFormat == .rgba8Unorm || colorFormat == .rgba16Float),
+           (colorFormat == .rgba8Unorm || colorFormat == .rgba16Float || receiving != nil),
            RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
            shading.properties.count == 1,
            case let .color(color) = shading.properties[0] {

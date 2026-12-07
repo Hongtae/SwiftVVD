@@ -854,6 +854,17 @@ final class GraphicsContextImageFilteredLayerTests: XCTestCase {
 
     @MainActor
     func testImageContrastOnSuppliedDrawable() async throws {
+        try await checkImagesOnSuppliedDrawable([56, 57, 60, 61, 336, 337, 340, 341,
+                                                  768, 769, 772, 773, 1200, 1201, 1204, 1205])
+    }
+
+    @MainActor
+    func testImageShadowOnSuppliedDrawable() async throws {
+        try await checkImagesOnSuppliedDrawable([128, 129, 132, 133, 992, 996, 1280, 1284])
+    }
+
+    @MainActor
+    private func checkImagesOnSuppliedDrawable(_ scenes: [Int]) async throws {
         try await withGraphicsTestDeviceContext { device in
             let queue = try XCTUnwrap(device.renderQueue())
             let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
@@ -864,7 +875,7 @@ final class GraphicsContextImageFilteredLayerTests: XCTestCase {
             let referencePixels = try decode(references)
             let size = CGSize(width: 32, height: 32)
             let viewport = CGRect(origin: .zero, size: size)
-            for scene in [336, 337, 340, 341, 768, 769, 772, 773, 1200, 1201, 1204, 1205] {
+            for scene in scenes {
                 let native = referencePixels[(scene * 4096)..<((scene + 1) * 4096)]
                 for msaa in [false, true] {
                     for recorded in [false, true] {
@@ -911,8 +922,10 @@ final class GraphicsContextImageFilteredLayerTests: XCTestCase {
                 data: Data(filteredImageBytes())).makeTexture(commandQueue: queue))
             let image = VUI.Image(decorative: texture, scale: 1, orientation: .up)
             var retainedDeviceResources: AnyObject?
-            let output = ProcessInfo.processInfo.environment["VUI_IMAGE_FILTERED_LAYER_CAPTURE_DIRECTORY"]
-            let selected = ProcessInfo.processInfo.environment["VUI_IMAGE_FILTERED_LAYER_SCENE"].flatMap(Int.init)
+            let settings = ProcessInfo.processInfo.environment
+            let output = settings["VUI_IMAGE_FILTERED_LAYER_CAPTURE_DIRECTORY"]
+            let selected = settings["VUI_IMAGE_FILTERED_LAYER_SCENE"].flatMap(Int.init)
+            let suppliedDrawable = settings["VUI_IMAGE_FILTERED_LAYER_SUPPLIED_DRAWABLE"] == "1"
             let referencePixels = try decode(references)
             for scene in selected.map({ [$0] }) ?? Array(0..<1296) {
                 let native = Array(referencePixels[(scene * 4096)..<((scene + 1) * 4096)])
@@ -923,10 +936,21 @@ final class GraphicsContextImageFilteredLayerTests: XCTestCase {
                         let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
                         var environment = EnvironmentValues()
                         environment.disableMSAA = !msaa
-                        var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
-                            environment: environment, viewport: CGRect(origin: .zero, size: size),
-                            contentOffset: .zero, contentScaleFactor: 1, resolution: size,
-                            commandBuffer: commands))
+                        let viewport = CGRect(origin: .zero, size: size)
+                        var context: GraphicsContext
+                        if suppliedDrawable {
+                            let targets = try XCTUnwrap(RenderTargetSet(device: device.device,
+                                resolution: size, colorFormat: .bgra8Unorm))
+                            let backend = try XCTUnwrap(RenderBackend.makeRoot(renderTargets: targets,
+                                commandBuffer: commands))
+                            context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
+                                environment: environment, viewport: viewport, contentOffset: .zero,
+                                contentScaleFactor: 1, backend: backend))
+                        } else {
+                            context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
+                                environment: environment, viewport: viewport, contentOffset: .zero,
+                                contentScaleFactor: 1, resolution: size, commandBuffer: commands))
+                        }
                         retainedDeviceResources = context.deviceResources
                         context.clear(with: .clear)
                         if recorded {

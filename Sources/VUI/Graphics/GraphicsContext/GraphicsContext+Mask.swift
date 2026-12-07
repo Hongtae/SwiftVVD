@@ -519,7 +519,7 @@ extension GraphicsContext {
                 .transformClip(RBDisplayList.ClipNode(clip: clip, next: nil))
             if let receiving, receiving.next == nil,
                let glyphs = receiving.clip as? RBDisplayList.GenericClip<RBCoverage.Glyphs>,
-               applyGlyphClip(glyphs, command: command, layerBounds: bounds) {
+               applyGlyphClip(glyphs, layerBounds: bounds) {
                 withExtendedLifetime(builder) {}
                 return
             }
@@ -844,10 +844,10 @@ extension GraphicsContext {
     }
 
     // Bridge a prepared Glyph Clip to paint consumers that still sample masks.
-    // The command retains its existing owner; the temporary receiving copy is
-    // consumed synchronously and its GPU resources belong to the Frame.
+    // The mask pass belongs to the Frame. State owns an independent copy of
+    // the typed clip for prepared drawing and command replay.
     mutating func applyGlyphClip(_ clip: RBDisplayList.GenericClip<RBCoverage.Glyphs>,
-                                command: DrawingClip, layerBounds: CGRect) -> Bool {
+                                layerBounds: CGRect) -> Bool {
         guard recording == nil else { return false }
         let pixels = CGAffineTransform(translationX: contentOffset.x, y: contentOffset.y)
             .concatenating(CGAffineTransform(scaleX: contentScaleFactor, y: contentScaleFactor))
@@ -868,14 +868,8 @@ extension GraphicsContext {
         storage.state.pointee.clipScissorRect = scissor
         deviceClipBoundingRect = Self.resolvedLayerClipBoundingRect(deviceClipBoundingRect,
             layerBounds: layerBounds, opacity: Double(clip.alpha), options: clip.mode == 1 ? .inverse : [])
-        if case let .glyphs(source) = command.contents {
-            // Typed commands already belong to a Heap. Receive an independent
-            // copy instead of registering that source in the destination again.
-            storage.state.pointee.clip = RBDisplayList.CachedTransform(builder: storage.destinationList.builder)
-                .transformClip(source, tail: storage.state.pointee.clip)
-        } else {
-            pushClip(command)
-        }
+        storage.state.pointee.clip = RBDisplayList.CachedTransform(builder: storage.destinationList.builder)
+            .transformClip(clip, tail: storage.state.pointee.clip)
         return true
     }
 
@@ -1090,7 +1084,16 @@ extension GraphicsContext {
     func _resolveR8MaskTexture(_ texture1: Texture, _ texture2: Texture,
                                opacity: Double = 1, inverse: Bool = false,
                                sourceFrame: CGRect? = nil) -> Texture? {
-        drawingBackend.resolveMaskTexture(
+        if texture1 === deviceResources.defaultMaskTexture,
+           opacity == 1, !inverse, sourceFrame == nil,
+           texture2.type == .type2D, texture2.sampleCount == 1,
+           texture2.pixelFormat == .r16Float, !texture2.isTransient,
+           texture2.width == renderTargets.width, texture2.height == renderTargets.height {
+            // A full-coverage destination leaves a full-size scalar clip
+            // unchanged. Retain its Half values directly for the next paint.
+            return texture2
+        }
+        return drawingBackend.resolveMaskTexture(
             texture1,
             texture2,
             sourceShader: .rcImage,

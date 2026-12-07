@@ -14,7 +14,8 @@ extension GraphicsContext {
         replay(source.rootLayer, sourceProfile: source.profile)
     }
 
-    func replay(_ source: RBDisplayList.Layer, sourceProfile: RBDisplayList.Contents.Profile? = nil) {
+    func replay(_ source: RBDisplayList.Layer, sourceProfile: RBDisplayList.Contents.Profile? = nil,
+                filterClip: RBDisplayList.ClipNode? = nil) {
         let builder = storage.destinationList.builder
         let items = source.items
         let selected = builder.selectedItems(items, sourceProfile: sourceProfile)
@@ -24,6 +25,8 @@ extension GraphicsContext {
         if let filter = source.singleOperationColorMatrixFilter {
             context.copyOnWrite()
             let style = filter.executionStyle(bounds: context.deviceClipBoundingRect, using: builder)
+            style.clip = filterClip
+            style.hasClip = filterClip != nil
             context.storage.state.pointee.installPreparedStyle(style)
         }
         context.replay(selected, flags: source.flags, hasFilters: source.firstFilter != nil)

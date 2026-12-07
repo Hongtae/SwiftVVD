@@ -23,7 +23,7 @@ extension GraphicsContext {
               blendMode == .normal,
               shadow.radius.isFinite, shadow.radius >= 0,
               shadow.offset.x.isFinite, shadow.offset.y.isFinite,
-              colorFormat == .rgba8Unorm || drawingBackend.discardsColor,
+              colorFormat == .rgba8Unorm || colorFormat == .bgra8Unorm || drawingBackend.discardsColor,
               RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
               opacity.isFinite, opacity > 0, opacity <= 1,
               !bounds.isNull, !bounds.isEmpty, !bounds.isInfinite,
@@ -182,7 +182,7 @@ extension GraphicsContext {
         var shadowPaintExtent = group.viewport
         if grouped, shadowAbove, shadow.radius == 0, !inverted,
            shadow.blendMode.requiresSourceCoverage, !drawingBackend.discardsColor,
-           let imageStyle,
+           let imageStyle = imageStyle ?? sampledShadowImageClipStyle(bounds: bounds),
            var primitive = FilledPrimitive(path: Path(bounds), color: .init(red: 1, green: 1, blue: 1)) {
             primitive.rect = bounds
             primitive.isAntialiased = imageStyle.isAntialiased
@@ -337,5 +337,25 @@ extension GraphicsContext {
         if !grouped, !shadowOnly, !shadowAbove { drawUngroupedForeground() }
         recordContentBounds(bounds)
         return true
+    }
+
+    private func sampledShadowImageClipStyle(bounds: CGRect) -> FillStyle? {
+        // Shaded Image paint keeps its geometry in a sampled clip. The
+        // retained Image is also available when the shading command replays.
+        guard recordedClips.count == 1, let clip = recordedClips.first,
+              clip.transform == .identity, clip.effect.isEmpty,
+              case let .layer(contents, opacity, options) = clip.contents,
+              opacity == 1, options.isEmpty, contents.rootLayer?.firstFilter == nil,
+              let image = contents.singleItem as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Image>,
+              image.clip == nil, image.style == nil, image.alpha == 1, image.blendMode == .normal,
+              image.state.transform == transform,
+              image.fill.image.hasRasterSource, image.fill.image.interpolation == .low
+        else { return nil }
+        let coverage = image.coverage
+        guard coverage.kind == 2, coverage.mode <= 1, coverage.flags == 0,
+              coverage.aspect == 1, coverage.strokeWidth == 0, coverage.blurDistance == 0,
+              coverage.rect == RBRect(bounds)
+        else { return nil }
+        return FillStyle(antialiased: coverage.mode == 0)
     }
 }

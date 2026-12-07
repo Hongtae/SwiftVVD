@@ -282,6 +282,11 @@ extension RBDisplayList {
                 let copyLayer = source is LayerItem && source.blendMode == .copy &&
                     (source.style == nil || source.style is AlphaThresholdStyle) &&
                     (source.clip == nil || source.clip!.isRectangular)
+                let primitiveColor = source is GenericItem1<RBCoverage.Primitive, RBFill.Color>
+                let acceptsRectangularClip = primitiveColor ||
+                    source is GenericItem1<RBCoverage.Primitive, RBFill.Gradient> ||
+                    source is GenericItem1<RBCoverage.Primitive, RBFill.Custom> ||
+                    source.blendMode == .difference && source is GenericItem1<RBCoverage.Primitive, RBFill.Image>
                 // Connected paint blends keep their Item and prepared clip in
                 // the complete root. Other paints and child targets retain
                 // their separate receiving contracts.
@@ -298,10 +303,9 @@ extension RBDisplayList {
                         source is GenericItem<RBCoverage.Path, RBFill.Gradient> ||
                         source is GenericItem<RBCoverage.Path, RBFill.Image>,
                       copyLayer || source.style == nil,
-                      customCopy || options.receiverClip == nil || options.receiverClip!.isRectangular &&
-                        (source is GenericItem1<RBCoverage.Primitive, RBFill.Color> ||
-                         source is GenericItem1<RBCoverage.Primitive, RBFill.Gradient> ||
-                         source is GenericItem1<RBCoverage.Primitive, RBFill.Custom>),
+                      customCopy || options.receiverClip == nil ||
+                        primitiveColor && options.receiverClip?.isGlyphClipWithRectangularTail == true ||
+                        acceptsRectangularClip && options.receiverClip?.isRectangular == true,
                       renderable.layer.flags & 2 == 0, params.workingColorSpace == .sRGB,
                       floatingCopy || [.rgba8Unorm, .bgra8Unorm].contains(params.format) else { return false }
             }

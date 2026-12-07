@@ -222,6 +222,17 @@ extension RBDisplayList {
                     wrapper.alpha = Float16(Float(wrapper.alpha) * factor)
                     if wrapper.recording != nil { wrapper.recording!.state.opacity = Double(wrapper.alpha) }
                 }
+                // Periodic Image coordinates interpolate over the child's
+                // original vertices. Keep an inherited crop on the layer so
+                // Primitive simplification cannot replace those vertices.
+                if wrapper.blendMode == .normal, let clip = wrapper.clip, clip.isRectangular,
+                   child.firstFilter == nil,
+                   let paint = child.singleItem as? GenericItem1<RBCoverage.Primitive, RBFill.Image>,
+                   paint.coverage.kind == 2, paint.fill.coordinateMode == 2,
+                   !clip.bounds.contains(paint.bounds(flags: []), transform: .identity) {
+                    layer.append(wrapper, using: self)
+                    return
+                }
                 // A remaining child Style still owns its input. Moving the group
                 // clip onto the child would apply it before the filter.
                 if wrapper.blendMode == .normal, wrapper.alpha == 1,
@@ -750,8 +761,18 @@ extension RBDisplayList {
             let hasPrimitiveThreshold = mode == 0 &&
                 child.firstFilter is GenericFilter<RBAlphaThresholdEffect> &&
                 child.singleItem is GenericItem1<RBCoverage.Primitive, RBFill.Color>
-            let hasColorFilter = child.firstFilter is GenericFilter<RBFilter.ColorMatrix> &&
-                child.singleItem?.canMakeClip == true
+            let hasColorFilter: Bool
+            if let filter = child.firstFilter as? GenericFilter<RBFilter.ColorMatrix>,
+               let input = child.singleItem, input.canMakeClip {
+                // The drawable receiver samples the filtered mask in its own
+                // raster domain. Canvas publication can discard the RGB filter
+                // and reduce the Image clip during its receiving copy.
+                let needsSampledMask = profile.rawValue == 2 && input.hasSampledColorFilterInput &&
+                    filter.filter.function.test(.alphaIdentity, flags: filter.filter.colorFlags)
+                hasColorFilter = !needsSampledMask
+            } else {
+                hasColorFilter = false
+            }
             let preparesImageClips = hasImageBlur
             let preparesColorClips = child.canPreparePrimitiveColorGaussian
             let clipsSupported = wrapper.clip.map { clips in

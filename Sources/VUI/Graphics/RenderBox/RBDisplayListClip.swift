@@ -664,7 +664,7 @@ extension RBDisplayList {
                     transform: .identity, alpha: 1, mode: 0, command: command)
                 return transform.makeClipList(value: clip, next: tail)
             }
-            if let copy = primitiveMatrixCopy(using: transform, tail: tail, inverse: inverse) {
+            if let copy = colorMatrixCopy(using: transform, tail: tail, inverse: inverse) {
                 return copy
             }
             if let source = contents.rootLayer,
@@ -818,8 +818,8 @@ extension RBDisplayList {
                                    transform: transform.transformCTM(command.transform))
         }
 
-        private func primitiveMatrixCopy(using transform: CachedTransform,
-                                         tail: ClipList?, inverse: Bool) -> ClipList? {
+        private func colorMatrixCopy(using transform: CachedTransform,
+                                     tail: ClipList?, inverse: Bool) -> ClipList? {
             let builder = transform.builder
             guard !inverse, mode <= 1, builder.profile.rawValue <= 2,
                   opacity.isFinite, opacity > 0, opacity <= 1,
@@ -831,8 +831,29 @@ extension RBDisplayList {
                   input.hasPrimitiveColorFilterInput || input.hasSampledColorFilterInput,
                   input.blendMode == .normal, input.clip == nil else { return nil }
             if let style = input.style as? ColorMatrixStyle {
-                guard source.firstFilter == nil,
-                      builder.canLowerColorMatrix(input, style: style) else { return nil }
+                guard source.firstFilter == nil else { return nil }
+                if !builder.canLowerColorMatrix(input, style: style) {
+                    guard builder.profile.rawValue == 2, style.next == nil,
+                          input is GenericItem1<RBCoverage.Primitive, RBFill.Image>,
+                          let function = style.colorMatrixFunction else { return nil }
+                    // A matrix that reads RGB to produce the mask alpha
+                    // keeps its color input and transfers opacity to the Clip.
+                    let flags = RBColorFilterFlags(options: style.filterOptions,
+                                                   isPremultiplied: style.isPremultipliedColorFilter)
+                    guard function.test(.alphaColorDependent, flags: flags),
+                          builder.canApplyColorFunction(function, style: style, to: input) else { return nil }
+                }
+            } else if builder.profile.rawValue == 2,
+                      input is GenericItem1<RBCoverage.Primitive, RBFill.Image>,
+                      let style = input.style as? ColorFilterStyle<RBColorStyle.ColorMultiply>,
+                      let function = style.colorMatrixFunction {
+                // The filtered mask owns its source alpha. Move the
+                // Image item's opacity into the receiving Clip before storage.
+                let flags = RBColorFilterFlags(options: style.filterOptions,
+                                               isPremultiplied: style.isPremultipliedColorFilter)
+                guard source.firstFilter == nil, style.next == nil,
+                      !function.test(.alphaIdentity, flags: flags),
+                      builder.canApplyColorFunction(function, style: style, to: input) else { return nil }
             } else {
                 guard input.style == nil, source.flags == 0x82,
                       source.singleOperationColorMatrixFilter?.filter.function.hasAlphaOffset == true
@@ -1028,6 +1049,9 @@ extension RBDisplayList {
         var clip: Clip { value.pointee.clip.takeUnretainedValue() }
         var bounds: RBRect { value.pointee.bounds }
         var isRectangular: Bool { value.pointee.isRectangular }
+        var isGlyphClipWithRectangularTail: Bool {
+            clip is GenericClip<RBCoverage.Glyphs> && next?.isRectangular != false
+        }
 
         func containsOnlyCoverageClips(allowingInverse: Bool = false, allowingPaths: Bool = false) -> Bool {
             var node: ClipNode? = self
