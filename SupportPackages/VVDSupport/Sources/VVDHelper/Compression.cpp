@@ -249,7 +249,8 @@ static VVDCompressionResult EncodeZstd(VVDStream* input, VVDStream* output, int 
                         }
                         if (toRead > inputBuffer.bufferSize)
                             toRead = inputBuffer.bufferSize;
-                        if (VVDSTREAM_WRITE(output, outputBuffer.buffer, zOutput.pos) != zOutput.pos)
+                        if (zOutput.pos != 0 &&
+                            VVDSTREAM_WRITE(output, outputBuffer.buffer, zOutput.pos) != zOutput.pos)
                         {
                             result = VVDCompressionResult_OutputStreamError;
                             break;
@@ -276,7 +277,8 @@ static VVDCompressionResult EncodeZstd(VVDStream* input, VVDStream* output, int 
                 }
                 else
                 {
-                    if (VVDSTREAM_WRITE(output, outputBuffer.buffer, zOutput.pos) != zOutput.pos)
+                    if (zOutput.pos != 0 &&
+                        VVDSTREAM_WRITE(output, outputBuffer.buffer, zOutput.pos) != zOutput.pos)
                     {
                         result = VVDCompressionResult_OutputStreamError;
                     }
@@ -349,7 +351,8 @@ static VVDCompressionResult DecodeZstd(VVDStream* input, VVDStream* output)
                             result = VVDCompressionResult_DataError;
                             break;
                         }
-                        if (VVDSTREAM_WRITE(output, outputBuffer.buffer, zOutput.pos) != zOutput.pos)
+                        if (zOutput.pos != 0 &&
+                            VVDSTREAM_WRITE(output, outputBuffer.buffer, zOutput.pos) != zOutput.pos)
                         {
                             result = VVDCompressionResult_OutputStreamError;
                             break;
