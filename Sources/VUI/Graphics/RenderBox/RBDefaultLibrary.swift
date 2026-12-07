@@ -17,6 +17,7 @@ final class RBDefaultLibrary: Sendable {
         var layerFragmentFunction: VVD.ShaderFunction? = nil
         var clearStoreFragmentFunction: VVD.ShaderFunction? = nil
         var layerClearStoreFragmentFunction: VVD.ShaderFunction? = nil
+        var layerUnorm8FragmentFunction: VVD.ShaderFunction? = nil
     }
 
     let shaderFunctions: [_Shader: ShaderFunctions]
@@ -381,6 +382,8 @@ final class RBDefaultLibrary: Sendable {
         if device.features.contains(.colorAttachmentInput) {
             shaderFunctions[.primitiveMaskedColor]?.layerClearStoreFragmentFunction =
                 try loadShader("primitive_masked_color_layer_clear_store.rte16.p16c.frag")
+            shaderFunctions[.taskColorMatrix]?.layerUnorm8FragmentFunction =
+                try loadShader("task_color_matrix_layer_unorm8.rte16.frag")
         }
 
         shaderFunctions[.textureThreshold] = ShaderFunctions(vertexFunction: vertexFunction,

@@ -114,7 +114,11 @@ class RenderDeviceResources {
         if rs.colorOutput == 2 {
             let clearStore = canRoundClearStore && rs.layerFormat == .rgba8Unorm
                 ? shader.layerClearStoreFragmentFunction : nil
-            guard let fragment = clearStore ?? shader.layerFragmentFunction else { return nil }
+            let unorm8Store = rs.sampleCount == 1 && rs.layerFormat == .rgba8Unorm &&
+                rs.blendState == .opaque ? shader.layerUnorm8FragmentFunction : nil
+            guard let fragment = unorm8Store ?? clearStore ?? shader.layerFragmentFunction else {
+                return nil
+            }
             pipelineDescriptor.fragmentFunction = fragment
         } else if let fragment = shader.clearStoreFragmentFunction,
                   canRoundClearStore,
