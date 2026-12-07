@@ -4,8 +4,14 @@ import XCTest
 @testable import VUI
 
 final class GraphicsContextGradientOptionsTests: XCTestCase {
-    func testOriginalGradientOptionsPixelsAndReplay() throws {
-        let device = try XCTUnwrap(makeGraphicsTestDeviceContext())
+    @MainActor
+    func testOriginalGradientOptionsPixelsAndReplay() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            try checkOriginalGradientOptions(device: device)
+        }
+    }
+
+    private func checkOriginalGradientOptions(device: GraphicsDeviceContext) throws {
         var retainedDeviceResources: AnyObject?
         let output = ProcessInfo.processInfo.environment["VUI_GRADIENT_OPTIONS_CAPTURE_DIRECTORY"]
         let selected = ProcessInfo.processInfo.environment["VUI_GRADIENT_OPTIONS_SCENE"].flatMap(Int.init)

@@ -5,9 +5,16 @@ import XCTest
 
 final class RBChildPaintTaskTests: XCTestCase {
     private var retainedResources: RenderDeviceResources?
-    override func tearDownWithError() throws { retainedResources = nil }
     private let viewport = CGRect(x: 0, y: 0, width: 24, height: 24)
     private let scenes = (0..<96).filter { $0 / 2 % 8 < 4 }
+
+    @MainActor
+    private func withChildPaintDevice(_ body: (GraphicsDeviceContext) throws -> Void) async throws {
+        try await withGraphicsTestDeviceContext { device in
+            defer { retainedResources = nil }
+            try body(device)
+        }
+    }
 
     private final class BitmapProvider: AnyImageProviderBox, @unchecked Sendable {
         let image: GraphicsImage
@@ -126,19 +133,28 @@ final class RBChildPaintTaskTests: XCTestCase {
         wait(for: [done], timeout: 15)
     }
 
-    func testPublicChildrenAndReplay() throws {
-        try checkImages(transports: [0, 1, 2])
+    @MainActor
+    func testPublicChildrenAndReplay() async throws {
+        try await withChildPaintDevice { device in
+            try checkImages(device: device, transports: [0, 1, 2])
+        }
     }
 
-    func testAlphaOffsetChildrenAndReplay() throws {
-        try checkImages(transports: [0, 1, 2], scenes: (0..<96).filter { $0 / 2 % 8 >= 4 })
+    @MainActor
+    func testAlphaOffsetChildrenAndReplay() async throws {
+        try await withChildPaintDevice { device in
+            try checkImages(device: device, transports: [0, 1, 2], scenes: (0..<96).filter { $0 / 2 % 8 >= 4 })
+        }
     }
 
-    func testBlurChildrenAndReplay() throws {
+    @MainActor
+    func testBlurChildrenAndReplay() async throws {
         // Medium/high metadata still uses the command receiver. Its
         // sampling variants are outside the connected typed Image executor.
-        try checkImages(transports: [0, 1, 2], scenes: (96..<112).filter { $0 / 2 % 4 < 2 })
-        try checkImages(transports: [0, 1], scenes: (96..<112).filter { $0 / 2 % 4 >= 2 })
+        try await withChildPaintDevice { device in
+            try checkImages(device: device, transports: [0, 1, 2], scenes: (96..<112).filter { $0 / 2 % 4 < 2 })
+            try checkImages(device: device, transports: [0, 1], scenes: (96..<112).filter { $0 / 2 % 4 >= 2 })
+        }
     }
 
     private final class Retirement {
@@ -164,20 +180,35 @@ final class RBChildPaintTaskTests: XCTestCase {
         }
     }
 
-    func testPreparedTransferBorrowsItemsAndRetiresSourceTask() throws {
-        try checkPreparedTransfer(alphaOffset: false)
+    @MainActor
+    func testPreparedTransferBorrowsItemsAndRetiresSourceTask() async throws {
+        try await withChildPaintDevice { device in
+            try checkPreparedTransfer(device: device, alphaOffset: false)
+        }
     }
 
-    func testAlphaOffsetRetainsMiddleTaskAndTwoInnerSpills() throws {
-        try checkPreparedTransfer(alphaOffset: true)
+    @MainActor
+    func testAlphaOffsetRetainsMiddleTaskAndTwoInnerSpills() async throws {
+        try await withChildPaintDevice { device in
+            try checkPreparedTransfer(device: device, alphaOffset: true)
+        }
     }
 
-    func testBlurTransfersChildDependenciesAndRetiresMiddleTask() throws {
-        try checkPreparedTransfer(alphaOffset: false, blur: true)
+    @MainActor
+    func testBlurTransfersChildDependenciesAndRetiresMiddleTask() async throws {
+        try await withChildPaintDevice { device in
+            try checkPreparedTransfer(device: device, alphaOffset: false, blur: true)
+        }
     }
 
-    func testUnsupportedBlurImageSamplingRejectsBeforeEncoding() throws {
-        let device = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testUnsupportedBlurImageSamplingRejectsBeforeEncoding() async throws {
+        try await withChildPaintDevice { device in
+            try checkUnsupportedBlurImageSampling(device: device)
+        }
+    }
+
+    private func checkUnsupportedBlurImageSampling(device: GraphicsDeviceContext) throws {
         let library = try library()
         for interpolation: VUI.Image.Interpolation in [.medium, .high] {
             let image = try bitmap(device: device, interpolation: interpolation)
@@ -202,9 +233,8 @@ final class RBChildPaintTaskTests: XCTestCase {
         }
     }
 
-    private func checkPreparedTransfer(alphaOffset: Bool, blur: Bool = false) throws {
+    private func checkPreparedTransfer(device: GraphicsDeviceContext, alphaOffset: Bool, blur: Bool = false) throws {
         let filtered = alphaOffset || blur
-        let device = try makeGraphicsTestDeviceContext()
         let image = try bitmap(device: device, interpolation: .low)
         let library = try library()
         for family in 0..<(blur ? 2 : 6) {
@@ -395,8 +425,7 @@ final class RBChildPaintTaskTests: XCTestCase {
         }
     }
 
-    private func checkImages(transports: [Int], scenes: [Int]? = nil) throws {
-        let device = try makeGraphicsTestDeviceContext()
+    private func checkImages(device: GraphicsDeviceContext, transports: [Int], scenes: [Int]? = nil) throws {
         let image = try bitmap(device: device, interpolation: .low)
         let library = try library()
         let url = try XCTUnwrap(Bundle.module.url(forResource: "child_paint_tasks", withExtension: "zst"))

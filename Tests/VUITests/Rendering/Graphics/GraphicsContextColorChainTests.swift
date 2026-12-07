@@ -265,9 +265,21 @@ private func colorChainScenes() -> [ColorChainScene] {
 
 final class GraphicsContextColorChainTests: XCTestCase {
     private var device: GraphicsDeviceContext!
+    private var deviceServices: GraphicsTestDeviceServiceScope!
     private var retainedDeviceResources: AnyObject?
-    override func setUpWithError() throws { device = try makeGraphicsTestDeviceContext() }
-    override func tearDownWithError() throws { retainedDeviceResources = nil; device = nil }
+
+    override func setUp() async throws {
+        deviceServices = await GraphicsTestDeviceServiceScope()
+        device = try makeGraphicsTestDeviceContext()
+        try await deviceServices.register(device)
+    }
+
+    override func tearDown() async throws {
+        retainedDeviceResources = nil
+        device = nil
+        try await deviceServices.finish()
+        deviceServices = nil
+    }
 
     private func render(_ scene: ColorChainScene, recorded: Bool) throws -> [UInt8] {
         let size = CGSize(width: 64, height: 48)

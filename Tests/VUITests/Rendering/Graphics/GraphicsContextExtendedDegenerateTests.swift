@@ -146,7 +146,7 @@ final class GraphicsContextExtendedDegenerateTests: XCTestCase {
     }
 
     @MainActor
-    func testCompleteExtendedDegeneratePointRecords() throws {
+    func testCompleteExtendedDegeneratePointRecords() async throws {
         for (ordinal, scene) in GraphicsContextExtendedDegenerateReferences.pointScenes.enumerated() {
             let index = GraphicsContextExtendedDegenerateReferences.pointIndices[ordinal]
             let native = try XCTUnwrap(Data(base64Encoded:

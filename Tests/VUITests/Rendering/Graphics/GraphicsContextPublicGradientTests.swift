@@ -5,10 +5,16 @@ import XCTest
 
 final class GraphicsContextPublicGradientTests: XCTestCase {
     private var retainedDeviceResources: AnyObject?
-    override func tearDownWithError() throws { retainedDeviceResources = nil }
 
-    func testPublicGradientCompleteBuffers() throws {
-        let device = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testPublicGradientCompleteBuffers() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            defer { retainedDeviceResources = nil }
+            try checkPublicGradientCompleteBuffers(device: device)
+        }
+    }
+
+    private func checkPublicGradientCompleteBuffers(device: GraphicsDeviceContext) throws {
         var scene = 0
         for factory in 0..<4 {
             for palette in 0..<2 { for option in 0..<4 {

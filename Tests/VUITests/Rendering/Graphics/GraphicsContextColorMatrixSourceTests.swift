@@ -4,10 +4,14 @@ import XCTest
 @testable import VUI
 
 final class GraphicsContextColorMatrixSourceTests: XCTestCase {
-    func testBoundedFilterInitializesUnsampledPixels() throws {
+    @MainActor
+    func testBoundedFilterInitializesUnsampledPixels() async throws {
+        try await withGraphicsTestDeviceContext(checkBoundedFilter)
+    }
+
+    private func checkBoundedFilter(device: GraphicsDeviceContext) throws {
         // A later full-texture composition must see transparent pixels outside
         // the filter domain, including when the target was previously populated.
-        let device = try makeGraphicsTestDeviceContext()
         let bounds: [CGRect?] = [
             CGRect(x: 4, y: 5, width: 10, height: 9),
             .zero, .null, CGRect(x: 30, y: 30, width: 3, height: 3), nil
@@ -69,8 +73,12 @@ final class GraphicsContextColorMatrixSourceTests: XCTestCase {
         }
     }
 
-    func testAlphaOffsetFillWholePixelsAndReplay() throws {
-        let device = try XCTUnwrap(makeGraphicsTestDeviceContext())
+    @MainActor
+    func testAlphaOffsetFillWholePixelsAndReplay() async throws {
+        try await withGraphicsTestDeviceContext(checkAlphaOffsetFill)
+    }
+
+    private func checkAlphaOffsetFill(device: GraphicsDeviceContext) throws {
         var retainedDeviceResources: AnyObject?
         let output = ProcessInfo.processInfo.environment["VUI_COLOR_MATRIX_SOURCE_CAPTURE_DIRECTORY"]
         for index in references.indices {

@@ -5,10 +5,21 @@ import XCTest
 
 final class RBPrimitiveGradientTaskTests: XCTestCase {
     private var retainedResources: RenderDeviceResources?
-    override func tearDownWithError() throws { retainedResources = nil }
 
-    func testPrimitiveGradientPreparedOperandsAndFrameLifetime() throws {
-        let device = try makeGraphicsTestDeviceContext()
+    @MainActor
+    private func withPrimitiveGradientDevice(_ body: (GraphicsDeviceContext) throws -> Void) async throws {
+        try await withGraphicsTestDeviceContext { device in
+            defer { retainedResources = nil }
+            try body(device)
+        }
+    }
+
+    @MainActor
+    func testPrimitiveGradientPreparedOperandsAndFrameLifetime() async throws {
+        try await withPrimitiveGradientDevice(checkPreparedOperandsAndFrameLifetime)
+    }
+
+    private func checkPreparedOperandsAndFrameLifetime(_ device: GraphicsDeviceContext) throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "primitive_gradient_operands", withExtension: "json"))
         let references = try JSONDecoder().decode([Operand].self, from: Data(contentsOf: url))
         for scene in 0..<96 {
@@ -63,8 +74,12 @@ final class RBPrimitiveGradientTaskTests: XCTestCase {
         }
     }
 
-    func testPrimitiveGradientPublicPixelsAndReplay() throws {
-        let device = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testPrimitiveGradientPublicPixelsAndReplay() async throws {
+        try await withPrimitiveGradientDevice(checkPublicPixelsAndReplay)
+    }
+
+    private func checkPublicPixelsAndReplay(_ device: GraphicsDeviceContext) throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "primitive_gradient_task", withExtension: "zst"))
         let stream = OutputStream.toMemory()
         guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
