@@ -109,6 +109,9 @@ extension RenderBackend {
             }
             return result
         }
+        let viewportToUser = transform.concatenating(viewTransform).inverted()
+        let conicFramebufferCoordinates: UInt32 = 1 << 31
+        var paintOptions = paint.options
         let shader: _Shader
         var parameters = SIMD4<Float>.zero
         var radial2Transform: CGAffineTransform?
@@ -175,7 +178,7 @@ extension RenderBackend {
             radial2Transform = inverse
             parameters = SIMD4(offset, ratio, flipped ? 1 : 0, 0)
             shader = .radial2Gradient
-        case let .conic(_, angle):
+        case let .conic(center, angle):
             let inverseTurn: Float = 0.15915493667125702
             let negativeTurn: Float = -6.2831854820251465
             var radians = Float(angle.radians)
@@ -183,12 +186,26 @@ extension RenderBackend {
                 floor(radians * inverseTurn), negativeTurn)
             if radians > 3.1415927410125732 { radians += negativeTurn }
             parameters = SIMD4(radians * -inverseTurn, radians, 0, 0)
+            paintOptions &= ~conicFramebufferCoordinates
+            if viewportToUser.a == viewport.width * 0.5, viewportToUser.b == 0,
+               viewportToUser.c == 0, viewportToUser.d == viewport.height * -0.5 {
+                // A translated unit raster can subtract the conic center
+                // directly from each pixel. Interpolating the two components
+                // separately can move a ray across the angular discontinuity.
+                let x = viewport.midX + (center.x - viewportToUser.tx)
+                let y = viewport.midY + (center.y - viewportToUser.ty)
+                let origin = SIMD2(Float(x), Float(y))
+                if x.isFinite, y.isFinite, CGFloat(origin.x) == x, CGFloat(origin.y) == y {
+                    parameters.z = origin.x
+                    parameters.w = origin.y
+                    paintOptions |= conicFramebufferCoordinates
+                }
+            }
             shader = .conicGradient
         default:
             preconditionFailure(
                 "This gradient geometry requires a dedicated raster encoder.")
         }
-        let viewportToUser = transform.concatenating(viewTransform).inverted()
         var axialTransform = SIMD3<Float>.zero
         if case let .axial(start, end) = geometry {
             let dx = Float(end.x) - Float(start.x),
@@ -290,13 +307,20 @@ extension RenderBackend {
             let axisY = SIMD2<Float>(
                 Float(h * pixels.c) * sx, Float(h * pixels.d) * sy)
             func corner(_ u: Float, _ v: Float) -> _Vertex {
-                vertex(
+                var result = vertex(
                     CGFloat(
                         origin.x.addingProduct(v, axisY.x).addingProduct(
                             u, axisX.x)),
                     CGFloat(
                         origin.y.addingProduct(v, axisY.y).addingProduct(
                             u, axisX.y)))
+                if shader == .linearGradient && primitive == nil {
+                    // Keep the original paint coordinate when snapping the
+                    // plane's position to the framebuffer grid.
+                    result.position = RBPrimitiveRaster.position(
+                        result.position, viewport: viewport)
+                }
+                return result
             }
             vertices = [
                 corner(1, 0), corner(0, 0), corner(1, 1),
@@ -312,6 +336,7 @@ extension RenderBackend {
         var primitiveVertices: [_PrimitiveGradientVertex] = []
         var primitiveIndexDraws: [(region: RBBufferRegion, count: Int)] = []
         var primitiveConstants: Data?
+        var rasterViewport: CGRect?
         if let primitive {
             switch shader {
             case .linearGradient: selectedShader = .primitiveLinearGradient
@@ -340,12 +365,30 @@ extension RenderBackend {
                               Float(lowering.frame.size.width * matrix.b) * sy)
             let axisY = SIMD2(Float(lowering.frame.size.height * matrix.c) * sx,
                               Float(lowering.frame.size.height * matrix.d) * sy)
+            let axisAligned = (matrix.b == 0 && matrix.c == 0) ||
+                (matrix.a == 0 && matrix.d == 0)
+            let rotatedHardCapsule = lowering.kind == 3 && lowering.mode == 1 &&
+                lowering.extraIndices.isEmpty && !axisAligned
+            let repeatingAxialMesh = shader == .linearGradient && (paint.options & 3) == 1 &&
+                !lowering.extraIndices.isEmpty
+            // Snap the capsule's distance interpolants and the repeated
+            // strip's paint interpolants through the same framebuffer grid.
+            // Only positions are rounded.
+            if rotatedHardCapsule || repeatingAxialMesh {
+                rasterViewport = RBPrimitiveRaster.viewport(in: viewport)
+            }
             let unitWidth = lowering.expandedWidth * lowering.reciprocalHeight
             func corner(_ u: Float, _ v: Float, _ local: SIMD2<Float>? = nil) -> _PrimitiveGradientVertex {
                 let position = SIMD2(origin.x.addingProduct(v, axisY.x).addingProduct(u, axisX.x),
                                      origin.y.addingProduct(v, axisY.y).addingProduct(u, axisX.y))
                 let paint = vertex(CGFloat(position.x), CGFloat(position.y))
-                return _PrimitiveGradientVertex(position: position,
+                let rasterPosition = rasterViewport.map { rasterViewport in
+                    let snapped = RBPrimitiveRaster.position((position.x, position.y),
+                        viewport: viewport, rasterViewport: rasterViewport)
+                    return SIMD2(snapped.0, snapped.1)
+                }
+                return _PrimitiveGradientVertex(
+                    position: rasterPosition ?? position,
                     coordinate: SIMD2(paint.texcoord.0, paint.texcoord.1),
                     primitivePosition: local ?? SIMD2((u - 0.5) * unitWidth, v - 0.5))
             }
@@ -374,6 +417,34 @@ extension RenderBackend {
                 lowering.strokeRadius, lowering.alpha)
             primitiveConstants = withUnsafeBytes(of: constants) { Data($0) }
         }
+        let rasterCoordinates: RBBufferRegion?
+#if os(Windows) || os(Linux) || os(Android)
+        // On Vulkan the separable plane uses the prepared framebuffer
+        // coordinates. Other shapes continue to use their vertex varyings.
+        let conicNeedsRaster = selectedShader == .primitiveConicGradient &&
+            paintOptions & conicFramebufferCoordinates == 0
+        if selectedShader == .primitiveRadial2Gradient || conicNeedsRaster,
+           renderPass.sampleCount == 1,
+           let coordinates = RBGradientRaster.coordinates(for: primitiveVertices, in: viewport,
+                                                          permitsViewportClipping: conicNeedsRaster) {
+            guard let buffer = coordinates.withUnsafeBytes({
+                uploadBufferArena.copyTransport($0, alignment: 256)
+            }) else { return false }
+            rasterCoordinates = buffer
+            selectedShader = conicNeedsRaster ? .primitiveConicGradientRaster : .primitiveRadial2GradientRaster
+        } else {
+            rasterCoordinates = nil
+        }
+#else
+        rasterCoordinates = nil
+#endif
+        var shaderBindings = [
+            ShaderBinding(binding: 0, type: .storageBuffer, arrayLength: 1),
+            ShaderBinding(binding: 1, type: .storageBuffer, arrayLength: 1)
+        ]
+        if rasterCoordinates != nil {
+            shaderBindings.append(ShaderBinding(binding: 2, type: .storageBuffer, arrayLength: 1))
+        }
         guard
             let state = deviceResources.renderState(frame: renderFrame,
                 shader: selectedShader,
@@ -383,11 +454,7 @@ extension RenderBackend {
             let depth = deviceResources.depthStencilState(stencil),
             let vertexBuffer = primitive == nil ? uploadBufferArena.copy(vertices) : uploadBufferArena.copy(primitiveVertices),
             let stopBuffer = uploadBufferArena.copy(data),
-            let bindings = commandBuffer.device.makeShaderBindingSet(
-                layout: ShaderBindingSetLayout(bindings: [
-                    ShaderBinding(binding: 0, type: .storageBuffer, arrayLength: 1),
-                    ShaderBinding(binding: 1, type: .storageBuffer, arrayLength: 1)
-                ]))
+            let bindings = commandBuffer.device.makeShaderBindingSet(layout: ShaderBindingSetLayout(bindings: shaderBindings))
         else { return false }
         for draw in primitiveIndexDraws {
             _ = renderFrame.bufferID(draw.region.resource)
@@ -398,18 +465,24 @@ extension RenderBackend {
         let noiseBuffer = deviceResources.gradientNoiseBuffer
         bindings.setBuffer(
             noiseBuffer, offset: 0, length: noiseBuffer.length, binding: 1)
+        if let rasterCoordinates {
+            bindings.setBuffer(rasterCoordinates.buffer,
+                               offset: rasterCoordinates.offset, length: rasterCoordinates.size, binding: 2)
+        }
         let constants = (
-            UInt32(data.count), paint.colorSpace, paint.options,
+            UInt32(data.count), paint.colorSpace, paintOptions,
             UInt32(data.allSatisfy { $0.color.w == 1 } ? 1 : 0)
         )
         let encoder = renderPass.encoder
+        if let rasterViewport { RBPrimitiveRaster.setViewport(rasterViewport, on: encoder) }
+        defer { if rasterViewport != nil { RBPrimitiveRaster.setViewport(viewport, on: encoder) } }
         encoder.setRenderPipelineState(state)
         encoder.setDepthStencilState(depth)
         encoder.setResource(bindings, index: 0)
         withUnsafeBytes(of: constants) {
             encoder.pushConstant(stages: .fragment, offset: 0, data: $0)
         }
-        if shader == .radial2Gradient {
+        if shader == .radial2Gradient || shader == .conicGradient {
             withUnsafeBytes(of: parameters) {
                 encoder.pushConstant(stages: .fragment, offset: 16, data: $0)
             }

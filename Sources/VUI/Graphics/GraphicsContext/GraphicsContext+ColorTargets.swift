@@ -37,10 +37,12 @@ extension GraphicsContext {
         return preserveExtendedColor()
     }
 
-    func prepareGradientColorFunctionTarget() -> Bool {
-        // Filtered stops can extend the paint range without changing a
-        // supplied attachment. The receiving blend handles conversion.
-        return drawingBackend.usesSuppliedColorFormat || preserveExtendedColor()
+    func prepareGradientColorFunctionTarget(_ info: RBColorInfo?) -> Bool {
+        // The prepared stops determine whether an automatic target needs
+        // extended storage. Supplied targets keep their receiving format.
+        if drawingBackend.usesSuppliedColorFormat { return true }
+        if let info, info.flags & 2 == 0 { return true }
+        return preserveExtendedColor()
     }
 
     @discardableResult

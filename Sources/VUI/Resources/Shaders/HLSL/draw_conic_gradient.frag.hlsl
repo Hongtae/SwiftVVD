@@ -11,7 +11,7 @@
 
 float4 draw_conic_gradient(FragmentInput input) : SV_Target0
 {
-    float2 coordinate = input.textureCoordinate;
+    float2 coordinate = conicCoordinate(input);
     float signedY = asfloat((asuint(coordinate.x) & 0x80000000) | (asuint(coordinate.y) & 0x7fffffff));
     float ratio = (coordinate.x - signedY) / max(0.0001, abs(coordinate.x) + abs(coordinate.y));
     float square = ratio * ratio;

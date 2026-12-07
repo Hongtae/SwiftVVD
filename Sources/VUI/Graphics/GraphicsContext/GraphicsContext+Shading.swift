@@ -138,7 +138,7 @@ extension GraphicsContext {
             remaining = style.next
         }
         guard remaining !== first else { return false }
-        guard prepareGradientColorFunctionTarget() else { return true }
+        guard prepareGradientColorFunctionTarget(paint.colorInfo) else { return true }
         for stop in paint.stops {
             drawingBackend.colorInfo.include(stop.value.components,
                                              linear: stop.value.colorSpace == .linearSRGB)
@@ -264,12 +264,16 @@ extension GraphicsContext {
             guard let composite = drawing.beginRenderPassCompositionTarget() else { return }
             let fixedNormalized = drawing.drawingBackend.usesSuppliedColorFormat &&
                 [.rgba8Unorm, .bgra8Unorm].contains(composite.colorFormat)
+            let coverage = drawing.maskTexture
+            let hasPixelCoverage = coverage.width == paint.width &&
+                coverage.height == paint.height
             let encoded = drawing.drawingBackend.encodeBlendTexturesCommand(renderPass: composite,
                 source: paint, backdrop: drawing.backdrop,
                 textureFrame: drawing.viewport, shader: .blendGradientCoverage,
                 color: (drawing.drawingBackend.initialColorFormat == .rgba8Unorm ? 1 : 0,
-                        Float(drawing.blendMode.rawValue), fixedNormalized ? 1 : 0, 1),
-                coverage: drawing.maskTexture)
+                        Float(drawing.blendMode.rawValue),
+                        fixedNormalized ? 1 : 0, hasPixelCoverage ? 1 : 0),
+                coverage: coverage)
             composite.end()
             if encoded { drawing.renderTargets.switchCompositedToBackdrop() }
             recordContentBounds(bounds)

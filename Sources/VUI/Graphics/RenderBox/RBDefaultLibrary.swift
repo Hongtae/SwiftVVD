@@ -190,6 +190,14 @@ final class RBDefaultLibrary: Sendable {
                 vertexFunction: primitiveGradientVertex,
                 fragmentFunction: try loadShader(primitiveOutputUsesFloat16 ? halfName : name))
         }
+#if os(Windows) || os(Linux) || os(Android)
+        for (shader, name) in [(_Shader.primitiveRadial2GradientRaster, "primitive_radial2_gradient_raster"),
+                               (.primitiveConicGradientRaster, "primitive_conic_gradient_raster")] {
+            shaderFunctions[shader] = ShaderFunctions(
+                vertexFunction: primitiveGradientVertex,
+                fragmentFunction: try loadShader(primitiveOutputUsesFloat16 ? "\(name).16.frag" : "\(name).frag"))
+        }
+#endif
         shaderFunctions[.planeColor] = try loadFragmentFunction(primitiveOutputUsesFloat16
             ? "plane_color.16.frag" : "plane_color.frag")
         if supportsWidePlaneAttachmentRead {

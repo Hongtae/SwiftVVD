@@ -52,7 +52,9 @@ enum _Shader {
     case primitiveLinearGradient
     case primitiveRadialGradient
     case primitiveRadial2Gradient
+    case primitiveRadial2GradientRaster
     case primitiveConicGradient
+    case primitiveConicGradientRaster
     case planeColor
     case primitiveColor
     case primitiveEllipseLayer
@@ -206,7 +208,8 @@ struct _PrimitiveGradientVertex {
 extension _Shader {
     var isPrimitiveGradient: Bool {
         self == .primitiveLinearGradient || self == .primitiveRadialGradient ||
-            self == .primitiveRadial2Gradient || self == .primitiveConicGradient
+            self == .primitiveRadial2Gradient || self == .primitiveRadial2GradientRaster ||
+            self == .primitiveConicGradient || self == .primitiveConicGradientRaster
     }
 }
 

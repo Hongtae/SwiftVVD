@@ -6,14 +6,16 @@
 //
 
 #include "color_transfer.hlsli"
+#include "half_rounding.hlsli"
 
 struct FragmentInput
 {
     float4 position : SV_Position;
-    [[vk::location(0)]] float2 textureCoordinate : TEXCOORD0;
 #ifdef PRIMITIVE_GRADIENT
+    [[vk::location(0)]] noperspective float2 textureCoordinate : TEXCOORD0;
     [[vk::location(1)]] noperspective float2 primitivePosition : TEXCOORD1;
 #else
+    [[vk::location(0)]] float2 textureCoordinate : TEXCOORD0;
     [[vk::location(1)]] float4 color : COLOR0;
 #endif
 };
@@ -27,6 +29,9 @@ struct Constants {
     uint count; uint colorSpace; uint options; uint opaque;
 #ifdef RADIAL2_GRADIENT
     float4 geometry;
+#elif defined(CONIC_GRADIENT)
+    float2 geometry;
+    float2 framebufferCenter;
 #elif defined(CURVED_GRADIENT)
     float2 geometry;
 #endif
@@ -45,6 +50,16 @@ struct Constants {
 };
 
 [[vk::push_constant]] ConstantBuffer<Constants> constants;
+
+#ifdef CONIC_GRADIENT
+float2 conicCoordinate(FragmentInput input)
+{
+    const uint framebufferCoordinates = 1u << 31;
+    return (constants.options & framebufferCoordinates) != 0
+        ? input.position.xy - constants.framebufferCenter
+        : input.textureCoordinate;
+}
+#endif
 
 #ifdef PRIMITIVE_GRADIENT
 float gradientCoverageHalf(float value) { return f16tof32(f32tof16(value) & 0xffffu); }
@@ -66,7 +81,15 @@ float primitiveGradientCoverage(FragmentInput input)
     float d = primitiveDistance(constants.kind, input.primitivePosition, constants.edges,
         float4(constants.cornerRadius0, constants.cornerRadius1,
                constants.cornerRadius2, constants.cornerRadius3));
-    float threshold = gradientCoverageHalf(gradientCoverageHalf(fwidth(d)) * 0.5);
+    float footprint = fwidth(d);
+    if (constants.mode == 1 && constants.kind == 3)
+    {
+        // The hard capsule compares Float32 distance with a Half threshold.
+        // Keep both conversions observable when the compiler combines them.
+        float threshold = round_to_half_rte(round_to_half_rte(footprint) * 0.5);
+        return d < threshold ? constants.alpha : 0.0;
+    }
+    float threshold = gradientCoverageHalf(gradientCoverageHalf(footprint) * 0.5);
     if (constants.mode == 1) return d < threshold ? constants.alpha : 0.0;
     float t = saturate(gradientCoverageHalf(
         gradientCoverageHalf(threshold - gradientCoverageHalf(d)) /
@@ -80,12 +103,18 @@ float primitiveGradientCoverage(FragmentInput input)
 #endif
 #endif
 
-// Keep the packed bits observable so shader compilers preserve half rounding.
-float4 halfColor(float4 value) { return f16tof32(f32tof16(value) & 0xffffu); }
-float3 halfColor(float3 value) { return f16tof32(f32tof16(value) & 0xffffu); }
-float halfColor(float value) { return f16tof32(f32tof16(value) & 0xffffu); }
-
-#include "half_rounding.hlsli"
+// Gradient interpolation rounds each intermediate to binary16 nearest-even.
+// Implicit packing can instead round toward zero and change the later
+// perceptual conversion, especially where its color terms cancel.
+float halfColor(float value) { return round_to_half_rte(value); }
+float3 halfColor(float3 value)
+{
+    return float3(halfColor(value.x), halfColor(value.y), halfColor(value.z));
+}
+float4 halfColor(float4 value)
+{
+    return float4(halfColor(value.xyz), halfColor(value.w));
+}
 
 float halfFraction(float value)
 {
@@ -125,12 +154,13 @@ float4 sampleGradient(float value)
         t = saturate(t);
     #endif
     uint index = 0;
-    float fraction;
-    while (true)
+    float fraction = saturate(halfColor(mad(t, stops[0].coefficients.x, stops[0].coefficients.y)));
+    // Test for another interval at the loop header. Lanes that have found
+    // their interval retain the last fraction when the loop finishes.
+    while (index + 2 < constants.count && !(fraction < 1.0))
     {
-        fraction = saturate(halfColor(mad(t, stops[index].coefficients.x, stops[index].coefficients.y)));
-        if (fraction < 1.0 || index + 2 >= constants.count) break;
         ++index;
+        fraction = saturate(halfColor(mad(t, stops[index].coefficients.x, stops[index].coefficients.y)));
     }
     float4 lower = stops[0].coefficients.z != 0
         ? halfColor(mad(-stops[index].color, fraction, stops[index].color))

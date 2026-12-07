@@ -29,9 +29,15 @@ extension GraphicsContext {
         // promotion here would change the precision of preceding commands.
         let profiledSource = sourceProfile.map { $0.rawValue != 0 } == true
         let singleColorSource = (profiledSource || fromSingleColorFunctionSource) && layer.permitsSingleColorFunctionSource
-        guard singleColorSource || !layer.items.contains(where: { $0.recording?.preservesColorFunctionRange == true })
-        else { return .rejected }
         let target = renderTargets.backdrop
+        // A supplied UNorm target keeps its format when a gradient extends
+        // the paint range. Its prepared plane still owns the covered source.
+        let fixedGradientPlane = drawingBackend.usesSuppliedColorFormat &&
+            [.bgra8Unorm, .rgba8Unorm].contains(target.pixelFormat) &&
+            (layer.singleItem as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Gradient>)?.coverage.kind == 1
+        guard singleColorSource || fixedGradientPlane ||
+              !layer.items.contains(where: { $0.recording?.preservesColorFunctionRange == true })
+        else { return .rejected }
         let receiving = CGRect(x: Int(viewport.minX), y: Int(viewport.minY),
                                width: Int(viewport.width), height: Int(viewport.height))
             .intersectionBounds(CGRect(x: 0, y: 0, width: target.width, height: target.height))
@@ -436,8 +442,16 @@ extension GraphicsContext {
     }
 
     func drawPlaneRoot(shading: Shading, bounds: CGRect) -> Bool {
-        if storage.state.pointee.style == nil, storage.state.pointee.clip != nil,
-           storage.state.pointee.maskTexture !== deviceResources.defaultMaskTexture,
+        let state = storage.state.pointee
+        let preparesGradient = state.style.map { style in
+            let flags = RBColorFilterFlags(options: style.filterOptions,
+                                           isPremultiplied: style.isPremultipliedColorFilter)
+            // The receiving copy can fold a single RGB-only function into
+            // the stops without moving the Image clip onto the source paint.
+            return style.next == nil && style.colorMatrixFunction?.test(.alphaIdentity, flags: flags) == true
+        } ?? true
+        if preparesGradient, state.clip != nil,
+           state.maskTexture !== deviceResources.defaultMaskTexture,
            RBFill.Gradient.canRecord(shading) {
             // The plane owns the image clip, paint transform, opacity and blend.
             // Submit them together so coverage mixes with the receiving color.

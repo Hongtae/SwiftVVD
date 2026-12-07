@@ -101,11 +101,38 @@ extension RBRenderPass {
         var prepared = RBShader.GradientGlobals()
         guard gradient.setGradient(&prepared, transform: RBAffineTransform(transform),
                                    alpha: alpha, in: self, params: params) else { return false }
+        let coordinateWords: [UInt32]?
+#if os(Windows) || os(Linux) || os(Android)
+        if case .conic = gradient.geometry, lowered.mode == 1, lowered.strokeRadius == 0,
+           lowered.extraIndices.isEmpty {
+            coordinateWords = RBGradientRaster.conicCoordinates(primitive: primitive,
+                                                                gradient: prepared, in: viewport)
+        } else {
+            coordinateWords = nil
+        }
+#else
+        coordinateWords = nil
+#endif
+        // The conic-only transport flag occupies the spare parameter word.
+        if coordinateWords != nil { prepared.geometry[8] = 1 }
         var bytes = primitive.data
         bytes.append(prepared.data)
         guard let region = bytes.withUnsafeBytes({ params.uploadBufferArena.copy($0, alignment: 4) }),
               let scissor else { return false }
         let identifier = frame.bufferID(region.resource), offset = region.offset, length = region.size
+        // Register the command operands before allocating the coordinate transport.
+        let meshes = device.primitiveIndexDraws(hasInnerMesh: !lowered.extraIndices.isEmpty).map {
+            (indexID: frame.bufferID($0.region.resource), indexOffset: $0.region.offset, count: $0.count)
+        }
+        let rasterCoordinates: RBBufferRegion?
+        if let coordinateWords {
+            guard let raster = coordinateWords.withUnsafeBytes({
+                params.uploadBufferArena.copyTransport($0, alignment: 256)
+            }) else { return false }
+            rasterCoordinates = raster
+        } else {
+            rasterCoordinates = nil
+        }
         bufferBindings[0] = .init(identifier: identifier, offset: offset, length: length)
         var coverageState = lowered.kind
         coverage.setCoverageState(&coverageState)
@@ -117,13 +144,21 @@ extension RBRenderPass {
         let buffers = commandBuffers, textures = commandTextures
         let resources = params.deviceResources
         let semanticViewport = self.viewport
-        let rasterViewport = RBPrimitiveRaster.viewport(for: lowered, in: semanticViewport)
+        let rasterViewport: CGRect?
+        // Use the same framebuffer grid across both strips of a repeating
+        // axial gradient. Keep their paint and coverage varyings unsnapped.
+        if !lowered.extraIndices.isEmpty, case .axial = gradient.geometry,
+           gradient.options.intersection([.repeat, .mirror]) == .repeat {
+            rasterViewport = RBPrimitiveRaster.viewport(in: semanticViewport)
+        } else {
+            rasterViewport = RBPrimitiveRaster.viewport(for: lowered, in: semanticViewport)
+        }
         let rasterSize = rasterViewport.map { SIMD2(Float($0.width), Float($0.height)) } ?? .zero
         let viewport = SIMD4(Float(self.viewport.minX), Float(self.viewport.minY),
                              Float(self.viewport.width), Float(self.viewport.height))
         let read: UInt8 = outputAttachment == 2 ? 4 : 2
         let depthRole: RBDepthState = depthFormat.isDepthFormat ? .read : .none
-        for (index, mesh) in device.primitiveIndexDraws(hasInnerMesh: !lowered.extraIndices.isEmpty).enumerated() {
+        for (index, mesh) in meshes.enumerated() {
             let isOpaque = opaque && (index != 0 || lowered.kind == 1)
             if index != 0 { logicalState = (logicalState & ~UInt32(15 << 6)) | 1 << 6 }
             let partialCoverage = masked || index == 0 && lowered.mode != 1 && lowered.kind != 1
@@ -137,7 +172,7 @@ extension RBRenderPass {
                 layerFormat: layerFormat,
                 colorOutput: outputAttachment),
                 let depth = resources.depthStencilState(depth: depthRole, stencil: .none) else { return false }
-            let indexID = frame.bufferID(mesh.region.resource), indexOffset = mesh.region.offset
+            let (indexID, indexOffset, _) = mesh
             let count = mesh.count, stateWord = logicalState
             let functionBits = blend == .normal ? blendStateBits(opaque: isOpaque) :
                 (blend == .plusLighter ? 11 : blend.function) << 16
@@ -155,7 +190,8 @@ extension RBRenderPass {
                     let stopBuffer = state.buffer(at: stops.identifier == 0 ? identifier : stops.identifier)!
                     let layout = ShaderBindingSetLayout(bindings: [
                         ShaderBinding(binding: 0, type: .storageBuffer, arrayLength: 1),
-                        ShaderBinding(binding: 1, type: .storageBuffer, arrayLength: 1)])
+                        ShaderBinding(binding: 1, type: .storageBuffer, arrayLength: 1),
+                        ShaderBinding(binding: 2, type: .storageBuffer, arrayLength: 1)])
                     guard let bindings = globals.buffer.device.makeShaderBindingSet(layout: layout) else {
                         throw RBRenderQueue.EncodingFailure.unavailablePipeline
                     }
@@ -163,6 +199,13 @@ extension RBRenderPass {
                     bindings.setBuffer(stopBuffer.buffer, offset: stops.identifier == 0 ? offset : Int(stops.offset),
                         length: stops.identifier == 0 ? length : Int(stops.length), binding: 0)
                     bindings.setBuffer(resources.gradientNoiseBuffer, offset: 0, length: 4096, binding: 1)
+                    if let rasterCoordinates {
+                        bindings.setBuffer(rasterCoordinates.buffer, offset: rasterCoordinates.offset,
+                                           length: rasterCoordinates.size, binding: 2)
+                    } else {
+                        // Supply a valid descriptor while the raster input is inactive.
+                        bindings.setBuffer(resources.gradientNoiseBuffer, offset: 0, length: 4096, binding: 2)
+                    }
                     if let rasterViewport { RBPrimitiveRaster.setViewport(rasterViewport, on: encoder) }
                     defer { if rasterViewport != nil { RBPrimitiveRaster.setViewport(semanticViewport, on: encoder) } }
                     encoder.setRenderPipelineState(pipeline)

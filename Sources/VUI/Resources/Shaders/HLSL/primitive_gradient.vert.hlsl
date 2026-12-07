@@ -12,7 +12,7 @@ struct VertexInput {
 };
 struct VertexOutput {
     float4 position : SV_Position;
-    [[vk::location(0)]] float2 coordinate : TEXCOORD0;
+    [[vk::location(0)]] noperspective float2 coordinate : TEXCOORD0;
     [[vk::location(1)]] noperspective float2 primitivePosition : TEXCOORD1;
 };
 

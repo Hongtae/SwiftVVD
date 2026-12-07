@@ -273,7 +273,7 @@ extension RBDisplayList.Item {
         if let recording, recording.preservesColorFunctionRange {
             let prepared: Bool
             if case .resolved(.fillGradient)? = recording.shading?.storage {
-                prepared = context.prepareGradientColorFunctionTarget()
+                prepared = context.prepareGradientColorFunctionTarget(colorInfo)
             } else {
                 prepared = context.preserveColorFunctionRange(recording.color)
             }

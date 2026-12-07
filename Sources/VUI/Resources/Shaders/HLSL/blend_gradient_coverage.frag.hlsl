@@ -16,12 +16,22 @@
 struct ColorInfo { uint extendedRange; };
 [[vk::binding(1, 1)]] ConstantBuffer<ColorInfo> frameColorInfo;
 
-float4 blend_gradient_coverage(FragmentInput input) : SV_Target0
+struct GradientFragmentInput
+{
+    [[vk::location(0)]] float2 textureCoordinate : TEXCOORD0;
+    [[vk::location(1)]] float4 color : COLOR0;
+    float4 position : SV_Position;
+};
+
+float4 blend_gradient_coverage(GradientFragmentInput input) : SV_Target0
 {
     half4 src = half4(sampleSource(input.textureCoordinate));
     half4 dst = half4(sampleDestination(input.textureCoordinate));
-    half coverage = half(coverageTexture.Sample(coverageSampler, input.textureCoordinate).r) *
-                    half(input.color.a);
+    // A full-size mask already stores the coverage for this device pixel.
+    float sampleCoverage = input.color.a != 0.0
+        ? coverageTexture.Load(int3(int2(input.position.xy), 0)).r
+        : coverageTexture.Sample(coverageSampler, input.textureCoordinate).r;
+    half coverage = half(sampleCoverage);
     bool normalizes = input.color.b != 0 || (input.color.r != 0 && frameColorInfo.extendedRange == 0);
     float4 result;
     if (input.color.g == 0)

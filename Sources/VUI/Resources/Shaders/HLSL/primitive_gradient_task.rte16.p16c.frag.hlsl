@@ -10,6 +10,7 @@
 #endif
 #include "primitive_gradient_task.hlsli"
 #include "gradient_paint.hlsli"
+#include "gradient_raster_coordinates.hlsli"
 #include "primitive_distance.hlsli"
 [[vk::input_attachment_index(1)]] [[vk::binding(7, 0)]] SubpassInput<float2> accumulator;
 
@@ -47,7 +48,11 @@ float primitiveCoverage(float2 p) {
 }
 float4 primitive_gradient_task(GradientInput input) : COLOR_OUTPUT {
     uint fill = paint.state >> 16;
-    float4 color = gradientColor(gradientValue(input.coordinate, (fill >> 3) & 15), fill);
+    uint kind = (fill >> 3) & 15;
+    float2 coordinate = input.coordinate;
+    if (kind == 6 && paint.parameter2 == 1)
+        coordinate = gradientRasterCoordinate(input.position.xy, coordinate);
+    float4 color = gradientColor(gradientValue(coordinate, kind), fill);
     uint2 pixel = uint2(input.position.xy) & 31u;
     uint noise = noiseSamples[pixel.y * 32 + pixel.x];
     float3 n = h(float3((noise >> 16) & 255, (noise >> 8) & 255, noise & 255) / 255.0);

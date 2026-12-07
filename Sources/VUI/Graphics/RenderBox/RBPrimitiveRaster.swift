@@ -190,8 +190,7 @@ enum RBPrimitiveRaster {
                                      nearZ: 0, farZ: 1))
     }
 
-    static func position(_ position: Float2, viewport: CGRect,
-                         rasterViewport: CGRect? = nil) -> Float2 {
+    static func snappedFramebufferPosition(_ position: Float2, in viewport: CGRect) -> Float2 {
         let scaleX = Float(viewport.width) * 0.5
         let scaleY = Float(viewport.height) * -0.5
         let originX = Float(viewport.minX) + scaleX
@@ -202,6 +201,12 @@ enum RBPrimitiveRaster {
         let y = originY.addingProduct(position.1, scaleY)
         let snappedX = abs(x) >= 32768 ? x : (x * 256).rounded(.toNearestOrAwayFromZero) / 256
         let snappedY = abs(y) >= 32768 ? y : (y * 256).rounded(.toNearestOrAwayFromZero) / 256
+        return (snappedX, snappedY)
+    }
+
+    static func position(_ position: Float2, viewport: CGRect,
+                         rasterViewport: CGRect? = nil) -> Float2 {
+        let (snappedX, snappedY) = snappedFramebufferPosition(position, in: viewport)
         let rasterViewport = rasterViewport ?? viewport
         let rasterX = Float(rasterViewport.width) * 0.5
         let rasterY = Float(rasterViewport.height) * -0.5

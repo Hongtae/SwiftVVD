@@ -6,6 +6,7 @@
 //
 
 #include "color_transfer.hlsli"
+#include "half_rounding.hlsli"
 [[vk::binding(0, 0)]] ByteAddressBuffer stops;
 [[vk::binding(1, 0)]] StructuredBuffer<uint> noiseSamples;
 
@@ -20,8 +21,10 @@ float fraction(float v) {
 }
 
 float gradientValue(float2 p, uint kind) {
-    if (kind < 3) return h(p.x);
-    if (kind < 6) return h(mad(sqrt(dot(p, p)), paint.parameter0, paint.parameter1));
+    // Narrow the coordinate before selecting the repeat or mirror interval.
+    // Truncation near an integer can select the opposite end of a repeated gradient.
+    if (kind < 3) return round_to_half_rte(p.x);
+    if (kind < 6) return round_to_half_rte(mad(sqrt(dot(p, p)), paint.parameter0, paint.parameter1));
     float signedY = asfloat((asuint(p.x) & 0x80000000) | (asuint(p.y) & 0x7fffffff));
     float ratio = (p.x - signedY) / max(0.0001, abs(p.x) + abs(p.y));
     float square = ratio * ratio;

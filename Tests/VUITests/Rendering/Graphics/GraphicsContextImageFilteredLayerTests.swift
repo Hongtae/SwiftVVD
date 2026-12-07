@@ -127,11 +127,7 @@ final class GraphicsContextImageFilteredLayerTests: XCTestCase {
                 let index = scene + (clipped ? 10000 : 0)
                 let native: [UInt8]
                 if let encoded = ImageCallbackReferences.overrides[index] {
-                    let bytes = try XCTUnwrap(Data(base64Encoded: encoded))
-                    let stream = OutputStream.toMemory()
-                    guard case .success = decompress(input: InputStream(data: bytes),
-                        output: stream, algorithm: .zstd) else { return XCTFail("Invalid callback reference") }
-                    native = Array(try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data))
+                    native = try decode(encoded, expectedCount: 4096)
                 } else {
                     native = Array(original[scene * 4096..<(scene + 1) * 4096])
                 }
@@ -926,9 +922,21 @@ final class GraphicsContextImageFilteredLayerTests: XCTestCase {
             let output = settings["VUI_IMAGE_FILTERED_LAYER_CAPTURE_DIRECTORY"]
             let selected = settings["VUI_IMAGE_FILTERED_LAYER_SCENE"].flatMap(Int.init)
             let suppliedDrawable = settings["VUI_IMAGE_FILTERED_LAYER_SUPPLIED_DRAWABLE"] == "1"
+            let inRangeGradients: Set<Int> = [304, 305, 308, 309, 324, 325, 356, 357, 384, 385, 388, 389]
             let referencePixels = try decode(references)
             for scene in selected.map({ [$0] }) ?? Array(0..<1296) {
-                let native = Array(referencePixels[(scene * 4096)..<((scene + 1) * 4096)])
+                // Direct and grouped Contrast gradients with no captured
+                // ellipse promote automatic targets. The drawable reference
+                // stays normalized while the callback reference keeps range.
+                let hasAdaptiveContrast = !suppliedDrawable && scene / 144 % 3 == 2 &&
+                    scene / 16 % 9 == 3 && scene % 16 < 8 && scene % 4 < 2
+                let native: [UInt8]
+                if hasAdaptiveContrast {
+                    let encoded = try XCTUnwrap(ImageCallbackReferences.overrides[scene])
+                    native = try decode(encoded, expectedCount: 4096)
+                } else {
+                    native = Array(referencePixels[(scene * 4096)..<((scene + 1) * 4096)])
+                }
                 let size = CGSize(width: 32, height: 32)
                 var first: [UInt8]?
                 for msaa in [false, true] {
@@ -962,10 +970,16 @@ final class GraphicsContextImageFilteredLayerTests: XCTestCase {
                         commands.addCompletedHandler { _ in done.fulfill() }
                         XCTAssertNoThrow(try commands.commit())
                         wait(for: [done], timeout: 10)
-                        let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
+                        let target = context.backdrop
+                        let pixels = try readGraphicsRGBA8(target, device: device)
                         if let output {
                             try Data(pixels).write(to: URL(fileURLWithPath: output)
                                 .appendingPathComponent("vui-\(scene)-\(msaa)-\(recorded).rgba"))
+                        }
+                        if hasAdaptiveContrast {
+                            XCTAssertEqual(target.pixelFormat, .rgba16Float, "scene \(scene)")
+                        } else if !suppliedDrawable, inRangeGradients.contains(scene) {
+                            XCTAssertEqual(target.pixelFormat, .rgba8Unorm, "scene \(scene)")
                         }
                         XCTAssertEqual(pixels.count, native.count)
                         let maximum = zip(pixels, native).map { abs(Int($0) - Int($1)) }.max() ?? 0
@@ -1065,14 +1079,14 @@ final class GraphicsContextImageFilteredLayerTests: XCTestCase {
         }
     }
 
-    private func decode(_ value: String) throws -> [UInt8] {
+    private func decode(_ value: String, expectedCount: Int = 1296 * 4096) throws -> [UInt8] {
         let compressed = try XCTUnwrap(Data(base64Encoded: value))
         let stream = OutputStream.toMemory()
         guard case .success = decompress(input: InputStream(data: compressed), output: stream, algorithm: .zstd) else {
             throw NSError(domain: "ImageFilteredLayerReference", code: 1)
         }
         let data = try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
-        XCTAssertEqual(data.count, 1296 * 4096)
+        XCTAssertEqual(data.count, expectedCount)
         return Array(data)
     }
 
