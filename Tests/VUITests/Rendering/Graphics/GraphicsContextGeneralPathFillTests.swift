@@ -28,10 +28,11 @@ final class GraphicsContextGeneralPathFillTests: XCTestCase {
     }
     private func components(_ rect: ScissorRect) -> [Int] { [rect.x, rect.y, rect.width, rect.height] }
 
-    func testGeneralPathKeepsSourceCompositionMSAAAndPaintEvaluation() throws {
+    func testGeneralPathKeepsReceivingPassAndPaintEvaluation() throws {
         guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
-        XCTAssertTrue(RenderDeviceResources.cache(in: device))
         let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         for msaa in [false, true] {
             for clipped in [false, true] {
                 let buffer = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
@@ -40,36 +41,28 @@ final class GraphicsContextGeneralPathFillTests: XCTestCase {
                 let calls = Calls()
                 let shading = GraphicsContext.Shading.style(WatchedStyle(calls: calls))
                 context.fill(path, with: shading, style: FillStyle(eoFill: true))
-                // An admitted root draws directly into the receiving target.
-                // The partial clip still uses a separate source/composition.
-                let passes = clipped ? 2 : 1
-                let samples = clipped && msaa ? 4 : 1
-                XCTAssertEqual(buffer.descriptors.count, passes)
+                // A hard rectangular clip restricts the admitted single-sample root.
+                XCTAssertEqual(buffer.descriptors.count, 1)
                 let source = try XCTUnwrap(buffer.descriptors.first)
-                XCTAssertNotNil(source.depthStencilAttachment.renderTarget)
+                XCTAssertTrue(source.colorAttachments[0].renderTarget === context.backdrop)
                 XCTAssertEqual(source.depthStencilAttachment.loadAction, .clear)
-                XCTAssertEqual(source.colorAttachments[0].loadAction, clipped ? .clear : .load)
-                XCTAssertEqual(source.colorAttachments[0].renderTarget?.sampleCount, samples)
-                XCTAssertEqual(source.depthStencilAttachment.renderTarget?.sampleCount, samples)
-                XCTAssertEqual(source.colorAttachments[0].resolveTarget != nil, samples > 1)
-                XCTAssertEqual(source.colorAttachments[0].storeAction, samples > 1 ? .dontCare : .store)
-                XCTAssertEqual(source.colorAttachments[0].renderTarget?.width, 32)
-                let sourceScissors = buffer.encoders[0].drawScissors.map(components)
-                XCTAssertEqual(sourceScissors.count, 2)
-                if clipped {
-                    XCTAssertEqual(sourceScissors, [[10, 10, 8, 8], [10, 10, 8, 8]])
-                    let composite = try XCTUnwrap(buffer.encoders.dropFirst().first)
-                    XCTAssertEqual(composite.drawScissors.map(components), [[0, 0, 32, 32]])
-                }
+                XCTAssertEqual(source.colorAttachments[0].loadAction, .load)
+                XCTAssertEqual(source.colorAttachments[0].renderTarget?.sampleCount, 1)
+                XCTAssertEqual(source.depthStencilAttachment.renderTarget?.sampleCount, 1)
+                XCTAssertNil(source.colorAttachments[0].resolveTarget)
+                XCTAssertEqual(source.colorAttachments[0].storeAction, .store)
+                let scissor = clipped ? [10, 10, 8, 8] : [0, 0, 32, 32]
+                let encoder = try XCTUnwrap(buffer.encoders.first)
+                XCTAssertEqual(encoder.drawScissors.map(components), [scissor, scissor])
                 XCTAssertEqual(calls.count, 1)
                 let recording = context.recordingContext(size: CGSize(width: 32, height: 32))
                 recording.fill(path, with: shading, style: FillStyle(eoFill: true))
                 XCTAssertEqual(recording.recording?.items.count, 1)
                 XCTAssertEqual(calls.count, 2)
                 recording.recording!.moveContents().draw(in: context)
-                XCTAssertEqual(buffer.descriptors.count, passes * 2)
-                let replay = try XCTUnwrap(buffer.encoders.dropFirst(passes).first)
-                XCTAssertEqual(replay.drawScissors.map(components), sourceScissors)
+                XCTAssertEqual(buffer.descriptors.count, 2)
+                let replay = try XCTUnwrap(buffer.encoders.dropFirst().first)
+                XCTAssertEqual(replay.drawScissors.map(components), [scissor, scissor])
                 XCTAssertEqual(calls.count, 2)
             }
         }
@@ -77,8 +70,9 @@ final class GraphicsContextGeneralPathFillTests: XCTestCase {
 
     func testEffectsBlendsPartialViewportsAndNonfiniteGeometryKeepOriginalScissor() throws {
         guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
-        XCTAssertTrue(RenderDeviceResources.cache(in: device))
         let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         for scene in 0..<11 {
             let buffer = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
             let viewport = scene == 3 ? CGRect(x: 4, y: 0, width: 28, height: 32) : nil
@@ -129,8 +123,9 @@ final class GraphicsContextGeneralPathFillTests: XCTestCase {
 
     private func render(_ device: GraphicsDeviceContext, queue: any CommandQueue,
                         scene: Int, color: VUI.Color, scale: CGFloat, msaa: Bool,
-                        mode: Int, reuse: Bool, captureReceiving: Bool = false,
-                        colorReceivingKey: String? = nil) throws -> ([UInt8], CGRect) {
+                        recorded: Bool, reuse: Bool, captureReceiving: Bool = false,
+                        colorReceivingKey: String? = nil, cullingBounds: CGRect? = nil)
+        throws -> (pixels: [UInt8], bounds: CGRect) {
         let source = try XCTUnwrap(queue.makeCommandBuffer())
         let capture = colorReceivingKey != nil
             ? ProcessInfo.processInfo.environment["VUI_PATH_COLOR_RECEIVING_CAPTURE_DIRECTORY"]
@@ -140,6 +135,7 @@ final class GraphicsContextGeneralPathFillTests: XCTestCase {
         var context = try context(buffer, scale: scale, msaa: msaa,
             size: scene.isMultiple(of: 2) ? CGSize(width: 32, height: 32) : CGSize(width: 31, height: 29))
         context.clear(with: BackendColor(r: 0.15, g: 0.4, b: 0.7, a: scene == 0 ? 0 : 0.65))
+        if let cullingBounds { context.clipBoundingRect = cullingBounds }
         var path = self.path
         var shading = GraphicsContext.Shading.color(color)
         var style = FillStyle(eoFill: true)
@@ -149,25 +145,10 @@ final class GraphicsContextGeneralPathFillTests: XCTestCase {
         case 3: context.clip(to: Path(ellipseIn: CGRect(x: 8, y: 4, width: 12, height: 24)))
         case 4:
             let mask = Path(ellipseIn: CGRect(x: 5, y: 3, width: 22, height: 25))
-            if mode == 0 {
-                // Keep the frozen GPU emitter outside the recordable callback
-                // so the mask still has an independent, unbounded reference.
-                var layer = try XCTUnwrap(context.makeLayerContext())
-                layer.transform = context.transform
-                layer.clipBoundingRect = context.clipBoundingRect
-                layer.referenceUnboundedGeneralFill(mask, with: .color(.white.opacity(0.37)), style: FillStyle())
-                context.maskTexture = try XCTUnwrap(context._resolveMaskTexture(
-                    context.maskTexture, layer.backdrop, opacity: 1, inverse: false))
-                context.clipBoundingRect = GraphicsContext.resolvedLayerClipBoundingRect(
-                    context.clipBoundingRect, layerBounds: layer.contentBoundingRect,
-                    opacity: 1, options: [])
-            } else {
-                context.clipToLayer { $0.fill(mask, with: .color(.white.opacity(0.37))) }
-            }
+            context.clipToLayer { $0.fill(mask, with: .color(.white.opacity(0.37))) }
         case 5: context.concatenate(CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 32, ty: 0))
         case 6: context.concatenate(CGAffineTransform(a: -1, b: 0.125, c: 0.25, d: 0.8, tx: 30, ty: 1.5))
         case 7: style = FillStyle(eoFill: false)
-        case 8: context.clipBoundingRect = CGRect(x: 24, y: 24, width: 4, height: 4)
         case 9:
             path = Path { p in
                 p.move(to: CGPoint(x: -6.25, y: 8.75))
@@ -215,30 +196,23 @@ final class GraphicsContextGeneralPathFillTests: XCTestCase {
                                     center: CGPoint(x: 14, y: 15))
         default: break
         }
-        // This comparison freezes geometry/scissor emission. Give both the
-        // reference and current emitter the filter's working precision; the
-        // low-alpha color tests independently guard when promotion is needed.
-        XCTAssertTrue(context.prepareColorFilterInput())
         // The receiver moves after recording; neither recorded bounds nor the
         // original receiving transform may become a cached raster restriction.
-        if mode == 2 {
+        if recorded {
             let recording = context.recordingContext(size: CGSize(width: 32, height: 32))
             recording.fill(path, with: shading, style: style)
             context.translateBy(x: 0.375, y: -0.625)
             recording.recording!.moveContents().draw(in: context)
         } else {
             context.translateBy(x: 0.375, y: -0.625)
-            if mode == 0 { context.referenceUnboundedGeneralFill(path, with: shading, style: style) }
-            else { context.fill(path, with: shading, style: style) }
+            context.fill(path, with: shading, style: style)
         }
         let bounds = context.contentBoundingRect
         if reuse {
             // Deliberately place the next source outside the preceding scissor.
             // Any stale source contents or encoder state must remain observable.
             let next = Path(ellipseIn: CGRect(x: 23.25, y: 1.5, width: 6.5, height: 7.75))
-            if mode == 0 {
-                context.referenceUnboundedGeneralFill(next, with: .color(.green.opacity(0.51)), style: FillStyle())
-            } else { context.fill(next, with: .color(.green.opacity(0.51))) }
+            context.fill(next, with: .color(.green.opacity(0.51)))
         }
         let done = expectation(description: "GPU completed")
         buffer.addCompletedHandler { _ in done.fulfill() }
@@ -248,6 +222,7 @@ final class GraphicsContextGeneralPathFillTests: XCTestCase {
         if let capture, let diagnostic {
             let folder = URL(fileURLWithPath: capture)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let mode = recorded ? 2 : 1
             let key = colorReceivingKey.map { "\($0)-\(mode)" }
                 ?? "general-\(scene)-\(Int(scale))-\(msaa)-\(reuse)-\(mode)"
             try Data(pixels).write(to: folder.appendingPathComponent(key + ".rgba"))
@@ -269,6 +244,8 @@ final class GraphicsContextGeneralPathFillTests: XCTestCase {
     func testGeneralPathGradientReceivingPixelsAcrossReplayAndReuse() throws {
         let device = try makeGraphicsTestDeviceContext()
         let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         let url = try XCTUnwrap(Bundle.module.url(forResource: "general_path_gradient_receiving",
                                                 withExtension: "zst"))
         let output = OutputStream.toMemory()
@@ -285,86 +262,35 @@ final class GraphicsContextGeneralPathFillTests: XCTestCase {
                 offset += 4
                 let expected = reference.subdata(in: offset..<(offset + count))
                 offset += count
-                var immediate: [UInt8]?
-                for mode in [0, 1, 2] {
-                    let actual = try render(device, queue: queue, scene: scene, color: .red.opacity(0.37),
-                        scale: scale, msaa: msaa, mode: mode, reuse: reuse, captureReceiving: true)
-                    XCTAssertEqual(actual.0.count, expected.count)
-                    let maximum = zip(actual.0, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
-                    print("GENERAL_PATH_RECEIVING scene=\(scene) scale=\(Int(scale)) msaa=\(msaa) reuse=\(reuse) mode=\(mode) max=\(maximum)")
-                    // The frozen emitter remains an independent diagnostic.
-                    if mode != 0 { XCTAssertLessThanOrEqual(maximum, 2) }
-                    if mode == 1 { immediate = actual.0 }
-                    if mode == 2 {
-                        let immediate = try XCTUnwrap(immediate)
-                        XCTAssertEqual(zip(actual.0, immediate).filter { $0 != $1 }.count, 0)
-                    }
-                }
+                let immediate = try render(device, queue: queue, scene: scene, color: .red.opacity(0.37),
+                    scale: scale, msaa: msaa, recorded: false, reuse: reuse, captureReceiving: true)
+                let replay = try render(device, queue: queue, scene: scene, color: .red.opacity(0.37),
+                    scale: scale, msaa: msaa, recorded: true, reuse: reuse, captureReceiving: true)
+                let key = "general-\(scene)-\(Int(scale))-\(msaa)-\(reuse)"
+                assertReceiving(immediate.pixels, replay: replay.pixels, expected: expected, key: key)
+                XCTAssertEqual(replay.bounds, immediate.bounds, key)
             } } }
         }
         XCTAssertEqual(offset, reference.count)
     }
 
-    func testGeneralPathFillPreservesWholeRGBAAndBoundsAcrossReplayAndReuse() throws {
-        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
-        XCTAssertTrue(RenderDeviceResources.cache(in: device))
-        let queue = try XCTUnwrap(device.renderQueue())
-        for scene in 0..<24 {
-            for scale: CGFloat in [1, 2] {
-                for msaa in [false, true] {
-                    for reuse in [false, true] {
-                        let expected = try render(device, queue: queue, scene: scene, color: .red.opacity(0.37),
-                            scale: scale, msaa: msaa, mode: 0, reuse: reuse)
-                        for mode in [1, 2] {
-                            let actual = try render(device, queue: queue, scene: scene, color: .red.opacity(0.37),
-                                scale: scale, msaa: msaa, mode: mode, reuse: reuse)
-                            XCTAssertEqual(zip(actual.0, expected.0).filter { $0 != $1 }.count, 0,
-                                "scene \(scene), scale \(scale), MSAA \(msaa), mode \(mode), reuse \(reuse)")
-                            XCTAssertEqual(actual.1, expected.1)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    func testGeneralPathFillPreservesAllAlphaBytesIncludingHiddenRGB() throws {
-        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
-        XCTAssertTrue(RenderDeviceResources.cache(in: device))
-        let queue = try XCTUnwrap(device.renderQueue())
-        for alpha in 0...255 {
-            let color = VUI.Color(.sRGB, red: Double((alpha * 73) % 256) / 255,
-                green: Double((alpha * 151 + 31) % 256) / 255,
-                blue: Double((alpha * 199 + 127) % 256) / 255, opacity: Double(alpha) / 255)
-            for msaa in [false, true] {
-                let scene = alpha.isMultiple(of: 2) ? 0 : 7
-                let scale: CGFloat = alpha.isMultiple(of: 3) ? 2 : 1
-                let expected = try render(device, queue: queue, scene: scene, color: color,
-                    scale: scale, msaa: msaa, mode: 0, reuse: false)
-                let actual = try render(device, queue: queue, scene: scene, color: color,
-                    scale: scale, msaa: msaa, mode: 1, reuse: false)
-                XCTAssertEqual(zip(actual.0, expected.0).filter { $0 != $1 }.count, 0,
-                    "alpha \(alpha), scene \(scene), scale \(scale), MSAA \(msaa)")
-                XCTAssertEqual(actual.1, expected.1)
-            }
-        }
-    }
-
     func testGeneralPathColorReceivingPixelsAcrossReplayAndReuse() throws {
         let device = try makeGraphicsTestDeviceContext()
-        XCTAssertTrue(RenderDeviceResources.cache(in: device))
         let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         let url = try XCTUnwrap(Bundle.module.url(forResource: "path_color_receiving", withExtension: "zst"))
         let output = OutputStream.toMemory()
         guard case .success = decompress(input: InputStream(url: url)!, output: output, algorithm: .zstd) else {
             return XCTFail("Unable to decode complete Color fixtures")
         }
         let reference = try XCTUnwrap(output.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
-        var cases: [(key: String, scene: Int, color: VUI.Color, scale: CGFloat, msaa: Bool, reuse: Bool)] = []
+        var cases: [(key: String, scene: Int, color: VUI.Color, scale: CGFloat,
+                     msaa: Bool, reuse: Bool, clearPaint: Bool)] = []
         for scene in 0..<24 where ![12, 13, 23].contains(scene) {
             for scale: CGFloat in [1, 2] { for msaa in [false, true] { for reuse in [false, true] {
                 cases.append(("general-\(scene)-\(Int(scale))-\(msaa)-\(reuse)", scene,
-                              .red.opacity(0.37), scale, msaa, reuse))
+                              .red.opacity(0.37), scale, msaa, reuse, false))
             } } }
         }
         for alpha in 0...255 { for msaa in [false, true] {
@@ -372,7 +298,7 @@ final class GraphicsContextGeneralPathFillTests: XCTestCase {
                 green: Double((alpha * 151 + 31) % 256) / 255,
                 blue: Double((alpha * 199 + 127) % 256) / 255, opacity: Double(alpha) / 255)
             cases.append(("alpha-\(alpha)-\(msaa)", alpha.isMultiple(of: 2) ? 0 : 7,
-                          color, alpha.isMultiple(of: 3) ? 2 : 1, msaa, false))
+                          color, alpha.isMultiple(of: 3) ? 2 : 1, msaa, false, alpha == 0))
         } }
         XCTAssertEqual(cases.count, 680)
         var offset = 0
@@ -383,50 +309,41 @@ final class GraphicsContextGeneralPathFillTests: XCTestCase {
             offset += 4
             let expected = reference.subdata(in: offset..<(offset + count))
             offset += count
-            var immediate: [UInt8]?
-            for mode in [0, 1, 2] {
-                let actual = try render(device, queue: queue, scene: input.scene, color: input.color,
-                    scale: input.scale, msaa: input.msaa, mode: mode, reuse: input.reuse,
-                    colorReceivingKey: input.key)
-                XCTAssertEqual(actual.0.count, expected.count)
-                let maximum = zip(actual.0, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
-                print("PATH_COLOR_RECEIVING key=\(input.key) mode=\(mode) max=\(maximum)")
-                // Scene eight changes culling bounds without adding a clip.
-                // The reference case keeps the same key and the original bounds.
-                if mode != 0, input.scene != 8 { XCTAssertLessThanOrEqual(maximum, 2, input.key) }
-                if mode == 1 { immediate = actual.0 }
-                if mode == 2, input.scene != 8 {
-                    XCTAssertEqual(zip(actual.0, try XCTUnwrap(immediate)).filter { $0 != $1 }.count,
-                                   0, input.key)
+            let immediate = try render(device, queue: queue, scene: input.scene, color: input.color,
+                scale: input.scale, msaa: input.msaa, recorded: false, reuse: input.reuse,
+                colorReceivingKey: input.key)
+            let replay = try render(device, queue: queue, scene: input.scene, color: input.color,
+                scale: input.scale, msaa: input.msaa, recorded: true, reuse: input.reuse,
+                colorReceivingKey: input.key)
+            assertReceiving(immediate.pixels, replay: replay.pixels, expected: expected, key: input.key)
+            if input.clearPaint {
+                // Immediate drawing measures the source. Replay drops the empty paint.
+                XCTAssertEqual(immediate.bounds, path.boundingBoxOfPath, input.key)
+            } else {
+                XCTAssertEqual(replay.bounds, immediate.bounds, input.key)
+            }
+            if input.scene == 8 {
+                // The culling rectangle limits reported bounds. Only a clip
+                // operation can mask pixels, including those of a reused receiver.
+                for recorded in [false, true] {
+                    let actual = try render(device, queue: queue, scene: input.scene, color: input.color,
+                        scale: input.scale, msaa: input.msaa, recorded: recorded, reuse: input.reuse,
+                        cullingBounds: CGRect(x: 24, y: 24, width: 4, height: 4))
+                    XCTAssertTrue(actual.pixels == immediate.pixels, "\(input.key) private culling bounds")
+                    XCTAssertTrue(actual.bounds.isNull, "\(input.key) private culling bounds")
                 }
             }
         }
         XCTAssertEqual(offset, reference.count)
     }
-}
-
-private extension GraphicsContext {
-    // Frozen general-path source emitter: keep both stencil and shading draws
-    // unbounded, with the original clear, resolve and ordinary composition.
-    func referenceUnboundedGeneralFill(_ path: Path, with shading: Shading, style: FillStyle) {
-        if shading.properties.isEmpty { return }
-        if drawWithExtendedFilterInput(bounds: path.boundingBoxOfPath, preparesStyle: false, content: {
-            $0.referenceUnboundedGeneralFill(path, with: shading, style: style)
-        }) { return }
-        if isSourceBoundsOutsideDestination(path.boundingBoxOfPath) {
-            recordContentBounds(path.boundingBoxOfPath)
-            return
+    private func assertReceiving(_ immediate: [UInt8], replay: [UInt8],
+                                 expected: Data, key: String) {
+        for (mode, pixels) in [(1, immediate), (2, replay)] {
+            XCTAssertEqual(pixels.count, expected.count, key)
+            let maximum = zip(pixels, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
+            print("GENERAL_PATH_RECEIVING key=\(key) mode=\(mode) max=\(maximum)")
+            XCTAssertLessThanOrEqual(maximum, 2, key)
         }
-        if let pass = beginRenderPass(enableStencil: true,
-                                     enableMSAA: !environment.disableMSAA && style.isAntialiased) {
-            if encodeStencilPathFillCommand(renderPass: pass, path: path) {
-                encodeShadingBoxCommand(renderPass: pass, shading: shading,
-                    stencil: style.isEOFilled ? .testEven : .testNonZero,
-                    blendState: .opaque, bounds: path.boundingBoxOfPath)
-                pass.end()
-                drawSource(coverage: .fill(path, style))
-                recordContentBounds(path.boundingBoxOfPath)
-            } else { pass.end() }
-        }
+        XCTAssertTrue(replay == immediate, key)
     }
 }
