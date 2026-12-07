@@ -197,7 +197,8 @@ extension GraphicsContext {
                     width: CGFloat(draw.size.x), height: CGFloat(draw.size.y))
             }
         }
-        if shadowBlend != .normal && !directPaintBlend {
+        let separatePaint = shadowBlend != .normal && !directPaintBlend
+        if separatePaint {
             guard var paint = group.makeLayerContext(pixelExtent: shadowPaintExtent,
                 discardsColor: drawingBackend.discardsColor, colorFormat: scale != 1 ? .rgba16Float : nil)
             else { return true }
@@ -212,7 +213,8 @@ extension GraphicsContext {
         matrix.b5 = Float(color.b)
         matrix.a4 = inverted ? -Float(color.a) : Float(color.a)
         matrix.a5 = inverted ? Float(color.a) : 0
-        if grouped, shadowAbove { content(group) }
+        let foregroundFirst = grouped && shadowAbove
+        if foregroundFirst { content(group) }
         if shadow.radius == 0 && !inverted {
             // A zero-radius shadow is another paint in the same group. Its
             // color function precedes coverage without a Gaussian input.
@@ -253,7 +255,7 @@ extension GraphicsContext {
                     frame: extent.offsetBy(dx: -pixelOffset.x, dy: -pixelOffset.y)
                         .applying(worldToInput.inverted()),
                     viewTransform: colored.viewTransform, textureFrame: input.viewport,
-                    matrix: matrix, blendState: .opaque) else { return true }
+                    matrix: matrix, blendState: .opaque, destinationIsClear: true) else { return true }
                 shadowTexture = colored.backdrop
             } else { shadowTexture = input.sourceTexture }
             let scissor = shadowReceiver.filterScissorRect(bounds: outputWorld)
@@ -272,11 +274,12 @@ extension GraphicsContext {
                     viewport: shadowReceiver.viewport,
                     frame: extent.applying(worldToPixels.inverted()),
                     viewTransform: shadowReceiver.viewTransform, textureFrame: input.viewport,
-                    matrix: matrix, blendState: .premultipliedAlphaBlend, scissor: scissor)
+                    matrix: matrix, blendState: .premultipliedAlphaBlend,
+                    destinationIsClear: separatePaint || !foregroundFirst, scissor: scissor)
             }
             guard encoded else { return true }
         }
-        if shadowBlend != .normal && !directPaintBlend {
+        if separatePaint {
             var shadowTexture = shadowReceiver.backdrop
             if shadowPaintExtent != group.viewport {
                 guard let expanded = group.makeLayerContext(pixelExtent: group.viewport)

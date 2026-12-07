@@ -203,6 +203,9 @@ extension RenderBackend {
             preparedKernel
             ?? (resampling == 0 ? cachedKernel.get(variance) : cachedKernel)
         let blurDirection: Float2 = blurPass % 2 == 0 ? (1, 0) : (0, 1)
+        let roundOutput = resampling == 0 && !linearOutput && options.isEmpty && !usesSRGBTransport &&
+            Self.roundsRGBA8FilterOutput(format: renderPass.colorFormat, sampleCount: renderPass.sampleCount,
+                                         blendState: blendState, destinationIsClear: false)
         let blurParameters = PushConstant(
             offsets0: kernel.offsets.lowHalf,
             offsets1: kernel.offsets.highHalf,
@@ -214,6 +217,7 @@ extension RenderBackend {
             outputOptions: (linearOutput ? 1 : 0)
                 | (options.contains(.opaque) ? 2 : 0)
                 | (options.contains(.dithersResult) ? 4 : 0) | (resampling << 8)
+                | (roundOutput ? 8 : 0)
                 | (Self.usesRGBA8LinearFiltering(texture) ? 128 : 0)
                 | (usesSRGBTransport && [.rgba8Unorm_srgb, .bgra8Unorm_srgb].contains(texture.pixelFormat) ? 2048 : 0)
                 | (usesSRGBTransport && [.rgba8Unorm_srgb, .bgra8Unorm_srgb].contains(renderPass.colorFormat) ? 4096 : 0),

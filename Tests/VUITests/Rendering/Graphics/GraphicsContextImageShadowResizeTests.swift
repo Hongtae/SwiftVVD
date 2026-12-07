@@ -60,6 +60,71 @@ final class GraphicsContextImageShadowResizeTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testShadowFilterStoresRespectDestination() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            let texture = try XCTUnwrap(VVD.Image(width: 4, height: 2, pixelFormat: .rgba8,
+                data: Data(filteredImageBytes())).makeTexture(commandQueue: queue))
+            let image = VUI.Image(decorative: texture, scale: 1, orientation: .up)
+            let size = CGSize(width: 32, height: 32)
+            // The shadow above a normal foreground reads live color. A separate
+            // nonlinear paint layer starts transparent even with the same order.
+            let cases: [(Int, PixelFormat, [Bool], [Bool])] = [
+                (7, .rgba8Unorm, [true, true], [true]),
+                (19, .rgba8Unorm, [true, true], [false]),
+                (859, .rgba8Unorm, [true, true], [true]),
+                (1309, .rgba8Unorm, [], [true]),
+                (7, .bgra8Unorm, [false, false], [false]),
+                // The clip records the alpha task twice. Both targets are floating point.
+                (9, .rgba8Unorm, [false, false, false, false], [false, false])
+            ]
+            var retainedDeviceResources: AnyObject?
+            defer { withExtendedLifetime(retainedDeviceResources) {} }
+            for (scene, format, expectedBlur, expectedMatrix) in cases {
+                let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
+                commands.captureVertices = true
+                let backend = try XCTUnwrap(RenderBackend.makeRoot(
+                    resolution: size, commandBuffer: commands, colorFormat: format))
+                var context = try XCTUnwrap(GraphicsContext(
+                    sceneResources: SceneResources(), environment: EnvironmentValues(),
+                    viewport: CGRect(origin: .zero, size: size), contentOffset: .zero,
+                    contentScaleFactor: 1, backend: backend))
+                retainedDeviceResources = context.deviceResources
+                context.clear(with: .clear)
+                draw(&context, image: image, scene: scene)
+                context.finish()
+                let done = expectation(description: "filter stores")
+                commands.addCompletedHandler { _ in done.fulfill() }
+                try commands.commit()
+                wait(for: [done], timeout: 10)
+
+                var blur: [Bool] = []
+                var matrix: [Bool] = []
+                for (descriptor, encoder) in zip(commands.descriptors, commands.encoders) {
+                    for update in encoder.drawFragmentConstantUpdates.compactMap({ $0 }) {
+                        let isBlur = update.count == 100
+                        guard isBlur || update.count == 84 else { continue }
+                        let flags = update.withUnsafeBytes {
+                            $0.loadUnaligned(fromByteOffset: isBlur ? 84 : 80, as: UInt32.self)
+                        }
+                        let target = try XCTUnwrap(descriptor.colorAttachments.first?.renderTarget)
+                        XCTAssertEqual(target.pixelFormat, scene == 9 ? .rgba16Float : format)
+                        XCTAssertEqual(target.sampleCount, 1)
+                        if isBlur {
+                            blur.append(flags & 8 != 0)
+                        } else {
+                            XCTAssertNotEqual(flags & 64, 0)
+                            matrix.append(flags & 128 != 0)
+                        }
+                    }
+                }
+                XCTAssertEqual(blur, expectedBlur, "scene \(scene), \(format)")
+                XCTAssertEqual(matrix, expectedMatrix, "scene \(scene), \(format)")
+            }
+        }
+    }
+
     private func filteredImageBytes() -> [UInt8] {
         (0..<8).flatMap { i -> [UInt8] in
             let channels = [32 + (i % 4) * 60, 24 + (i / 4) * 128,

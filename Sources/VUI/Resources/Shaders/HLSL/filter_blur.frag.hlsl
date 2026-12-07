@@ -100,5 +100,7 @@ float4 filter_blur(FragmentInput input, float4 position : SV_Position) : SV_Targ
         float4 narrowed = roundHalf4(color);
         return float4(srgb8Store(narrowed.rgb), narrowed.a);
     }
+    if ((constants.outputOptions & 8u) != 0)
+        return round(saturate(color) * 255.0) / 255.0;
     return color;
 }

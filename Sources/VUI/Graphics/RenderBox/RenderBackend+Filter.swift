@@ -9,6 +9,14 @@ import Foundation
 import VVD
 
 extension RenderBackend {
+    // Quantize only a complete replacement. Source-over has that property
+    // on the first draw into a transparent layer, even with a load action.
+    static func roundsRGBA8FilterOutput(format: PixelFormat, sampleCount: Int,
+                                        blendState: BlendState, destinationIsClear: Bool) -> Bool {
+        format == .rgba8Unorm && sampleCount == 1 &&
+            (blendState == .opaque || (destinationIsClear && blendState == .premultipliedAlphaBlend))
+    }
+
     @discardableResult
     func clearFilteredSource(viewport: CGRect) -> Bool {
         guard let pass = beginRenderPass(viewport: viewport,
@@ -176,6 +184,7 @@ extension RenderBackend {
                                  isPremultiplied: Bool = false,
                                  preservesZeroAlphaColor: Bool = false,
                                  halfAlphaTransform: Bool = false,
+                                 destinationIsClear: Bool = false,
                                  sampler: SamplerState? = nil) -> Bool {
         let invW = 1.0 / CGFloat(texture.width)
         let invH = 1.0 / CGFloat(texture.height)
@@ -247,6 +256,9 @@ extension RenderBackend {
         encoder.setResource(bindings, index: 0)
 
         let needsStraightInput = linearColor || (!isPremultiplied && colorMatrix.filterUsesUnpremultipliedInput)
+        let roundOutput = halfAlphaTransform && !linearColor && !normalized &&
+            Self.roundsRGBA8FilterOutput(format: renderPass.colorFormat, sampleCount: renderPass.sampleCount,
+                                         blendState: blendState, destinationIsClear: destinationIsClear)
         let inputFlags: UInt32 = (layerInput ? 1 | (needsStraightInput ? 2 : 0) : 0)
             | (isPremultiplied ? 4 : 0)
             | (!linearColor && !isPremultiplied && !colorMatrix.filterUsesUnpremultipliedInput
@@ -254,6 +266,7 @@ extension RenderBackend {
             | (linearColor && !isPremultiplied && layerInput && colorMatrix.filterIsAlphaMultiply ? 16 : 0)
             | (linearColor && !isPremultiplied && layerInput && !colorMatrix.filterHasAlpha ? 32 : 0)
             | (halfAlphaTransform ? 64 : 0)
+            | (roundOutput ? 128 : 0)
         withUnsafeBytes(of: (colorMatrix, inputFlags)) {
             encoder.pushConstant(stages: .fragment, offset: 0, data: $0)
         }

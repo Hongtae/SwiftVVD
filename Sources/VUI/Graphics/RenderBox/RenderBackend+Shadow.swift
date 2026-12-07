@@ -146,7 +146,7 @@ extension RenderBackend {
 
     func drawShadowColor(_ texture: Texture, viewport: CGRect, frame: CGRect,
                          viewTransform: CGAffineTransform, textureFrame: CGRect,
-                         matrix: ColorMatrix, blendState: BlendState,
+                         matrix: ColorMatrix, blendState: BlendState, destinationIsClear: Bool,
                          scissor: ScissorRect? = nil) -> Bool {
         guard let pass = beginRenderPass(viewport: viewport,
             renderTarget: renderTargets.backdrop, loadAction: .load,
@@ -156,7 +156,7 @@ extension RenderBackend {
         return encodeColorMatrixFilter(renderPass: pass, frame: frame,
             viewTransform: viewTransform, texture: texture, textureFrame: textureFrame,
             colorMatrix: matrix, blendState: blendState, color: .white,
-            halfAlphaTransform: true)
+            halfAlphaTransform: true, destinationIsClear: destinationIsClear)
     }
 
     func drawShadowTexture(_ texture: Texture, viewport: CGRect, frame: CGRect,
