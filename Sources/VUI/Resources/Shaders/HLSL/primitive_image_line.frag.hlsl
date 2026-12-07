@@ -37,13 +37,14 @@ struct Constants {
     float orientationYY;
     float orientationOffsetX;
     float orientationOffsetY;
+    float2 paintOrigin;
 };
 [[vk::push_constant]] ConstantBuffer<Constants> constants;
 
 float halfValue(float x) { return f16tof32(f32tof16(x) & 0xffffu); }
 float4 halfValue(float4 x) { return f16tof32(f32tof16(x) & 0xffffu); }
 
-float4 primitive_image_line(FragmentInput input) : SV_Target0 {
+float4 primitive_image_line(FragmentInput input, float4 position : SV_Position) : SV_Target0 {
     float shape = halfValue(constants.alpha);
     if (constants.kind == 11) {
         float2 footprint = fwidth(input.primitivePosition);
@@ -71,6 +72,7 @@ float4 primitive_image_line(FragmentInput input) : SV_Target0 {
     float2 uv = isOrdinaryImage ? input.coordinate
         : mad(frac(input.coordinate), constants.sourceRect.zw, constants.sourceRect.xy);
     if ((constants.isMask & 8) != 0) {
+        if ((constants.isMask & 64) != 0) uv = position.xy - constants.paintOrigin;
         uv = mad(uv.x, float2(constants.orientationXX, constants.orientationXY),
                  mad(uv.y, float2(constants.orientationYX, constants.orientationYY),
                      float2(constants.orientationOffsetX, constants.orientationOffsetY)));

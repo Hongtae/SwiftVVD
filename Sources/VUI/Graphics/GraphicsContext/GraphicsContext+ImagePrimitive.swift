@@ -120,17 +120,53 @@ extension GraphicsContext {
             RBDisplayList.Style.isFiniteInvertible(imageMatrix)
         var vertices = authored
         var rasterViewport: CGRect?
+        let paintOrigin = CGPoint(x: clip.midX, y: clip.midY)
+        var rasterPaintPlanes: [RBPrimitiveRaster.ImagePaintPlane]?
         // A clipped edge can move the interpolated coordinate across a tile
         // boundary. Cut the triangles before snapping their new endpoints so
-        // the backend interpolates from the same raster positions.
-        if clipOpacity != nil, !inverse, mapping.mode == 1,
+        // the backend interpolates from the same raster positions. Ordinary
+        // linear draws can expand the viewport while their vertices stay
+        // inside the guard planes. Larger ordinary quads keep native clipping.
+        if !inverse, (clipOpacity == nil || mapping.mode == 1),
            image.image.interpolation == .low, !evaluatesPaintPlane,
-           let expanded = RBPrimitiveRaster.guardViewport(for: authored, in: viewport) {
-            let polygons = RBPrimitiveRaster.guardClippedPolygons(authored,
-                triangles: [[0, 1, 2], [2, 1, 3]], viewport: viewport, rasterViewport: expanded)
+           let expanded = RBPrimitiveRaster.guardViewport(for: authored, in: viewport,
+                                                          onlyWithinGuardBand: clipOpacity == nil) {
+            let guardedTile = clipOpacity != nil && mapping.mode == 1
+            let polygons = guardedTile
+                ? RBPrimitiveRaster.guardClippedImageTile(authored, viewport: viewport, rasterViewport: expanded)
+                : RBPrimitiveRaster.guardClippedPolygons(authored, triangles: [[0, 1, 2], [2, 1, 3]],
+                    viewport: viewport, rasterViewport: expanded)
             vertices = RBPrimitiveRaster.triangleStrip(for: polygons)
             if vertices.isEmpty { return true }
             rasterViewport = expanded
+            if guardedTile {
+                rasterPaintPlanes = RBPrimitiveRaster.imagePaintPlanes(
+                    for: vertices, in: expanded, origin: paintOrigin)
+            }
+        } else if clipOpacity == nil, image.image.interpolation == .low,
+                  authored.allSatisfy({ abs($0.position.0) <= 1 && abs($0.position.1) <= 1 }),
+                  let raster = RBPrimitiveRaster.hardRectangleViewport(bounds: viewport, in: viewport) {
+            // Snap the position before either backend interpolates the
+            // authored distance and paint coordinates.
+            vertices = authored.map { vertex in
+                var vertex = vertex
+                vertex.position = RBPrimitiveRaster.position(vertex.position, viewport: viewport,
+                                                              rasterViewport: raster)
+                return vertex
+            }
+            if raster != viewport { rasterViewport = raster }
+        }
+
+        let hasUniformScale = abs(pixelTransform.a) + abs(pixelTransform.b) ==
+            abs(pixelTransform.c) + abs(pixelTransform.d)
+        if clipOpacity == nil, mapping.mode == 1, image.image.interpolation == .low,
+           isAxisAligned, hasUniformScale, !softwareCompositing {
+            // Use the common pixel-center plane for uniformly scaled axes.
+            // Unequal scales can place its rounded coordinate on the other
+            // side of a tile boundary from the rasterizer's interpolant.
+            rasterPaintPlanes = RBPrimitiveRaster.imagePaintPlanes(
+                for: vertices, in: rasterViewport ?? viewport,
+                origin: paintOrigin)
         }
         let prepared = source
         guard prepared.gpuTexture != nil || deviceResources.device.features.contains(.nullResourceBindings),
@@ -161,7 +197,10 @@ extension GraphicsContext {
         encoder.setResource(bindings, index: 0)
         encoder.setResource(transferBindings, index: 1)
         var viewportToClip = SIMD4<Float>.zero
-        if evaluatesPaintPlane {
+        if rasterPaintPlanes != nil {
+            // A local origin keeps the paint evaluation precise around tile boundaries.
+            viewportToClip = SIMD4(1, 1, -Float(paintOrigin.x), -Float(paintOrigin.y))
+        } else if evaluatesPaintPlane {
             mapping.orientationX = SIMD2(Float(imageMatrix.a), Float(imageMatrix.b))
             mapping.orientationY = SIMD2(Float(imageMatrix.c), Float(imageMatrix.d))
             mapping.orientationOffset = SIMD2(Float(imageMatrix.tx), Float(imageMatrix.ty))
@@ -185,7 +224,7 @@ extension GraphicsContext {
             | (RenderBackend.usesRGBA8LinearFiltering(prepared.gpuTexture,
                 interpolation: image.image.interpolation) ? 128 : 0)
             | (compositing.map { UInt32($0.rawValue) << 8 } ?? 0)
-            | (evaluatesPaintPlane ? 1 << 16 : 0)
+            | (evaluatesPaintPlane || rasterPaintPlanes != nil ? 1 << 16 : 0)
         let constants = (tint.float4, lowering.edges.x, lowering.edges.y,
                          lowering.kind, flags)
         if clipOpacity != nil {
@@ -195,9 +234,6 @@ extension GraphicsContext {
                 x: Int(minX), y: Int(minY),
                 width: Int(ceil(clip.maxX) - minX),
                 height: Int(ceil(clip.maxY) - minY)))
-        }
-        withUnsafeBytes(of: mapping) {
-            encoder.pushConstant(stages: .fragment, offset: 0, data: $0)
         }
         withUnsafeBytes(of: constants) {
             encoder.pushConstant(stages: .fragment, offset: 80, data: $0)
@@ -210,7 +246,30 @@ extension GraphicsContext {
         if let rasterViewport {
             RBPrimitiveRaster.setViewport(rasterViewport, on: encoder)
         }
-        encoder.draw(vertexStart: 0, vertexCount: vertices.count, instanceCount: 1, baseInstance: 0)
+        if let rasterPaintPlanes {
+            // Coverage still interpolates over the original vertices. A
+            // four-vertex strip can keep one draw if both paint planes agree.
+            let first = rasterPaintPlanes.first
+            let last = rasterPaintPlanes.last
+            let sharedPlane = vertices.count == 4 && rasterPaintPlanes.count == 2
+                && first?.xSlope == last?.xSlope && first?.ySlope == last?.ySlope
+                && first?.offset == last?.offset
+            for plane in rasterPaintPlanes.prefix(sharedPlane ? 1 : rasterPaintPlanes.count) {
+                mapping.orientationX = plane.xSlope
+                mapping.orientationY = plane.ySlope
+                mapping.orientationOffset = plane.offset
+                withUnsafeBytes(of: mapping) {
+                    encoder.pushConstant(stages: .fragment, offset: 0, data: $0)
+                }
+                encoder.draw(vertexStart: plane.firstVertex, vertexCount: sharedPlane ? 4 : 3,
+                             instanceCount: 1, baseInstance: 0)
+            }
+        } else {
+            withUnsafeBytes(of: mapping) {
+                encoder.pushConstant(stages: .fragment, offset: 0, data: $0)
+            }
+            encoder.draw(vertexStart: 0, vertexCount: vertices.count, instanceCount: 1, baseInstance: 0)
+        }
         if rasterViewport != nil { RBPrimitiveRaster.setViewport(viewport, on: encoder) }
         return true
     }

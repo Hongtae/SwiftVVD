@@ -6,6 +6,7 @@
 //
 
 #include "image.hlsli"
+#include "half_rounding.hlsli"
 #define IMAGE_PRIMITIVE
 #include "image_mapping.hlsli"
 
@@ -43,8 +44,10 @@ half4 primitive_image(FragmentInput input, float4 position : SV_Position) : SV_T
 {
     float2 distance = abs(input.textureCoordinate) - constants.edges;
     float d = max(distance.x, distance.y);
-    half width = half(fwidth(d)) * half(0.5);
-    half t = half(saturate((float(width) - d) / float(width + width)));
+    // Preserve the binary16 boundaries through driver optimization. The
+    // distance and quotient still use Float32 before the ramp narrows.
+    float width = round_to_half_rte(round_to_half_rte(fwidth(d)) * 0.5);
+    float t = round_to_half_rte(saturate((width - d) / (width + width)));
     float coverage;
     if (constants.kind == 11)
     {
@@ -58,7 +61,8 @@ half4 primitive_image(FragmentInput input, float4 position : SV_Position) : SV_T
     {
         coverage = constants.kind == 1 ? 1.0 : (constants.flags & 1) == 0
             ? (d < width ? 1.0 : 0.0)
-            : float((t * t) * mad(t, half(-2.0), half(3.0)));
+            : round_to_half_rte(round_to_half_rte(t * t) *
+                                round_to_half_rte(mad(t, -2.0, 3.0)));
     }
     float2 paintPosition = (constants.flags & (1u << 16)) != 0
         ? mad(position.xy, constants.viewportToClip.xy, constants.viewportToClip.zw)

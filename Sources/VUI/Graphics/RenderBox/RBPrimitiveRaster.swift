@@ -38,11 +38,15 @@ enum RBPrimitiveRaster {
     private static let guardBand: Float = 1.5
 
     static func guardViewport(for vertices: [_Vertex], in viewport: CGRect,
-                              dyadic: Bool = false) -> CGRect? {
+                              dyadic: Bool = false, onlyWithinGuardBand: Bool = false) -> CGRect? {
+        let boundary: Float = onlyWithinGuardBand ? 1 : guardBand
         guard vertices.allSatisfy({ $0.position.0.isFinite && $0.position.1.isFinite }),
               vertices.contains(where: {
-                  abs($0.position.0) > guardBand || abs($0.position.1) > guardBand
+                  abs($0.position.0) > boundary || abs($0.position.1) > boundary
               }) else { return nil }
+        if onlyWithinGuardBand && vertices.contains(where: {
+            abs($0.position.0) > guardBand || abs($0.position.1) > guardBand
+        }) { return nil }
         // The scissor continues to restrict writes to the original clip.
         // Use a wider raster viewport to keep cut vertices inside clip space.
         var raster = viewport.insetBy(dx: -viewport.width / 2, dy: -viewport.height / 2)
@@ -58,7 +62,13 @@ enum RBPrimitiveRaster {
     static func guardClippedPolygons(_ input: [_Vertex], triangles: [[Int]],
                                      viewport: CGRect, rasterViewport: CGRect) -> [[_Vertex]] {
         guardClippedPolygons(input, triangles: triangles, viewport: viewport,
-                            rasterViewport: rasterViewport, startsAtGuardCorner: false) ?? []
+                            rasterViewport: rasterViewport, order: .polygon) ?? []
+    }
+
+    static func guardClippedImageTile(_ input: [_Vertex], viewport: CGRect,
+                                     rasterViewport: CGRect) -> [[_Vertex]] {
+        guardClippedPolygons(input, triangles: [[0, 1, 2], [2, 1, 3]], viewport: viewport,
+                            rasterViewport: rasterViewport, order: .imageTile) ?? []
     }
 
     struct GuardClippedQuad {
@@ -71,7 +81,7 @@ enum RBPrimitiveRaster {
     static func guardClippedQuad(_ input: [_Vertex], in viewport: CGRect) -> GuardClippedQuad? {
         guard let raster = guardViewport(for: input, in: viewport, dyadic: true),
               let polygons = guardClippedPolygons(input, triangles: [[1, 0, 2], [2, 0, 3]],
-                  viewport: viewport, rasterViewport: raster, startsAtGuardCorner: true) else {
+                  viewport: viewport, rasterViewport: raster, order: .guardCorner) else {
             return nil
         }
         let triangles = polygons.flatMap { polygon in
@@ -80,17 +90,28 @@ enum RBPrimitiveRaster {
         return GuardClippedQuad(triangles: triangles, viewport: raster)
     }
 
+    private enum GuardPolygonOrder {
+        case polygon
+        case guardCorner
+        case imageTile
+    }
+
     private static func guardClippedPolygons(_ input: [_Vertex], triangles: [[Int]],
                                              viewport: CGRect, rasterViewport: CGRect,
-                                             startsAtGuardCorner: Bool) -> [[_Vertex]]? {
-        typealias Interpolants = (position: SIMD2<Double>, uv: SIMD2<Double>, color: SIMD4<Double>)
-        let authored: [Interpolants] = input.map {
-            (.init(Double($0.position.0), Double($0.position.1)),
-             .init(Double($0.texcoord.0), Double($0.texcoord.1)),
-             .init(Double($0.color.0), Double($0.color.1), Double($0.color.2), Double($0.color.3)))
+                                             order: GuardPolygonOrder) -> [[_Vertex]]? {
+        typealias Interpolants = (position: SIMD2<Double>, uv: SIMD2<Double>, color: SIMD4<Double>,
+                                  onSharedDiagonal: Bool, atRightIntersection: Bool)
+        let imageTile = order == .imageTile
+        let authored: [Interpolants] = input.enumerated().map { index, vertex in
+            (.init(Double(vertex.position.0), Double(vertex.position.1)),
+             .init(Double(vertex.texcoord.0), Double(vertex.texcoord.1)),
+             .init(Double(vertex.color.0), Double(vertex.color.1), Double(vertex.color.2), Double(vertex.color.3)),
+             imageTile && (index == 1 || index == 2), false)
         }
         let limit = Double(guardBand)
-        let planes: [(Int, Double)] = [(0, -1), (0, 1), (1, -1), (1, 1)]
+        let planes: [(Int, Double)] = imageTile
+            ? [(1, 1), (1, -1), (0, 1), (0, -1)]
+            : [(0, -1), (0, 1), (1, -1), (1, 1)]
         var result: [[_Vertex]] = []
         for triangle in triangles {
             let original = triangle.map { authored[$0] }
@@ -105,9 +126,15 @@ enum RBPrimitiveRaster {
                         let t = a / (a - b)
                         var position = previous.position + t * (next.position - previous.position)
                         position[axis] = sign * limit
+                        if imageTile {
+                            // Carry the rounded position into the following guard cut.
+                            position = .init(Double(Float(position.x)), Double(Float(position.y)))
+                        }
                         let uv = previous.uv + t * (next.uv - previous.uv)
                         let color = previous.color + t * (next.color - previous.color)
-                        clipped.append((position, uv, color))
+                        let onSharedDiagonal = previous.onSharedDiagonal && next.onSharedDiagonal
+                        let atRightIntersection = onSharedDiagonal && axis == 0 && sign == 1
+                        clipped.append((position, uv, color, onSharedDiagonal, atRightIntersection))
                     }
                     if b >= 0 { clipped.append(next) }
                     previous = next
@@ -115,7 +142,7 @@ enum RBPrimitiveRaster {
                 polygon = clipped
             }
             guard polygon.count >= 3 else { continue }
-            if startsAtGuardCorner, polygon.count > 3 {
+            if order == .guardCorner, polygon.count > 3 {
                 // Select the fan from the original triangle. Swapping the
                 // diagonal changes the planes after snapping clipped vertices.
                 let nearest = original.map(\.position).min { lhs, rhs in
@@ -140,9 +167,72 @@ enum RBPrimitiveRaster {
                     texcoord: (Float(point.uv.x), Float(point.uv.y)),
                     color: (Float(point.color.x), Float(point.color.y), Float(point.color.z), Float(point.color.w)))
             }
-            result.append(vertices)
+            var fanAnchor: Int?
+            if imageTile, polygon.count == 5 {
+                if triangle == triangles.first,
+                   polygon.contains(where: { $0.onSharedDiagonal && $0.position.y == limit }),
+                   polygon.contains(where: { $0.onSharedDiagonal && $0.position.y == -limit }),
+                   let corner = polygon.first(where: {
+                       abs($0.position.x) == limit && abs($0.position.y) == limit
+                   }) {
+                    // The shared edge crosses both horizontal guards. Pivot
+                    // around the other endpoint on the corner's vertical guard.
+                    fanAnchor = polygon.firstIndex {
+                        $0.position.x == corner.position.x &&
+                            abs($0.position.y) < limit && !$0.onSharedDiagonal
+                    }
+                } else if triangle == triangles.last {
+                    // Pivot around the right guard cut of the shared edge.
+                    fanAnchor = polygon.firstIndex { $0.atRightIntersection }
+                }
+            }
+            if let fanAnchor {
+                let fan = Array(vertices[fanAnchor...]) + vertices[..<fanAnchor]
+                result.append(contentsOf: (1..<(fan.count - 1)).map { [fan[0], fan[$0], fan[$0 + 1]] })
+            } else {
+                result.append(vertices)
+            }
         }
         return result
+    }
+
+    struct ImagePaintPlane {
+        let firstVertex: Int
+        let xSlope: SIMD2<Float>
+        let ySlope: SIMD2<Float>
+        let offset: SIMD2<Float>
+    }
+
+    static func imagePaintPlanes(for vertices: [_Vertex], in viewport: CGRect,
+                                 origin: CGPoint) -> [ImagePaintPlane]? {
+        let center = SIMD2(Double(viewport.midX), Double(viewport.midY))
+        let scale = SIMD2(Double(viewport.width) / 2, -Double(viewport.height) / 2)
+        let origin = SIMD2(Double(origin.x), Double(origin.y))
+        let positions = vertices.map {
+            center + SIMD2(Double($0.position.0), Double($0.position.1)) * scale - origin
+        }
+        let paint = vertices.map { SIMD2(Double($0.color.0), Double($0.color.1)) }
+        var planes: [ImagePaintPlane] = []
+        for first in 0 ..< (vertices.count - 2) {
+            let a = positions[first + 1] - positions[first]
+            let b = positions[first + 2] - positions[first]
+            let area = a.x * b.y - a.y * b.x
+            if area == 0 { continue }
+            let c = paint[first + 1] - paint[first]
+            let d = paint[first + 2] - paint[first]
+            let slopeX = (c * b.y - d * a.y) / area
+            let slopeY = (d * a.x - c * b.x) / area
+            let offset = paint[first] - (slopeX * positions[first].x + slopeY * positions[first].y)
+            let xSlope = SIMD2(Float(slopeX.x), Float(slopeX.y))
+            let ySlope = SIMD2(Float(slopeY.x), Float(slopeY.y))
+            let translation = SIMD2(Float(offset.x), Float(offset.y))
+            guard xSlope.x.isFinite, xSlope.y.isFinite,
+                  ySlope.x.isFinite, ySlope.y.isFinite,
+                  translation.x.isFinite, translation.y.isFinite else { return nil }
+            planes.append(ImagePaintPlane(firstVertex: first, xSlope: xSlope,
+                                          ySlope: ySlope, offset: translation))
+        }
+        return planes
     }
 
     static func triangleStrip(for polygons: [[_Vertex]]) -> [_Vertex] {

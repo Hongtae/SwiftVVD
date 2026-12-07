@@ -7,5 +7,6 @@
 
 #define COLOR_OUTPUT SV_Target2
 #define task_image task_image_layer
+#define RASTER_IMAGE_COORDINATES
 #define AFFINE_IMAGE_COORDINATES
 #include "task_image.hlsli"

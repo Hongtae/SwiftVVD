@@ -751,12 +751,38 @@ extension GraphicsContext {
             RBFill.Image.tiledTransform(image, origin: origin, sourceRect: sourceRect, scale: scale),
             orientation: image.orientation)
         let valid = imagePaint != nil || RBDisplayList.Style.isFiniteInvertible(imageToUser)
-        let mapping = imagePaint?.destinationRect.map {
+        var mapping = imagePaint?.destinationRect.map {
             ImageTextureMapping(image: image,
                 destinationSize: SIMD2(Float($0.size.width), Float($0.size.height)),
                 usesImageAlpha: imagePaint?.usesImageAlpha == true)
         }
         let viewportToImage = imagePaintTransform(imageToUser)
+        var rasterPaintOrigin: SIMD2<Float>?
+        if primitive != nil, var rasterMapping = mapping, rasterMapping.mode == 1,
+           image.interpolation == .low,
+           (viewportToImage.b == 0 && viewportToImage.c == 0) ||
+               (viewportToImage.a == 0 && viewportToImage.d == 0),
+           RBDisplayList.Style.isFiniteInvertible(viewportToImage) {
+            // A repeating Image needs the same paint coordinate at a tile
+            // boundary regardless of the receiving primitive's geometry.
+            let xScale = 2 / viewport.width
+            let yScale = -2 / viewport.height
+            let origin = SIMD2(Float(viewport.midX), Float(viewport.midY))
+            let xSlope = SIMD2(Float(viewportToImage.a * xScale / sourceRect.width),
+                               Float(viewportToImage.b * xScale / sourceRect.height))
+            let ySlope = SIMD2(Float(viewportToImage.c * yScale / sourceRect.width),
+                               Float(viewportToImage.d * yScale / sourceRect.height))
+            let offset = SIMD2(Float((viewportToImage.tx - sourceRect.minX) / sourceRect.width),
+                               Float((viewportToImage.ty - sourceRect.minY) / sourceRect.height))
+            if [origin.x, origin.y, xSlope.x, xSlope.y, ySlope.x, ySlope.y, offset.x, offset.y]
+                .allSatisfy(\.isFinite) {
+                rasterMapping.orientationX = xSlope
+                rasterMapping.orientationY = ySlope
+                rasterMapping.orientationOffset = offset
+                mapping = rasterMapping
+                rasterPaintOrigin = origin
+            }
+        }
         func vertex(_ x: CGFloat, _ y: CGFloat) -> _Vertex {
             let uv = valid ? CGPoint(x: x, y: y).applying(viewportToImage) : .zero
             return _Vertex(position: (Float(x), Float(y)),
@@ -846,6 +872,7 @@ extension GraphicsContext {
             | (imagePaint != nil ? 2 : 0)
             | (primitive?.isAntialiased == true ? 4 : 0)
             | (mapping.map { 8 | ($0.mode << 4) } ?? 0)
+            | (rasterPaintOrigin != nil ? 64 : 0)
         let window = mapping.map { SIMD4($0.firstCaps.x, $0.firstCaps.y, $0.lastCaps.x, $0.lastCaps.y) }
             ?? SIMD4(Float(sourceRect.origin.x), Float(sourceRect.origin.y), width, height)
         let constants = (window.x, window.y, window.z, window.w,
@@ -865,12 +892,14 @@ extension GraphicsContext {
             primitiveConstants.withUnsafeBytes {
                 encoder.pushConstant(stages: .fragment, offset: 36, data: $0)
             }
+            let origin = rasterPaintOrigin ?? .zero
             let adjustment = (mapping?.trailingOffset.x ?? 0, mapping?.trailingOffset.y ?? 0,
                               mapping?.centerScale.x ?? 0, mapping?.centerScale.y ?? 0,
                               mapping?.centerOffset.x ?? 0, mapping?.centerOffset.y ?? 0,
                               mapping?.orientationX.x ?? 1, mapping?.orientationX.y ?? 0,
                               mapping?.orientationY.x ?? 0, mapping?.orientationY.y ?? 1,
-                              mapping?.orientationOffset.x ?? 0, mapping?.orientationOffset.y ?? 0)
+                              mapping?.orientationOffset.x ?? 0, mapping?.orientationOffset.y ?? 0,
+                              origin.x, origin.y)
             withUnsafeBytes(of: adjustment) {
                 encoder.pushConstant(stages: .fragment, offset: 68, data: $0)
             }
