@@ -40,7 +40,15 @@ half transferImageComponent(half input, bool toLinear)
 #include "image_quadratic.hlsli"
 #endif
 
-half4 primitive_image(FragmentInput input, float4 position : SV_Position) : SV_Target0
+#ifdef IMAGE_WIDE_SOURCE_OVER
+#include "normalized_image_source_over.hlsli"
+[[vk::input_attachment_index(0)]] [[vk::binding(8, 0)]] SubpassInput<float4> destinationInput;
+#define IMAGE_COLOR_OUTPUT float4
+#else
+#define IMAGE_COLOR_OUTPUT half4
+#endif
+
+IMAGE_COLOR_OUTPUT primitive_image(FragmentInput input, float4 position : SV_Position) : SV_Target0
 {
     float2 distance = abs(input.textureCoordinate) - constants.edges;
     float d = max(distance.x, distance.y);
@@ -119,6 +127,8 @@ half4 primitive_image(FragmentInput input, float4 position : SV_Position) : SV_T
         default: result = src + dst * (half(1.0) - src.a); break;
     }
     return float4(lerp(dst, result, half(coverage)));
+#elif defined(IMAGE_WIDE_SOURCE_OVER)
+    return normalizedImageSourceOverWide(float4(color * half(coverage)), destinationInput.SubpassLoad());
 #else
     return color * half(coverage);
 #endif

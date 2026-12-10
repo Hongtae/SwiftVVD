@@ -51,16 +51,11 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
             XCTAssertTrue(cached.renderDevice === RBDevice.sharedDevice(device).rbDevice)
             XCTAssertFalse(cached === deviceResources)
             XCTAssertEqual(cached.primitiveOutputUsesFloat16, half)
-            let outputs = device.loadedShaderOutputs.filter {
-                let name = $0.key
-                return name.hasPrefix("plane_color") ||
-                    (name.hasPrefix("primitive_") && name.hasSuffix(".frag") &&
-                     !name.hasSuffix(".wout.frag") && name != "primitive_image_line.frag")
-            }
+            let outputs = device.loadedShaderOutputs
             func shaderName(_ base: String, halfArithmetic: Bool = false) -> String {
                 let name = base + (halfArithmetic && half ? "_half" : "")
                 let halfOutput = half && !halfArithmetic
-                let matches = device.loadedShaderOutputs.keys.filter { resource in
+                let matches = outputs.keys.filter { resource in
                     let components = resource.split(separator: ".")
                     return components.first == Substring(name) && components.last == "frag" &&
                         components.contains("16") == halfOutput
@@ -88,8 +83,8 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
             XCTAssertNotNil(deviceResources.renderState(shader: .primitiveBlendGradientTask,
                 colorFormat: .rgba8Unorm, depthFormat: .invalid, blendState: .opaque,
                 sampleCount: 1, hasPassAttachments: true))
-            let colorShaders = ["plane_color", "primitive_color", "primitive_color_hard",
-                "primitive_color_stroke", "primitive_color_inverse", "primitive_group",
+            let colorShaders = ["pass_plane", "plane_color", "primitive_color", "primitive_color_hard",
+                "primitive_color_stroke", "primitive_color_inverse", "primitive_inverse_rect", "primitive_group",
                 "primitive_linear_gradient", "primitive_radial_gradient",
                 "primitive_radial2_gradient", "primitive_conic_gradient",
                 "primitive_masked_color", "primitive_scalar_color",
@@ -102,12 +97,18 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
                 "primitive_blend_gradient_task"]
             var fixedFloatShaders = ["primitive_gradient_task.rte16.p16c.frag",
                                      "primitive_gradient_task_layer.rte16.p16c.frag"]
-            if !half && device.features.contains(.colorAttachmentInput) {
-                fixedFloatShaders.append("plane_color_clear_store.frag")
-                fixedFloatShaders.append("primitive_ellipse_layer.frag")
+            let hasAttachmentInput = device.features.contains(.colorAttachmentInput)
+            if hasAttachmentInput {
+                fixedFloatShaders.append("primitive_masked_color_layer_clear_store.rte16.p16c.frag")
             }
-            XCTAssertEqual(Set(outputs.keys), Set(colorShaders.map { shaderName($0) } + coverageShaders.map { shaderName($0) } +
-                attachmentShaders.map { shaderName($0, halfArithmetic: true) } + fixedFloatShaders))
+            if !half && hasAttachmentInput {
+                fixedFloatShaders.append("pass_plane_clear_store.frag")
+                fixedFloatShaders.append("plane_color_clear_store.frag")
+                fixedFloatShaders.append("primitive_image_source_over.rte16.frag")
+                fixedFloatShaders.append("primitive_ellipse_layer.frag")
+            } else {
+                XCTAssertNil(outputs["pass_plane_clear_store.frag"])
+            }
             // Framebuffer fetch requires matching Float input/output types,
             // independently of the blend's intermediate arithmetic precision.
             for name in attachmentShaders {

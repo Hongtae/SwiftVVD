@@ -110,9 +110,12 @@ class RenderDeviceResources {
         pipelineDescriptor.vertexFunction = positionedDepth
             ? shaderFunctions[.projectiveImage]?.vertexFunction : shader.vertexFunction
         precondition(rs.colorOutput == 0 || rs.colorOutput == 2 && rs.shader.supportsLayerOutput)
-        let canRoundClearStore = rs.sampleCount == 1 && rs.blendState == .premultipliedAlphaBlend
+        let isSingleSampleSourceOver = rs.sampleCount == 1 && rs.blendState == .premultipliedAlphaBlend
+        let normalizedSourceOver =
+            isSingleSampleSourceOver && rs.colorOutput == 0 && rs.colorFormat == .rgba8Unorm
+            ? shader.normalizedSourceOverFragmentFunction : nil
         if rs.colorOutput == 2 {
-            let clearStore = canRoundClearStore && rs.layerFormat == .rgba8Unorm
+            let clearStore = isSingleSampleSourceOver && rs.layerFormat == .rgba8Unorm
                 ? shader.layerClearStoreFragmentFunction : nil
             let unorm8Store = rs.sampleCount == 1 && rs.layerFormat == .rgba8Unorm &&
                 rs.blendState == .opaque ? shader.layerUnorm8FragmentFunction : nil
@@ -120,8 +123,10 @@ class RenderDeviceResources {
                 return nil
             }
             pipelineDescriptor.fragmentFunction = fragment
+        } else if let normalizedSourceOver {
+            pipelineDescriptor.fragmentFunction = normalizedSourceOver
         } else if let fragment = shader.clearStoreFragmentFunction,
-                  canRoundClearStore,
+                  isSingleSampleSourceOver,
                   (rs.shader == .layerPlane ? rs.layerFormat : rs.colorFormat) == .rgba8Unorm {
             pipelineDescriptor.fragmentFunction = fragment
         } else {
@@ -304,6 +309,9 @@ class RenderDeviceResources {
         if rs.layerFormat == .invalid {
             // An absent target has no pipeline format. Unused outputs drop.
             pipelineDescriptor.colorAttachments.removeAll { $0.index == 2 }
+        }
+        if normalizedSourceOver != nil {
+            pipelineDescriptor.colorAttachments[0].blendState = .opaque
         }
         var reflection = PipelineReflection()
         if let state = device.makeRenderPipelineState(descriptor: pipelineDescriptor,

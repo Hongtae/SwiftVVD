@@ -112,8 +112,17 @@ half4 taskImageColor(FragmentInput input)
 #ifndef IMAGE_OUTPUT_TYPE
 #define IMAGE_OUTPUT_TYPE float4
 #endif
+#ifdef IMAGE_HALF_SOURCE_OVER
+#include "normalized_image_source_over.hlsli"
+[[vk::input_attachment_index(0)]] [[vk::binding(8, 0)]] SubpassInput<float4> destinationInput;
+#endif
+
 IMAGE_OUTPUT_TYPE task_image(FragmentInput input) : COLOR_OUTPUT
 {
+#ifdef IMAGE_HALF_SOURCE_OVER
+    return normalizedImageSourceOverHalf(float4(taskImageColor(input)), destinationInput.SubpassLoad());
+#else
     return IMAGE_OUTPUT_TYPE(taskImageColor(input));
+#endif
 }
 #endif

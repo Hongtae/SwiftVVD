@@ -18,6 +18,7 @@ final class RBDefaultLibrary: Sendable {
         var clearStoreFragmentFunction: VVD.ShaderFunction? = nil
         var layerClearStoreFragmentFunction: VVD.ShaderFunction? = nil
         var layerUnorm8FragmentFunction: VVD.ShaderFunction? = nil
+        var normalizedSourceOverFragmentFunction: VVD.ShaderFunction? = nil
     }
 
     let shaderFunctions: [_Shader: ShaderFunctions]
@@ -159,12 +160,12 @@ final class RBDefaultLibrary: Sendable {
         shaderFunctions[.vertexColor] = try loadFragmentFunction("vertex_color.frag")
         shaderFunctions[.passPlane] = try loadFragmentFunction(primitiveOutputUsesFloat16
             ? "pass_plane.16.frag" : "pass_plane.frag")
-        if device.features.contains(.colorAttachmentInput) {
-            shaderFunctions[.passPlane]?.clearStoreFragmentFunction = try loadShader("pass_plane_clear_store.frag")
-        }
-        let supportsWidePlaneAttachmentRead = !primitiveOutputUsesFloat16 &&
+        let supportsProgrammableSourceOver = !primitiveOutputUsesFloat16 &&
             device.features.contains(.colorAttachmentInput)
-        if supportsWidePlaneAttachmentRead {
+        if supportsProgrammableSourceOver {
+            // The clear-store shader also blends over populated pixels.
+            // Keep the Half output when the device supports it.
+            shaderFunctions[.passPlane]?.clearStoreFragmentFunction = try loadShader("pass_plane_clear_store.frag")
             shaderFunctions[.passPlaneSourceOver] = try loadFragmentFunction("pass_plane_source_over.frag")
         }
         shaderFunctions[.vertexColorLinear] = try loadFragmentFunction("vertex_color_linear.frag")
@@ -200,7 +201,7 @@ final class RBDefaultLibrary: Sendable {
 #endif
         shaderFunctions[.planeColor] = try loadFragmentFunction(primitiveOutputUsesFloat16
             ? "plane_color.16.frag" : "plane_color.frag")
-        if supportsWidePlaneAttachmentRead {
+        if supportsProgrammableSourceOver {
             shaderFunctions[.planeColor]?.clearStoreFragmentFunction =
                 try loadShader("plane_color_clear_store.frag")
         }
@@ -284,6 +285,12 @@ final class RBDefaultLibrary: Sendable {
         shaderFunctions[.imageQuadratic] = try loadFragmentFunction("draw_image_quadratic.wout.frag")
         shaderFunctions[.imageAlpha] = try loadFragmentFunction("draw_image_alpha.frag")
         shaderFunctions[.imagePrimitive] = try loadFragmentFunction("primitive_image.rte16.wout.frag")
+        if supportsProgrammableSourceOver {
+            shaderFunctions[.taskImage]?.normalizedSourceOverFragmentFunction =
+                try loadShader("task_image_source_over.rte16.p16c.frag")
+            shaderFunctions[.imagePrimitive]?.normalizedSourceOverFragmentFunction =
+                try loadShader("primitive_image_source_over.rte16.frag")
+        }
         shaderFunctions[.imagePrimitiveBlend] = try loadFragmentFunction("primitive_image_blend.rte16.wout.frag")
         shaderFunctions[.imagePrimitiveQuadratic] = try loadFragmentFunction("primitive_image_quadratic.rte16.wout.frag")
         shaderFunctions[.imagePrimitiveBlendQuadratic] = try loadFragmentFunction("primitive_image_blend_quadratic.rte16.wout.frag")
@@ -340,7 +347,7 @@ final class RBDefaultLibrary: Sendable {
 
         // Color output is part of the pipeline identity. Coverage-only
         // functions keep attachment one regardless of the current layer.
-        if supportsWidePlaneAttachmentRead {
+        if supportsProgrammableSourceOver {
             shaderFunctions[.primitiveEllipseLayer] = ShaderFunctions(
                 vertexFunction: vertexFunction, fragmentFunction: nil,
                 layerFragmentFunction: try loadShader("primitive_ellipse_layer.frag"))
