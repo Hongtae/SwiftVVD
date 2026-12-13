@@ -134,14 +134,17 @@ final class PresentationChildWindowPlacementTests: XCTestCase {
             contentSize: CGSize(width: 640, height: 420)
         )
         let content = AnyView(Color.clear.frame(width: 200, height: 100))
-        let modal = makePlatformModal(
+        let (modal, contentAttr) = makePlatformModal(
             parent: host,
             content: content,
             sceneIndex: 3
         )
         let platformWindow = DeferredPresentationWindow()
+        modal.windowContext = DeferredModalWindowContext(window: platformWindow,
+                                                         sceneResources: modal.sceneResources)
+        let initialSize = CGSize(width: 640, height: 480)
+        platformWindow.contentSize = initialSize
         let firstFittedSize = CGSize(width: 208, height: 108)
-
         host.addModal(
             child: modal,
             session: sheetSession(
@@ -149,20 +152,71 @@ final class PresentationChildWindowPlacementTests: XCTestCase {
                 namespaceID: 91_003,
                 usesPlatformWindow: true
             ),
-            attachWindow: { attach in
-                platformWindow.contentSize = firstFittedSize
-                attach?(platformWindow)
+            attachWindow: { [weak modal] attach in
+                modal?.resolveModalWindowAttachment(attach)
             }
         )
+        for _ in 0..<4 { await Task.yield() }
+        XCTAssertFalse(modal.viewGraph.isInstantiated)
+        XCTAssertTrue(host.presentedModalSizes.isEmpty)
+        XCTAssertFalse(platformWindow.visible)
+        XCTAssertEqual(platformWindow.contentSize, initialSize)
 
+        let withGC: WindowContext.WithGraphicsContext = { _, _ in
+            XCTFail("Fixed modal content should not request graphics resources.")
+        }
+        var redraw = false
+        modal.updateView(tick: 0, delta: 0, date: modal.date,
+                         contentSize: initialSize, redraw: &redraw, withGC)
+        for _ in 0..<4 { await Task.yield() }
         XCTAssertEqual(host.presentedModalSizes, [firstFittedSize])
         XCTAssertEqual(platformWindow.contentSize, firstFittedSize)
+        XCTAssertFalse(platformWindow.events.contains(.activate))
 
-        let updatedSize = CGSize(width: 240, height: 140)
-        platformWindow.contentSize = updatedSize
-
+        host.viewGraph.data.withCurrent {
+            contentAttr.setValue(AnyView(Color.clear.frame(width: 232, height: 132)))
+        }
+        modal.updateView(tick: 1, delta: 1.0 / 60.0, date: modal.date,
+                         contentSize: firstFittedSize, redraw: &redraw, withGC)
+        for _ in 0..<4 { await Task.yield() }
+        XCTAssertEqual(platformWindow.contentSize, CGSize(width: 240, height: 140))
         XCTAssertEqual(host.presentedModalSizes, [firstFittedSize])
-        XCTAssertEqual(platformWindow.contentSize, updatedSize)
+        XCTAssertEqual(platformWindow.closeCount, 0)
+    }
+
+    @MainActor
+    func testDismissedPlatformModalIgnoresPendingFirstLayout() async throws {
+        let host = PresentationPlacementHostController(
+            contentSize: CGSize(width: 640, height: 420)
+        )
+        let content = AnyView(Color.clear.frame(width: 200, height: 100))
+        let (modal, _) = makePlatformModal(parent: host, content: content, sceneIndex: 7)
+        let platformWindow = DeferredPresentationWindow()
+        modal.windowContext = DeferredModalWindowContext(window: platformWindow,
+                                                         sceneResources: modal.sceneResources)
+        host.addModal(
+            child: modal,
+            session: sheetSession(
+                content: content,
+                namespaceID: 91_007,
+                usesPlatformWindow: true
+            ),
+            attachWindow: { [weak modal] attach in
+                modal?.resolveModalWindowAttachment(attach)
+            }
+        )
+        for _ in 0..<4 { await Task.yield() }
+
+        var redraw = false
+        modal.updateView(tick: 0, delta: 0, date: modal.date,
+                         contentSize: platformWindow.contentBounds.size, redraw: &redraw) { _, _ in
+            XCTFail("Fixed modal content should not request graphics resources.")
+        }
+        host.dismissAllModalWindows()
+        for _ in 0..<4 { await Task.yield() }
+        XCTAssertTrue(host.presentedModalSizes.isEmpty)
+        XCTAssertEqual(platformWindow.closeCount, 1)
+        XCTAssertFalse(platformWindow.visible)
     }
 
     @MainActor
@@ -171,7 +225,7 @@ final class PresentationChildWindowPlacementTests: XCTestCase {
             contentSize: CGSize(width: 640, height: 420)
         )
         let content = AnyView(Color.clear.frame(width: 200, height: 100))
-        let modal = makePlatformModal(
+        let (modal, _) = makePlatformModal(
             parent: host,
             content: content,
             sceneIndex: 4
@@ -576,11 +630,11 @@ final class PresentationChildWindowPlacementTests: XCTestCase {
     @MainActor
     private func makePlatformModal(parent: WindowController,
                                    content: AnyView,
-                                   sceneIndex: UInt8) -> ModalWindowController {
+                                   sceneIndex: UInt8) -> (ModalWindowController, Attribute<AnyView>) {
         parent.viewGraph.data.withCurrent {
             let sourceGraph = parent.viewGraph.data.graph
             let contentAttr: Attribute<AnyView> = sourceGraph.makeInput(value: content)
-            return ModalWindowController(
+            let controller = ModalWindowController(
                 crossGraphContent: contentAttr,
                 sourceGraph: sourceGraph,
                 scene: WindowKey(
@@ -590,6 +644,7 @@ final class PresentationChildWindowPlacementTests: XCTestCase {
                 parentController: parent,
                 usesPlatformWindow: true
             )
+            return (controller, contentAttr)
         }
     }
 
@@ -680,6 +735,16 @@ private final class DeferredActivationPresentationController:
 
     override func makeWindow() -> (any VVD.Window)? {
         platformWindow
+    }
+}
+
+private final class DeferredModalWindowContext: WindowContext, @unchecked Sendable {
+    private let platformWindow: DeferredPresentationWindow
+    override var window: (any VVD.Window)? { platformWindow }
+
+    init(window: DeferredPresentationWindow, sceneResources: SceneResources) {
+        self.platformWindow = window
+        super.init(sceneResources: sceneResources)
     }
 }
 

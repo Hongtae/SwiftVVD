@@ -101,7 +101,7 @@ final class ModalPresentationContext: @unchecked Sendable {
     private let padding: CGFloat = 4
 
     private weak var parentController: WindowController?
-    private var windowSize: CGSize = .zero
+    private(set) var windowSize: CGSize = .zero
     private var windowOffset: CGPoint = .zero
     private var needsInputPlacement = true
     private var transition: TransitionAnimation? = nil
@@ -303,7 +303,7 @@ final class ModalPresentationContext: @unchecked Sendable {
     // geometry. Call it only while the controller's graph update lane is
     // current; callers must carry the returned value, rather than this context,
     // across a platform actor boundary.
-    func prepareInitialLayout(controller: WindowController) -> CGSize {
+    func updateLayout(controller: WindowController) -> CGSize {
         guard let layoutComputer = controller.viewGraph.rootLayoutComputer else {
             fatalError("ModalWindowController: rootLayoutComputer not set: AG wiring incomplete!")
         }
@@ -314,23 +314,6 @@ final class ModalPresentationContext: @unchecked Sendable {
         setRootSize(controller: controller, fittedSize: fittedSize)
         needsInputPlacement = false
         return fittedSize
-    }
-
-    func onViewLayoutChanged(controller: WindowController) {
-        let previousSize = windowSize
-        let fittedSize = prepareInitialLayout(controller: controller)
-        let sizeChanged = fittedSize != previousSize
-
-        if let platformWindow = controller.window {
-            let shouldAutoResize = controller.style.contains(.autoResize)
-            if sizeChanged && shouldAutoResize {
-                Task { @MainActor in
-                    platformWindow.contentSize = fittedSize
-                }
-            }
-        } else {
-            updateOverlayPlacement(controller: controller)
-        }
     }
 
     @discardableResult
@@ -655,7 +638,8 @@ final class ModalWindowController: WindowController, @unchecked Sendable {
     private enum PlatformWindowPresentationPhase: Sendable {
         case unattached
         case awaitingAttachment
-        case attached
+        case awaitingInitialLayout
+        case presented
         case ended
     }
 
@@ -693,17 +677,7 @@ final class ModalWindowController: WindowController, @unchecked Sendable {
         }
         guard shouldResolve else { return }
 
-        // Finish every graph operation before creating the actor task below.
-        // MainActor owns the platform window, but it is not an owner of this
-        // ViewGraph: moving instantiateIfNeeded(), withCurrent, or fitted-size
-        // evaluation into that task would enter the graph from the wrong lane.
-        viewGraph.instantiateIfNeeded()
-        let initialSize = viewGraph.data.withCurrent {
-            presentationContext.prepareInitialLayout(controller: self)
-        }
-
-        // Capture only the reduced geometry. Keep this closure restricted to
-        // attachment-phase synchronization and platform-window operations.
+        // The child's own update loop will measure its content after attachment.
         Task { @MainActor [weak self] in
             guard let self else { return }
             let shouldCreate = self.platformWindowPresentationState.withLock {
@@ -727,15 +701,12 @@ final class ModalWindowController: WindowController, @unchecked Sendable {
                 return
             }
 
-            // AttachWindow may present the modal synchronously. Install the
-            // graph-derived size before invoking it, and invoke it in this first
-            // actor turn so the parent's overlay fallback cannot win the race.
-            childWindow.contentSize = initialSize
+            // Claim the platform route now, while the window is still hidden.
             childWindow.origin = .zero
             attach(childWindow)
             self.platformWindowPresentationState.withLock { state in
                 if state == .awaitingAttachment {
-                    state = .attached
+                    state = .awaitingInitialLayout
                 }
             }
         }
@@ -746,7 +717,32 @@ final class ModalWindowController: WindowController, @unchecked Sendable {
     }
 
     override func onViewLayoutUpdated() {
-        presentationContext.onViewLayoutChanged(controller: self)
+        let previousSize = presentationContext.windowSize
+        let size = presentationContext.updateLayout(controller: self)
+        guard let window else {
+            presentationContext.updateOverlayPlacement(controller: self)
+            return
+        }
+        Task { @MainActor [weak self, window] in
+            guard let self else { return }
+            let phase = self.platformWindowPresentationState.withLock { $0 }
+            guard phase == .awaitingInitialLayout || phase == .presented else { return }
+            guard phase == .awaitingInitialLayout || previousSize != size else { return }
+
+            // Resizing can synchronously deliver window events. Recheck the
+            // session afterwards, without holding a lock across host calls.
+            if window.contentSize != size {
+                window.contentSize = size
+            }
+            let shouldPresent = self.platformWindowPresentationState.withLock { state in
+                guard state == .awaitingInitialLayout else { return false }
+                state = .presented
+                return true
+            }
+            if shouldPresent {
+                self.parentWindow?.presentAttachedModal(self, window: window)
+            }
+        }
     }
 
     override func endPresentationSession() {

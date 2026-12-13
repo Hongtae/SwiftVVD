@@ -3337,7 +3337,9 @@ class WindowController: WindowDelegate,
     private struct ModalChildEntry: @unchecked Sendable {
         let controller: ModalWindowController   // strong: WindowController owns modal children
         var isOverlay: Bool = false   // set to true only after overlay is confirmed. false means platform window
-        var initiated: Bool = false   // true once activation completes. updateView/drawFrame gate on this
+        // A hidden window already owns the platform route but has no active session yet.
+        var pendingWindow: (any PlatformWindow)?
+        var initiated = false
         var session: PresentationSession
         var contentAttr: Attribute<AnyView>? = nil
         var attachWindow: AttachWindowResolver? = nil
@@ -3481,9 +3483,7 @@ class WindowController: WindowDelegate,
         }
     }
 
-    // Activate the front-of-queue entry.
-    // Determines overlay vs platform-window based on session semantics + self.window,
-    // then calls entry.activate(asOverlay:) to let the child prepare itself.
+    // Choose the presentation route only when this child reaches the queue head.
     private func _activateModal(entry: ModalChildEntry) {
         let child = entry.controller
 
@@ -3510,61 +3510,28 @@ class WindowController: WindowDelegate,
                     return
                 }
 
-                let isCurrent = self.modalChildren.withLock { entries in
-                    guard let first = entries.indices.first else { return false }
-                    return entries[first].controller === child &&
-                        !entries[first].initiated
+                let attached = self.modalChildren.withLock { entries in
+                    guard let first = entries.indices.first,
+                          entries[first].controller === child,
+                          !entries[first].initiated,
+                          entries[first].pendingWindow == nil else { return false }
+                    entries[first].pendingWindow = childWindow
+                    return true
                 }
-                guard isCurrent else {
+                if !attached {
                     childWindow.close()
-                    return
-                }
-
-                let ok = self.window?.presentModalWindow(
-                    childWindow,
-                    completionHandler: { [weak self, weak child] in
-                        Task { @MainActor [weak self, weak child] in
-                            guard let self, let child else { return }
-                            self.removeModal(child: child, reason: .userAction)
-                        }
-                    }
-                ) ?? false
-                if ok {
-                    let didInitiate = self.modalChildren.withLock { entries in
-                        guard let first = entries.indices.first,
-                              entries[first].controller === child,
-                              !entries[first].initiated else {
-                            return false
-                        }
-                        entries[first].isOverlay = false
-                        entries[first].initiated = true
-                        return true
-                    }
-                    if didInitiate {
-                        child.onModalSessionInitiated(
-                            transaction: entry.presentationTransaction
-                        )
-                        self.enqueueModalSessionInputReset(
-                            reason: "modal session initiated"
-                        )
-                    } else {
-                        _ = self.window?.dismissModalWindow(childWindow)
-                        childWindow.close()
-                    }
-                } else {
-                    Log.error("WindowController: presentModalWindow failed")
-                    self.removeModal(child: child, reason: .cancelled)
                 }
             })
 
             // The resolver may enqueue one MainActor handoff before invoking
             // AttachWindow. Queue the fallback afterwards so that handoff gets
-            // the first opportunity to mark this entry as initiated.
+            // the first opportunity to claim the platform route.
             Task { @MainActor [weak self, weak child] in
                 guard let self, let child else { return }
                 let didInitiate = self.modalChildren.withLock { entries in
                     guard let first = entries.indices.first,
                           entries[first].controller === child,
+                          entries[first].pendingWindow == nil,
                           !entries[first].initiated else {
                         return false
                     }
@@ -3599,6 +3566,42 @@ class WindowController: WindowDelegate,
         }
     }
 
+    @MainActor
+    func presentAttachedModal(_ child: ModalWindowController,
+                              window childWindow: any PlatformWindow) {
+        let isCurrent = modalChildren.withLock { entries in
+            entries.first?.controller === child && entries.first?.pendingWindow === childWindow
+        }
+        guard isCurrent else { return }
+
+        // The host may deliver lifecycle events synchronously during presentation.
+        guard let host = window, host.presentModalWindow(childWindow, completionHandler: {
+            [weak self, weak child] in
+            Task { @MainActor [weak self, weak child] in
+                guard let self, let child else { return }
+                self.removeModal(child: child, reason: .userAction)
+            }
+        }) else {
+            Log.error("WindowController: presentModalWindow failed")
+            removeModal(child: child, reason: .cancelled)
+            return
+        }
+        let transaction = modalChildren.withLock { entries -> Transaction? in
+            guard let first = entries.indices.first,
+                  entries[first].controller === child,
+                  entries[first].pendingWindow === childWindow else { return nil }
+            entries[first].pendingWindow = nil
+            entries[first].initiated = true
+            return entries[first].presentationTransaction
+        }
+        guard let transaction else {
+            _ = host.dismissModalWindow(childWindow)
+            return
+        }
+        child.onModalSessionInitiated(transaction: transaction)
+        enqueueModalSessionInputReset(reason: "modal session initiated")
+    }
+
     private func enqueueModalSessionInputReset(reason: String) {
         // Platform presentation completion runs on the main actor while the
         // owning graph may be evaluated elsewhere. Graph-backed input state
@@ -3619,8 +3622,7 @@ class WindowController: WindowDelegate,
         guard modalChildren.withLock({ !$0.isEmpty }) else { return }
 
         // Removal can originate in a platform completion callback. Resolve the
-        // next child's graph-backed attachment from this controller's update
-        // lane instead of evaluating that child on the callback thread.
+        // next session from the owning update lane, where its binding can be read.
         enqueueInputAction { [weak self] in
             self?._activateNextModalInQueue()
         }
@@ -3688,10 +3690,11 @@ class WindowController: WindowDelegate,
 
         // Ask the platform parent to detach the sheet window. Keep presentation session
         // cleanup on this path instead of moving AG-adjacent work onto MainActor.
-        let ctrl = child
-        Task { @MainActor [weak self, ctrl] in
-            if let w = ctrl.window {
-                self?.window?.dismissModalWindow(w)
+        if e.initiated && !e.isOverlay {
+            Task { @MainActor [weak self, child] in
+                if let window = child.window {
+                    _ = self?.window?.dismissModalWindow(window)
+                }
             }
         }
 
@@ -3717,10 +3720,11 @@ class WindowController: WindowDelegate,
             let child = entry.controller
             // Ask the platform parent to detach the sheet window. Keep presentation session
             // cleanup on this path instead of moving AG-adjacent work onto MainActor.
-            let ctrl = child
-            Task { @MainActor [weak self, ctrl] in
-                if let w = ctrl.window {
-                    self?.window?.dismissModalWindow(w)
+            if entry.initiated && !entry.isOverlay {
+                Task { @MainActor [weak self, child] in
+                    if let window = child.window {
+                        _ = self?.window?.dismissModalWindow(window)
+                    }
                 }
             }
 
