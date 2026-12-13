@@ -102,10 +102,13 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         let textureID = pass.device.withQueueContext { pass.frame.textureID(texture) }
         var vertices = draw.vertices
         var rasterViewport: CGRect?
+        var maskCoordinates: RBImageCoordinateMap?
         var indices = pass.device.primitiveIndexDraws(hasInnerMesh: draw.hasInnerMesh)
         if blend.clipMode == 1, usesLinearFiltering, draw.hasHardRectangle, !draw.hasInnerMesh,
            let clipped = RBPrimitiveRaster.guardClippedQuad(vertices, in: pass.viewport) {
-            vertices = clipped.vertices
+            let mask = RBImageCoordinateMap.inverseMask(clipped, in: pass.viewport)
+            vertices = mask.vertices
+            maskCoordinates = mask.coordinates
             if vertices.isEmpty { return true }
             rasterViewport = clipped.viewport
             indices = [(pass.device.indexRegions[0], vertices.count)]
@@ -121,7 +124,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
             bindings: bindings, depthState: coverageOnly ? pass.clipDepthState : .read,
             textures: [.init(identifier: textureID,
                              state: fill.image.interpolation == .none ? 1 : 2)],
-            rasterViewport: rasterViewport)
+            rasterViewport: rasterViewport, maskCoordinates: maskCoordinates)
     }
 }
 

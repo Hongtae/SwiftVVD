@@ -43,6 +43,44 @@ final class GraphicsContextBitmapClipPrecisionTests: XCTestCase {
         try await check(Array(16...rotatedBitmapClipScene))
     }
 
+    func testInverseImageMaskPreservesBothSidesOfAnInternalDiagonal() {
+        // Move just the top-right raster vertex. The two local-coordinate
+        // planes still agree along the diagonal, but their slopes differ.
+        let polygon = [
+            _Vertex(position: (-1, 1), texcoord: (0, 0), color: (0, 0, 0, 1)),
+            _Vertex(position: (0.75, 1), texcoord: (1, 0), color: (1, 0, 0, 1)),
+            _Vertex(position: (1, -1), texcoord: (1, 1), color: (1, 1, 0, 1)),
+            _Vertex(position: (-1, -1), texcoord: (0, 1), color: (0, 1, 0, 1))
+        ]
+        let quad = RBPrimitiveRaster.GuardClippedQuad(polygons: [polygon],
+                                                      viewport: CGRect(x: 0, y: 0, width: 8, height: 8))
+        let mask = RBImageCoordinateMap.inverseMask(quad, in: quad.viewport)
+        let first = mask.vertices.prefix(3)
+        let second = mask.vertices.suffix(3)
+        XCTAssertEqual(first.map { $0.color.2 }, [0, 1, 0])
+        XCTAssertEqual(second.map { $0.color.2 }, [0, 0, 1])
+        for (side, triangle) in [first, second].enumerated() {
+            for vertex in triangle {
+                XCTAssertEqual(vertex.color.3, -Float(side + 1))
+                XCTAssertEqual(vertex.color.0, vertex.texcoord.0)
+                XCTAssertEqual(vertex.color.1, vertex.texcoord.1)
+            }
+        }
+        // Evaluate both planes on the diagonal and at the same point off it.
+        let words = mask.coordinates.words
+        XCTAssertEqual(words.count, 16)
+        func localX(_ side: Int, x: Float, y: Float) -> Float {
+            let start = side * 8
+            let dx = x - words[start + 6]
+            let dy = y - words[start + 7]
+            return words[start + 4].addingProduct(dx, words[start]).addingProduct(dy, words[start + 2])
+        }
+        XCTAssertEqual(localX(0, x: 4, y: 4), 0.5, accuracy: Float.ulpOfOne)
+        XCTAssertEqual(localX(1, x: 4, y: 4), 0.5, accuracy: Float.ulpOfOne)
+        XCTAssertEqual(localX(0, x: 7, y: 0), 1, accuracy: Float.ulpOfOne)
+        XCTAssertEqual(localX(1, x: 7, y: 0), 0.875, accuracy: Float.ulpOfOne)
+    }
+
     func testInverseImageClipKeepsExpandedDistanceGeometry() throws {
         let primitive = try XCTUnwrap(FilledPrimitive(path: Path(CGRect(x: 2, y: 2, width: 8, height: 4)),
             color: .init(red: 1, green: 1, blue: 1)))

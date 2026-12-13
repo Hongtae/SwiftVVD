@@ -187,28 +187,12 @@ struct RBPrimitiveColorDraw {
     private func prepareInverseRectangle(_ quad: RBPrimitiveRaster.GuardClippedQuad,
                                          in viewport: CGRect) -> (vertices: [_Vertex], constants: Data)? {
         let sampleOrigin = SIMD2(Float(viewport.minX) + 0.5, Float(viewport.minY) + 0.5)
-        let center = SIMD2(Double(quad.viewport.midX), Double(quad.viewport.midY))
-        let scale = SIMD2(Double(quad.viewport.width) * 0.5, Double(quad.viewport.height) * -0.5)
-        let reference = SIMD2<Double>(sampleOrigin)
         var triangles: [[_Vertex]] = []
         triangles.reserveCapacity(quad.triangles.count)
         for triangle in quad.triangles {
-            let points = triangle.map { center + SIMD2(Double($0.position.0), Double($0.position.1)) * scale }
-            let coordinates = triangle.map { SIMD2(Double($0.texcoord.0), Double($0.texcoord.1)) }
-            let ab = points[1] - points[0]
-            let ac = points[2] - points[0]
-            let area = ab.x * ac.y - ab.y * ac.x
-            if area == 0 { continue }
-            // Compute the affine plane from the clipped, snapped triangle.
-            // Rounding its Float coefficients after rebasing preserves the
-            // distance on either side of a hard Half threshold.
-            let uvAB = coordinates[1] - coordinates[0]
-            let uvAC = coordinates[2] - coordinates[0]
-            let dx = (uvAB * ac.y - uvAC * ab.y) / area
-            let dy = (uvAC * ab.x - uvAB * ac.x) / area
-            let offset = reference - points[0]
-            let origin = SIMD2<Float>(coordinates[0] + dx * offset.x + dy * offset.y)
-            let gradients = SIMD4(Float(dx.x), Float(dx.y), Float(dy.x), Float(dy.y))
+            guard let (origin, gradients) = quad.coveragePlane(triangle, relativeTo: sampleOrigin) else {
+                continue
+            }
             guard origin.x.isFinite, origin.y.isFinite,
                   gradients.indices.allSatisfy({ gradients[$0].isFinite }) else { return nil }
             triangles.append(triangle.map {

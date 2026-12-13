@@ -27,6 +27,53 @@ final class GraphicsContextClippedPrimitiveGaussianTests: XCTestCase {
         try checkReducedPrimitiveClips(disableHalf: true)
     }
 
+    // For these clips, the shared diagonal crosses the top and bottom of
+    // the guard rectangle. Interpolate the two original triangles directly
+    // at its corners and at the two intersections, before snapping positions.
+    private func expectedClipStrip(_ words: [UInt32], viewport: Viewport) -> [UInt32] {
+        let points = stride(from: 0, to: words.count, by: 4).map { start in
+            let p = words[start..<(start + 4)].map { Double(Float(bitPattern: $0)) }
+            return SIMD4(p[0], p[1], p[2], p[3])
+        }
+        let diagonal = points[2] - points[0]
+        let limit = 1.5
+        func intersection(_ y: Double) -> SIMD4<Double> {
+            let t = (y - points[0].y) / diagonal.y
+            let p = points[0] + diagonal * t
+            XCTAssertLessThan(abs(p.x), limit)
+            return SIMD4(p.x, y, p.z, p.w)
+        }
+        func corner(_ x: Double, _ y: Double) -> SIMD4<Double> {
+            let edge = points[x > 0 ? 1 : 3] - points[0]
+            let dx = x - points[0].x
+            let dy = y - points[0].y
+            let det = edge.x * diagonal.y - edge.y * diagonal.x
+            let u = (dx * diagonal.y - dy * diagonal.x) / det
+            let v = (edge.x * dy - edge.y * dx) / det
+            XCTAssertTrue(u >= 0 && v >= 0 && u + v <= 1)
+            let p = points[0] + edge * u + diagonal * v
+            return SIMD4(x, y, p.z, p.w)
+        }
+
+        let top = intersection(limit)
+        let bottom = intersection(-limit)
+        let left = corner(-limit, limit)
+        let strip = [corner(limit, -limit), corner(limit, limit), bottom, top,
+                     top, left, left, corner(-limit, -limit), top, bottom]
+        // The expanded viewport is twice the size of the semantic viewport.
+        func position(_ value: Double, origin: Double, extent: Double) -> UInt32 {
+            let span = Float(extent)
+            let center = Float(origin) + abs(span) * 0.5
+            let pixel = center.addingProduct(Float(value), span * 0.5)
+            return (((pixel * 256).rounded() / 256 - center) / span).bitPattern
+        }
+        return strip.flatMap { p in
+            [position(p.x, origin: viewport.x, extent: viewport.width),
+             position(p.y, origin: viewport.y, extent: -viewport.height),
+             Float(p.z).bitPattern, Float(p.w).bitPattern]
+        }
+    }
+
     private func checkReducedPrimitiveClips(disableHalf: Bool) throws {
         let device = disableHalf ? GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(self.device.device,
             features: self.device.device.features.subtracting([.float16Arithmetic, .float16InputOutput]))) : self.device!
@@ -168,7 +215,7 @@ final class GraphicsContextClippedPrimitiveGaussianTests: XCTestCase {
                     XCTAssertEqual(options & 8, axis == 1 && bits & 1 != 0 ? 8 : 0)
                 }
                 if let triangle = triangles[index] {
-                    var received: [[UInt32]] = []
+                    var matchesFound = 0
                     for encoder in commands.encoders {
                         for (draw, constants) in encoder.drawFragmentConstantUpdates.enumerated() {
                             guard let constants, [40, 44].contains(constants.count),
@@ -181,21 +228,33 @@ final class GraphicsContextClippedPrimitiveGaussianTests: XCTestCase {
                             }
                             guard matches else { continue }
                             let vertices = encoder.indexedVertexDraws[draw]
-                            let stride = vertices.count / 4
+                            let stride = encoder.indexedVertexStride / MemoryLayout<UInt32>.stride
                             XCTAssertTrue(stride == 8 || stride == 10)
                             guard stride == 8 || stride == 10 else { continue }
                             let coordinate = stride == 10 ? 4 : 2
-                            received.append((0..<4).flatMap { vertex in
+                            let count = vertices.count / stride
+                            XCTAssertEqual(count, 10, "Affine clip case \(index)")
+                            XCTAssertEqual(encoder.indexDraws[draw], Array(0..<UInt16(count)))
+                            let viewport = try XCTUnwrap(encoder.viewports.first)
+                            let raster = try XCTUnwrap(encoder.viewports.max { $0.width < $1.width })
+                            let final = try XCTUnwrap(encoder.viewports.last)
+                            XCTAssertEqual(raster.width, viewport.width * 2)
+                            XCTAssertEqual(raster.height, viewport.height * 2)
+                            XCTAssertEqual(raster.x, viewport.x - viewport.width * 0.5)
+                            XCTAssertEqual(raster.y, viewport.y - viewport.height * 0.5)
+                            XCTAssertEqual([final.x, final.y, final.width, final.height],
+                                           [viewport.x, viewport.y, viewport.width, viewport.height])
+                            let received = (0..<count).flatMap { vertex in
                                 let start = vertex * stride
                                 return [vertices[start], vertices[start + 1],
                                         vertices[start + coordinate], vertices[start + coordinate + 1]]
-                            })
+                            }
+                            XCTAssertEqual(received, expectedClipStrip(triangle.vertices, viewport: viewport),
+                                           "Affine clip vertices case \(index)")
+                            matchesFound += 1
                         }
                     }
-                    XCTAssertEqual(received.count, 1, "Affine clip case \(index)")
-                    if let received = received.first {
-                        XCTAssertEqual(received, triangle.vertices, "Original affine clip vertices case \(index)")
-                    }
+                    XCTAssertEqual(matchesFound, 1, "Affine clip case \(index)")
                 }
                 let pixels = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
                 XCTAssertEqual(pixels.count, expected.count)

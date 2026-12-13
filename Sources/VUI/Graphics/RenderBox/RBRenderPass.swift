@@ -297,7 +297,8 @@ final class RBRenderPass {
         indexDraws: [(region: RBBufferRegion, count: Int)]? = nil,
         bindings: ShaderBindingSet? = nil, depthState: RBDepthState = .read,
         textures: [RBRenderQueue.Operation.TextureOperand] = [],
-        rasterViewport: CGRect? = nil
+        rasterViewport: CGRect? = nil,
+        maskCoordinates: RBImageCoordinateMap? = nil
     ) -> Bool {
         precondition(!isFinished)
         let target: UInt8 = outputAttachment == 2 ? 4 : 2
@@ -374,7 +375,7 @@ final class RBRenderPass {
                 let indices = UnsafeBufferPointer(
                     start: draw.region.resource.contents.advanced(by: draw.region.offset)
                         .assumingMemoryBound(to: UInt16.self), count: draw.count)
-                let map = RBImageCoordinateMap(vertices: vertices, indices: indices,
+                let map = maskCoordinates ?? RBImageCoordinateMap(vertices: vertices, indices: indices,
                     viewport: rasterViewport ?? viewport,
                     snapsToRasterGrid: shader == .taskImage)
                 // 256-byte slices satisfy storage-buffer offset alignment on

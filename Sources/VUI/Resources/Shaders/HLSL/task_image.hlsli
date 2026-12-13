@@ -92,6 +92,21 @@ half4 taskImageColor(FragmentInput input)
     half4 paint = sampled * half4(constants.tintR, constants.tintG, constants.tintB, constants.tintA);
     FragmentInput shape = input;
     shape.color = 1.0;
+#if defined(IMAGE_COVERAGE) && defined(AFFINE_IMAGE_COORDINATES)
+    // A clipped quadrilateral carries a pair of local coordinate planes.
+    // Helper lanes beyond its internal diagonal use the adjacent plane.
+    if ((constants.imageFlags & 16u) != 0 && input.color.w < 0.0)
+    {
+        uint plane = uint(round(-input.color.w)) - 1u;
+        if (input.color.z < 0.0) plane ^= 1u;
+        uint offset = plane * 32u;
+        float4 gradient = asfloat(affineCoordinates.Load4(offset));
+        float4 basis = asfloat(affineCoordinates.Load4(offset + 16u));
+        float2 pixel = input.rasterPosition.xy - basis.zw;
+        shape.position = roundFusedMultiplyAdd(pixel.yy, gradient.zw,
+            roundFusedMultiplyAdd(pixel.xx, gradient.xy, basis.xy));
+    }
+#endif
 #ifdef RASTER_IMAGE_COORDINATES
     float2 shapePosition = input.rasterPosition.xy - asfloat(affineCoordinates.Load2(56));
     shape.position = roundFusedMultiplyAdd(shapePosition.xx, asfloat(affineCoordinates.Load2(32)),

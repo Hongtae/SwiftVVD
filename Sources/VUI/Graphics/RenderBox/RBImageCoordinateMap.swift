@@ -12,6 +12,46 @@ import Foundation
 struct RBImageCoordinateMap {
     let words: [Float]
 
+    private init(words: [Float]) {
+        self.words = words
+    }
+
+    // Inverse masks interpolate their texture coordinates. The same buffer
+    // can carry the two shape planes of each clipped quadrilateral.
+    static func inverseMask(_ quad: RBPrimitiveRaster.GuardClippedQuad, in viewport: CGRect)
+        -> (vertices: [_Vertex], coordinates: Self) {
+        let sampleOrigin = SIMD2(Float(viewport.minX) + 0.5, Float(viewport.minY) + 0.5)
+        var triangles: [[_Vertex]] = []
+        var words: [Float] = []
+        for polygon in quad.polygons {
+            var fan = RBPrimitiveRaster.GuardClippedQuad.fan(polygon)
+            if fan.count == 2 {
+                let planes = fan.compactMap { quad.coveragePlane($0, relativeTo: sampleOrigin) }
+                if planes.count == 2, planes.allSatisfy({ plane in
+                    plane.origin.x.isFinite && plane.origin.y.isFinite &&
+                        plane.gradients.indices.allSatisfy { plane.gradients[$0].isFinite }
+                }) {
+                    for (side, plane) in planes.enumerated() {
+                        // Negative W denotes a one-based plane index. Z is
+                        // the weight of the vertex off the shared diagonal.
+                        let tag = -Float(words.count / 8 + 1)
+                        let g = plane.gradients
+                        words.append(contentsOf: [g.x, g.y, g.z, g.w, plane.origin.x, plane.origin.y,
+                                                  sampleOrigin.x, sampleOrigin.y])
+                        for vertex in 0..<3 {
+                            fan[side][vertex].color.2 = vertex == side + 1 ? 1 : 0
+                            fan[side][vertex].color.3 = tag
+                        }
+                    }
+                }
+            }
+            triangles.append(contentsOf: fan)
+        }
+        // Preserve a valid binding even when all polygons are triangles.
+        return (RBPrimitiveRaster.triangleStrip(for: triangles),
+                Self(words: words.isEmpty ? Array(repeating: 0, count: 16) : words))
+    }
+
     init(vertices: [_Vertex], indices: UnsafeBufferPointer<UInt16>, viewport: CGRect, snapsToRasterGrid: Bool = false) {
         for start in 0..<max(0, indices.count - 2) {
             let triangle = [indices[start + 1], indices[start + 2], indices[start]]

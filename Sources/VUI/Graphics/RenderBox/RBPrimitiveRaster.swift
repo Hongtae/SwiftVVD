@@ -72,10 +72,39 @@ enum RBPrimitiveRaster {
     }
 
     struct GuardClippedQuad {
-        let triangles: [[_Vertex]]
+        let polygons: [[_Vertex]]
         let viewport: CGRect
 
+        static func fan(_ polygon: [_Vertex]) -> [[_Vertex]] {
+            (1..<(polygon.count - 1)).map { [polygon[0], polygon[$0], polygon[$0 + 1]] }
+        }
+
+        var triangles: [[_Vertex]] { polygons.flatMap(Self.fan) }
         var vertices: [_Vertex] { RBPrimitiveRaster.triangleStrip(for: triangles) }
+
+        func coveragePlane(_ triangle: [_Vertex], relativeTo sampleOrigin: SIMD2<Float>)
+            -> (origin: SIMD2<Float>, gradients: SIMD4<Float>)? {
+            let center = SIMD2(Double(viewport.midX), Double(viewport.midY))
+            let scale = SIMD2(Double(viewport.width) * 0.5, Double(viewport.height) * -0.5)
+            let reference = SIMD2<Double>(sampleOrigin)
+            let points = triangle.map { center + SIMD2(Double($0.position.0), Double($0.position.1)) * scale }
+            let coordinates = triangle.map { SIMD2(Double($0.texcoord.0), Double($0.texcoord.1)) }
+            let ab = points[1] - points[0]
+            let ac = points[2] - points[0]
+            let area = ab.x * ac.y - ab.y * ac.x
+            guard area != 0 else { return nil }
+            // Compute the affine plane from the clipped, snapped triangle.
+            // Rounding its Float coefficients after rebasing preserves the
+            // distance on either side of a hard Half threshold.
+            let uvAB = coordinates[1] - coordinates[0]
+            let uvAC = coordinates[2] - coordinates[0]
+            let dx = (uvAB * ac.y - uvAC * ab.y) / area
+            let dy = (uvAC * ab.x - uvAB * ac.x) / area
+            let offset = reference - points[0]
+            let origin = SIMD2<Float>(coordinates[0] + dx * offset.x + dy * offset.y)
+            let gradients = SIMD4(Float(dx.x), Float(dx.y), Float(dy.x), Float(dy.y))
+            return (origin, gradients)
+        }
     }
 
     static func guardClippedQuad(_ input: [_Vertex], in viewport: CGRect) -> GuardClippedQuad? {
@@ -84,10 +113,7 @@ enum RBPrimitiveRaster {
                   viewport: viewport, rasterViewport: raster, order: .guardCorner) else {
             return nil
         }
-        let triangles = polygons.flatMap { polygon in
-            (1..<(polygon.count - 1)).map { [polygon[0], polygon[$0], polygon[$0 + 1]] }
-        }
-        return GuardClippedQuad(triangles: triangles, viewport: raster)
+        return GuardClippedQuad(polygons: polygons, viewport: raster)
     }
 
     private enum GuardPolygonOrder {
