@@ -32,6 +32,74 @@ final class RBRecordedCopyOwnershipTests: XCTestCase {
         return try XCTUnwrap(result as? RBMovedDisplayListContents)
     }
 
+    func testClippedCopiesReplayAfterTheSourceRetires() throws {
+        let viewport = CGRect(x: 0, y: 0, width: 32, height: 32)
+        let clip = CGRect(x: 6, y: 4, width: 10, height: 14)
+        func recording() -> GraphicsContext {
+            GraphicsContext(recording: RBDisplayList(viewport: viewport), environment: .init(),
+                inputs: .init(sceneResources: SceneResources(), viewport: viewport,
+                              contentScaleFactor: 1, resourceCommandQueue: nil))
+        }
+        func retainedCopy(nested: Bool, replacement: Bool,
+                          retired: DispatchSemaphore) throws -> RBMovedDisplayListContents? {
+            var context = recording()
+            context.clip(to: Path(clip))
+            func paint(_ target: inout GraphicsContext) {
+                target.fill(Path(viewport), with: .color(.white))
+            }
+            if nested {
+                context.drawLayer { child in
+                    child.clip(to: Path(viewport.insetBy(dx: 2, dy: 2)))
+                    paint(&child)
+                    paint(&child)
+                }
+            } else {
+                paint(&context)
+            }
+            let source = try XCTUnwrap(context.recording).moveContents()
+            try XCTUnwrap(source.contents?.heap).signalClipRetirement(retired)
+            let result = try copy(source, replacement: replacement)
+            func nodes(_ items: [RBDisplayList.Item]) -> [RBDisplayList.ClipNode] {
+                items.flatMap { item in
+                    var values: [RBDisplayList.ClipNode] = []
+                    var head = item.clip
+                    while let node = head {
+                        values.append(node)
+                        head = node.next
+                    }
+                    if let child = (item as? RBDisplayList.LayerItem)?.layer {
+                        values.append(contentsOf: nodes(child.items))
+                    }
+                    return values
+                }
+            }
+            let original = Set(nodes(source.items).map(ObjectIdentifier.init))
+            let copied = Set(nodes(result.items).map(ObjectIdentifier.init))
+            XCTAssertFalse(original.isEmpty)
+            XCTAssertFalse(copied.isEmpty)
+            // Never dereference a borrowed node after its heap is released.
+            guard original.isDisjoint(with: copied) else {
+                XCTFail("The copied list still borrows a source clip")
+                return nil
+            }
+            return result
+        }
+        for nested in [false, true] {
+            for replacement in [false, true] {
+                let retired = DispatchSemaphore(value: 0)
+                guard let result = try retainedCopy(nested: nested, replacement: replacement,
+                                                    retired: retired) else { continue }
+                XCTAssertEqual(retired.wait(timeout: .now() + 5), .success)
+                XCTAssertEqual(result.boundingRect, clip)
+                let receiver = recording()
+                result.draw(in: receiver)
+                XCTAssertEqual(receiver.recording?.boundingRect, clip)
+                let second = try copy(result, replacement: !replacement)
+                XCTAssertEqual(second.boundingRect, clip)
+            }
+        }
+    }
+
     private func styles(_ items: [RBDisplayList.Item]) -> Set<UnsafeMutableRawPointer> {
         var result: Set<UnsafeMutableRawPointer> = []
         for item in items {

@@ -297,18 +297,31 @@ extension RBStroke {
             let fill = custom.pointee
             let coordinates = fill.setCustom(passSize: SIMD2(width, height), transform: receiving)
             let planeDraw = RBCustomPlaneDraw(bounds: plane, coordinates: coordinates, alpha: alpha, in: pass)
-            let draw = pass.frame.makeCustomShaderDraw(taskPass: pass,
-                deviceResources: params.deviceResources, uploadBufferArena: params.uploadBufferArena,
-                preparedImages: images, taskAlpha: alpha, taskMasked: masked,
+            let draw = pass.frame.makeCustomShaderDraw(.init(
+                target: .task(pass),
+                deviceResources: params.deviceResources,
+                uploadBufferArena: params.uploadBufferArena,
+                paint: .init(
+                    closure: fill.closure,
+                    dithersColor: fill.dithersColor,
+                    usage: .shapeStyle,
+                    preparedImages: images,
+                    customFill: fill,
+                    preparedFunction: function),
+                geometry: .init(
+                    boundingRect: plane,
+                    vertices: planeDraw.vertices,
+                    drawingContext: .init(vectors: coordinates + [.zero, .zero, .zero, .zero, SIMD2(repeating: 1)]),
+                    primitiveIndexDraws: pass.device.primitiveIndexDraws(hasInnerMesh: false),
+                    pathGlobals: planeDraw.globals),
+                taskAlpha: alpha,
+                taskMasked: masked,
                 accumulatorCoverage: .stroke,
                 taskStencil: pass.depthFormat.isStencilFormat ? .pathReset : .none,
-                closure: fill.closure, dithersColor: fill.dithersColor, usage: .shapeStyle,
-                boundingRect: plane, sourceTexture: nil, stencil: .ignore,
-                vertices: planeDraw.vertices, blendState: pass.colorBlend,
-                drawingContext: .init(vectors: coordinates + [.zero, .zero, .zero, .zero, SIMD2(repeating: 1)]),
-                primitiveIndexDraws: pass.device.primitiveIndexDraws(hasInnerMesh: false),
-                customFill: fill, pathGlobals: planeDraw.globals,
-                preparedFunction: function, preparedState: state)
+                sourceTexture: nil,
+                stencil: .ignore,
+                blendState: pass.colorBlend,
+                preparedState: state))
             return PreparedPaint(state: draw.state ?? SIMD2(38, pass.outputAttachment == 2 ? 0x8000 : 0),
                                  operations: draw.operations)
         }

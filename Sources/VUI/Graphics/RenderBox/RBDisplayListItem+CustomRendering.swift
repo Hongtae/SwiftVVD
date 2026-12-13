@@ -71,17 +71,31 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         // geometry coverage. Hard coverage retains its fixed blend factors.
         let factors = blend == .normal ? pass.colorBlend :
             blend.colorBlendState(partialCoverage: masked || lowering.mode != 1 && lowering.kind != 1)
-        return pass.frame.recordCustomShader(taskPass: pass,
-            deviceResources: params.deviceResources, uploadBufferArena: params.uploadBufferArena,
-            preparedImages: state.preparedCustomImages(for: self),
-            taskAlpha: paintAlpha, taskMasked: masked,
-            closure: fill.closure, dithersColor: fill.dithersColor, usage: .shapeStyle,
-            boundingRect: draw.bounds, sourceTexture: nil, stencil: .ignore,
-            vertices: draw.vertices, blendState: factors ?? .opaque,
-            drawingContext: .init(vectors: coordinates + [.zero, .zero, .zero, .zero, SIMD2(repeating: 1)]),
-            primitiveCoverage: draw.constants, rasterViewport: draw.rasterViewport, paintBlend: factors == nil ? blend.function : nil,
-            primitiveIndexDraws: pass.device.primitiveIndexDraws(hasInnerMesh: draw.hasInnerMesh),
-            customFill: fill, primitiveSource: (coverage, pixels), preparedState: commandState).handled
+        return pass.frame.recordCustomShader(.init(
+            target: .task(pass),
+            deviceResources: params.deviceResources,
+            uploadBufferArena: params.uploadBufferArena,
+            paint: .init(
+                closure: fill.closure,
+                dithersColor: fill.dithersColor,
+                usage: .shapeStyle,
+                preparedImages: state.preparedCustomImages(for: self),
+                customFill: fill),
+            geometry: .init(
+                boundingRect: draw.bounds,
+                vertices: draw.vertices,
+                drawingContext: .init(vectors: coordinates + [.zero, .zero, .zero, .zero, SIMD2(repeating: 1)]),
+                primitiveCoverage: draw.constants,
+                rasterViewport: draw.rasterViewport,
+                primitiveIndexDraws: pass.device.primitiveIndexDraws(hasInnerMesh: draw.hasInnerMesh),
+                primitiveSource: (coverage, pixels)),
+            taskAlpha: paintAlpha,
+            taskMasked: masked,
+            sourceTexture: nil,
+            stencil: .ignore,
+            blendState: factors ?? .opaque,
+            paintBlend: factors == nil ? blend.function : nil,
+            preparedState: commandState)).handled
     }
 }
 

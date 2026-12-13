@@ -48,54 +48,70 @@ extension RBRenderFrame {
         let bindings: [(set: Int, bindingSet: ShaderBindingSet)]
     }
 
-    func recordCustomShader(
-        renderPass: RenderCommandPass? = nil,
-        taskPass: RBRenderPass? = nil,
-        deviceResources: RenderDeviceResources,
-        uploadBufferArena: RenderUploadBufferArena,
-        preparedImages: [Result<RBTexture.Owner, any Error>],
-        taskAlpha: Float16 = 1,
-        taskMasked: Bool = false,
-        effectBlend: RBBlendFunction? = nil,
-        accumulatorCoverage: RBShader.AccumulatorCoverageState? = nil,
-        taskStencil: RBStencilState = .none,
-        closure: RBCustomShader.Closure,
-        dithersColor: Bool,
-        usage: Shader.UsageType,
-        boundingRect: CGRect,
-        sourceTexture: Texture?,
-        sourceResource: RBTexture? = nil,
-        stencil: _Stencil,
-        vertices: [_Vertex],
-        blendState: BlendState,
-        drawingContext: RBShader.DrawingContext? = nil,
-        fragmentOutputOffset: CGPoint? = nil,
-        primitiveCoverage: [SIMD4<Float>]? = nil,
-        rasterViewport: CGRect? = nil,
-        paintBlend: UInt32? = nil,
-        primitiveIndexDraws: [(region: RBBufferRegion, count: Int)]? = nil,
-        customFill: RBFill.Custom? = nil,
-        pathGlobals: Data? = nil,
-        primitiveSource: (coverage: RBCoverage.Primitive, transform: CGAffineTransform)? = nil,
-        preparedState: SIMD2<UInt32>? = nil
-    ) -> RenderBackend.CustomShaderResult {
+    // Recording inputs are valid only while preparing a draw. Queued operations
+    // use Frame resource IDs and copied encoder settings.
+    struct CustomShaderRequest {
+        enum Target {
+            case immediate(RenderCommandPass)
+            case task(RBRenderPass)
+
+            var taskPass: RBRenderPass? {
+                guard case let .task(pass) = self else { return nil }
+                return pass
+            }
+        }
+
+        struct Paint {
+            let closure: RBCustomShader.Closure
+            let dithersColor: Bool
+            let usage: Shader.UsageType
+            let preparedImages: [Result<RBTexture.Owner, any Error>]
+            var customFill: RBFill.Custom? = nil
+            var preparedFunction: RBFunction? = nil
+
+            var resolvedClosure: RBCustomShader.Closure { customFill?.closure ?? closure }
+        }
+
+        struct Geometry {
+            let boundingRect: CGRect
+            let vertices: [_Vertex]
+            var drawingContext: RBShader.DrawingContext? = nil
+            var primitiveCoverage: [SIMD4<Float>]? = nil
+            var rasterViewport: CGRect? = nil
+            var primitiveIndexDraws: [(region: RBBufferRegion, count: Int)]? = nil
+            var pathGlobals: Data? = nil
+            var primitiveSource: (coverage: RBCoverage.Primitive, transform: CGAffineTransform)? = nil
+        }
+
+        let target: Target
+        let deviceResources: RenderDeviceResources
+        let uploadBufferArena: RenderUploadBufferArena
+        let paint: Paint
+        let geometry: Geometry
+        var taskAlpha: Float16 = 1
+        var taskMasked: Bool = false
+        var effectBlend: RBBlendFunction? = nil
+        var accumulatorCoverage: RBShader.AccumulatorCoverageState? = nil
+        var taskStencil: RBStencilState = .none
+        let sourceTexture: Texture?
+        var sourceResource: RBTexture? = nil
+        let stencil: _Stencil
+        let blendState: BlendState
+        var fragmentOutputOffset: CGPoint? = nil
+        var paintBlend: UInt32? = nil
+        var preparedState: SIMD2<UInt32>? = nil
+    }
+
+    func recordCustomShader(_ request: CustomShaderRequest) -> RenderBackend.CustomShaderResult {
+        let taskPass = request.target.taskPass
         return device.withQueueContext {
             // Collection must not retire borrowed Functions between argument
             // preparation/registration and their consuming command dispatch.
-            let draw = makeCustomShaderDraw(
-                renderPass: renderPass, taskPass: taskPass, deviceResources: deviceResources,
-                uploadBufferArena: uploadBufferArena, preparedImages: preparedImages, taskAlpha: taskAlpha,
-                taskMasked: taskMasked, effectBlend: effectBlend, accumulatorCoverage: accumulatorCoverage, taskStencil: taskStencil,
-                closure: closure, dithersColor: dithersColor, usage: usage,
-                boundingRect: boundingRect, sourceTexture: sourceTexture, sourceResource: sourceResource, stencil: stencil,
-                vertices: vertices, blendState: blendState, drawingContext: drawingContext,
-                fragmentOutputOffset: fragmentOutputOffset, primitiveCoverage: primitiveCoverage, rasterViewport: rasterViewport, paintBlend: paintBlend, primitiveIndexDraws: primitiveIndexDraws,
-                customFill: customFill, pathGlobals: pathGlobals, primitiveSource: primitiveSource,
-                preparedState: preparedState)
+            let draw = makeCustomShaderDraw(request)
             defer {
                 if draw.resetsCustom, let taskPass {
-                    if primitiveSource != nil { taskPass.bufferBindings[1] = .init() }
-                    customFill!.resetCustom(in: taskPass)
+                    if request.geometry.primitiveSource != nil { taskPass.bufferBindings[1] = .init() }
+                    request.paint.customFill!.resetCustom(in: taskPass)
                 }
             }
             guard !draw.operations.isEmpty else { return draw.result }
@@ -107,7 +123,7 @@ extension RBRenderFrame {
             let queue = acquireQueue()
             queue.operations.append(contentsOf: draw.operations)
             // The Function table borrows its Library through the recording owner.
-            withExtendedLifetime(customFill?.closure ?? closure) { encode(queue, depthEnabled: false) }
+            withExtendedLifetime(request.paint.resolvedClosure) { encode(queue, depthEnabled: false) }
             return draw.result
         }
     }
@@ -122,39 +138,35 @@ extension RBRenderFrame {
         var result: RenderBackend.CustomShaderResult { resultValue() }
     }
 
-    func makeCustomShaderDraw(
-        renderPass: RenderCommandPass? = nil,
-        taskPass: RBRenderPass? = nil,
-        deviceResources: RenderDeviceResources,
-        uploadBufferArena: RenderUploadBufferArena,
-        preparedImages: [Result<RBTexture.Owner, any Error>],
-        taskAlpha: Float16 = 1,
-        taskMasked: Bool = false,
-        effectBlend: RBBlendFunction? = nil,
-        accumulatorCoverage: RBShader.AccumulatorCoverageState? = nil,
-        taskStencil: RBStencilState = .none,
-        closure: RBCustomShader.Closure,
-        dithersColor: Bool,
-        usage: Shader.UsageType,
-        boundingRect: CGRect,
-        sourceTexture: Texture?,
-        sourceResource: RBTexture? = nil,
-        stencil: _Stencil,
-        vertices: [_Vertex],
-        blendState: BlendState,
-        drawingContext: RBShader.DrawingContext? = nil,
-        fragmentOutputOffset: CGPoint? = nil,
-        primitiveCoverage: [SIMD4<Float>]? = nil,
-        rasterViewport: CGRect? = nil,
-        paintBlend: UInt32? = nil,
-        primitiveIndexDraws: [(region: RBBufferRegion, count: Int)]? = nil,
-        customFill: RBFill.Custom? = nil,
-        pathGlobals: Data? = nil,
-        primitiveSource: (coverage: RBCoverage.Primitive, transform: CGAffineTransform)? = nil,
-        preparedFunction: RBFunction? = nil,
-        preparedState: SIMD2<UInt32>? = nil
-    ) -> CustomShaderDraw {
-        precondition((renderPass == nil) != (taskPass == nil))
+    func makeCustomShaderDraw(_ request: CustomShaderRequest) -> CustomShaderDraw {
+        let renderPass: RenderCommandPass?
+        let taskPass: RBRenderPass?
+        switch request.target {
+        case .immediate(let pass):
+            renderPass = pass
+            taskPass = nil
+        case .task(let pass):
+            renderPass = nil
+            taskPass = pass
+        }
+        let closure = request.paint.resolvedClosure
+        let functionName = closure.function.name
+        let customFill = request.paint.customFill
+        let deviceResources = request.deviceResources
+        let uploadBufferArena = request.uploadBufferArena
+        let taskMasked = request.taskMasked
+        let taskStencil = request.taskStencil
+        let effectBlend = request.effectBlend
+        let accumulatorCoverage = request.accumulatorCoverage
+        let paintBlend = request.paintBlend
+        let blendState = request.blendState
+        let stencil = request.stencil
+        let usage = request.paint.usage
+        let dithersColor = request.paint.dithersColor
+        let primitiveSource = request.geometry.primitiveSource
+        let primitiveCoverage = request.geometry.primitiveCoverage
+        let boundingRect = request.geometry.boundingRect
+        let rasterViewport = request.geometry.rasterViewport
         let hasTaskPass = taskPass != nil
         let colorOutput = effectBlend?.clipMode != nil ? 1 : taskPass?.outputAttachment ?? 0
         let effectFlags: UInt8 = effectBlend == nil ? 0 : 1 | (taskMasked ? 2 : 0) |
@@ -171,8 +183,6 @@ extension RBRenderFrame {
         let taskScissor = taskPass?.scissor
         let commandScissor = taskPass?.commandScissor(taskScissor)
         let taskViewport = taskPass?.viewport
-        let functionName = (customFill?.closure ?? closure).function.name
-        let closure = customFill?.closure ?? closure
         var result = RenderBackend.CustomShaderResult.failed
         var unavailableFunctionID: UInt32?
         var unavailableTextureIDs: [UInt32] = []
@@ -188,17 +198,20 @@ extension RBRenderFrame {
             // Prepare every image before lookup, but report resource failures
             // when consuming the marshalled arguments. They must not change
             // first-Info admission or mask a function/argument rejection.
-            let images = preparedImages
+            let images = request.paint.preparedImages
             precondition(images.count == closure.arguments.compactMap(\.image).count,
                          "Custom images must be prepared before their consuming pass.")
             let function: RBFunction
             do {
-                function = try preparedFunction ?? closure.function.function(in: self, closure: closure, usage: usage)
+                function = try request.paint.preparedFunction ?? closure.function.function(in: self, closure: closure, usage: usage)
             } catch {
                 Log.error("Custom shader '\(closure.function.name)' is unavailable: \(error.localizedDescription)")
                 result = .unavailable
                 return nil
             }
+            let pathGlobals = request.geometry.pathGlobals
+            let drawingContext = request.geometry.drawingContext
+            let vertices = request.geometry.vertices
             precondition(pathGlobals == nil || primitiveSource == nil)
             var header = pathGlobals
             var primitiveKind: UInt32?
@@ -225,7 +238,7 @@ extension RBRenderFrame {
                 let coordinates = customFill!.setCustom(passSize: size, transform: receiving)
                 var bytes = primitive.data
                 bytes.append(coordinates.withUnsafeBytes { Data($0) })
-                bytes.append(withUnsafeBytes(of: taskAlpha) { Data($0) })
+                bytes.append(withUnsafeBytes(of: request.taskAlpha) { Data($0) })
                 bytes.append(Data(count: 2))
                 header = bytes
             }
@@ -265,15 +278,15 @@ extension RBRenderFrame {
                         arguments: RBBufferRegion(resource: globals.resource, offset: globals.offset + header.count, size: globals.size - header.count),
                         in: taskPass, images: { try consumeImages() }, arena: uploadBufferArena)
                     taskPass.bufferBindings[0] = .init(identifier: self.bufferID(globals.resource), offset: globals.offset, length: globals.size)
-                    var state = preparedState ?? SIMD2<UInt32>(22 | (UInt32(accumulatorCoverage!.rawValue) << 6), 0)
+                    var state = request.preparedState ?? SIMD2<UInt32>(22 | (UInt32(accumulatorCoverage!.rawValue) << 6), 0)
                     if let source = primitiveSource, var kind = primitiveKind {
                         source.coverage.setCoverageState(&kind)
                         state.x = 8 | (kind << 6)
                     }
-                    if preparedState == nil || primitiveSource != nil {
+                    if request.preparedState == nil || primitiveSource != nil {
                         customFill.setFillState(&state, function: function, in: taskPass)
                     }
-                    if preparedState == nil {
+                    if request.preparedState == nil {
                         state.y |= ((paintBlend ?? 2) << 16) | (taskMasked ? 1 << 14 : 0) | outputState
                     }
                     preparedCommand = (state, taskPass.commandBuffers, taskPass.commandTextures)
@@ -317,7 +330,7 @@ extension RBRenderFrame {
                     try data.withUnsafeBytes { try customBuffer($0, arena: uploadBufferArena) }
                 }
                 let vertex: CustomBufferOperand
-                if hasTaskPass, taskPass!.depthFormat.isDepthFormat {
+                if taskPass?.depthFormat.isDepthFormat == true {
                     let positioned = vertices.map { vertex in
                         _ProjectiveVertex(position: (vertex.position.0, vertex.position.1, taskDepth * 0x1p-32, 1),
                             texcoord: vertex.texcoord, color: vertex.color)
@@ -328,7 +341,7 @@ extension RBRenderFrame {
                 }
                 let opacity: CustomBufferOperand?
                 if hasTaskPass {
-                    let value = Float(taskAlpha)
+                    let value = Float(request.taskAlpha)
                     opacity = try withUnsafeBytes(of: value) { try customBuffer($0, arena: uploadBufferArena) }
                 } else {
                     opacity = nil
@@ -357,7 +370,7 @@ extension RBRenderFrame {
                 }
                 let outputOrigin: CustomBufferOperand?
                 if dithersColor {
-                    let origin = fragmentOutputOffset ?? .zero
+                    let origin = request.fragmentOutputOffset ?? .zero
                     let coordinates = SIMD4<Float>(Float(origin.x), Float(origin.y), 0, 0)
                     outputOrigin = try withUnsafeBytes(of: coordinates) { try customBuffer($0, arena: uploadBufferArena) }
                 } else {
@@ -369,45 +382,73 @@ extension RBRenderFrame {
                     pushConstants: arguments.pushConstants, pushConstantLayouts: arguments.pushConstantLayouts,
                     argumentBuffers: buffers, vertex: vertex, geometry: geometry,
                     outputOrigin: outputOrigin, opacity: opacity, imageTextureIDs: imageTextureIDs,
-                    sourceTextureID: sourceResource.map { self.textureID($0) })
+                    sourceTextureID: request.sourceResource.map { self.textureID($0) })
             } catch {
                 Log.error("Custom shader '\(closure.function.name)' failed: \(error.localizedDescription)")
                 return nil
             }
         }
         guard prepared != nil || unavailableFunctionID != nil else { return draw() }
-        let indexDraws = primitiveIndexDraws ?? []
-        let indexIDs = indexDraws.map { self.bufferID($0.region.resource) }
+        let vertexCount = request.geometry.vertices.count
+        let indexDraws = (request.geometry.primitiveIndexDraws ?? []).map {
+            (identifier: self.bufferID($0.region.resource), offset: $0.region.offset, count: $0.count)
+        }
+        let sourceTexture = request.sourceResource == nil ? request.sourceTexture : nil
+        let readsTexture = (unavailableFunctionID == nil ? sourceTexture : request.sourceTexture) != nil
+        let read: UInt8
+        let write: UInt8
+        if let effectRead {
+            read = effectRead
+            write = effectWrite
+        } else if accumulatorCoverage != nil {
+            read = (taskMasked ? 0x39 : 0x29) | colorAttachment
+            write = 9 | colorAttachment
+        } else {
+            read = hasTaskPass ? (taskMasked ? 0x30 : 0x20) | colorAttachment : readsTexture ? 1 : 0
+            write = colorAttachment
+        }
+        let flags: UInt8 = (taskDepthState?.rawValue ?? 0) |
+            (accumulatorCoverage != nil || primitiveSource != nil ? 0x40 : 0)
+
+        // Both paths perform lookup on the encoder queue, at the original draw
+        // position. Capture the frame stamps without retaining the recording frame.
+        let frameID = self.frameID
+        let age = self.age
+        let kind = primitiveCoverage.map { $0[1].x }
+        func pipeline(for id: UInt32, in state: RBRenderQueue.EncoderState, pass: RenderCommandPass)
+            throws -> (function: RBFunction.Backend, state: RenderPipelineState) {
+            let function = state.function(at: id)!
+            do {
+                return try state.device.renderPipelineState(
+                    function: function, frameID: frameID, age: age,
+                    deviceResources: deviceResources, renderPass: pass, blendState: blendState,
+                    dithersColor: dithersColor, primitiveKind: kind.map { UInt32($0) },
+                    paintBlend: paintBlend, taskMasked: hasTaskPass ? taskMasked : nil,
+                    accumulatorCoverage: accumulatorCoverage, colorOutput: colorOutput, effectFlags: effectFlags)
+            } catch {
+                switch error as? ShaderLibrary.BackendError {
+                case .functionNotFound?, .argumentTypeMismatch?, .argumentCountMismatch?:
+                    break // Deferred loading owns source diagnostic delivery.
+                default:
+                    Log.error("Custom shader '\(functionName)' failed to load: \(error.localizedDescription)")
+                }
+                result = .unavailable
+                throw RBRenderQueue.EncodingFailure.unavailablePipeline
+            }
+        }
+
         if let unavailableFunctionID {
             // No compatible GPU argument layout exists for this plan. The deferred
             // pipeline lookup still owns this command's failure boundary.
             operations.append(.init(bounds: boundingRect, state: preparedCommand?.state ?? SIMD2(0, unavailableFunctionID | outputState),
-                scissor: commandScissor, indexBufferID: indexIDs.first ?? 0, buffers: preparedCommand?.buffers ?? [],
-                read: effectRead ?? (accumulatorCoverage != nil ? ((taskMasked ? 0x39 : 0x29) | colorAttachment)
-                    : hasTaskPass ? ((taskMasked ? 0x30 : 0x20) | colorAttachment) : sourceTexture == nil ? 0 : 1),
-                write: effectBlend != nil ? effectWrite : accumulatorCoverage != nil ? 9 | colorAttachment : colorAttachment,
-                flags: (taskDepthState?.rawValue ?? 0) | (accumulatorCoverage != nil || primitiveSource != nil ? 0x40 : 0),
-                stencil: taskStencil,
-                textures: preparedCommand?.textures ?? unavailableTextureIDs.map { .init(identifier: $0, state: 0) }, encode: { [frameID = self.frameID, age = self.age] state in
+                scissor: commandScissor, indexBufferID: indexDraws.first?.identifier ?? 0, buffers: preparedCommand?.buffers ?? [],
+                read: read, write: write, flags: flags, stencil: taskStencil,
+                textures: preparedCommand?.textures ?? unavailableTextureIDs.map { .init(identifier: $0, state: 0) },
+                encode: { state in
                     guard let receivingPass = hasTaskPass ? state.renderPass : renderPass else {
                         preconditionFailure("A Custom draw requires its active render encoder.")
                     }
-                    let function = state.function(at: unavailableFunctionID)!
-                    do {
-                        _ = try state.device.renderPipelineState(function: function, frameID: frameID, age: age,
-                            deviceResources: deviceResources, renderPass: receivingPass, blendState: blendState,
-                            dithersColor: dithersColor,
-                            primitiveKind: primitiveCoverage.map { UInt32($0[1].x) }, paintBlend: paintBlend,
-                            taskMasked: hasTaskPass ? taskMasked : nil, accumulatorCoverage: accumulatorCoverage, colorOutput: colorOutput, effectFlags: effectFlags)
-                    } catch {
-                        switch error as? ShaderLibrary.BackendError {
-                        case .functionNotFound?, .argumentTypeMismatch?, .argumentCountMismatch?:
-                            break // Deferred loading owns source diagnostic delivery.
-                        default:
-                            Log.error("Custom shader '\(functionName)' failed to load: \(error.localizedDescription)")
-                        }
-                        throw RBRenderQueue.EncodingFailure.unavailablePipeline
-                    }
+                    _ = try pipeline(for: unavailableFunctionID, in: state, pass: receivingPass)
                     preconditionFailure("An unavailable Custom entry unexpectedly acquired a GPU interface.")
                 }))
             return draw()
@@ -416,48 +457,29 @@ extension RBRenderFrame {
         let buffers = [prepared.vertex.identifier] + prepared.argumentBuffers.keys.sorted().map {
             prepared.argumentBuffers[$0]!.identifier
         } + [prepared.geometry?.buffer.identifier, prepared.outputOrigin?.identifier, prepared.opacity?.identifier].compactMap { $0 }
-        let sourceTexture = sourceResource == nil ? sourceTexture : nil
+        let textureIDs = (prepared.sourceTextureID.map { [$0] } ?? []) + prepared.imageTextureIDs
+        let textures = preparedCommand?.textures ?? textureIDs.map { .init(identifier: $0, state: 0) }
         // Encoder-only state belongs to this fill and is discarded after all
         // its commands. It never becomes a Device-wide binding cache.
         var encoding: CustomShaderEncoding?
         var attempted = false
         for draw in 0..<max(indexDraws.count, 1) {
+            let indexDraw = indexDraws.isEmpty ? nil : indexDraws[draw]
             var commandState = preparedCommand?.state ?? SIMD2(0, prepared.functionID | outputState)
             if primitiveSource != nil && draw != 0 {
                 commandState.x = (commandState.x & ~UInt32(15 << 6)) | (1 << 6)
             }
             operations.append(.init(bounds: boundingRect, state: commandState, scissor: commandScissor,
-                indexBufferID: indexDraws.isEmpty ? 0 : indexIDs[draw], bufferIDs: buffers, buffers: preparedCommand?.buffers,
-                read: effectRead ?? (accumulatorCoverage != nil ? ((taskMasked ? 0x39 : 0x29) | colorAttachment)
-                    : hasTaskPass ? ((taskMasked ? 0x30 : 0x20) | colorAttachment) : sourceTexture == nil ? 0 : 1),
-                write: effectBlend != nil ? effectWrite : accumulatorCoverage != nil ? 9 | colorAttachment : colorAttachment,
-                flags: (taskDepthState?.rawValue ?? 0) | (accumulatorCoverage != nil || primitiveSource != nil ? 0x40 : 0),
-                stencil: taskStencil,
-                textures: preparedCommand?.textures ?? ((prepared.sourceTextureID.map { [$0] } ?? []) + prepared.imageTextureIDs).map { .init(identifier: $0, state: 0) }, encode: { [frameID = self.frameID, age = self.age] state in
+                indexBufferID: indexDraw?.identifier ?? 0, bufferIDs: buffers, buffers: preparedCommand?.buffers,
+                read: read, write: write, flags: flags, stencil: taskStencil,
+                textures: textures, encode: { state in
                     guard let receivingPass = hasTaskPass ? state.renderPass : renderPass else {
                         preconditionFailure("A Custom draw requires its active render encoder.")
                     }
                     if !attempted {
                         attempted = true
-                        let function = state.function(at: prepared.functionID)!
                         do {
-                            let pipeline: (function: RBFunction.Backend, state: RenderPipelineState)
-                            do {
-                                pipeline = try state.device.renderPipelineState(function: function, frameID: frameID, age: age,
-                                    deviceResources: deviceResources, renderPass: receivingPass, blendState: blendState,
-                                    dithersColor: dithersColor,
-                                    primitiveKind: primitiveCoverage.map { UInt32($0[1].x) }, paintBlend: paintBlend,
-                                    taskMasked: hasTaskPass ? taskMasked : nil, accumulatorCoverage: accumulatorCoverage, colorOutput: colorOutput, effectFlags: effectFlags)
-                            } catch {
-                                switch error as? ShaderLibrary.BackendError {
-                                case .functionNotFound?, .argumentTypeMismatch?, .argumentCountMismatch?:
-                                    break // Deferred loading owns source diagnostic delivery.
-                                default:
-                                    Log.error("Custom shader '\(functionName)' failed to load: \(error.localizedDescription)")
-                                }
-                                result = .unavailable
-                                throw RBRenderQueue.EncodingFailure.unavailablePipeline
-                            }
+                            let pipeline = try pipeline(for: prepared.functionID, in: state, pass: receivingPass)
                             encoding = try Self.customShaderEncoding(pipeline: pipeline, prepared: prepared,
                                 state: state, sourceTexture: prepared.sourceTextureID.map { state.texture(at: $0)!.gpuTexture } ?? sourceTexture, usage: usage, stencil: stencil,
                                 deviceResources: deviceResources, taskDepth: taskDepthState, taskStencil: taskStencil)
@@ -494,13 +516,13 @@ extension RBRenderFrame {
                     encoder.setCullMode(.none)
                     let vertex = prepared.vertex.region(in: state)
                     encoder.setVertexBuffer(vertex.buffer, offset: vertex.offset, index: 0)
-                    if indexDraws.isEmpty {
-                        encoder.draw(vertexStart: 0, vertexCount: vertices.count, instanceCount: 1, baseInstance: 0)
-                    } else {
-                        let index = state.buffer(at: indexIDs[draw])!
-                        encoder.drawIndexed(indexCount: indexDraws[draw].count, indexType: .uint16,
-                            indexBuffer: index.buffer, indexBufferOffset: indexDraws[draw].region.offset,
+                    if let indexDraw {
+                        let index = state.buffer(at: indexDraw.identifier)!
+                        encoder.drawIndexed(indexCount: indexDraw.count, indexType: .uint16,
+                            indexBuffer: index.buffer, indexBufferOffset: indexDraw.offset,
                             instanceCount: 1, baseVertex: 0, baseInstance: 0)
+                    } else {
+                        encoder.draw(vertexStart: 0, vertexCount: vertexCount, instanceCount: 1, baseInstance: 0)
                     }
                     result = .encoded
                 }))

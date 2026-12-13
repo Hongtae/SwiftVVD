@@ -44,13 +44,25 @@ extension RenderBackend {
         primitiveIndexDraws: [(region: RBBufferRegion, count: Int)]? = nil,
         customFill: RBFill.Custom? = nil
     ) -> CustomShaderResult {
-        renderFrame.recordCustomShader(renderPass: renderPass,
-            deviceResources: deviceResources, uploadBufferArena: uploadBufferArena,
-            preparedImages: preparedImages,
-            closure: closure, dithersColor: customFill?.dithersColor ?? options.contains(.dithersColor),
-            usage: usage, boundingRect: boundingRect,
-            sourceTexture: sourceTexture, stencil: stencil, vertices: vertices, blendState: blendState,
-            drawingContext: drawingContext, fragmentOutputOffset: fragmentOutputOffset ?? self.fragmentOutputOffset,
-            primitiveCoverage: primitiveCoverage, primitiveIndexDraws: primitiveIndexDraws, customFill: customFill)
+        renderFrame.recordCustomShader(.init(
+            target: .immediate(renderPass),
+            deviceResources: deviceResources,
+            uploadBufferArena: uploadBufferArena,
+            paint: .init(
+                closure: closure,
+                dithersColor: customFill?.dithersColor ?? options.contains(.dithersColor),
+                usage: usage,
+                preparedImages: preparedImages,
+                customFill: customFill),
+            geometry: .init(
+                boundingRect: boundingRect,
+                vertices: vertices,
+                drawingContext: drawingContext,
+                primitiveCoverage: primitiveCoverage,
+                primitiveIndexDraws: primitiveIndexDraws),
+            sourceTexture: sourceTexture,
+            stencil: stencil,
+            blendState: blendState,
+            fragmentOutputOffset: fragmentOutputOffset ?? self.fragmentOutputOffset))
     }
 }

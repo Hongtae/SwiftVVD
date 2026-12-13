@@ -72,7 +72,7 @@ final class RBDisplayListPredicate: NSObject, NSCopying {
 
     private func applyStyles(to item: RBDisplayList.Item, using builder: RBDisplayList.Builder,
                              with transform: RBDisplayList.CachedTransform, styleOnly: Bool) {
-        item.state.style = transform.transformStyle(item.state.style, styleOnly: styleOnly)
+        item.copyRecordedState(using: transform, styleOnly: styleOnly)
         if let item = item as? RBDisplayList.LayerItem, let layer = item.layer {
             for child in layer.items {
                 applyStyles(to: child, using: builder, with: transform, styleOnly: styleOnly)
@@ -145,6 +145,15 @@ extension RBDisplayList.Item.Recording {
 }
 
 extension RBDisplayList.Item {
+    // The low-level item copy borrows its state until the receiving list
+    // rebuilds both chains in its own heap, including nested layer items.
+    func copyRecordedState(using transform: RBDisplayList.CachedTransform, styleOnly: Bool = false) {
+        var copy = state
+        copy.style = transform.transformStyle(copy.style, styleOnly: styleOnly)
+        copy.clip = transform.transformClip(copy.clip, includeOuter: false)
+        state = copy
+    }
+
     var shading: GraphicsContext.Shading? { recording?.shading }
     var shadingBounds: CGRect {
         var command = recording!

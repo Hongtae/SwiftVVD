@@ -472,16 +472,30 @@ struct RBPathRenderer {
         func fill(in pass: RBRenderPass, bounds plane: CGRect, stencil: RBStencilState,
                   params: RBRenderParams) -> Bool {
             let draw = RBCustomPlaneDraw(bounds: plane, coordinates: coordinates, alpha: alpha, in: pass)
-            return pass.frame.recordCustomShader(taskPass: pass, deviceResources: params.deviceResources,
-                uploadBufferArena: params.uploadBufferArena, preparedImages: images, taskAlpha: alpha,
-                taskMasked: masked, accumulatorCoverage: coverage, taskStencil: stencil,
-                closure: custom.closure, dithersColor: custom.dithersColor, usage: .shapeStyle, boundingRect: plane,
-                sourceTexture: nil, stencil: .ignore,
-                vertices: draw.vertices, blendState: blend == .normal ? pass.colorBlend : .opaque,
-                drawingContext: .init(vectors: coordinates + [.zero, .zero, .zero, .zero, SIMD2(repeating: 1)]),
-                paintBlend: blend == .normal ? nil : blend.function,
-                primitiveIndexDraws: pass.device.primitiveIndexDraws(hasInnerMesh: false),
-                customFill: custom, pathGlobals: draw.globals).handled
+            return pass.frame.recordCustomShader(.init(
+                target: .task(pass),
+                deviceResources: params.deviceResources,
+                uploadBufferArena: params.uploadBufferArena,
+                paint: .init(
+                    closure: custom.closure,
+                    dithersColor: custom.dithersColor,
+                    usage: .shapeStyle,
+                    preparedImages: images,
+                    customFill: custom),
+                geometry: .init(
+                    boundingRect: plane,
+                    vertices: draw.vertices,
+                    drawingContext: .init(vectors: coordinates + [.zero, .zero, .zero, .zero, SIMD2(repeating: 1)]),
+                    primitiveIndexDraws: pass.device.primitiveIndexDraws(hasInnerMesh: false),
+                    pathGlobals: draw.globals),
+                taskAlpha: alpha,
+                taskMasked: masked,
+                accumulatorCoverage: coverage,
+                taskStencil: stencil,
+                sourceTexture: nil,
+                stencil: .ignore,
+                blendState: blend == .normal ? pass.colorBlend : .opaque,
+                paintBlend: blend == .normal ? nil : blend.function)).handled
         }
     }
 }

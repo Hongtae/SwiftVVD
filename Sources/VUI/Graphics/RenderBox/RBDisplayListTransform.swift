@@ -38,7 +38,7 @@ final class RBDisplayListTransform: NSObject, NSCopying {
 
     private func apply(to item: RBDisplayList.Item, using builder: RBDisplayList.Builder,
                        copyingStylesWith transform: RBDisplayList.CachedTransform) {
-        item.state.style = transform.transformStyle(item.state.style)
+        item.copyRecordedState(using: transform)
         if let item = item as? RBDisplayList.LayerItem, let layer = item.layer {
             for child in layer.items {
                 apply(to: child, using: builder, copyingStylesWith: transform)

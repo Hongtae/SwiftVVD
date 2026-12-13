@@ -168,12 +168,22 @@ final class RBCustomImageWorkerTests: XCTestCase {
                 let images = frame.withQueueContext { shaders.map { $0.closure.prepare(params) } }
                 func draw(_ index: Int, x: Int) -> [RBRenderQueue.Operation] {
                     let rectangle = CGRect(x: x, y: 0, width: 1, height: width)
-                    return frame.makeCustomShaderDraw(taskPass: pass, deviceResources: resources,
-                        uploadBufferArena: arena, preparedImages: images[index], closure: shaders[index].closure,
-                        dithersColor: false, usage: .shapeStyle, boundingRect: rectangle,
-                        sourceTexture: nil, stencil: .ignore,
-                        vertices: pass.planeVertices(rectangle, transform: pass.pixelToClip, color: SIMD4(repeating: 1)),
-                        blendState: .opaque, primitiveIndexDraws: indices).operations
+                    return frame.makeCustomShaderDraw(.init(
+                        target: .task(pass),
+                        deviceResources: resources,
+                        uploadBufferArena: arena,
+                        paint: .init(
+                            closure: shaders[index].closure,
+                            dithersColor: false,
+                            usage: .shapeStyle,
+                            preparedImages: images[index]),
+                        geometry: .init(
+                            boundingRect: rectangle,
+                            vertices: pass.planeVertices(rectangle, transform: pass.pixelToClip, color: SIMD4(repeating: 1)),
+                            primitiveIndexDraws: indices),
+                        sourceTexture: nil,
+                        stencil: .ignore,
+                        blendState: .opaque)).operations
                 }
                 let received = TableReceiving()
                 defer { received.release.signal() }
@@ -318,12 +328,22 @@ final class RBCustomImageWorkerTests: XCTestCase {
                     CGRect(x: 2, y: 2, width: 2, height: 2)
                 let vertices = pass.planeVertices(rectangle, transform: pass.pixelToClip,
                                                  color: SIMD4(repeating: 1))
-                let draw = frame.makeCustomShaderDraw(taskPass: pass,
-                    deviceResources: resources, uploadBufferArena: arena, preparedImages: images,
-                    closure: shader.closure, dithersColor: false, usage: .shapeStyle,
-                    boundingRect: rectangle, sourceTexture: nil, stencil: .ignore,
-                    vertices: vertices, blendState: .opaque,
-                    primitiveIndexDraws: [index])
+                let draw = frame.makeCustomShaderDraw(.init(
+                    target: .task(pass),
+                    deviceResources: resources,
+                    uploadBufferArena: arena,
+                    paint: .init(
+                        closure: shader.closure,
+                        dithersColor: false,
+                        usage: .shapeStyle,
+                        preparedImages: images),
+                    geometry: .init(
+                        boundingRect: rectangle,
+                        vertices: vertices,
+                        primitiveIndexDraws: [index]),
+                    sourceTexture: nil,
+                    stencil: .ignore,
+                    blendState: .opaque))
                 operations.append(contentsOf: draw.operations)
             }
         }

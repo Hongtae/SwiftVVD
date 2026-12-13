@@ -187,7 +187,10 @@ final class RBItemLayerOwnershipTests: XCTestCase {
         var output = transform.copyApplyingToDisplayList(source) as? RBMovedDisplayListContents
         weak let lifetime = output?.items.first
         try checkReplacement(output, original: original)
+        let retired = DispatchSemaphore(value: 0)
+        try XCTUnwrap(output?.contents?.heap).signalClipRetirement(retired)
         output = nil
+        XCTAssertEqual(retired.wait(timeout: .now() + 5), .success)
         XCTAssertNil(lifetime)
         XCTAssertEqual(original.fill.value.components, SIMD4(1, 1, 1, Float(Float16(0.6))))
     }

@@ -1094,12 +1094,23 @@ final class GraphicsContextRenderFrameTests: XCTestCase {
         indexBuffer.flush()
         let index = (region: RBBufferRegion(resource: resource, offset: 0, size: indices.count * 2),
                      count: indices.count)
-        XCTAssertTrue(frame.recordCustomShader(taskPass: pass, deviceResources: context.deviceResources,
-            uploadBufferArena: context.uploadBufferArena, preparedImages: [], closure: closure,
-            dithersColor: false, usage: .shapeStyle, boundingRect: context.viewport,
-            sourceTexture: nil, stencil: .ignore, vertices: vertices, blendState: .opaque,
-            drawingContext: .init(vectors: Array(repeating: .zero, count: 8)),
-            primitiveIndexDraws: [index, index]).handled)
+        XCTAssertTrue(frame.recordCustomShader(.init(
+            target: .task(pass),
+            deviceResources: context.deviceResources,
+            uploadBufferArena: context.uploadBufferArena,
+            paint: .init(
+                closure: closure,
+                dithersColor: false,
+                usage: .shapeStyle,
+                preparedImages: []),
+            geometry: .init(
+                boundingRect: context.viewport,
+                vertices: vertices,
+                drawingContext: .init(vectors: Array(repeating: .zero, count: 8)),
+                primitiveIndexDraws: [index, index]),
+            sourceTexture: nil,
+            stencil: .ignore,
+            blendState: .opaque)).handled)
         XCTAssertTrue(frame.encodesAsynchronously)
         XCTAssertEqual(pass.queue?.operations.count, 1)
         pass.finish()

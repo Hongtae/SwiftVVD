@@ -1,4 +1,18 @@
+import Foundation
 @testable import VUI
+
+private final class ClipHeapRetirement {
+    let signal: DispatchSemaphore
+    init(_ signal: DispatchSemaphore) { self.signal = signal }
+    deinit { signal.signal() }
+}
+
+extension RBHeap.Storage {
+    // Contents may retire the root and its clip heap on a worker.
+    func signalClipRetirement(_ signal: DispatchSemaphore) {
+        ownObject(ClipHeapRetirement(signal))
+    }
+}
 
 extension RBDisplayList.Clip {
     // Consume the borrowed copy-list while its actual CachedTransform owner is

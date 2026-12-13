@@ -106,15 +106,26 @@ struct RBCustomEffect: RBLayerEffectValue {
                 vertex.color = (0, 0, px, py)
                 return vertex
             }
-        return pass.frame.recordCustomShader(taskPass: pass,
-            deviceResources: params.deviceResources, uploadBufferArena: params.uploadBufferArena,
-            preparedImages: state.preparedCustomImages(for: closure), taskAlpha: Float16(alpha), taskMasked: masked,
+        return pass.frame.recordCustomShader(.init(
+            target: .task(pass),
+            deviceResources: params.deviceResources,
+            uploadBufferArena: params.uploadBufferArena,
+            paint: .init(
+                closure: closure,
+                dithersColor: options.contains(.dithersColor),
+                usage: permitsAlphaOnlyInput ? .distortionEffect : .layerEffect,
+                preparedImages: state.preparedCustomImages(for: closure)),
+            geometry: .init(
+                boundingRect: rectangle.cgRect,
+                vertices: vertices,
+                drawingContext: context,
+                primitiveIndexDraws: pass.device.primitiveIndexDraws(hasInnerMesh: false)),
+            taskAlpha: Float16(alpha),
+            taskMasked: masked,
             effectBlend: blend,
-            closure: closure, dithersColor: options.contains(.dithersColor),
-            usage: permitsAlphaOnlyInput ? .distortionEffect : .layerEffect,
-            boundingRect: rectangle.cgRect, sourceTexture: source.texture, sourceResource: source, stencil: .ignore,
-            vertices: vertices,
-            blendState: blendState, drawingContext: context,
-            primitiveIndexDraws: pass.device.primitiveIndexDraws(hasInnerMesh: false)).handled
+            sourceTexture: source.texture,
+            sourceResource: source,
+            stencil: .ignore,
+            blendState: blendState)).handled
     }
 }

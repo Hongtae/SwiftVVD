@@ -90,12 +90,26 @@ final class RBCustomCommandOperandsTests: XCTestCase {
                 arguments: arguments(input, image: image)).makeRBShader(in: EnvironmentValues())
             let custom = RBFill.Custom(closure: shader.closure, bounds: RBRect(CGRect.zero))
             let images = context.drawingBackend.prepareCustomImages(shader.closure)
-            let result = frame.recordCustomShader(taskPass: pass, deviceResources: context.deviceResources,
-                uploadBufferArena: context.uploadBufferArena, preparedImages: images, accumulatorCoverage: .nonZero,
-                taskStencil: .pathReset, closure: shader.closure, dithersColor: false, usage: .shapeStyle,
-                boundingRect: context.viewport, sourceTexture: nil, stencil: .ignore, vertices: [],
-                blendState: pass.colorBlend, primitiveIndexDraws: frame.device.primitiveIndexDraws(hasInnerMesh: false),
-                customFill: custom, pathGlobals: Data(count: 64))
+            let result = frame.recordCustomShader(.init(
+                target: .task(pass),
+                deviceResources: context.deviceResources,
+                uploadBufferArena: context.uploadBufferArena,
+                paint: .init(
+                    closure: shader.closure,
+                    dithersColor: false,
+                    usage: .shapeStyle,
+                    preparedImages: images,
+                    customFill: custom),
+                geometry: .init(
+                    boundingRect: context.viewport,
+                    vertices: [],
+                    primitiveIndexDraws: frame.device.primitiveIndexDraws(hasInnerMesh: false),
+                    pathGlobals: Data(count: 64)),
+                accumulatorCoverage: .nonZero,
+                taskStencil: .pathReset,
+                sourceTexture: nil,
+                stencil: .ignore,
+                blendState: pass.colorBlend))
             guard case .queued = result else { return XCTFail("Missing entry must remain queued") }
             let operation = try XCTUnwrap(pass.queue?.operations.first)
             XCTAssertEqual(operation.state.x, 65622)
