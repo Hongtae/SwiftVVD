@@ -174,6 +174,38 @@ final class RBGaussianPreparationTests: XCTestCase {
                        SIMD2(repeating: 5.25))
     }
 
+    func testSizedLayerKeepsFrameAndChildMinimumThroughCopy() throws {
+        let viewport = CGRect(x: 0, y: 0, width: 64, height: 48)
+        let frame = CGRect(x: -1, y: 2, width: 44, height: 22)
+        for (hardFill, hardClip) in [(false, false), (true, false), (false, true)] {
+            let expected: Float = hardFill || hardClip ? 1 : 0
+            let list = RBDisplayList(viewport: viewport)
+            let context = GraphicsContext(recording: list, environment: .init(),
+                inputs: .init(sceneResources: SceneResources(), viewport: viewport,
+                              contentScaleFactor: 1, resourceCommandQueue: nil))
+            context.drawLayer(in: frame) { layer, _ in
+                if hardClip {
+                    layer.clip(to: Path(CGRect(x: 2, y: 3, width: 5, height: 5)),
+                               style: .init(antialiased: false))
+                }
+                layer.fill(Path(CGRect(x: 1, y: 2, width: 8, height: 8)),
+                           with: .color(.white), style: .init(antialiased: !hardFill))
+            }
+            let contents = list.moveContents()
+            let item = try XCTUnwrap(contents.singleItem)
+            let builder = RBDisplayList.Builder()
+            for command in [item, item.copy(using: builder)] {
+                guard case let .layer(child, retainedFrame) = command.contents else {
+                    return XCTFail("Missing sized layer")
+                }
+                XCTAssertEqual(retainedFrame, frame)
+                XCTAssertEqual(command.minScale(), expected)
+                XCTAssertEqual(child.rootLayer?.minScale(), expected)
+            }
+            withExtendedLifetime((contents, builder)) {}
+        }
+    }
+
     func testImageInterpolationMinimumReachesLayerAndCoverage() throws {
         let modes: [(Image.Interpolation, Float)] = [(.none, 1), (.low, 0.5), (.medium, 0), (.high, 0)]
         for (interpolation, minimum) in modes {

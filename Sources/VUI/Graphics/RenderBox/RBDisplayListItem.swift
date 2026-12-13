@@ -182,6 +182,11 @@ extension RBDisplayList {
         var colorInfo: RBColorInfo? { nil }
 
         func minScale() -> Float {
+            // Sized layers keep their frame for offscreen replay. Their
+            // retained root still owns the child coverage and clip minima.
+            if case let .layer(contents, .some) = recording?.contents {
+                return contents.rootLayer?.minScale() ?? 0
+            }
             preconditionFailure("Minimum scale requires a concrete item coverage and paint owner.")
         }
 
