@@ -549,7 +549,8 @@ final class VulkanInstance {
                     requiredFeatures: GraphicsDeviceFeatures = [],
                     optionalFeatures: GraphicsDeviceFeatures = [],
                     requiredExtensions: [String] = [],
-                    optionalExtensions: [String] = []) -> VulkanGraphicsDevice? {
+                    optionalExtensions: [String] = [],
+                    pipelineCache: (any PipelineCacheStorage)? = nil) -> VulkanGraphicsDevice? {
         for device in self.physicalDevices {
             if let identifier, device.registryID != identifier { continue }
             if let vgd = VulkanGraphicsDevice(instance: self,
@@ -557,7 +558,8 @@ final class VulkanInstance {
                                               requiredExtensions: requiredExtensions,
                                               optionalExtensions: optionalExtensions,
                                               requiredFeatures: requiredFeatures,
-                                              optionalFeatures: optionalFeatures) {
+                                              optionalFeatures: optionalFeatures,
+                                              pipelineCache: pipelineCache) {
                 return vgd
             }
         }

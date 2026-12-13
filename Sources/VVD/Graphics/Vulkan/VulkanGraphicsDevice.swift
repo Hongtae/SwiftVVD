@@ -7,9 +7,8 @@
 
 #if ENABLE_VULKAN
 import Foundation
+import Synchronization
 import Vulkan
-
-private let pipelineCacheDataKey = "_SavedSystemStates.Vulkan.PipelineCacheData"
 
 extension VkSampleCountFlagBits {
     init?(from value: Int) {
@@ -54,7 +53,9 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
     let deviceMemoryHeaps: [VkMemoryHeap]
     private var memoryPools: [VulkanMemoryPool]
 
+    private let pipelineCacheStorage: (any PipelineCacheStorage)?
     private var pipelineCache: VkPipelineCache?
+    private let pipelineCacheUsed = Atomic<Bool>(false)
 
     struct FenceCallback {
         let fence: VkFence
@@ -78,9 +79,11 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
           requiredExtensions: [String],
           optionalExtensions: [String],
           requiredFeatures: GraphicsDeviceFeatures = [],
-          optionalFeatures: GraphicsDeviceFeatures = []) {
+          optionalFeatures: GraphicsDeviceFeatures = [],
+          pipelineCache: (any PipelineCacheStorage)? = nil) {
 
         self.instance = instance
+        self.pipelineCacheStorage = pipelineCache
         self.physicalDevice = physicalDevice
         self.name = physicalDevice.name
 
@@ -329,7 +332,7 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
                              heap: self.deviceMemoryHeaps[Int(type.heapIndex)])
         }
 
-        self.loadPipelineCache()
+        self.pipelineCache = makePipelineCache()
 
         let task = Task.detached(name: "VulkanGraphicsDevice Helper",
                                  priority: .background) { [weak self] in
@@ -446,8 +449,10 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
             vkDestroyFence(self.device, fence, self.allocationCallbacks)
         }
 
-        // destroy pipeline cache
         if let pipelineCache = self.pipelineCache {
+            if let storage = pipelineCacheStorage, pipelineCacheUsed.load(ordering: .relaxed) {
+                savePipelineCache(pipelineCache, to: storage)
+            }
             vkDestroyPipelineCache(self.device, pipelineCache, self.allocationCallbacks)
             self.pipelineCache = nil
         }
@@ -458,68 +463,75 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         Log.debug("VulkanGraphicsDevice destroyed.")
     }
 
-    func loadPipelineCache() {
-        if let pipelineCache = self.pipelineCache {
-            vkDestroyPipelineCache(self.device, pipelineCache, self.allocationCallbacks)
-            self.pipelineCache = nil
-        }
-
-        var pipelineCacheCreateInfo = VkPipelineCacheCreateInfo()
-        pipelineCacheCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO
-
-        let data = UserDefaults.standard.data(forKey: pipelineCacheDataKey) ?? Data()
-        var pipelineCache: VkPipelineCache? = nil
-        // The driver consumes the cached bytes synchronously. Keep their owner
-        // alive until pipeline-cache creation has returned.
-        let err = data.withUnsafeBytes { bytes in
-            pipelineCacheCreateInfo.initialDataSize = bytes.count
-            pipelineCacheCreateInfo.pInitialData = bytes.isEmpty ? nil : bytes.baseAddress
-            return vkCreatePipelineCache(self.device, &pipelineCacheCreateInfo,
-                                         self.allocationCallbacks, &pipelineCache)
-        }
-        if err == VK_SUCCESS {
-            self.pipelineCache = pipelineCache
-        } else {
-            Log.err("vkCreatePipelineCache failed: \(err)")
+    // The version-one wire header is little-endian and independent of C struct padding.
+    func acceptsPipelineCache(_ data: Data) -> Bool {
+        data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            func word(_ offset: Int) -> UInt32 {
+                UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self))
+            }
+            guard bytes.count >= 32,
+                  word(0) == 32,
+                  word(4) == VK_PIPELINE_CACHE_HEADER_VERSION_ONE.rawValue,
+                  word(8) == physicalDevice.vendorID,
+                  word(12) == physicalDevice.deviceID else { return false }
+            return withUnsafeBytes(of: properties.pipelineCacheUUID) {
+                bytes[16..<32].elementsEqual($0)
+            }
         }
     }
 
-    func savePipelineCache() {
-        if let pipelineCache = self.pipelineCache {
-            var result: VkResult = VK_SUCCESS
-            var buffer: UnsafeMutableRawPointer? = nil
-            var dataLength: Int = 0
-            repeat {
-                result = vkGetPipelineCacheData(self.device, pipelineCache, &dataLength, nil)
-                if result != VK_SUCCESS {
-                    break
+    private func makePipelineCache() -> VkPipelineCache? {
+        func create(_ data: Data) -> VkPipelineCache? {
+            data.withUnsafeBytes { bytes in
+                var info = VkPipelineCacheCreateInfo()
+                info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO
+                info.initialDataSize = bytes.count
+                info.pInitialData = bytes.isEmpty ? nil : bytes.baseAddress
+                var cache: VkPipelineCache?
+                let result = vkCreatePipelineCache(device, &info, allocationCallbacks, &cache)
+                guard result == VK_SUCCESS else {
+                    Log.warn("vkCreatePipelineCache failed: \(result)")
+                    return nil
                 }
-                if dataLength <= 0 {
-                    break
-                }
-                buffer = .allocate(byteCount: dataLength, alignment: 1)
-                result = vkGetPipelineCacheData(self.device, pipelineCache, &dataLength, buffer)
-                if result != VK_SUCCESS {
-                    break
-                }
-            } while false
-
-            if result == VK_SUCCESS {
-                if let buffer = buffer, dataLength > 0 {
-                    let data: Data = .init(bytesNoCopy: buffer, count: dataLength, deallocator: .custom {
-                        pointer, size in pointer.deallocate()
-                    })
-                    UserDefaults.standard.set(data, forKey: pipelineCacheDataKey)
-                    UserDefaults.standard.synchronize()
-
-                    Log.info("Vulkan PipelineCache saved \(dataLength) bytes.")
-                }
-            } else {
-                Log.err("vkGetPipelineCacheData failed: \(result)")
+                return cache
             }
+        }
 
-        } else {
-            Log.err("VkPipelineCache is nil")            
+        do {
+            if let data = try pipelineCacheStorage?.load(api: .vulkan, deviceID: physicalDevice.registryID),
+               acceptsPipelineCache(data), let cache = create(data) {
+                return cache
+            }
+        } catch {
+            Log.warn("Unable to load Vulkan pipeline cache: \(error)")
+        }
+        return create(Data())
+    }
+
+    private func savePipelineCache(_ cache: VkPipelineCache, to storage: any PipelineCacheStorage) {
+        var size = 0
+        var result = vkGetPipelineCacheData(device, cache, &size, nil)
+        guard result == VK_SUCCESS, size > 0 else {
+            Log.warn("Unable to query Vulkan pipeline cache size: \(result)")
+            return
+        }
+
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 1)
+        result = vkGetPipelineCacheData(device, cache, &size, buffer)
+        guard result == VK_SUCCESS, size > 0 else {
+            buffer.deallocate()
+            Log.warn("Unable to extract Vulkan pipeline cache: \(result)")
+            return
+        }
+
+        // The store may keep the allocation after the device has been destroyed.
+        let data = Data(bytesNoCopy: buffer, count: size, deallocator: .custom { pointer, _ in
+            pointer.deallocate()
+        })
+        do {
+            try storage.save(data, api: .vulkan, deviceID: physicalDevice.registryID)
+        } catch {
+            Log.warn("Unable to save Vulkan pipeline cache: \(error)")
         }
     }
 
@@ -1008,7 +1020,7 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
             return nil
         }
         
-        self.savePipelineCache()
+        pipelineCacheUsed.store(true, ordering: .relaxed)
 
         if let reflection = reflection {
 
@@ -1167,7 +1179,7 @@ final class VulkanGraphicsDevice: GraphicsDevice, @unchecked Sendable {
             return nil
         }
 
-        self.savePipelineCache()
+        pipelineCacheUsed.store(true, ordering: .relaxed)
 
         if let reflection = reflection {
             reflection.pointee.inputAttributes = shader.stageInputAttributes

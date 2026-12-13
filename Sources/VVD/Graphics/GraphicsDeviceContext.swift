@@ -209,7 +209,7 @@ public class GraphicsDeviceContext: @unchecked Sendable {
     }
 }
 
-public enum GraphicsAPI {
+public enum GraphicsAPI: Sendable {
     case auto, vulkan, metal
 }
 
@@ -227,10 +227,13 @@ fileprivate var deviceNamePrefix: String? = {
 /// Selects a device that provides every required feature, or returns nil.
 /// Supported optional features are enabled at device creation. Check
 /// `device.features` before using them. Backends can also enable features by default.
+/// Vulkan loads the optional store at creation and saves at most once at
+/// teardown. Without a store, the pipeline cache stays in memory.
 public func makeGraphicsDeviceContext(
     api: GraphicsAPI = .auto,
     required requiredFeatures: GraphicsDeviceFeatures = [],
-    optional optionalFeatures: GraphicsDeviceFeatures = []
+    optional optionalFeatures: GraphicsDeviceFeatures = [],
+    pipelineCache: (any PipelineCacheStorage)? = nil
 ) -> GraphicsDeviceContext? {
     if api == .vulkan || api == .auto {
 #if ENABLE_VULKAN
@@ -250,14 +253,16 @@ public func makeGraphicsDeviceContext(
                     if physicalDevice.name.lowercased().hasPrefix(deviceNamePrefix) {
                         device = instance.makeDevice(identifier: physicalDevice.registryID,
                                                      requiredFeatures: requiredFeatures,
-                                                     optionalFeatures: optionalFeatures)
+                                                     optionalFeatures: optionalFeatures,
+                                                     pipelineCache: pipelineCache)
                         break
                     }
                 }
             }
             if device == nil {
                 device = instance.makeDevice(requiredFeatures: requiredFeatures,
-                                             optionalFeatures: optionalFeatures)
+                                             optionalFeatures: optionalFeatures,
+                                             pipelineCache: pipelineCache)
             }
             if let device {
                 return GraphicsDeviceContext(device: device)
