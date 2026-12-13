@@ -1759,6 +1759,10 @@ final class ViewObservationTransactionTests: XCTestCase {
         in displayList: DisplayList
     ) -> MeshGradient? {
         for record in displayList.itemRecords {
+            if case let .paint(paint)? = record.shapeStyle,
+               let mesh = paint as? _AnyResolvedPaint<MeshGradient._Paint> {
+                return mesh.paint.meshGradient
+            }
             if case let .meshGradient(mesh)? = record.shapeStyle {
                 return mesh
             }

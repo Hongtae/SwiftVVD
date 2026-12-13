@@ -1650,7 +1650,7 @@ final class RBDisplayListInterpolator: NSObject, NSCopying {
         var content = sourceContent
         content.value = .shape(DisplayList.Content.ShapeValue(
             path: path,
-            shading: .meshGradient(mixedMesh),
+            shading: .style(mixedMesh),
             fillStyle: sourceShape.fillStyle,
             strokeStyle: sourceShape.strokeStyle,
             transform: transform,

@@ -495,6 +495,72 @@ final class MeshGradientTests: XCTestCase {
         }
     }
 
+    func testRetainedMeshFillUsesShapeBoundsAndKeepsRoundedClip() throws {
+        guard let device = makeGraphicsDeviceContext(api: .metal) else {
+            throw XCTSkip("Metal graphics device unavailable")
+        }
+        let frame = CGRect(x: 6, y: 12, width: 52, height: 40)
+        let path = RoundedRectangle(cornerRadius: 8).path(in: frame)
+        let mesh = MeshGradient(
+            width: 3, height: 3,
+            points: [
+                [0, 0], [0.5, 0], [1, 0],
+                [0, 0.5], [0.32, 0.70], [1, 0.5],
+                [0, 1], [0.5, 1], [1, 1],
+            ],
+            colors: [.blue, .cyan, .mint, .indigo, .purple, .pink, .green, .yellow, .orange],
+            background: .black, smoothsColors: true, colorSpace: .perceptual
+        )
+        let graph = _AGGraph()
+        let retained = try _AGGraph.withCurrent(graph) { () -> DisplayList.Content.ShapeValue? in
+            let environment = EnvironmentValues()
+            var renderer = _ShapeStyle_RenderedShape(
+                shape: .path(path, FillStyle()),
+                contentSeed: .init(decodedValue: 9),
+                frame: frame,
+                options: [],
+                environment: graph.makeInput(value: environment)
+            )
+            renderer.render(paint: _AnyResolvedPaint(mesh.resolvePaint(in: environment)))
+            let item = try XCTUnwrap(renderer.commitItem())
+            guard case let .content(content) = item.value,
+                  case let .shape(shape) = content.value else {
+                return nil
+            }
+            return shape
+        }
+        let shape = try XCTUnwrap(retained)
+        let actual = try render(deviceContext: device) { shape.draw(in: $0) }
+        let expected = try render(deviceContext: device) { $0.fill(path, with: .style(mesh)) }
+        let direct = try render(deviceContext: device) { $0.fill(path, with: .meshGradient(mesh)) }
+        XCTAssertEqual(expected.pixel(x: 32, y: 32).a, 255)
+        XCTAssertEqual(direct.pixel(x: 32, y: 32).a, 0)
+        XCTAssertEqual(actual.pixel(x: 32, y: 32).a, 255)
+        XCTAssertEqual(actual.pixel(x: 6, y: 12).a, 0)
+        XCTAssertTrue(actual.bytes == expected.bytes)
+
+        var source = DisplayList()
+        var target = DisplayList()
+        source.appendShapeItem(path: path, role: .fill, style: mesh, bounds: frame)
+        var shifted = mesh
+        shifted.locations = .points([
+            [0, 0], [0.5, 0], [1, 0],
+            [0, 0.5], [0.68, 0.30], [1, 0.5],
+            [0, 1], [0.5, 1], [1, 1],
+        ])
+        target.appendShapeItem(path: path, role: .fill, style: shifted, bounds: frame)
+        let midpoint = RBDisplayListInterpolator(from: source, to: target, options: [:])
+            .copyContents(withProgress: 0.5)
+        guard case let .content(content)? = midpoint.items.first?.value,
+              case let .shape(mixed) = content.value else {
+            return XCTFail("Expected a single interpolated mesh shape")
+        }
+        let middle = try render(deviceContext: device) { mixed.draw(in: $0) }
+        XCTAssertEqual(middle.pixel(x: 32, y: 32).a, 255)
+        XCTAssertEqual(middle.pixel(x: 6, y: 12).a, 0)
+        XCTAssertFalse(middle.bytes == actual.bytes)
+    }
+
     func testMetalRendererProducesObservedDeviceAndInvalidLocationPixels() throws {
         guard let deviceContext = makeGraphicsDeviceContext(api: .metal) else {
             throw XCTSkip("Metal graphics device unavailable")
@@ -696,7 +762,8 @@ final class MeshGradientTests: XCTestCase {
         guard case let .meshGradient(recorded)? = midpoint.itemRecords.first?.shapeStyle,
               case let .content(content) = midpoint.items[0].value,
               case let .shape(shape) = content.value,
-              case let .meshGradient(rendered)? = shape.shading.properties.first else {
+              case let .style(style) = shape.shading.storage,
+              let rendered = (style.storage.box as? ShapeStyleBox<MeshGradient>)?.base else {
             return XCTFail("compatible mesh should remain one typed mixed shape")
         }
         XCTAssertEqual(recorded, rendered)
@@ -798,6 +865,13 @@ final class MeshGradientTests: XCTestCase {
         frame: CGRect,
         deviceContext: GraphicsDeviceContext
     ) throws -> Pixels {
+        try render(deviceContext: deviceContext) { $0.fill(Path(frame), with: shading) }
+    }
+
+    private func render(
+        deviceContext: GraphicsDeviceContext,
+        draw: (GraphicsContext) -> Void
+    ) throws -> Pixels {
         let width = 64
         let height = 64
         let queue = try XCTUnwrap(deviceContext.renderQueue())
@@ -812,7 +886,7 @@ final class MeshGradientTests: XCTestCase {
             commandBuffer: commandBuffer
         ))
         context.clear(with: .clear)
-        context.fill(Path(frame), with: shading)
+        draw(context)
         try waitForCompletion(commandBuffer)
 
         let staging = try XCTUnwrap(deviceContext.makeCPUAccessible(texture: context.backdrop))

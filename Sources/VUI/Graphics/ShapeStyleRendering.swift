@@ -89,13 +89,10 @@ extension _ShapeStyle_RenderedShape {
 
     mutating func render(paint: AnyResolvedPaint) {
         defer { attachFillInterpolator() }
-        let shading: GraphicsContext.Shading
-        if let paint = paint as? _AnyResolvedPaint<MeshGradient._Paint> {
-            shading = .meshGradient(paint.paint.meshGradient)
-        } else {
-            shading = GraphicsContext.Shading(property: .resolvedPaint(
-                paint: paint, bounds: frame, opacity: 1))
-        }
+        // A mesh fill takes its bounds from the receiving path. Converting it
+        // to direct mesh shading here would give it a unit rectangle instead.
+        let shading = GraphicsContext.Shading(property: .resolvedPaint(
+            paint: paint, bounds: frame, opacity: 1))
         if case var .alphaMask(mask, _) = shape {
             let savedShape = shape
             let savedFrame = frame
