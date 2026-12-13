@@ -365,6 +365,57 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         }
     }
 
+    func testFailedSampledShadowDoesNotPublishContentBounds() throws {
+        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+        let queue = try XCTUnwrap(device.renderQueue())
+        let ellipse = Path(ellipseIn: CGRect(x: 6, y: 6, width: 18, height: 10))
+        for opacity in [1.0, 0.5] {
+            let commands = try XCTUnwrap(queue.makeCommandBuffer())
+            var drawing = try failingUploadContext(commands, size: size)
+            let gpu = try XCTUnwrap(drawing.deviceResources.device as? RejectingUploadDevice)
+            drawing.opacity = opacity
+            drawing.addFilter(.shadow(color: .black, radius: 2, x: 1))
+            drawing.fill(ellipse, with: .color(.red))
+            XCTAssertGreaterThan(gpu.rejectedUploads, 0)
+            XCTAssertTrue(drawing.contentBoundsState.bounds.isNull)
+            XCTAssertTrue(drawing.contentBoundsState.compositableBounds.isNull)
+            XCTAssertFalse(drawing.contentBoundsState.hasCompositableContent)
+            finish(commands)
+        }
+    }
+
+    func testSampledShadowRetainsOnlyWrittenInkWhenForegroundFails() throws {
+        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+        let queue = try XCTUnwrap(device.renderQueue())
+        let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
+        var drawing = try context(commands)
+        try clearWithoutUpload(drawing, color: .clear)
+        let backdrop = drawing.renderTargets.backdrop
+        var writes = 0
+        commands.onDidEndRenderEncoding = { _, descriptor in
+            if descriptor.colorAttachments.first?.renderTarget === backdrop {
+                writes += 1
+                commands.rejectNextRenderEncoder = true
+            }
+        }
+        let ellipse = CGRect(x: 4, y: 8, width: 10, height: 6)
+        drawing.addFilter(.shadow(color: .black, radius: 2, x: 14))
+        drawing.fill(Path(ellipseIn: ellipse), with: .color(.red))
+        commands.onDidEndRenderEncoding = nil
+        XCTAssertEqual(writes, 1)
+        XCTAssertFalse(commands.rejectNextRenderEncoder)
+        XCTAssertTrue(commands.encoders.allSatisfy(\.isCompleted))
+        let bounds = drawing.contentBoundsState.bounds
+        XCTAssertTrue(drawing.contentBoundsState.hasCompositableContent)
+        XCTAssertEqual(drawing.contentBoundsState.compositableBounds, bounds)
+        XCTAssertFalse(bounds.contains(CGPoint(x: 9, y: 11)))
+        XCTAssertTrue(bounds.contains(CGPoint(x: 23, y: 11)))
+        finish(commands)
+        let pixels = try readGraphicsRGBA8(backdrop, device: device)
+        XCTAssertEqual(pixels[(11 * Int(size.width) + 9) * 4 + 3], 0)
+        XCTAssertGreaterThan(pixels[(11 * Int(size.width) + 23) * 4 + 3], 0)
+    }
+
     func testFailedPreparedFillDoesNotPublishContentBounds() throws {
         let device = try XCTUnwrap(makeGraphicsDeviceContext())
         let queue = try XCTUnwrap(device.renderQueue())

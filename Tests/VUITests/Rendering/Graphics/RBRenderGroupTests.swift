@@ -498,6 +498,44 @@ final class RBRenderGroupTests: XCTestCase {
         }
     }
 
+    func testInlineMatrixRoundsSignedProductsOnceAtHalfMidpoints() throws {
+        // The red products lie exactly halfway between adjacent Half values.
+        // The green contribution breaks the tie but disappears in a Float sum.
+        let reds = [Float16(bitPattern: 0x3702), Float16(bitPattern: 0x3706)]
+        let green = Float16.leastNormalMagnitude
+        var matrix = ColorMatrix.identity
+        matrix.r1 = 3072
+        matrix.r2 = 1
+        matrix.g1 = -3072
+        matrix.g2 = -1
+        matrix.b1 = 3072
+        matrix.b2 = -1
+        matrix.b3 = 0
+        let filter = RBFilter.ColorMatrix(options: [],
+            function: RBColorStyle.MatrixFn(RBColorStyle.Matrix(matrix: matrix)))
+        let bytes = try withPass(format: .rgba16Float) { state, params, pass, _, commands in
+            for (x, red) in reds.enumerated() {
+                let bounds = RBBounds(origin: SIMD2(Int32(x), 0), size: SIMD2(1, 1))
+                XCTAssertTrue(pass.fill(SIMD4(Float(red), Float(green), 0, 1), bounds: bounds))
+            }
+            let group = RBFilter.RenderGroup(params: params)
+            defer { group.destroy() }
+            XCTAssertTrue(filter.render(state, in: pass, group: group, offset: .zero))
+            pass.finish()
+            XCTAssertEqual(commands.descriptors.count, 1)
+        }
+        for (x, red) in reds.enumerated() {
+            let product = Double(red) * 3072
+            let expected = [product + Double(green), -product - Double(green),
+                            product - Double(green), 1]
+            for (channel, value) in expected.enumerated() {
+                let i = x * 8 + channel * 2
+                let word = UInt16(bytes[i]) | UInt16(bytes[i + 1]) << 8
+                XCTAssertEqual(Float16(bitPattern: word), Float16(value), "x \(x) channel \(channel)")
+            }
+        }
+    }
+
     func testGeneralMatrixAlphaCutoffAndOffsetInHalfAttachment() throws {
         var matrix = ColorMatrix.identity
         matrix.a5 = 0.125

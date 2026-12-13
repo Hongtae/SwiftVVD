@@ -83,7 +83,7 @@ final class RBRenderPass {
     var blendsThresholdInput = false
     private(set) var outputAttachment = 0
     private(set) var snapsLayerEllipseCoverage = false
-    private(set) var thresholdPredecessors: [RBThresholdNeighborCoverage.Plane]?
+    private var thresholdPredecessors: [(plane: RBThresholdNeighborCoverage.Plane, opaque: Bool)]?
     var queue: RBRenderQueue?
     var readMask: UInt8 = 0
     var writeMask: UInt8 = 0
@@ -302,13 +302,14 @@ final class RBRenderPass {
         precondition(!isFinished)
         let target: UInt8 = outputAttachment == 2 ? 4 : 2
         if thresholdPredecessors != nil && write & target != 0 {
-            let sourceOverPlane = outputAttachment == 2 ? shader == .layerPlane :
+            let isPlane = outputAttachment == 2 ? shader == .layerPlane :
                 shader == .passPlane || shader == .passPlaneSourceOver
-            if sourceOverPlane, read & target != 0, state.y == blendStateBits(opaque: false),
+            let opaque = read & target == 0
+            if isPlane, !opaque || outputAttachment == 2, state.y == blendStateBits(opaque: opaque),
                vertices.count == 4, thresholdPredecessors!.count < 2,
                let plane = RBThresholdNeighborCoverage.Plane(vertices: vertices,
                    viewport: rasterViewport ?? viewport, scissor: scissor) {
-                thresholdPredecessors!.append(plane)
+                thresholdPredecessors!.append((plane, opaque))
             } else {
                 thresholdPredecessors = nil
             }
@@ -514,12 +515,21 @@ final class RBRenderPass {
         thresholdPredecessors = nil
     }
 
+    func layerThresholdPredecessor(fullDomain: Bool) -> RBThresholdNeighborCoverage.Plane? {
+        guard let planes = thresholdPredecessors else { return nil }
+        // A full-domain filter can read earlier stores even outside a single
+        // opaque plane. The two-plane case requires two source-over draws.
+        if fullDomain, planes.count == 1 { return planes[0].plane }
+        guard planes.count == 2, !planes[0].opaque, !planes[1].opaque else { return nil }
+        return planes[1].plane
+    }
+
     func captureThresholdPredecessor(_ render: () -> Bool) -> (Bool, RBThresholdNeighborCoverage.Plane?) {
         precondition(outputAttachment == 0 && thresholdPredecessors == nil)
         thresholdPredecessors = []
         defer { thresholdPredecessors = nil }
         let rendered = render()
-        return (rendered, thresholdPredecessors?.count == 1 ? thresholdPredecessors?.first : nil)
+        return (rendered, thresholdPredecessors?.count == 1 ? thresholdPredecessors?.first?.plane : nil)
     }
 
     func thresholdNeighborBindings(_ coverage: RBThresholdNeighborCoverage) -> ShaderBindingSet? {

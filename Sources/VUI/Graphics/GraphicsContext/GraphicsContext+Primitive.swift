@@ -127,28 +127,32 @@ struct FilledPrimitive {
         supportsRectangularStroke(path, style: style) || StrokeLine(path: path, style: style) != nil
     }
 
-    private init(line: StrokeLine, color: Color.Resolved) {
+    private init(line: StrokeLine, premultipliedColor: SIMD4<Float>) {
         rect = CGRect(x: CGFloat(line.start.x), y: CGFloat(line.start.y),
                       width: CGFloat(line.direction.x), height: CGFloat(line.direction.y))
         kind = line.cap == .butt ? 6 : line.cap == .round ? 7 : 8
         cornerRadii = .zero
         strokeLine = line
         strokeWidth = line.width
-        let h = Self.half
-        let alpha = h(color.opacity)
-        self.color = Self.premultiplied(color, alpha: alpha, in: .sRGB)
+        color = premultipliedColor
         // Simplified paths retain the selected shape mode. Direct ordinary
         // lines use hard coverage; a coincident round endpoint keeps its disk.
         isAntialiased = line.direction == .zero || line.preservesShapeMode
     }
 
     init?(stroke path: Path, style: StrokeStyle, color: Color.Resolved) {
+        let rgba = Self.premultiplied(color, alpha: Self.half(color.opacity), in: .sRGB)
+        self.init(stroke: path, style: style, premultipliedColor: rgba)
+    }
+
+    init?(stroke path: Path, style: StrokeStyle, premultipliedColor: SIMD4<Float>) {
         if let line = StrokeLine(path: path, style: style) {
-            self.init(line: line, color: color)
+            self.init(line: line, premultipliedColor: premultipliedColor)
             return
         }
-        guard Self.supportsRectangularStroke(path, style: style) else { return nil }
-        self.init(path: path, color: color)
+        guard Self.supportsRectangularStroke(path, style: style),
+              let coverage = RBCoverage.Primitive(path: path) else { return nil }
+        self.init(coverage: coverage, color: premultipliedColor)
         if style.lineWidth >= max(rect.width, rect.height) {
             rect = rect.insetBy(dx: -style.lineWidth * 0.5, dy: -style.lineWidth * 0.5)
         } else {

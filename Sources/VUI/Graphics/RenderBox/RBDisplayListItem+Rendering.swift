@@ -137,6 +137,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         } else {
             shader = masked ? .primitiveMaskedColor : draw.shader
         }
+        draw.appendCoverageCoordinates(to: &constants, shader: shader, viewport: pass.viewport)
         let blendBits = maskedCopy ? 0 : blend == .normal ? pass.blendStateBits(opaque: false) :
             (blend == .plusLighter ? 11 : blend.function) << 16
         return pass.append(shader: shader, vertices: draw.vertices,

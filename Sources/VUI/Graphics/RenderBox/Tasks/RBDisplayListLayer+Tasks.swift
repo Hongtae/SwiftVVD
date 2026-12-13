@@ -21,8 +21,10 @@ extension RBDisplayList.Layer {
     }
 
     var hasSingleHardRectangleThreshold: Bool {
+        // A negative threshold also covers transparent pixels outside the
+        // rectangle. Its neighbors are evaluated over the full filter domain.
         guard let threshold = firstFilter as? RBDisplayList.GenericFilter<RBAlphaThresholdEffect>,
-              threshold.next == nil,
+              threshold.next == nil, threshold.filter.minimum >= 0,
               let paint = singleItem as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color>,
               paint.style == nil, paint.blendMode == .normal,
               paint.coverage.kind == 2, paint.coverage.mode == 1, paint.coverage.flags == 0,

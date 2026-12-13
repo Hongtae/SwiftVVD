@@ -9,13 +9,14 @@ import Foundation
 import VVD
 
 extension RenderBackend {
-    func encodePrimitiveGroup(renderPass: RenderCommandPass, opacity: Float) {
+    @discardableResult
+    func encodePrimitiveGroup(renderPass: RenderCommandPass, opacity: Float) -> Bool {
         let color: Float4 = (opacity, opacity, opacity, opacity)
         let tl = _Vertex(position: (-1, 1), texcoord: (0, 0), color: color)
         let tr = _Vertex(position: (1, 1), texcoord: (0, 0), color: color)
         let bl = _Vertex(position: (-1, -1), texcoord: (0, 0), color: color)
         let br = _Vertex(position: (1, -1), texcoord: (0, 0), color: color)
-        encodeDrawCommand(renderPass: renderPass, shader: .primitiveGroup, stencil: .ignore,
+        return encodeDrawCommand(renderPass: renderPass, shader: .primitiveGroup, stencil: .ignore,
             vertices: [bl, tl, br, br, tl, tr], texture: renderTargets.source, blendState: .premultipliedAlphaBlend)
     }
 

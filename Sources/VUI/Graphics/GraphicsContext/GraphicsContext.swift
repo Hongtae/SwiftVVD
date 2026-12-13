@@ -319,12 +319,20 @@ extension GraphicsContext {
         if blendMode.mayDiscardAlpha, colorInput?.w == 0 { return true }
         if styles.contains(where: { $0.colorMatrixFunction != nil }),
            !preserveExtendedColor() { return false }
-        guard applyMaskToSource() else { return false }
+        let bounds = sourceBounds ?? primitive?.rect.applying(transform) ?? coverage.bounds(in: self)
+        if styles.first is RBDisplayList.AlphaThresholdStyle, let clip = storage.state.pointee.clip {
+            // Threshold derivatives need the clip evaluated over the actual input geometry.
+            let domain = bounds?.intersectionBounds(deviceClipBoundingRect) ?? deviceClipBoundingRect
+            guard let input = resolvingClips(clip, primitiveBounds: domain),
+                  input.applyMaskToSource() else { return false }
+        } else {
+            guard applyMaskToSource() else { return false }
+        }
         return drawFilteredSource(styles[...], blendMode: blendMode, coverage: sourceCoverage,
                            primitive: recordedClips.isEmpty ? primitive : nil,
                            pathSource: pathSource,
                            colorOperations: colorOperations, extendedColor: extendedColor,
                            colorInput: colorInput,
-                           sourceBounds: sourceBounds ?? primitive?.rect.applying(transform) ?? coverage.bounds(in: self))
+                           sourceBounds: bounds)
     }
 }

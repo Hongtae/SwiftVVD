@@ -52,17 +52,7 @@ half transferImageComponent(half input, bool toLinear)
 #endif
 
 #ifdef IMAGE_TILE_PLANE
-// Convert an exact signed tile center to binary32 toward zero. A direct
-// integer-to-float conversion could round up across the repeat seam.
-float tileCenter(int value, int exponent)
-{
-    if (value == 0) return 0.0;
-    uint magnitude = uint(abs(value));
-    int leading = firstbithigh(magnitude);
-    uint mantissa = leading >= 23 ? magnitude >> (leading - 23) : magnitude << (23 - leading);
-    uint sign = value < 0 ? 0x80000000u : 0u;
-    return asfloat(sign | (uint(leading + exponent + 127) << 23) | (mantissa & 0x7fffffu));
-}
+#include "primitive_tile_center.hlsli"
 
 float2 tileCoordinate(float2 position)
 {

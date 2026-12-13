@@ -80,6 +80,19 @@ extension RBPrimitiveRaster {
 
     static func imageTilePlanes(for vertices: [_Vertex], in viewport: CGRect,
                                 rounding: RBRasterAxis.Rounding = .raster) -> [ImageTilePlane]? {
+        tilePlanes(for: vertices, in: viewport, rounding: rounding, stroke: false)
+    }
+
+    static func strokeTilePlane(for vertices: [_Vertex], in viewport: CGRect) -> ImageTilePlane? {
+        guard vertices.count == 4 else { return nil }
+        let strip = [vertices[1], vertices[0], vertices[2], vertices[3]]
+        guard let planes = tilePlanes(for: strip, in: viewport, rounding: .raster, stroke: true),
+              let plane = planes.first, plane == planes.last, !plane.transposed else { return nil }
+        return plane
+    }
+
+    private static func tilePlanes(for vertices: [_Vertex], in viewport: CGRect,
+                                   rounding: RBRasterAxis.Rounding, stroke: Bool) -> [ImageTilePlane]? {
         guard vertices.count == 4 else { return nil }
         let ticks = RBRasterAxis.ticksPerPixel
         let tile = RBRasterAxis.tileWidth * ticks
@@ -87,11 +100,13 @@ extension RBPrimitiveRaster {
         var uv: [SIMD2<Float>] = []
         for vertex in vertices {
             let p = snappedFramebufferPosition(vertex.position, in: viewport)
+            let coordinate = stroke ? vertex.texcoord : (vertex.color.0, vertex.color.1)
+            let minimum = stroke ? -32768 * ticks : 0
             guard let x = Int(exactly: p.0 * Float(ticks)), let y = Int(exactly: p.1 * Float(ticks)),
-                  x >= 0, y >= 0, x < 32768 * ticks, y < 32768 * ticks,
-                  vertex.color.0.isFinite, vertex.color.1.isFinite else { return nil }
+                  x >= minimum, y >= minimum, x < 32768 * ticks, y < 32768 * ticks,
+                  coordinate.0.isFinite, coordinate.1.isFinite else { return nil }
             points.append(SIMD2(x, y))
-            uv.append(SIMD2(vertex.color.0, vertex.color.1))
+            uv.append(SIMD2(coordinate.0, coordinate.1))
         }
 
         // Vertices 1 and 2 form the shared diagonal of the original strip.
@@ -102,7 +117,10 @@ extension RBPrimitiveRaster {
         else { return nil }
         let start = SIMD2(min(a.x, b.x), min(a.y, b.y))
         let end = SIMD2(max(a.x, b.x), max(a.y, b.y))
-        let corner = start / tile &* tile
+        // A stroke fringe can extend above or to the left of the target.
+        // Keep its signed endpoints for the slope and the first visible tile for the origin.
+        let visible = SIMD2(max(start.x, 0), max(start.y, 0))
+        let corner = visible / tile &* tile
         // Each tile needs its own rounded origin. Only one fits in the draw.
         guard end.x - corner.x <= tile, end.y - corner.y <= tile else { return nil }
         let extent = end &- start

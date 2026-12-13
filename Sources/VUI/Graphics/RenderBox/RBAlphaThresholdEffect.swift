@@ -54,7 +54,7 @@ struct RBAlphaThresholdEffect {
         let layerOutput = pass.outputAttachment == 2
         let format = layerOutput ? pass.layerFormat : pass.colorFormat
         let plane = layerOutput && shader != .layerThreshold
-            ? pass.thresholdPredecessors.flatMap { $0.count == 2 ? $0[1] : nil }
+            ? pass.layerThresholdPredecessor(fullDomain: minimum < 0)
             : predecessor
         // A negative minimum also filters transparent pixels. Use the full
         // pass extent to choose the derivative reads from its single plane.

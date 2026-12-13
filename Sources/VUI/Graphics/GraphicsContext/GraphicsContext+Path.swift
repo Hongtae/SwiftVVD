@@ -319,142 +319,7 @@ extension GraphicsContext {
         if drawWithSolidColorFunctions(path: path, shading: shading, content: {
             $0.fill(path, with: $1, style: style)
         }) { return }
-        func drawSampledPrimitiveShadow() -> Bool {
-            let styles = storage.state.pointee.style?.executionStyles ?? []
-            guard recording == nil, !drawingBackend.hasExtendedFilterInput,
-                  styles.count == 1,
-                  let shadow = styles[0] as? RBDisplayList.ShadowStyle,
-                  shadow.options.isEmpty, shadow.filterOptions.isEmpty,
-                  shadow.blendMode == .normal,
-                  shadow.radius.isFinite, shadow.radius > 0,
-                  shadow.offset.x.isFinite, shadow.offset.y.isFinite,
-                  RBDisplayList.Style.isFiniteInvertible(shadow.transform),
-                  blendMode == .normal, colorFormat == .rgba8Unorm,
-                  RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
-                  storage.state.pointee.maskTexture == nil,
-                  storage.state.pointee.clipScissorRect == nil,
-                  recordedClips.isEmpty, !style.isEOFilled, style.isAntialiased,
-                  opacity.isFinite, opacity > 0, opacity <= 1,
-                  RBDisplayList.Style.isFiniteInvertible(transform),
-                  RBDisplayList.Style.isFiniteInvertible(viewTransform),
-                  shading.properties.count == 1,
-                  case let .color(color) = shading.properties[0],
-                  var source = FilledPrimitive(path: path, color: color.resolve(in: environment)),
-                  source.aspect != 1 else { return false }
-            if let clip = shadow.clip {
-                // A hard rectangular output clip covering the entire receiver
-                // does not change either item in the shadow group. Keep that
-                // clip on the recorded Style while using the same raster basis
-                // as the otherwise identical unclipped group.
-                guard clip.isRectangular else { return false }
-                let pixels = viewTransform.concatenating(CGAffineTransform(
-                    a: viewport.width * 0.5, b: 0, c: 0, d: -viewport.height * 0.5,
-                    tx: viewport.midX, ty: viewport.midY))
-                var node: RBDisplayList.ClipNode? = clip
-                while let current = node {
-                    guard let primitive = current.clip as? RBDisplayList.GenericClip<RBCoverage.Primitive>,
-                          primitive.mode == 0, primitive.alpha == 1,
-                          primitive.coverage.rectangular(transform:
-                            (RBAffineTransform(primitive.transform) * RBAffineTransform(pixels)).cgAffineTransform)
-                    else { return false }
-                    node = current.next
-                }
-                guard clip.bounds.applying(pixels).cgRect.integral.intersectionBounds(viewport) == viewport else {
-                    return false
-                }
-            } else if shadow.hasClip {
-                return false
-            }
-            source.isAntialiased = true
-            let groupOpacity = Float(Float16(Float(opacity)))
-            guard groupOpacity > 0 else { return false }
-            func drawPair(in destination: GraphicsContext) -> Bool {
-                let worldToPixels = destination.viewTransform.concatenating(
-                    CGAffineTransform(a: destination.viewport.width * 0.5, b: 0,
-                        c: 0, d: -destination.viewport.height * 0.5,
-                        tx: destination.viewport.midX, ty: destination.viewport.midY))
-                let offset = CGPoint(
-                    x: shadow.transform.a * shadow.offset.x + shadow.transform.c * shadow.offset.y,
-                    y: shadow.transform.b * shadow.offset.x + shadow.transform.d * shadow.offset.y)
-                let pixelOffset = CGPoint(x: worldToPixels.a * offset.x + worldToPixels.c * offset.y,
-                                          y: worldToPixels.b * offset.x + worldToPixels.d * offset.y)
-                guard var input = destination.makeLayerContext(pixelExtent:
-                    destination.viewport.offsetBy(dx: -pixelOffset.x, dy: -pixelOffset.y)) else { return false }
-                input.transform = transform
-                input.opacity = 1
-                input.blendMode = .normal
-                let inputStyle = RBDisplayList.FilterStyle(builder: input.storage.destinationList.builder,
-                    filter: RBFilter.GaussianBlur(radius: shadow.radius, options: []),
-                    transform: shadow.transform, hasClip: false, filterOptions: shadow.filterOptions)
-                input.storage.state.pointee.installPreparedStyle(inputStyle)
-                var sourceEncoded = false
-                func drawInput(_ context: GraphicsContext) {
-                    guard let pass = context.beginRenderPass(enableStencil: false) else { return }
-                    sourceEncoded = context.encodePrimitive(renderPass: pass, primitive: source,
-                        transform: transform, blendState: .opaque, mayDiscardAlpha: false)
-                    pass.end()
-                    if sourceEncoded { sourceEncoded = context.drawSource(coverage: .primitive(source)) }
-                }
-                if !input.drawWithExtendedFilterInput(bounds: path.boundingBoxOfPath,
-                    // This closure encodes an already resolved Primitive and
-                    // requires a raster backend, not a recording context.
-                    minimumScale: 0, preparesStyle: false, content: drawInput) {
-                    drawInput(input)
-                }
-                guard sourceEncoded else { return false }
-                input.finish()
-                let color = Color(shadow.color.resolved).backendColor(in: environment)
-                var matrix = ColorMatrix.zero
-                matrix.r5 = Float(color.r)
-                matrix.g5 = Float(color.g)
-                matrix.b5 = Float(color.b)
-                matrix.a4 = Float(color.a)
-                var receiver = destination
-                receiver.transform = .identity
-                guard let shadowPass = receiver.beginRenderPass(viewport: receiver.viewport,
-                    renderTarget: receiver.backdrop, loadAction: .load, clearColor: .clear,
-                    useStencil: false, useMSAA: false) else { return false }
-                let frame = CGRect(origin: -receiver.contentOffset,
-                                   size: receiver.viewport.size / receiver.contentScaleFactor)
-                let shadowEncoded = receiver.encodeColorMatrixFilter(renderPass: shadowPass,
-                    frame: frame, texture: input.backdrop, textureFrame: input.viewport,
-                    colorMatrix: matrix, blendState: .premultipliedAlphaBlend, color: .white)
-                shadowPass.end()
-                guard shadowEncoded else { return false }
-                // The foreground keeps the receiving layer's raster basis;
-                // copying the expanded filter source changes its edge coverage.
-                guard let pass = destination.beginRenderPass(viewport: destination.viewport,
-                    renderTarget: destination.backdrop, loadAction: .load, clearColor: .clear,
-                    useStencil: false, useMSAA: false) else { return false }
-                let encoded = destination.encodePrimitive(renderPass: pass, primitive: source,
-                    transform: transform, blendState: .premultipliedAlphaBlend)
-                pass.end()
-                return encoded
-            }
-            if groupOpacity == 1 {
-                _ = drawPair(in: self)
-                return true
-            }
-            guard var group = makeLayerContext(pixelExtent: viewport) else { return true }
-            group.transform = transform
-            guard drawPair(in: group), let copy = beginRenderPass(enableStencil: false) else { return true }
-            let frame = CGRect(origin: -contentOffset, size: viewport.size / contentScaleFactor)
-            var receiver = self
-            receiver.transform = .identity
-            let copied = receiver.encodeDrawTextureCommand(renderPass: copy, texture: group.backdrop,
-                frame: frame, transform: .identity, textureFrame: group.viewport,
-                blendState: .opaque, color: .white)
-            copy.end()
-            guard copied, let output = beginRenderPassBackdropTarget() else { return true }
-            drawingBackend.encodePrimitiveGroup(renderPass: output, opacity: groupOpacity)
-            output.end()
-            if let reset = beginRenderPass(enableStencil: false) { reset.end() }
-            return true
-        }
-        if drawSampledPrimitiveShadow() {
-            recordContentBounds(path.boundingBoxOfPath)
-            return
-        }
+        if drawSampledPrimitiveShadow(path, shading: shading, style: style) { return }
         let shadowPrimitive = analyticShadowPrimitive(path, shading: shading, style: style)
         if let shadowPrimitive, let group = PrimitiveShadowGroup(source: shadowPrimitive, context: self) {
             // Both paints have analytic coverage. Their vertices and opacity
@@ -862,9 +727,16 @@ extension GraphicsContext {
                 }
                 guard drawingBackend.endSourcePass(renderPass, scissor: sourceScissorRect,
                                                    target: sourceTexture) else { return }
-                guard self.drawSource(coverage: .fill(path, style),
-                                      colorOperations: resolved.supportsColorOperations,
-                                      colorInput: resolved.resolvedColorInput) else { return }
+                var destination = self
+                if case .resolved(.fillColor) = resolved.storage, case .rect = path.storage,
+                   storage.state.pointee.style == nil, let clip = storage.state.pointee.clip {
+                    let bounds = path.boundingBoxOfPath.applying(transform)
+                    guard let clipped = resolvingClips(clip, primitiveBounds: bounds) else { return }
+                    destination = clipped
+                }
+                guard destination.drawSource(coverage: .fill(path, style),
+                                             colorOperations: resolved.supportsColorOperations,
+                                             colorInput: resolved.resolvedColorInput) else { return }
                 self.recordContentBounds(path.boundingBoxOfPath,
                                          transparent: isTransparentNormalSource(resolved))
             } else {
@@ -1147,10 +1019,17 @@ extension GraphicsContext {
             }
         }
 
-        if !isAntialiased, shading.properties.count == 1,
-           case let .color(color) = shading.properties[0],
-           var primitive = FilledPrimitive(stroke: path, style: style,
-                                           color: color.resolve(in: environment)),
+        // Folding a filter into the paint must preserve the original stroke coverage.
+        func solidStroke() -> FilledPrimitive? {
+            if case let .resolved(.fillColor(paint)) = shading.storage {
+                let rgba = SIMD4<Float>(paint.prepare(in: renderTargets.colorSpace))
+                return FilledPrimitive(stroke: path, style: style, premultipliedColor: rgba)
+            }
+            guard shading.properties.count == 1,
+                  case let .color(color) = shading.properties[0] else { return nil }
+            return FilledPrimitive(stroke: path, style: style, color: color.resolve(in: environment))
+        }
+        if !isAntialiased, var primitive = solidStroke(),
            let pass = beginRenderPass(enableStencil: false, enableMSAA: false) {
             // Preserve the mode selected before replayed clips or offscreen
             // inputs prepare another path in the shared scratch shape.

@@ -62,7 +62,6 @@ extension GraphicsContext {
         var paint = RBFill.Color(value: RecordedColor(color.resolve(in: environment)))
         var transparentInput = paint.value.components.w == 0
         var remaining: RBDisplayList.Style? = first
-        var clips: [RBDisplayList.Clip] = []
         var bounds = deviceClipBoundingRect
         let paintBounds = path.boundingBoxOfPath.applying(transform)
         while let style = remaining, let function = style.colorMatrixFunction,
@@ -77,7 +76,6 @@ extension GraphicsContext {
             let matrix = function.colorMatrix(options: style.filterOptions)
             transparentInput = transparentInput &&
                 [matrix.a1, matrix.a2, matrix.a3].allSatisfy { Float16($0) == 0 }
-            clips += style.clipValues
             bounds = bounds.intersectionBounds(style.clipBoundingRect)
             remaining = style.next
         }
@@ -93,7 +91,8 @@ extension GraphicsContext {
         output.copyOnWrite()
         output.storage.state.pointee.style = remaining
         output.deviceClipBoundingRect = bounds
-        guard let output = output.resolvingClips(clips) else { return true }
+        // Each folded style is clip-free. Keep the drawing state's clip
+        // attached to the geometry until the resolved paint is consumed.
         content(output, Shading(storage: .resolved(.fillColor(paint))))
         return true
     }

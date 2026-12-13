@@ -402,7 +402,8 @@ extension GraphicsContext {
         }
         let remaining = styles.dropFirst()
         var output = self
-        output.deviceClipBoundingRect = style.clipBoundingRect
+        output.deviceClipBoundingRect = style is RBDisplayList.AlphaThresholdStyle
+            ? deviceClipBoundingRect.intersectionBounds(style.clipBoundingRect) : style.clipBoundingRect
         guard let output = output.resolvingClips(style.clipValues,
             primitiveBounds: style.clipBoundingRect, solidFillCoverage: true,
             rasterReceiver: style is RBDisplayList.ShadowStyle
@@ -440,16 +441,18 @@ extension GraphicsContext {
         }
         if !noOp, let colorInput { drawingBackend.colorInfo.include(colorInput, linear: colorInputLinear) }
         if let threshold = style as? RBDisplayList.AlphaThresholdStyle {
-            var thresholdOutput = self
-            thresholdOutput.deviceClipBoundingRect = deviceClipBoundingRect.intersectionBounds(style.clipBoundingRect)
+            // Derivative neighbors outside the clipped layer read transparent
+            // input. The fractional coverage itself only masks the result.
+            if let clip = output.storage.state.pointee.clipScissorRect, clip != viewport {
+                guard drawingBackend.applyMask(to: sourceTexture, mask: deviceResources.defaultMaskTexture,
+                                               viewport: viewport, clip: clip) else { return false }
+            }
             let inputBounds = sourceBounds.map { Self.filteredContentBounds($0,
-                styles: Array(remaining), limit: thresholdOutput.deviceClipBoundingRect) }
-            guard let thresholdOutput = thresholdOutput.resolvingClips(style.clipValues + recordedClipValues),
-                  thresholdOutput.applyMaskToSource(),
-                  thresholdOutput.applyAlphaThresholdFilter(threshold.effect, sourceBounds: inputBounds,
-                                             normalized: !extendedColor),
-                  thresholdOutput.applyMaskToSource() else { return false }
-            return thresholdOutput.drawFilteredSource(remaining, blendMode: blendMode, coverage: coverage,
+                styles: Array(remaining), limit: output.deviceClipBoundingRect) }
+            guard output.applyAlphaThresholdFilter(threshold.effect, sourceBounds: inputBounds,
+                                                    normalized: !extendedColor),
+                  output.applyMaskToSource() else { return false }
+            return output.drawFilteredSource(remaining, blendMode: blendMode, coverage: coverage,
                 extendedColor: extendedColor, sourceBounds: threshold.effect.bounds(sourceBounds ?? .infinite))
         }
         func invocationBounds(_ bounds: CGRect, renderBounds: Bool = false) -> CGRect {

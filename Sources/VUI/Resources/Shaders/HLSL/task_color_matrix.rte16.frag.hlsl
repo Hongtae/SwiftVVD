@@ -5,6 +5,8 @@
 //  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
+#include "half_rounding.hlsli"
+
 #ifndef COLOR_OUTPUT
 #define COLOR_OUTPUT SV_Target0
 #endif
@@ -43,6 +45,27 @@ half4 matrixStraight(half4 input)
         ? half4(input.rgb / input.a, input.a) : half4(0, 0, 0, 0);
 }
 
+// Every Half product is exact in Float. Keep the low part of the sum
+// (TwoSum) so an inexact Float midpoint still rounds to the correct Half.
+half4 matrixAccumulate(half scalar, half4 column, half4 accumulator)
+{
+    precise float4 product = float(scalar) * float4(column);
+    precise float4 addend = float4(accumulator);
+    precise float4 sum = product + addend;
+    precise float4 part = sum - product;
+    precise float4 residual = (product - (sum - part)) + (addend - part);
+    // Truncate toward zero and set the low bit for any inexact result.
+    // An unordered residual leaves nonfinite sums unchanged.
+    uint4 sticky = uint4(abs(residual) > 0.0);
+    uint4 towardZero = (asuint(sum) ^ asuint(residual)) >> 31u;
+    uint4 odd = (asuint(sum) - (sticky & towardZero)) | sticky;
+    // Round explicitly. Intermediate Half casts can be optimized away
+    // when the next accumulation widens the value immediately.
+    float4 v = asfloat(odd);
+    return half4(round_to_half_rte(v.r), round_to_half_rte(v.g),
+                 round_to_half_rte(v.b), round_to_half_rte(v.a));
+}
+
 float4 task_color_matrix() : COLOR_OUTPUT
 {
     half4 source = half4(colorInput.SubpassLoad());
@@ -67,13 +90,13 @@ float4 task_color_matrix() : COLOR_OUTPUT
         half4 bias = unpack(constants.bias);
         // Keep the initial Half product separate from the following fused steps.
         precise half4 result = source.g * c1;
-        result = mad(source.r, c0, result);
-        result = mad(source.b, c2, result);
+        result = matrixAccumulate(source.r, c0, result);
+        result = matrixAccumulate(source.b, c2, result);
         if (kind == 2) value = half4(result.rgb, source.a);
-        else if (kind == 3) value = half4(mad(source.a, bias.rgb, result.rgb), source.a);
+        else if (kind == 3) value = half4(matrixAccumulate(source.a, bias, result).rgb, source.a);
         else
         {
-            result = mad(source.a, unpack(constants.c3), result);
+            result = matrixAccumulate(source.a, unpack(constants.c3), result);
             value = result + bias;
         }
     }

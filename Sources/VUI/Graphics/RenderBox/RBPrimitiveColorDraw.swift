@@ -16,6 +16,7 @@ struct RBPrimitiveColorDraw {
     let constants: Data
     let rasterViewport: CGRect?
     let hasInnerMesh: Bool
+    private let isRectangleStroke: Bool
     let bounds: CGRect
 
     init(lowering: RBCoverage.Primitive.Lowering, color: SIMD4<Float>,
@@ -90,6 +91,7 @@ struct RBPrimitiveColorDraw {
             ]
         }
         self.vertices = vertices
+        self.isRectangleStroke = lowering.kind == 2 && lowering.strokeRadius > 0 && !coversMesh
         self.shader = inverted ? .primitiveColorInverse :
             hardCoverage ? .primitiveColorHard :
             smoothStrokeCoverage ? .primitiveColorStroke : .primitiveColor
@@ -106,6 +108,27 @@ struct RBPrimitiveColorDraw {
                              width: Int(lowering.drawBounds.size.x), height: Int(lowering.drawBounds.size.y))
     }
 
+    func axisCoverage(in viewport: CGRect) -> RBPrimitiveRaster.AxisCoverage? {
+        guard !hasInnerMesh, vertices.count == 4 else { return nil }
+        return RBPrimitiveRaster.axisCoverage(in: rasterViewport ?? viewport,
+            unitWidth: vertices[1].texcoord.0 - vertices[0].texcoord.0,
+            position: { vertices[$0].position })
+    }
+
+    func appendCoverageCoordinates(to constants: inout Data, shader: _Shader, viewport: CGRect) {
+        if shader == .primitiveColorStroke {
+            let axis = axisCoverage(in: viewport) ?? .init()
+            withUnsafeBytes(of: axis) { constants.append(contentsOf: $0) }
+        } else if shader == .primitiveColorHard {
+            // Hard strokes compare the signed distance with a rounded derivative.
+            // A single interpolation bit can change that comparison at a corner.
+            let plane = isRectangleStroke
+                ? RBPrimitiveRaster.strokeTilePlane(for: vertices, in: rasterViewport ?? viewport) : nil
+            let coordinates = (plane?.origin ?? .zero, plane?.step ?? .zero, plane?.exponent ?? .zero)
+            withUnsafeBytes(of: coordinates) { constants.append(contentsOf: $0) }
+        }
+    }
+
     func encode(in pass: RenderCommandPass, backend: RenderBackend,
                 blendState: BlendState? = nil, clipsInverseRectangle: Bool = false,
                 usesPixelCenterCoordinates: Bool = false) -> Bool {
@@ -115,12 +138,11 @@ struct RBPrimitiveColorDraw {
         var constants = self.constants
         var rasterViewport = self.rasterViewport
         var indexDraws = frame.device.primitiveIndexDraws(hasInnerMesh: hasInnerMesh)
-        if usesPixelCenterCoordinates, !hasInnerMesh, vertices.count == 4,
-           let axis = RBPrimitiveRaster.axisCoverage(in: pass.viewport,
-               unitWidth: vertices[1].texcoord.0 - vertices[0].texcoord.0,
-               position: { vertices[$0].position }) {
+        if usesPixelCenterCoordinates, let axis = axisCoverage(in: pass.viewport) {
             shader = .primitiveColorHardAxis
             withUnsafeBytes(of: axis) { constants.append(contentsOf: $0) }
+        } else {
+            appendCoverageCoordinates(to: &constants, shader: shader, viewport: pass.viewport)
         }
         if clipsInverseRectangle, !hasInnerMesh, rasterViewport == nil,
            let clipped = RBPrimitiveRaster.guardClippedQuad(vertices, in: pass.viewport) {

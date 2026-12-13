@@ -6,6 +6,7 @@
 //
 
 #define HARD_COVERAGE
+#define STROKE_TILE_COORDINATES
 #define COLOR_HARD_HALF_THRESHOLD
 #define primitive_color primitive_color_hard
 #include "primitive_color.rte16.p16c.frag.hlsl"

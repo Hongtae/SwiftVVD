@@ -409,7 +409,25 @@ extension GraphicsContext {
         // domain, just like a primitive. The mask made when the public clip was
         // recorded does not carry this receiving geometry.
         var destination = self
-        if let clip = storage.state.pointee.clip {
+        if let clip = storage.state.pointee.clip,
+           let threshold = storage.state.pointee.style as? RBDisplayList.AlphaThresholdStyle {
+            // A clip on the layer wrapper belongs to its filtered result.
+            // Keep the style shared by the caller unchanged for later draws.
+            let builder = storage.destinationList.builder
+            let output = threshold.copy(using: builder)
+            output.clipBoundingRect = threshold.clipBoundingRect.intersectionBounds(deviceClipBoundingRect)
+            output.transform = threshold.transform
+            output.clip = builder.joinClipLists(clip, threshold.clip)
+            output.hasClip = true
+            output.next = threshold.next
+            builder.heap.ownObject(output)
+            destination.copyOnWrite()
+            destination.storage.state.pointee.style = output
+            destination.storage.state.pointee.clip = nil
+            destination.storage.state.pointee.maskTexture = nil
+            destination.storage.state.pointee.maskCoverageRect = nil
+            destination.storage.state.pointee.clipScissorRect = nil
+        } else if let clip = storage.state.pointee.clip {
             let bounds = context.contentBoundsState.bounds.intersectionBounds(deviceClipBoundingRect)
             guard let clipped = resolvingClips(clip, primitiveBounds: bounds) else { return }
             destination = clipped
