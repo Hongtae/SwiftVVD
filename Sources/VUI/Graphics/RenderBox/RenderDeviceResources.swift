@@ -123,6 +123,10 @@ class RenderDeviceResources {
                 return nil
             }
             pipelineDescriptor.fragmentFunction = fragment
+        } else if let fragment = shader.unorm8FragmentFunction,
+                  rs.sampleCount == 1, rs.blendState == .opaque,
+                  rs.colorFormat == .rgba8Unorm || rs.colorFormat == .bgra8Unorm {
+            pipelineDescriptor.fragmentFunction = fragment
         } else if let normalizedSourceOver {
             pipelineDescriptor.fragmentFunction = normalizedSourceOver
         } else if let fragment = shader.clearStoreFragmentFunction,

@@ -17,6 +17,7 @@ final class RBDefaultLibrary: Sendable {
         var layerFragmentFunction: VVD.ShaderFunction? = nil
         var clearStoreFragmentFunction: VVD.ShaderFunction? = nil
         var layerClearStoreFragmentFunction: VVD.ShaderFunction? = nil
+        var unorm8FragmentFunction: VVD.ShaderFunction? = nil
         var layerUnorm8FragmentFunction: VVD.ShaderFunction? = nil
         var normalizedSourceOverFragmentFunction: VVD.ShaderFunction? = nil
     }
@@ -285,7 +286,11 @@ final class RBDefaultLibrary: Sendable {
         shaderFunctions[.imageQuadratic] = try loadFragmentFunction("draw_image_quadratic.wout.frag")
         shaderFunctions[.imageAlpha] = try loadFragmentFunction("draw_image_alpha.frag")
         shaderFunctions[.imagePrimitive] = try loadFragmentFunction("primitive_image.rte16.wout.frag")
+        shaderFunctions[.imagePrimitive]?.unorm8FragmentFunction =
+            try loadShader("primitive_image_unorm8.rte16.frag")
         if supportsProgrammableSourceOver {
+            shaderFunctions[.taskImage]?.layerClearStoreFragmentFunction =
+                try loadShader("task_image_layer_clear_store.rte16.frag")
             shaderFunctions[.taskImage]?.normalizedSourceOverFragmentFunction =
                 try loadShader("task_image_source_over.rte16.p16c.frag")
             shaderFunctions[.imagePrimitive]?.normalizedSourceOverFragmentFunction =

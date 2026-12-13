@@ -920,11 +920,15 @@ final class GraphicsContextImageFilteredLayerTests: XCTestCase {
             var retainedDeviceResources: AnyObject?
             let settings = ProcessInfo.processInfo.environment
             let output = settings["VUI_IMAGE_FILTERED_LAYER_CAPTURE_DIRECTORY"]
-            let selected = settings["VUI_IMAGE_FILTERED_LAYER_SCENE"].flatMap(Int.init)
+            let selected = try settings["VUI_IMAGE_FILTERED_LAYER_SCENE"].map { list in
+                try list.split(separator: ",", omittingEmptySubsequences: false).map { item in
+                    try XCTUnwrap(Int(item).flatMap { (0..<1296).contains($0) ? $0 : nil })
+                }
+            }
             let suppliedDrawable = settings["VUI_IMAGE_FILTERED_LAYER_SUPPLIED_DRAWABLE"] == "1"
             let inRangeGradients: Set<Int> = [304, 305, 308, 309, 324, 325, 356, 357, 384, 385, 388, 389]
             let referencePixels = try decode(references)
-            for scene in selected.map({ [$0] }) ?? Array(0..<1296) {
+            for scene in selected ?? Array(0..<1296) {
                 // Direct and grouped Contrast gradients with no captured
                 // ellipse promote automatic targets. The drawable reference
                 // stays normalized while the callback reference keeps range.

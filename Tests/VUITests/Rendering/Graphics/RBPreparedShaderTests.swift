@@ -82,6 +82,46 @@ extension RBPreparedShaderTests {
     }
 
     @MainActor
+    func testImageStoreSelectionUsesTheWrittenAttachment() async throws {
+        try await withGraphicsTestDeviceContext { base in
+            let device = PipelineCountingDevice(base.device,
+                features: base.device.features.subtracting(.float16InputOutput),
+                enforceHalfStageIO: true)
+            let queue = try XCTUnwrap(device.makeCommandQueue(flags: .render))
+            let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+            func fragment(_ shader: _Shader, _ color: PixelFormat, _ blend: BlendState,
+                          layer: PixelFormat? = nil, samples: Int = 1) throws -> String {
+                let state = try XCTUnwrap(resources.renderState(shader: shader,
+                    colorFormat: color, depthFormat: .invalid, blendState: blend, sampleCount: samples,
+                    hasPassAttachments: layer != nil, layerFormat: layer ?? .rgba8Unorm,
+                    colorOutput: layer == nil ? 0 : 2))
+                return try XCTUnwrap(device.pipelines.last { $0.state === (state as AnyObject) }).fragment
+            }
+            for format in [PixelFormat.rgba8Unorm, .bgra8Unorm] {
+                XCTAssertEqual(try fragment(.imagePrimitive, format, .opaque), "primitive_image_unorm8")
+            }
+            for format in [PixelFormat.rgba16Float, .rgba8Unorm_srgb, .bgra8Unorm_srgb, .r16Float] {
+                XCTAssertEqual(try fragment(.imagePrimitive, format, .opaque), "primitive_image")
+            }
+            XCTAssertEqual(try fragment(.imagePrimitive, .rgba8Unorm, .opaque, samples: 4),
+                           "primitive_image")
+            XCTAssertEqual(try fragment(.imagePrimitive, .bgra8Unorm, .premultipliedAlphaBlend),
+                           "primitive_image")
+            if device.features.contains(.colorAttachmentInput) {
+                XCTAssertEqual(try fragment(.imagePrimitive, .rgba8Unorm, .premultipliedAlphaBlend),
+                               "primitive_image_source_over")
+                XCTAssertEqual(try fragment(.taskImage, .rgba16Float, .premultipliedAlphaBlend,
+                                            layer: .rgba8Unorm), "task_image_layer_clear_store")
+                XCTAssertEqual(try fragment(.taskImage, .rgba8Unorm, .premultipliedAlphaBlend,
+                                            layer: .rgba16Float), "task_image_layer")
+                XCTAssertEqual(try fragment(.taskImage, .rgba8Unorm, .opaque, layer: .rgba8Unorm),
+                               "task_image_layer")
+            }
+            XCTAssertTrue(device.rejectedHalfStageIOShaders.isEmpty)
+        }
+    }
+
+    @MainActor
     @inline(never)
     private func drawCollectionPipelines(_ shader: VUI.Shader, graphics: GraphicsDeviceContext,
                                          name: String, owner: RBDevice.Device? = nil) throws -> (RenderDeviceResources, [UInt8]) {
