@@ -107,13 +107,21 @@ struct RBPrimitiveColorDraw {
     }
 
     func encode(in pass: RenderCommandPass, backend: RenderBackend,
-                blendState: BlendState? = nil, clipsInverseRectangle: Bool = false) -> Bool {
+                blendState: BlendState? = nil, clipsInverseRectangle: Bool = false,
+                usesPixelCenterCoordinates: Bool = false) -> Bool {
         let frame = backend.renderFrame
         var shader = self.shader
         var vertices = self.vertices
         var constants = self.constants
         var rasterViewport = self.rasterViewport
         var indexDraws = frame.device.primitiveIndexDraws(hasInnerMesh: hasInnerMesh)
+        if usesPixelCenterCoordinates, !hasInnerMesh, vertices.count == 4,
+           let axis = RBPrimitiveRaster.axisCoverage(in: pass.viewport,
+               unitWidth: vertices[1].texcoord.0 - vertices[0].texcoord.0,
+               position: { vertices[$0].position }) {
+            shader = .primitiveColorHardAxis
+            withUnsafeBytes(of: axis) { constants.append(contentsOf: $0) }
+        }
         if clipsInverseRectangle, !hasInnerMesh, rasterViewport == nil,
            let clipped = RBPrimitiveRaster.guardClippedQuad(vertices, in: pass.viewport) {
             // Keep the hard-mask interpolants through guard clipping.

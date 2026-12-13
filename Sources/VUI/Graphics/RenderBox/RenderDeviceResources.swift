@@ -266,6 +266,7 @@ class RenderDeviceResources {
                 rs.shader == .primitiveColor ||
                 rs.shader == .primitiveEllipseLayer ||
                 rs.shader == .primitiveColorHard ||
+                rs.shader == .primitiveColorHardAxis ||
                 rs.shader == .primitiveColorStroke ||
                 rs.shader == .primitiveColorInverse ||
                 rs.shader == .primitiveInverseRect ||

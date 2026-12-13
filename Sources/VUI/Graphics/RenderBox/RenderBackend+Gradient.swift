@@ -415,7 +415,15 @@ extension RenderBackend {
                 lowering.cornerRadii.z, lowering.cornerRadii.w,
                 lowering.distanceScale, lowering.kind, lowering.mode,
                 lowering.strokeRadius, lowering.alpha)
-            primitiveConstants = withUnsafeBytes(of: constants) { Data($0) }
+            var axis = RBPrimitiveRaster.AxisCoverage()
+            if lowering.kind == 3, lowering.mode == 1, axisAligned,
+               renderPass.sampleCount == 1, primitiveVertices.count == 4,
+               lowering.extraIndices.isEmpty,
+               let prepared = RBPrimitiveRaster.axisCoverage(in: viewport, unitWidth: unitWidth,
+                   position: { (primitiveVertices[$0].position.x, primitiveVertices[$0].position.y) }) {
+                axis = prepared
+            }
+            primitiveConstants = withUnsafeBytes(of: (constants, axis)) { Data($0) }
         }
         let rasterCoordinates: RBBufferRegion?
 #if os(Windows) || os(Linux) || os(Android)

@@ -22,7 +22,7 @@ struct FragmentInput
     [[vk::location(0)]] float2 position : TEXCOORD0;
     [[vk::location(1)]] float4 color : COLOR0;
 #endif
-#ifdef AFFINE_IMAGE_COORDINATES
+#if defined(AFFINE_IMAGE_COORDINATES) || defined(AXIS_CENTER_COVERAGE)
     float4 rasterPosition : SV_Position;
 #endif
 };
@@ -39,6 +39,13 @@ struct Constants
     uint mode;
 #if defined(HARD_COVERAGE) || defined(STROKE_COVERAGE)
     float strokeRadius;
+#endif
+#ifdef AXIS_CENTER_COVERAGE
+    float axisCenterX;
+    float axisCenterY;
+    float axisScaleU;
+    float axisScaleV;
+    uint axisSwapped;
 #endif
 #ifdef COVERAGE_DEPTH
     float depth;
@@ -94,7 +101,12 @@ PRIMITIVE_OUTPUT_TYPE primitive_color(FragmentInput input) : COLOR_OUTPUT
         return PRIMITIVE_OUTPUT_TYPE(roundHalf(input.color.r * coverage), roundHalf(input.color.g * coverage),
                                      roundHalf(input.color.b * coverage), roundHalf(input.color.a * coverage));
     }
-    float d = primitiveDistance(constants.kind, input.position, constants.edges,
+    float2 position = input.position;
+#ifdef AXIS_CENTER_COVERAGE
+    float2 delta = input.rasterPosition.xy - float2(constants.axisCenterX, constants.axisCenterY);
+    position = (constants.axisSwapped ? delta.yx : delta) * float2(constants.axisScaleU, constants.axisScaleV);
+#endif
+    float d = primitiveDistance(constants.kind, position, constants.edges,
         float4(constants.cornerRadius0, constants.cornerRadius1,
                constants.mixWeight0, constants.mixWeight1));
 

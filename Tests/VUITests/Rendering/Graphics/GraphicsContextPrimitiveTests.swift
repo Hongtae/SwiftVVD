@@ -25,6 +25,26 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
         #endif
     }
 
+    func testHardCapsuleCoordinatesUseTheSubmittedAxes() throws {
+        let viewport = CGRect(x: 3, y: 5, width: 24, height: 32)
+        // A reflected quarter turn. The unit-height axis spans twelve pixels.
+        var points: [(Float, Float)] = [(0.5, 0.5), (0.5, -0.5), (-0.5, -0.5), (-0.5, 0.5)]
+        func prepare() -> RBPrimitiveRaster.AxisCoverage? {
+            RBPrimitiveRaster.axisCoverage(in: viewport, unitWidth: 2, position: { points[$0] })
+        }
+        let axis = try XCTUnwrap(prepare())
+        XCTAssertEqual(MemoryLayout.size(ofValue: axis), 20)
+        XCTAssertEqual(axis.centerX, 15)
+        XCTAssertEqual(axis.centerY, 21)
+        XCTAssertEqual(axis.scaleU, 0.125)
+        XCTAssertEqual(axis.scaleV, -1.0 / 12)
+        XCTAssertEqual(axis.swapped, 1)
+        points[2].0 += 0.25
+        XCTAssertNil(prepare())
+        points = Array(repeating: (0, 0), count: 4)
+        XCTAssertNil(prepare())
+    }
+
     func testPrimitiveShaderVariantsRequireBothDeviceFeatures() throws {
         #if canImport(Metal)
         defer { RBDevice.purgeSharedDevices() }
@@ -84,7 +104,8 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
                 colorFormat: .rgba8Unorm, depthFormat: .invalid, blendState: .opaque,
                 sampleCount: 1, hasPassAttachments: true))
             let colorShaders = ["pass_plane", "plane_color", "primitive_color", "primitive_color_hard",
-                "primitive_color_stroke", "primitive_color_inverse", "primitive_inverse_rect", "primitive_group",
+                "primitive_color_hard_axis", "primitive_color_stroke", "primitive_color_inverse",
+                "primitive_inverse_rect", "primitive_group",
                 "primitive_linear_gradient", "primitive_radial_gradient",
                 "primitive_radial2_gradient", "primitive_conic_gradient",
                 "primitive_masked_color", "primitive_scalar_color",
@@ -132,7 +153,8 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
             XCTAssertEqual(device.loadedShaderOutputs["primitive_image_blend.rte16.wout.frag"], [.float4])
             XCTAssertEqual(device.loadedShaderOutputs["primitive_image_line.frag"], [.float4])
             XCTAssertEqual(device.loadedShaderOutputs["primitive_image_line.vert"], [.float2, .float2])
-            for shader: _Shader in [.planeColor, .primitiveColor, .primitiveColorHard, .primitiveColorStroke,
+            for shader: _Shader in [.planeColor, .primitiveColor, .primitiveColorHard,
+                                   .primitiveColorHardAxis, .primitiveColorStroke,
                                    .primitiveColorInverse, .primitiveGroup, .primitiveLinearGradient,
                                    .primitiveRadialGradient, .primitiveRadial2Gradient,
                                    .primitiveConicGradient, .tiledImagePrimitive] {

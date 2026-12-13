@@ -58,18 +58,22 @@ extension RenderBackend {
         let matrix = CGAffineTransform(scaleX: CGFloat(primitive.aspect), y: 1)
             .concatenating(transform).concatenating(viewTransform)
         let rasterViewport: CGRect?
+        let usesPixelCenterCoordinates: Bool
         if lowering.kind == 3, lowering.mode == 1, !primitive.inverted, !coversMesh {
             // Line lowering includes the capsule's rotation in its pixel transform.
             let rasterMatrix = lowering.pixelTransform ?? pixelTransform
             let axisAligned = (rasterMatrix.b == 0 && rasterMatrix.c == 0) ||
                 (rasterMatrix.a == 0 && rasterMatrix.d == 0)
             rasterViewport = axisAligned ? nil : RBPrimitiveRaster.viewport(for: lowering, in: viewport)
+            usesPixelCenterCoordinates = axisAligned && renderPass.sampleCount == 1
         } else if renderPass.colorFormat == .rgba16Float &&
                     lowering.kind == 5 && lowering.mode == 0 && lowering.strokeRadius == 0 {
             // Sample the floating ellipse source before its color filter stores it.
             rasterViewport = viewport
+            usesPixelCenterCoordinates = false
         } else {
             rasterViewport = nil
+            usesPixelCenterCoordinates = false
         }
         let draw = RBPrimitiveColorDraw(lowering: lowering, color: primitive.color,
             transform: matrix, viewport: viewport, inverted: primitive.inverted,
@@ -77,6 +81,7 @@ extension RenderBackend {
         let clipsInverseRectangle = requiresClipCoverage && primitive.inverted && !coversMesh &&
             lowering.kind == 2 && lowering.mode == 1
         return draw.encode(in: renderPass, backend: self, blendState: blendState,
-                           clipsInverseRectangle: clipsInverseRectangle)
+                           clipsInverseRectangle: clipsInverseRectangle,
+                           usesPixelCenterCoordinates: usesPixelCenterCoordinates)
     }
 }

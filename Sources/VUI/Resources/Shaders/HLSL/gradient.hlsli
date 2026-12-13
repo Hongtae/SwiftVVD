@@ -46,6 +46,11 @@ struct Constants {
     uint mode;
     float strokeRadius;
     float alpha;
+    float axisCenterX;
+    float axisCenterY;
+    float axisScaleU;
+    float axisScaleV;
+    uint axisSwapped;
 #endif
 };
 
@@ -78,7 +83,13 @@ float primitiveGradientCoverage(FragmentInput input)
         float area = saturate((overlap.x * overlap.y) / (footprint.x * footprint.y));
         return gradientCoverageHalf(gradientCoverageHalf(area) * constants.alpha);
     }
-    float d = primitiveDistance(constants.kind, input.primitivePosition, constants.edges,
+    float2 position = input.primitivePosition;
+    if (constants.axisScaleU != 0.0)
+    {
+        float2 delta = input.position.xy - float2(constants.axisCenterX, constants.axisCenterY);
+        position = (constants.axisSwapped ? delta.yx : delta) * float2(constants.axisScaleU, constants.axisScaleV);
+    }
+    float d = primitiveDistance(constants.kind, position, constants.edges,
         float4(constants.cornerRadius0, constants.cornerRadius1,
                constants.cornerRadius2, constants.cornerRadius3));
     float footprint = fwidth(d);

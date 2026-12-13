@@ -286,6 +286,41 @@ enum RBPrimitiveRaster {
                                      nearZ: 0, farZ: 1))
     }
 
+    // Five scalar push-constant words. A zero scale keeps the interpolated
+    // position for draws that do not have an axis-aligned hard capsule.
+    struct AxisCoverage {
+        var centerX: Float = 0
+        var centerY: Float = 0
+        var scaleU: Float = 0
+        var scaleV: Float = 0
+        var swapped: UInt32 = 0
+    }
+
+    static func axisCoverage(in viewport: CGRect, unitWidth: Float,
+                             position: (Int) -> Float2) -> AxisCoverage? {
+        // Both paints use centered local coordinates with a unit height.
+        // Keep the submitted quad for rasterization and reconstruct only
+        // the distance inputs, including reflections and quarter turns.
+        func point(_ index: Int) -> SIMD2<Double> {
+            let p = snappedFramebufferPosition(position(index), in: viewport)
+            return SIMD2(Double(p.0), Double(p.1))
+        }
+        let start = point(0), end = point(2)
+        let u = point(1) - start, v = point(3) - start
+        guard end == start + u + v else { return nil }
+        let swapped = u.x == 0 && v.y == 0
+        guard swapped || u.y == 0 && v.x == 0 else { return nil }
+        let spanU = swapped ? u.y : u.x
+        let spanV = swapped ? v.x : v.y
+        guard spanU != 0, spanV != 0 else { return nil }
+        let center = (start + end) * 0.5
+        let scaleU = Float(Double(unitWidth) / spanU)
+        let scaleV = Float(1 / spanV)
+        guard scaleU.isFinite, scaleV.isFinite, scaleU != 0, scaleV != 0 else { return nil }
+        return AxisCoverage(centerX: Float(center.x), centerY: Float(center.y),
+                            scaleU: scaleU, scaleV: scaleV, swapped: swapped ? 1 : 0)
+    }
+
     static func snappedFramebufferPosition(_ position: Float2, in viewport: CGRect) -> Float2 {
         let scaleX = Float(viewport.width) * 0.5
         let scaleY = Float(viewport.height) * -0.5
