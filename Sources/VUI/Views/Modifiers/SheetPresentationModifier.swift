@@ -287,7 +287,7 @@ struct SheetPresentationModifier<Content: View, AnchorProvider: SheetAnchorProvi
 
     func body(content: _ViewModifier_Content<SheetPresentationModifier>) -> Body {
         let dismiss = {
-            isPresented = false
+            if isPresented { isPresented = false }
             onDismiss?()
         }
         let coreModifier = CoreSheetPresentationModifier<AnchorProvider>(
@@ -359,8 +359,11 @@ struct ItemSheetPresentationModifier<Item: Identifiable, Content: View, AnchorPr
         let item = _item
         let sheetContent = sheetContent
         let currentItem = item.wrappedValue
+        let presentedID = currentItem?.id
         let dismiss = {
-            item.wrappedValue = nil
+            if let presentedID, item.wrappedValue?.id == presentedID {
+                item.wrappedValue = nil
+            }
             onDismiss?()
         }
         let coreModifier = CoreSheetPresentationModifier<AnchorProvider>(

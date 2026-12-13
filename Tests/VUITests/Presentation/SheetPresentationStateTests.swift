@@ -3,6 +3,37 @@ import XCTest
 @testable import VUI
 
 final class SheetPresentationStateTests: XCTestCase {
+    @MainActor
+    func testProgrammaticDismissalCanMutateStateWithoutRewritingTheBinding() throws {
+        for useItem in [false, true] {
+            var present: ((Bool) -> Void)?
+            var result: Binding<Int>?
+            var writes = 0
+            let view = DismissalContent(
+                useItem: useItem,
+                capture: {
+                    present = $0
+                    result = $1
+                },
+                didWrite: { writes += 1 }
+            )
+            let controller = WindowController(
+                content: view,
+                scene: WindowKey(namespace: .app, sceneID: SceneID(DismissalContent.self))
+            )
+            let graph = controller.viewGraph
+            graph.updateOutputs(at: Time(seconds: 0))
+            let show = try XCTUnwrap(present)
+            show(true)
+            graph.updateOutputs(at: Time(seconds: 1))
+            show(false)
+            graph.updateOutputs(at: Time(seconds: 2))
+            graph.updateOutputs(at: Time(seconds: 3))
+            XCTAssertEqual(writes, 0)
+            XCTAssertEqual(result?.wrappedValue, 1)
+        }
+    }
+
     func testStateDrivenSheetPresentationEnqueuesModalAfterBindingSet() async throws {
         try await runStateDrivenSheetPresentationEnqueuesModalAfterBindingSet()
     }
@@ -89,6 +120,47 @@ private func runStateDrivenSheetPresentationSurvivesInactiveRootChainedSheet() t
     controller.viewGraph.updateOutputs(at: Time(seconds: 1))
 
     XCTAssertFalse(controller.shouldClose(window: fakeWindow))
+}
+
+private struct DismissalContent: View {
+    struct Item: Identifiable {
+        let id = 1
+    }
+
+    let useItem: Bool
+    let capture: (@escaping (Bool) -> Void, Binding<Int>) -> Void
+    let didWrite: () -> Void
+    @State private var presented = false
+    @State private var item: Item?
+    @State private var result = 0
+
+    private func observe<Value>(_ binding: Binding<Value>) -> Binding<Value> {
+        Binding(get: { binding.wrappedValue }, set: {
+            didWrite()
+            binding.wrappedValue = $0
+        })
+    }
+
+    private func didDismiss() {
+        XCTAssertFalse(GraphHost.isUpdating)
+        result += 1
+    }
+
+    var body: some View {
+        let _ = capture({ show in
+            if useItem { item = show ? Item() : nil }
+            else { presented = show }
+        }, $result)
+        if useItem {
+            EmptyView().sheet(item: observe($item), onDismiss: didDismiss) { _ in
+                Text("Item")
+            }
+        } else {
+            EmptyView().sheet(isPresented: observe($presented), onDismiss: didDismiss) {
+                Text("Boolean")
+            }
+        }
+    }
 }
 
 private struct StateDrivenSheetProbe: View {

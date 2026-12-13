@@ -40,13 +40,13 @@ enum PresentationSession: @unchecked Sendable {
     // reason drives isPresented reset and onDismiss call semantics.
     func cleanup(reason: ModalDismissReason, notifyDismiss: Bool = true) {
         if case .sheet(let p) = self {
-            if notifyDismiss {
-                switch reason {
-                case .userAction, .dismissed, .byParent:
-                    p.onDismiss?()
-                case .cancelled:
-                    break
-                }
+            guard notifyDismiss, reason != .cancelled, let dismiss = p.onDismiss else { return }
+            // A preference rule can remove the sheet while its host is updating.
+            // Both the binding and the client's callback may mutate that host.
+            if GraphHost.isUpdating {
+                Update.enqueueAction(dismiss)
+            } else {
+                dismiss()
             }
             return
         }
