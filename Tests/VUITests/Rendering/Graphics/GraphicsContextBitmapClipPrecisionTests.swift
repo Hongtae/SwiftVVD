@@ -33,6 +33,28 @@ final class GraphicsContextBitmapClipPrecisionTests: XCTestCase {
         try await check(Array(0..<8) + Array(12..<16))
     }
 
+#if canImport(Metal)
+    @MainActor
+    func testMetalBitmapWithFreshAndRestoredPipelineArchive() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let store = try XCTUnwrap(FilePipelineCache(root: root, bundleID: nil, appID: "bitmap"))
+        for _ in 0..<2 {
+            try await withGraphicsTestDeviceContext(makeDevice: {
+                try XCTUnwrap(makeGraphicsDeviceContext(api: .metal, pipelineCache: store))
+            }) { device in
+                try check(Array(0..<8) + Array(12..<16), device: device)
+            }
+            let directory = store.directory.appendingPathComponent("Metal")
+            let snapshots = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            XCTAssertEqual(snapshots.count, 1)
+            let key = try XCTUnwrap(snapshots.first).deletingPathExtension().lastPathComponent
+            XCTAssertNotNil(try store.load(api: .metal, deviceID: key))
+        }
+    }
+#endif
+
     @MainActor
     func testInverseImageClipPreservesOutsideCoverage() async throws {
         try await check(Array(8..<12))

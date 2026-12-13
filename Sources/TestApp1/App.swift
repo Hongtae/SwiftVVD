@@ -28,6 +28,8 @@ private struct TestAppSettingsCommands: Commands {
 
 @main
 struct TestApp1: App {
+    static let appID: String? = "org.swiftvvd.TestApp1"
+
     var body: some Scene {
         WindowGroup("TestApp1") {
             ContentView()

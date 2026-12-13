@@ -16,12 +16,17 @@ public typealias ClipboardContentType = VVD.ClipboardContentType
 
 public protocol App {
     associatedtype Body: Scene
+    /// An optional, stable identifier scoped under the main bundle identifier.
+    /// Supply one for applications without a bundle to enable disk caching.
+    static var appID: String? { get }
     @SceneBuilder var body: Self.Body { get }
 
     init()
 }
 
 public extension App {
+    static var appID: String? { nil }
+
     static var clipboard: (any Clipboard)? {
         sharedApplication()?.clipboard
     }
@@ -117,8 +122,10 @@ class AppMain<A>: ApplicationDelegate, AppContext where A: App {
     }
 
     func initialize(application: Application) {
+        let cache = FilePipelineCache(appID: A.appID)
         guard let graphics = makeGraphicsDeviceContext(required: .colorAttachmentInput,
-                                                       optional: .rasterOrderColorAttachmentAccess) else {
+                                                       optional: .rasterOrderColorAttachmentAccess,
+                                                       pipelineCache: cache) else {
             Log.error("VUI requires a graphics device with single-sample color attachment input support.")
             application.terminate(exitCode: 1)
             return
