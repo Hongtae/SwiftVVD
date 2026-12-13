@@ -63,6 +63,61 @@ final class GraphicsContextImageSignedDestinationTests: XCTestCase {
             }
         }
     }
+
+    @MainActor
+    func testReversedTileUsesSignedFrameBeforeSnapping() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            let texture = try XCTUnwrap(VVD.Image(width: 4, height: 2, pixelFormat: .rgba8,
+                data: Data(samplingBytes())).makeTexture(commandQueue: queue))
+            let image = VUI.Image(decorative: texture, scale: 1, orientation: .left)
+            let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
+            commands.captureVertices = true
+            var environment = EnvironmentValues()
+            environment.disableMSAA = true
+            let size = CGSize(width: 32, height: 32)
+            var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
+                environment: environment, viewport: CGRect(origin: .zero, size: size),
+                contentOffset: .zero, contentScaleFactor: 1, resolution: size, commandBuffer: commands))
+            context.clear(with: .clear)
+            draw(&context, image: image, scene: 1342)
+            let done = expectation(description: "Reversed tile strip")
+            commands.addCompletedHandler { _ in done.fulfill() }
+            try commands.commit()
+            wait(for: [done], timeout: 10)
+
+            // Both axes are reversed. Keep the unsnapped vertex UVs even
+            // though the submitted positions lie on the framebuffer grid.
+            let expected: [[UInt32]] = [
+                [0xbef6c000, 0xbee80000, 0x3f99999a, 0xc10d9998],
+                [0x3e9ec000, 0xbee80000, 0x3f99999a, 0xbecccca5],
+                [0xbef6c000, 0x3f1d0000, 0x4093999a, 0xc10d9998],
+                [0x3e9ec000, 0x3f1d0000, 0x4093999a, 0xbecccca5]
+            ]
+            var draws = 0
+            for encoder in commands.encoders {
+                for (vertices, update) in zip(encoder.vertexDraws, encoder.drawFragmentConstantUpdates) {
+                    guard let data = update, data.count == MemoryLayout<ImageTextureMapping>.size else { continue }
+                    let mapping = data.withUnsafeBytes { $0.loadUnaligned(as: ImageTextureMapping.self) }
+                    guard mapping.mode == 1 else { continue }
+                    draws += 1
+                    XCTAssertEqual(vertices.map {
+                        [$0.position.0.bitPattern, $0.position.1.bitPattern,
+                         $0.color.0.bitPattern, $0.color.1.bitPattern]
+                    }, expected)
+                    let plane = try XCTUnwrap(RBPrimitiveRaster.imageTilePlanes(
+                        for: vertices, in: CGRect(origin: .zero, size: size))?.first)
+                    XCTAssertTrue(plane.transposed)
+                    XCTAssertEqual(unsafeBitCast(mapping.orientationX, to: SIMD2<Int32>.self), plane.origin)
+                    XCTAssertEqual(unsafeBitCast(mapping.orientationY, to: SIMD2<Int32>.self), plane.step)
+                    XCTAssertEqual(unsafeBitCast(mapping.orientationOffset, to: SIMD2<Int32>.self), plane.exponent)
+                }
+            }
+            XCTAssertGreaterThan(draws, 0)
+            withExtendedLifetime(context) {}
+        }
+    }
+
     private func samplingBytes() -> [UInt8] {
         var bytes: [UInt8] = []
         for i in 0..<8 {

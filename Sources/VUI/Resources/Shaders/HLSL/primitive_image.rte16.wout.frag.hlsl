@@ -7,6 +7,9 @@
 
 #include "image.hlsli"
 #include "half_rounding.hlsli"
+#if !defined(IMAGE_COMPOSITING) && !defined(QUADRATIC_IMAGE_SAMPLING)
+#define IMAGE_TILE_PLANE
+#endif
 #define IMAGE_PRIMITIVE
 #include "image_mapping.hlsli"
 
@@ -48,6 +51,29 @@ half transferImageComponent(half input, bool toLinear)
 #define IMAGE_COLOR_OUTPUT half4
 #endif
 
+#ifdef IMAGE_TILE_PLANE
+// Convert an exact signed tile center to binary32 toward zero. A direct
+// integer-to-float conversion could round up across the repeat seam.
+float tileCenter(int value, int exponent)
+{
+    if (value == 0) return 0.0;
+    uint magnitude = uint(abs(value));
+    int leading = firstbithigh(magnitude);
+    uint mantissa = leading >= 23 ? magnitude >> (leading - 23) : magnitude << (23 - leading);
+    uint sign = value < 0 ? 0x80000000u : 0u;
+    return asfloat(sign | (uint(leading + exponent + 127) << 23) | (mantissa & 0x7fffffu));
+}
+
+float2 tileCoordinate(float2 position)
+{
+    int2 center = (int2(position) & 31) * 2 + 1;
+    if ((constants.flags & (1u << 18)) != 0) center = center.yx;
+    int2 value = asint(constants.orientationX) + asint(constants.orientationY) * center;
+    int2 exponent = asint(constants.orientationOffset);
+    return imageCoordinate(float2(tileCenter(value.x, exponent.x), tileCenter(value.y, exponent.y)));
+}
+#endif
+
 IMAGE_COLOR_OUTPUT primitive_image(FragmentInput input, float4 position : SV_Position) : SV_Target0
 {
     float2 distance = abs(input.textureCoordinate) - constants.edges;
@@ -75,7 +101,12 @@ IMAGE_COLOR_OUTPUT primitive_image(FragmentInput input, float4 position : SV_Pos
     float2 paintPosition = (constants.flags & (1u << 16)) != 0
         ? mad(position.xy, constants.viewportToClip.xy, constants.viewportToClip.zw)
         : input.color.xy;
+#ifdef IMAGE_TILE_PLANE
+    float2 coordinate = (constants.flags & (1u << 17)) != 0
+        ? tileCoordinate(position.xy) : imageCoordinate(paintPosition);
+#else
     float2 coordinate = imageCoordinate(paintPosition);
+#endif
     half4 sampled;
 #ifdef QUADRATIC_IMAGE_SAMPLING
     uint imageWidth, imageHeight;

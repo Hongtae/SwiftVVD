@@ -125,6 +125,89 @@ final class GraphicsContextImageShadowResizeTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testShadowImageCoverageAndPaintUseSubmittedTriangles() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            let texture = try XCTUnwrap(VVD.Image(width: 4, height: 2, pixelFormat: .rgba8,
+                data: Data(filteredImageBytes())).makeTexture(commandQueue: queue))
+            let image = VUI.Image(decorative: texture, scale: 1, orientation: .up)
+            let size = CGSize(width: 32, height: 32)
+            // Plain and stretch gradient masks only need the clipped strip.
+            // The direct stretch and inverse tile also read a paint plane.
+            let cases: [(scene: Int, mode: UInt32, mask: Bool, plane: Bool)] = [
+                (859, 3, true, false), (1939, 0, true, false),
+                (1309, 0, false, true), (2404, 1, true, true)
+            ]
+            var retainedDeviceResources: AnyObject?
+            defer { withExtendedLifetime(retainedDeviceResources) {} }
+            for input in cases {
+                let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
+                commands.captureVertices = true
+                commands.captureIndexedVertices = true
+                var environment = EnvironmentValues()
+                environment.disableMSAA = true
+                var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
+                    environment: environment, viewport: CGRect(origin: .zero, size: size),
+                    contentOffset: .zero, contentScaleFactor: 1, resolution: size,
+                    commandBuffer: commands))
+                retainedDeviceResources = context.deviceResources
+                context.clear(with: .clear)
+                draw(&context, image: image, scene: input.scene)
+                let done = expectation(description: "shadow image geometry")
+                commands.addCompletedHandler { _ in done.fulfill() }
+                try commands.commit()
+                wait(for: [done], timeout: 10)
+
+                var passes = 0
+                for (descriptor, encoder) in zip(commands.descriptors, commands.encoders) {
+                    guard let target = descriptor.colorAttachments.first?.renderTarget,
+                          target.pixelFormat == (input.mask ? .r16Float : .rgba8Unorm),
+                          let first = encoder.drawFragmentConstantUpdates.first,
+                          first?.count == MemoryLayout<ImageTextureMapping>.size else { continue }
+                    passes += 1
+                    let views = encoder.viewports
+                    let raster = try XCTUnwrap(views.max { $0.width < $1.width })
+                    XCTAssertEqual(raster.width, Double(target.width) * (input.mask ? 2 : 1))
+                    XCTAssertEqual(raster.height, Double(target.height) * (input.mask ? 2 : 1))
+                    XCTAssertEqual(views.last?.width, Double(target.width))
+                    XCTAssertEqual(views.last?.height, Double(target.height))
+                    XCTAssertEqual(encoder.vertexDraws.count, encoder.drawFragmentConstantUpdates.count)
+                    for (vertices, update) in zip(encoder.vertexDraws, encoder.drawFragmentConstantUpdates) {
+                        let data = try XCTUnwrap(update)
+                        XCTAssertEqual(data.count, MemoryLayout<ImageTextureMapping>.size)
+                        guard data.count == MemoryLayout<ImageTextureMapping>.size else { continue }
+                        let mapping = data.withUnsafeBytes { $0.loadUnaligned(as: ImageTextureMapping.self) }
+                        XCTAssertEqual(mapping.mode, input.mode)
+                        if input.mask {
+                            XCTAssertTrue(vertices.allSatisfy {
+                                abs($0.position.0) <= 0.75 && abs($0.position.1) <= 0.75
+                            })
+                        }
+                        if input.plane {
+                            XCTAssertEqual(vertices.count, 3, "scene \(input.scene)")
+                            guard vertices.count == 3 else { continue }
+                            // All three vertices must recover their own paint from
+                            // the plane, evaluated relative to the viewport center.
+                            for vertex in vertices {
+                                let x = vertex.position.0 * Float(raster.width * 0.5)
+                                let y = vertex.position.1 * Float(raster.height * -0.5)
+                                let paint = mapping.orientationOffset
+                                    + mapping.orientationX * x + mapping.orientationY * y
+                                XCTAssertEqual(paint.x, vertex.color.0, accuracy: 0.00001)
+                                XCTAssertEqual(paint.y, vertex.color.1, accuracy: 0.00001)
+                            }
+                        } else {
+                            XCTAssertEqual(mapping.orientationX, SIMD2(1, 0))
+                            XCTAssertEqual(mapping.orientationY, SIMD2(0, 1))
+                        }
+                    }
+                }
+                XCTAssertGreaterThanOrEqual(passes, 2, "scene \(input.scene)")
+            }
+        }
+    }
+
     private func filteredImageBytes() -> [UInt8] {
         (0..<8).flatMap { i -> [UInt8] in
             let channels = [32 + (i % 4) * 60, 24 + (i / 4) * 128,

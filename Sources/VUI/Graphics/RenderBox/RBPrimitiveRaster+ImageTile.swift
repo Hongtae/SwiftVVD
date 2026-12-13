@@ -1,0 +1,144 @@
+//
+//  File: RBPrimitiveRaster+ImageTile.swift
+//  Author: Hongtae Kim (tiff2766@gmail.com)
+//  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
+//
+
+import Foundation
+
+extension RBPrimitiveRaster {
+    // A direct strip uses the raster reciprocal for its submitted area.
+    // Each triangle can have a different origin on the same tile.
+    struct ImageTilePlane: Equatable {
+        var origin: SIMD2<Int32>
+        var step: SIMD2<Int32>
+        var exponent: SIMD2<Int32>
+        var transposed: Bool
+    }
+
+    // A shape inheriting a resized image has one affine map for the entire
+    // indexed strip. Use it only if both triangles and both reciprocal bounds
+    // give the same coefficients, with exact binary32 centers.
+    static func exactImageTilePlane(for vertices: [_PrimitiveGradientVertex], in viewport: CGRect)
+        -> (origin: SIMD2<Float>, x: SIMD2<Float>, y: SIMD2<Float>, offset: SIMD2<Float>)? {
+        guard vertices.count == 4 else { return nil }
+        let strip = [1, 0, 2, 3].map { index in
+            let v = vertices[index]
+            return _Vertex(position: (v.position.x, v.position.y), texcoord: (0, 0),
+                           color: (v.coordinate.x, v.coordinate.y, 0, 0))
+        }
+        guard let planes = imageTilePlanes(for: strip, in: viewport, rounding: .lower),
+              let plane = planes.first, plane == planes.last,
+              planes == imageTilePlanes(for: strip, in: viewport, rounding: .upper) else { return nil }
+        let width = RBRasterAxis.tileWidth
+        for axis in 0...1 {
+            let base = plane.origin[axis]
+            let last = base + Int32(width * 2 - 1) * plane.step[axis]
+            guard max(abs(base), abs(last)) <= 1 << 24 else { return nil }
+        }
+        let a = snappedFramebufferPosition(strip[1].position, in: viewport)
+        let b = snappedFramebufferPosition(strip[2].position, in: viewport)
+        let origin = SIMD2(floor(min(a.0, b.0) / Float(width)), floor(min(a.1, b.1) / Float(width))) * Float(width)
+        let unit = SIMD2(Float(sign: .plus, exponent: Int(plane.exponent.x), significand: 1),
+                         Float(sign: .plus, exponent: Int(plane.exponent.y), significand: 1))
+        let offset = SIMD2<Float>(plane.origin) * unit
+        let rate = SIMD2<Float>(plane.step) * unit * 2
+        let u = SIMD2(rate.x, 0)
+        let v = SIMD2(0, rate.y)
+        return plane.transposed ? (origin, v, u, offset) : (origin, u, v, offset)
+    }
+
+    private struct TileAxis {
+        let origin: Int32
+        let step: Int32
+        let exponent: Int32
+
+        init?(_ axis: RBRasterAxis, distance: Int, anchor: Float) {
+            let start = axis.origin(at: distance, from: anchor)
+            guard start.isFinite else { return nil }
+
+            // Keep the exact origin and half-pixel step through the last
+            // center of the tile, including the intermediate signed product.
+            func unit(_ value: Float) -> Int {
+                if value == 0 { return 0 }
+                let bits = UInt32(abs(value).significand * 0x800000)
+                return value.exponent - 23 + bits.trailingZeroBitCount
+            }
+            let power = min(0, unit(start), unit(axis.slope) - 1)
+            guard power >= -126 else { return nil }
+            let scale = Double(sign: .plus, exponent: -power, significand: 1)
+            guard let base = Int32(exactly: Double(start) * scale),
+                  let rate = Int32(exactly: Double(axis.slope) * 0.5 * scale) else { return nil }
+            let last = Int64(2 * RBRasterAxis.tileWidth - 1) * Int64(rate)
+            guard abs(last) <= Int32.max, abs(Int64(base) + last) <= Int32.max,
+                  base != .min else { return nil }
+            origin = base
+            step = rate
+            exponent = Int32(power)
+        }
+    }
+
+    static func imageTilePlanes(for vertices: [_Vertex], in viewport: CGRect,
+                                rounding: RBRasterAxis.Rounding = .raster) -> [ImageTilePlane]? {
+        guard vertices.count == 4 else { return nil }
+        let ticks = RBRasterAxis.ticksPerPixel
+        let tile = RBRasterAxis.tileWidth * ticks
+        var points: [SIMD2<Int>] = []
+        var uv: [SIMD2<Float>] = []
+        for vertex in vertices {
+            let p = snappedFramebufferPosition(vertex.position, in: viewport)
+            guard let x = Int(exactly: p.0 * Float(ticks)), let y = Int(exactly: p.1 * Float(ticks)),
+                  x >= 0, y >= 0, x < 32768 * ticks, y < 32768 * ticks,
+                  vertex.color.0.isFinite, vertex.color.1.isFinite else { return nil }
+            points.append(SIMD2(x, y))
+            uv.append(SIMD2(vertex.color.0, vertex.color.1))
+        }
+
+        // Vertices 1 and 2 form the shared diagonal of the original strip.
+        let a = points[1], b = points[2]
+        let c = SIMD2(a.x, b.y), d = SIMD2(b.x, a.y)
+        guard a.x != b.x, a.y != b.y,
+              (points[0] == c && points[3] == d) || (points[0] == d && points[3] == c)
+        else { return nil }
+        let start = SIMD2(min(a.x, b.x), min(a.y, b.y))
+        let end = SIMD2(max(a.x, b.x), max(a.y, b.y))
+        let corner = start / tile &* tile
+        // Each tile needs its own rounded origin. Only one fits in the draw.
+        guard end.x - corner.x <= tile, end.y - corner.y <= tile else { return nil }
+        let extent = end &- start
+        let area = RBRasterAxis.normalizedArea(UInt64(extent.x * extent.y), rounding: rounding)
+        let horizontalNeighbor = points[0].y == a.y ? 1 : 2
+        let transposed = uv[0].x == uv[horizontalNeighbor].x
+
+        // Each triangle starts from its topmost, then leftmost vertex.
+        func earlier(_ i: Int, _ j: Int) -> Int {
+            (points[i].y, points[i].x) < (points[j].y, points[j].x) ? i : j
+        }
+        let diagonal = earlier(1, 2)
+        let anchors = [earlier(0, diagonal), earlier(3, diagonal)]
+
+        func axes(_ component: Int) -> [TileAxis]? {
+            let axis = transposed ? 1 - component : component
+            for i in [0, 3] {
+                let source = points[i][axis] == a[axis] ? 1 : 2
+                guard uv[i][component] == uv[source][component] else { return nil }
+            }
+            let delta = a[axis] < b[axis] ? uv[2][component] - uv[1][component]
+                                          : uv[1][component] - uv[2][component]
+            let edge = UInt64(extent[1 - axis])
+            guard let rate = RBRasterAxis.prepare(delta: delta, perpendicular: edge, area: area) else { return nil }
+            var values: [TileAxis] = []
+            for index in anchors {
+                guard let value = TileAxis(rate, distance: corner[axis] - points[index][axis],
+                                           anchor: uv[index][component]) else { return nil }
+                values.append(value)
+            }
+            return values
+        }
+        guard let u = axes(0), let v = axes(1) else { return nil }
+        return zip(u, v).map { x, y in
+            ImageTilePlane(origin: SIMD2(x.origin, y.origin), step: SIMD2(x.step, y.step),
+                           exponent: SIMD2(x.exponent, y.exponent), transposed: transposed)
+        }
+    }
+}

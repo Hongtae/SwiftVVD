@@ -847,6 +847,17 @@ extension GraphicsContext {
                            SIMD2(-halfWidth + insets.w, 0.5 - insets.w)),
                 ]
             }
+            if var resized = mapping, resized.mode == 0 || resized.mode == 2,
+               image.interpolation == .low, lowering.extraIndices.isEmpty,
+               let plane = RBPrimitiveRaster.exactImageTilePlane(for: primitiveVertices, in: viewport) {
+                // Stretch caps and whole-image repeats can be discontinuous
+                // at the center. Keep the vertex rounding before the lookup.
+                resized.orientationX = plane.x
+                resized.orientationY = plane.y
+                resized.orientationOffset = plane.offset
+                mapping = resized
+                rasterPaintOrigin = plane.origin
+            }
             primitiveIndexDraws = drawingBackend.renderFrame.device.primitiveIndexDraws(
                 hasInnerMesh: !lowering.extraIndices.isEmpty)
             let constants = (lowering.edges.x, lowering.edges.y,

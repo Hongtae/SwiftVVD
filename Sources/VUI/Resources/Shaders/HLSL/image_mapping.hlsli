@@ -30,8 +30,12 @@ struct Constants
 
 float2 imageCoordinate(float2 coordinate)
 {
-    coordinate = mad(coordinate.x, constants.orientationX,
-                     mad(coordinate.y, constants.orientationY, constants.orientationOffset));
+#ifdef IMAGE_TILE_PLANE
+    // Prepared tile coordinates already include the paint orientation.
+    if ((constants.flags & (1u << 17)) == 0)
+#endif
+        coordinate = mad(coordinate.x, constants.orientationX,
+                         mad(coordinate.y, constants.orientationY, constants.orientationOffset));
     float2 uv = coordinate;
     if (constants.mode == 2)
         uv = frac(uv);

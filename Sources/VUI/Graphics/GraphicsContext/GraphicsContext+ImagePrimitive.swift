@@ -65,12 +65,25 @@ extension GraphicsContext {
               !lowering.drawBounds.isEmpty
         else { return false }
         let matrix = transform.concatenating(viewTransform)
-        let origin = Vector2(lowering.frame.minX, lowering.frame.minY)
-            .applying(matrix).float2
-        let axisX = SIMD2(Float(lowering.frame.width * matrix.a),
-                          Float(lowering.frame.width * matrix.b))
-        let axisY = SIMD2(Float(lowering.frame.height * matrix.c),
-                          Float(lowering.frame.height * matrix.d))
+        let frame = lowering.frame
+        let origin: Float2
+        if frame.size.width < 0 || frame.size.height < 0 {
+            // A reversed strip starts at the authored origin. Round that
+            // endpoint in the framebuffer before converting to clip space.
+            let clipToPixel = CGAffineTransform(a: viewport.width * 0.5, b: 0,
+                c: 0, d: -viewport.height * 0.5, tx: viewport.midX, ty: viewport.midY)
+            let pixels = transform.concatenating(viewTransform.concatenating(clipToPixel))
+            let x = Float(pixels.tx.addingProduct(pixels.a, frame.origin.x)
+                .addingProduct(pixels.c, frame.origin.y)) - Float(viewport.minX)
+            let y = Float(pixels.ty.addingProduct(pixels.b, frame.origin.x)
+                .addingProduct(pixels.d, frame.origin.y)) - Float(viewport.minY)
+            origin = (Float(-1).addingProduct(x, Float(2 / viewport.width)),
+                      Float(1).addingProduct(y, Float(-2 / viewport.height)))
+        } else {
+            origin = Vector2(frame.origin.x, frame.origin.y).applying(matrix).float2
+        }
+        let axisX = SIMD2(Float(frame.size.width * matrix.a), Float(frame.size.width * matrix.b))
+        let axisY = SIMD2(Float(frame.size.height * matrix.c), Float(frame.size.height * matrix.d))
         let imageMatrix = imagePaintTransform(RBFill.Image.imageTransform(image.image, in: rect))
         let unitWidth = lowering.expandedWidth * lowering.reciprocalHeight
         func vertex(_ x: Float, _ y: Float) -> _Vertex {
@@ -109,6 +122,7 @@ extension GraphicsContext {
         }
         var mapping = ImageTextureMapping(image: image, frame: rect)
         if let usesImageAlpha { mapping.usesImageAlpha = usesImageAlpha ? 1 : 0 }
+        let hasCenter = mapping.firstCaps.x < mapping.lastCaps.x && mapping.firstCaps.y < mapping.lastCaps.y
         // When a tilted tiled image meets an existing coverage mask, its
         // paint plane supplies the sample coordinate independently of the
         // expanded mesh used to combine the coverages.
@@ -122,17 +136,15 @@ extension GraphicsContext {
         var rasterViewport: CGRect?
         let paintOrigin = CGPoint(x: clip.midX, y: clip.midY)
         var rasterPaintPlanes: [RBPrimitiveRaster.ImagePaintPlane]?
-        // A clipped edge can move the interpolated coordinate across a tile
-        // boundary. Cut the triangles before snapping their new endpoints so
-        // the backend interpolates from the same raster positions. Ordinary
-        // linear draws can expand the viewport while their vertices stay
-        // inside the guard planes. Larger ordinary quads keep native clipping.
-        if !inverse, (clipOpacity == nil || mapping.mode == 1),
+        // Clip forward masks before snapping coverage endpoints, including
+        // stretches whose paint is remapped later. Tiles also need a plane
+        // for each triangle to preserve the repeat boundary in either polarity.
+        if mapping.mode == 1 || !inverse,
            image.image.interpolation == .low, !evaluatesPaintPlane,
            let expanded = RBPrimitiveRaster.guardViewport(for: authored, in: viewport,
                                                           onlyWithinGuardBand: clipOpacity == nil) {
             let guardedTile = clipOpacity != nil && mapping.mode == 1
-            let polygons = guardedTile
+            let polygons = clipOpacity != nil
                 ? RBPrimitiveRaster.guardClippedImageTile(authored, viewport: viewport, rasterViewport: expanded)
                 : RBPrimitiveRaster.guardClippedPolygons(authored, triangles: [[0, 1, 2], [2, 1, 3]],
                     viewport: viewport, rasterViewport: expanded)
@@ -155,18 +167,32 @@ extension GraphicsContext {
                 return vertex
             }
             if raster != viewport { rasterViewport = raster }
+            // An interior stretch can land exactly between two filter weights.
+            // Evaluate its paint on the snapped triangle before applying the
+            // caps. A collapsed center requires the original triangle's
+            // fixed-point coordinates at the discontinuity.
+            if mapping.mode == 0, hasCenter, !softwareCompositing {
+                rasterPaintPlanes = RBPrimitiveRaster.imagePaintPlanes(
+                    for: vertices, in: raster, origin: paintOrigin)
+            }
         }
 
         let hasUniformScale = abs(pixelTransform.a) + abs(pixelTransform.b) ==
             abs(pixelTransform.c) + abs(pixelTransform.d)
-        if clipOpacity == nil, mapping.mode == 1, image.image.interpolation == .low,
-           isAxisAligned, hasUniformScale, !softwareCompositing {
-            // Use the common pixel-center plane for uniformly scaled axes.
-            // Unequal scales can place its rounded coordinate on the other
-            // side of a tile boundary from the rasterizer's interpolant.
-            rasterPaintPlanes = RBPrimitiveRaster.imagePaintPlanes(
-                for: vertices, in: rasterViewport ?? viewport,
-                origin: paintOrigin)
+        let linearRGBA8 = RenderBackend.usesRGBA8LinearFiltering(
+            source.gpuTexture, interpolation: image.image.interpolation)
+        var tilePlanes: [RBPrimitiveRaster.ImageTilePlane]?
+        let collapsedStretch = mapping.mode == 0 && !hasCenter
+        if clipOpacity == nil, mapping.mode == 1 || collapsedStretch, image.image.interpolation == .low,
+           isAxisAligned, !softwareCompositing {
+            if mapping.mode == 1, hasUniformScale, image.image.scale == 1 {
+                rasterPaintPlanes = RBPrimitiveRaster.imagePaintPlanes(
+                    for: vertices, in: rasterViewport ?? viewport, origin: paintOrigin)
+            } else if linearRGBA8, authored.allSatisfy({ abs($0.position.0) <= 1 && abs($0.position.1) <= 1 }) {
+                // At a cap or repeat boundary, the last bit can select a
+                // different texel. Use the original strip and its snapped area.
+                tilePlanes = RBPrimitiveRaster.imageTilePlanes(for: vertices, in: rasterViewport ?? viewport)
+            }
         }
         let prepared = source
         guard prepared.gpuTexture != nil || deviceResources.device.features.contains(.nullResourceBindings),
@@ -218,11 +244,11 @@ extension GraphicsContext {
         }
         let conversion: UInt32 = sourceColorSpace == renderTargets.colorSpace ? 0
             : (8 | (renderTargets.colorSpace == .linearSRGB ? 16 : 0))
-        let flags: UInt32 = (style.isAntialiased ? 1 : 0)
+        let tileFlags: UInt32 = tilePlanes.map { (1 << 17) | ($0[0].transposed ? 1 << 18 : 0) } ?? 0
+        let flags: UInt32 = tileFlags | (style.isAntialiased ? 1 : 0)
             | (clipOpacity != nil ? 2 : 0) | (inverse ? 4 : 0)
             | conversion
-            | (RenderBackend.usesRGBA8LinearFiltering(prepared.gpuTexture,
-                interpolation: image.image.interpolation) ? 128 : 0)
+            | (linearRGBA8 ? 128 : 0)
             | (compositing.map { UInt32($0.rawValue) << 8 } ?? 0)
             | (evaluatesPaintPlane || rasterPaintPlanes != nil ? 1 << 16 : 0)
         let constants = (tint.float4, lowering.edges.x, lowering.edges.y,
@@ -246,7 +272,21 @@ extension GraphicsContext {
         if let rasterViewport {
             RBPrimitiveRaster.setViewport(rasterViewport, on: encoder)
         }
-        if let rasterPaintPlanes {
+        if let tilePlanes {
+            // Orientation is already in the vertex UVs. The unused affine
+            // slots carry the signed fixed-point plane.
+            let shared = tilePlanes[0] == tilePlanes[1]
+            for (first, plane) in tilePlanes.prefix(shared ? 1 : 2).enumerated() {
+                mapping.orientationX = unsafeBitCast(plane.origin, to: SIMD2<Float>.self)
+                mapping.orientationY = unsafeBitCast(plane.step, to: SIMD2<Float>.self)
+                mapping.orientationOffset = unsafeBitCast(plane.exponent, to: SIMD2<Float>.self)
+                withUnsafeBytes(of: mapping) {
+                    encoder.pushConstant(stages: .fragment, offset: 0, data: $0)
+                }
+                encoder.draw(vertexStart: first, vertexCount: shared ? 4 : 3,
+                             instanceCount: 1, baseInstance: 0)
+            }
+        } else if let rasterPaintPlanes {
             // Coverage still interpolates over the original vertices. A
             // four-vertex strip can keep one draw if both paint planes agree.
             let first = rasterPaintPlanes.first
