@@ -793,6 +793,7 @@ extension GraphicsContext {
         var primitiveVertices: [_PrimitiveGradientVertex] = []
         var primitiveIndexDraws: [(region: RBBufferRegion, count: Int)] = []
         var primitiveConstants: Data?
+        var capsulePlane: RBCapsuleCoveragePlane?
         if let primitive {
             guard valid else { return false }
             let pixels = CGAffineTransform(scaleX: CGFloat(primitive.aspect), y: 1)
@@ -833,6 +834,11 @@ extension GraphicsContext {
                     primitivePosition: local ?? SIMD2((u - 0.5) * unitWidth, v - 0.5))
             }
             primitiveVertices = [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)]
+            if primitive.strokeLine?.cap == .round, lowering.kind == 3, lowering.mode == 1,
+               !primitive.isAntialiased, lowering.innerInsets == .zero, renderPass.sampleCount == 1 {
+                capsulePlane = RBCapsuleCoveragePlane.prepare(primitiveVertices.map(\.position),
+                                                              viewport: viewport)
+            }
             if lowering.innerInsets != .zero {
                 let insets = lowering.innerInsets
                 let halfWidth = unitWidth * 0.5
@@ -861,12 +867,14 @@ extension GraphicsContext {
             primitiveIndexDraws = drawingBackend.renderFrame.device.primitiveIndexDraws(
                 hasInnerMesh: !lowering.extraIndices.isEmpty)
             let constants = (lowering.edges.x, lowering.edges.y,
-                             lowering.cornerRadii.x, lowering.cornerRadii.y,
-                             lowering.cornerRadii.z, lowering.cornerRadii.w,
+                             lowering.cornerRadii.x, capsulePlane?.first ?? lowering.cornerRadii.y,
+                             capsulePlane?.last ?? lowering.cornerRadii.z, lowering.cornerRadii.w,
                              lowering.alpha, lowering.kind)
             primitiveConstants = withUnsafeBytes(of: constants) { Data($0) }
         }
-        guard let renderState = deviceResources.renderState(frame: drawingBackend.renderFrame, shader: primitive == nil ? .tiledImage : .tiledImagePrimitive,
+        let shader: _Shader = primitive == nil ? .tiledImage :
+            capsulePlane == nil ? .tiledImagePrimitive : .tiledImageCapsule
+        guard let renderState = deviceResources.renderState(frame: drawingBackend.renderFrame, shader: shader,
                   colorFormat: renderPass.colorFormat, depthFormat: renderPass.depthFormat,
                   blendState: blendState, sampleCount: renderPass.sampleCount),
               let depth = deviceResources.depthStencilState(stencil),
@@ -898,6 +906,16 @@ extension GraphicsContext {
         encoder.setResource(bindingSet1, index: 0)
         withUnsafeBytes(of: constants) {
             encoder.pushConstant(stages: .fragment, offset: 0, data: $0)
+        }
+        if let samples = capsulePlane?.samples {
+            guard let slice = samples.withUnsafeBytes({
+                uploadBufferArena.copyTransport($0, alignment: 256)
+            }), let binding = deviceResources.device.makeShaderBindingSet(layout: .init(bindings: [
+                .init(binding: 0, type: .storageBuffer, arrayLength: 1)
+            ])) else { return false }
+            binding.setBuffer(slice.buffer, offset: slice.offset,
+                              length: samples.count * MemoryLayout<UInt32>.stride, binding: 0)
+            encoder.setResource(binding, index: 1)
         }
         if let primitiveConstants {
             primitiveConstants.withUnsafeBytes {

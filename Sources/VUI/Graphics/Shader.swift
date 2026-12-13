@@ -748,10 +748,17 @@ extension GraphicsContext {
             vertices = mesh
             primitiveIndexDraws = drawingBackend.renderFrame.device.primitiveIndexDraws(
                 hasInnerMesh: lowering.innerInsets != .zero)
-            primitiveCoverage = [SIMD4(lowering.edges.x, lowering.edges.y,
-                                    lowering.cornerRadii.x, lowering.alpha),
-                              SIMD4(Float(lowering.kind), Float(lowering.mode), 0, 0),
-                              lowering.cornerRadii]
+            var payload = [SIMD4(lowering.edges.x, lowering.edges.y,
+                                 lowering.cornerRadii.x, lowering.alpha),
+                           SIMD4(Float(lowering.kind), Float(lowering.mode), 0, 0),
+                           lowering.cornerRadii]
+            if primitive.strokeLine?.cap == .round, lowering.kind == 3, lowering.mode == 1,
+               lowering.innerInsets == .zero, renderPass.sampleCount == 1,
+               let plane = RBCapsuleCoveragePlane.prepare(mesh.map { SIMD2($0.position.0, $0.position.1) },
+                                                          viewport: viewport) {
+                plane.append(to: &payload)
+            }
+            primitiveCoverage = payload
         } else if let bounds = geometryBounds {
             // Hard rectangular coverage retains its own plane. Evaluate the
             // pixel affine transform before narrowing to Float and applying

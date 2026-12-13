@@ -222,7 +222,7 @@ class RenderDeviceResources {
             pipelineDescriptor.vertexDescriptor.layouts = [
                 .init(stepRate: .instance, stride: MemoryLayout<StrokeInstance>.stride)
             ]
-        } else if rs.shader.isPrimitiveGradient || rs.shader == .tiledImagePrimitive {
+        } else if rs.shader.isPrimitiveGradient || rs.shader == .tiledImagePrimitive || rs.shader == .tiledImageCapsule {
             pipelineDescriptor.vertexDescriptor.attributes = (0..<3).map { index in
                 .init(format: .float2, offset: index * MemoryLayout<SIMD2<Float>>.stride,
                       bufferIndex: 0, location: index)
@@ -293,6 +293,7 @@ class RenderDeviceResources {
                 rs.shader == .taskColorMatrix || rs.shader == .taskResolveAlpha || rs.shader == .taskThreshold || rs.shader == .taskThresholdNeighbors || rs.shader == .textureThreshold || rs.shader == .textureThresholdMasked ||
                 rs.shader == .imageCoverageMask ||
                 rs.shader == .tiledImagePrimitive ||
+                rs.shader == .tiledImageCapsule ||
                 rs.shader == .passPlane || rs.shader == .passPlaneSourceOver ||
                 rs.shader == .layerPlane ||
                 rs.shader == .layerThreshold ||

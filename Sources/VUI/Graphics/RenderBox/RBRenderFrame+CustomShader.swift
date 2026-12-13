@@ -335,7 +335,13 @@ extension RBRenderFrame {
                 }
                 let geometry: (binding: Int, buffer: CustomBufferOperand)?
                 let entry = try ShaderLibrary.Storage.entryPoint(named: function.info.name, in: interface.shader)
-                if let primitiveCoverage {
+                if var primitiveCoverage {
+                    if !taskMasked, primitiveCoverage.count == 3, primitiveCoverage[1].x == 3 {
+                        // An unprepared capsule uses its varying. Supply a valid
+                        // row zero for the shader's unconditional buffer read.
+                        primitiveCoverage.append(.zero)
+                        primitiveCoverage.append(.zero)
+                    }
                     geometry = (1, try primitiveCoverage.withUnsafeBytes { try customBuffer($0, arena: uploadBufferArena) })
                 } else if entry.inputAttributes.contains(where: {
                     let attribute = interface.shader.inputAttributes[$0]

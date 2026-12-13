@@ -306,6 +306,9 @@ final class RBDefaultLibrary: Sendable {
         shaderFunctions[.tiledImagePrimitive] = ShaderFunctions(
             vertexFunction: try loadShader("primitive_image_line.vert"),
             fragmentFunction: try loadShader("primitive_image_line.frag"))
+        shaderFunctions[.tiledImageCapsule] = ShaderFunctions(
+            vertexFunction: try loadShader("primitive_image_line.vert"),
+            fragmentFunction: try loadShader("primitive_image_capsule.frag"))
         shaderFunctions[.resizableImage] = try loadFragmentFunction(
             "draw_resizable_image.frag")
         shaderFunctions[.projectiveImage] = ShaderFunctions(

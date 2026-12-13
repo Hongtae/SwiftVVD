@@ -742,7 +742,7 @@ struct ShaderFragmentOutput {
                         Instruction(opcode: Op.decorate, operands: [position, 13])]
         appendEntryInterfaces([position], function: function)
         let pixelPosition: (input: Interface, pointer: UInt32)?
-        if kind == 3, preservesHalf, !masked {
+        if kind == 3, !masked {
             let pointer = type(Op.typePointer, [1, float4])
             let input = try fragmentPosition(function: function, interfaces: interfaces,
                                              float4: float4, pointer: pointer)
@@ -791,7 +791,20 @@ struct ShaderFragmentOutput {
             }
         }
         let storage: UInt32 = header[1] >= 0x00010300 ? 12 : 2
-        let block = declare(Op.typeStruct, [float4, float4, float4])
+        let rowArray: UInt32?
+        let block: UInt32
+        if pixelPosition != nil {
+            let array = declare(Op.typeRuntimeArray, [float])
+            annotations.append(Instruction(opcode: Op.decorate, operands: [array, 6, 4]))
+            rowArray = array
+            block = declare(Op.typeStruct, [float4, float4, float4, float4, array])
+            annotations.append(Instruction(opcode: Op.memberDecorate, operands: [block, 3, 35, 48]))
+            annotations.append(Instruction(opcode: Op.memberDecorate, operands: [block, 4, 35, 64]))
+        } else {
+            rowArray = nil
+            block = declare(Op.typeStruct, [float4, float4, float4])
+        }
+        let rowPointer = rowArray.map { _ in type(Op.typePointer, [storage, float]) }
         let pointer = type(Op.typePointer, [storage, block])
         let vectorPointer = type(Op.typePointer, [storage, float4])
         let geometry = allocateID()
@@ -899,18 +912,31 @@ struct ShaderFragmentOutput {
                 let cornersAddress = emit(Op.accessChain, vectorPointer, [geometry, two])
                 let corners = emit(Op.load, float4, [cornersAddress])
                 var coordinates = emit(Op.load, float2, [position])
-                if let pixelPosition {
+                if let pixelPosition, let rowPointer {
                     let input = pixelPosition.input
                     let address = input.member.map {
                         emit(Op.accessChain, pixelPosition.pointer, [input.variable, constant(uint, $0)])
                     } ?? input.variable
                     let pixel = emit(Op.load, float4, [address])
-                    let scale = component(mode, 3)
-                    let center = component(corners, 3)
-                    let relativeY = emit(Op.fSub, float, [component(pixel, 1), center])
-                    let pixelY = emit(Op.fMul, float, [relativeY, scale])
-                    let useVarying = emit(Op.fOrdEqual, boolean, [scale, zeroFloat])
-                    let y = emit(Op.select, float, [useVarying, component(coordinates, 1), pixelY])
+                    let fragY = component(pixel, 1)
+                    var y = component(coordinates, 1)
+                    if preservesHalf {
+                        let scale = component(mode, 3)
+                        let center = component(corners, 3)
+                        let relativeY = emit(Op.fSub, float, [fragY, center])
+                        let pixelY = emit(Op.fMul, float, [relativeY, scale])
+                        let useVarying = emit(Op.fOrdEqual, boolean, [scale, zeroFloat])
+                        y = emit(Op.select, float, [useVarying, y, pixelY])
+                    }
+                    let three = constant(uint, 3)
+                    let four = constant(uint, 4)
+                    let rowInfo = emit(Op.load, float4, [emit(Op.accessChain, vectorPointer, [geometry, three])])
+                    let row = emit(Op.fSub, float, [fragY, component(rowInfo, 0)])
+                    let clamped = emit(Op.extInst, float, [importID, 43, row, zeroFloat, component(rowInfo, 1)])
+                    let index = emit(Op.convertFToU, uint, [clamped])
+                    let prepared = emit(Op.load, float, [emit(Op.accessChain, rowPointer, [geometry, four, index])])
+                    let usePrepared = emit(Op.fOrdEqual, boolean, [component(rowInfo, 2), oneFloat])
+                    y = emit(Op.select, float, [usePrepared, prepared, y])
                     coordinates = emit(Op.compositeConstruct, float2, [component(coordinates, 0), y])
                 }
                 let absolute = emit(Op.extInst, float2, [importID, 4, coordinates])
@@ -1027,7 +1053,7 @@ struct ShaderFragmentOutput {
                     let width = emit(Op.fwidth, float, [distance])
                     let threshold = half(emit(Op.fMul, float, [half(width), halfFloat]))
                     var hardThreshold = threshold
-                    if kind == 3, preservesHalf, !masked {
+                    if kind == 3, !masked {
                         // Scaling the packed derivative retains the first Half
                         // rounding through the strict prepared-coverage test.
                         let pair = emit(Op.compositeConstruct, float2, [width, zeroFloat])

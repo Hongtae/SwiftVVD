@@ -98,6 +98,7 @@ enum _Shader {
     case imageClipInverse
     case tiledImage
     case tiledImagePrimitive
+    case tiledImageCapsule
     case resizableImage
     case projectiveImage
     case rcImage        // for glyph, single(red) channel texture

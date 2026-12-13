@@ -6,6 +6,10 @@
 //
 
 #include "primitive_distance.hlsli"
+#ifdef CAPSULE_ROWS
+#include "half_rounding.hlsli"
+[[vk::binding(0, 1)]] StructuredBuffer<float> capsulePlane;
+#endif
 
 struct FragmentInput {
     [[vk::location(0)]] noperspective float2 coordinate : TEXCOORD0;
@@ -54,10 +58,21 @@ float4 primitive_image_line(FragmentInput input, float4 position : SV_Position) 
         float area = saturate((overlap.x * overlap.y) / (footprint.x * footprint.y));
         shape = halfValue(halfValue(area) * shape);
     } else if (constants.kind != 1) {
-        float distance = primitiveDistance(constants.kind, input.primitivePosition, constants.edges,
+        float2 coordinate = input.primitivePosition;
+#ifdef CAPSULE_ROWS
+        // The round cap uses only radius zero. The next two words bound
+        // the prepared transverse samples, including derivative helpers.
+        uint row = uint(clamp(position.y - constants.cornerRadius1, 0, constants.cornerRadius2));
+        coordinate.y = capsulePlane[row];
+#endif
+        float distance = primitiveDistance(constants.kind, coordinate, constants.edges,
             float4(constants.cornerRadius0, constants.cornerRadius1,
                    constants.cornerRadius2, constants.cornerRadius3));
+#ifdef CAPSULE_ROWS
+        float threshold = round_to_half_rte(round_to_half_rte(fwidth(distance)) * 0.5);
+#else
         float threshold = halfValue(halfValue(fwidth(distance)) * 0.5);
+#endif
         float coverage;
         if ((constants.isMask & 4) != 0) {
             float t = halfValue(saturate(halfValue(threshold - halfValue(distance)) /

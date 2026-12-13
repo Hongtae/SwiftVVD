@@ -45,6 +45,28 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
         XCTAssertNil(prepare())
     }
 
+    func testHorizontalCapsuleRowsIncludeThePerpendicularSpan() throws {
+        let viewport = CGRect(x: 0, y: 0, width: 128, height: 128)
+        func rows(_ width: Float, _ skew: Float = 0) -> RBCapsuleCoveragePlane? {
+            let start = SIMD2<Float>(3.5, 3.5)
+            let u = SIMD2(width, skew), v = SIMD2<Float>(0, 3)
+            let clip = [start, start + u, start + u + v, start + v].map {
+                ($0 - SIMD2(repeating: 64)) / SIMD2(64, -64)
+            }
+            return RBCapsuleCoveragePlane.prepare(clip, viewport: viewport)
+        }
+        // The two contact rows have the same geometric distance. Their
+        // coordinates land on different sides of the strict threshold.
+        let narrow = try XCTUnwrap(rows(11))
+        let wide = try XCTUnwrap(rows(15))
+        XCTAssertEqual(narrow.first, 0)
+        XCTAssertEqual(wide.last, 31)
+        XCTAssertEqual(Array(narrow.samples[4...5]), [0xbe2aaaa5, 0x3e2aaab1])
+        XCTAssertEqual(Array(wide.samples[4...5]), [0xbe2aaaad, 0x3e2aaaa9])
+        XCTAssertNil(rows(15, 1))
+        XCTAssertNil(rows(0))
+    }
+
     func testPrimitiveShaderVariantsRequireBothDeviceFeatures() throws {
         #if canImport(Metal)
         defer { RBDevice.purgeSharedDevices() }
@@ -157,7 +179,7 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
                                    .primitiveColorHardAxis, .primitiveColorStroke,
                                    .primitiveColorInverse, .primitiveGroup, .primitiveLinearGradient,
                                    .primitiveRadialGradient, .primitiveRadial2Gradient,
-                                   .primitiveConicGradient, .tiledImagePrimitive] {
+                                   .primitiveConicGradient, .tiledImagePrimitive, .tiledImageCapsule] {
                 XCTAssertNotNil(deviceResources.renderState(shader: shader, colorFormat: .rgba8Unorm,
                     depthFormat: .invalid, blendState: .premultipliedAlphaBlend, sampleCount: 1))
             }

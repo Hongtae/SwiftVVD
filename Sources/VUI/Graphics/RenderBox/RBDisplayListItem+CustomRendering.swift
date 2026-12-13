@@ -158,9 +158,15 @@ private struct RBCustomPrimitiveDraw {
         }
         // Round coverage uses only the first radius. The fourth mode and
         // radius components carry the signed Y scale and center for a line.
-        constants = [SIMD4(lowering.edges.x, lowering.edges.y, lowering.cornerRadii.x, lowering.alpha),
-                     SIMD4(Float(lowering.kind), Float(lowering.mode), lowering.strokeRadius, inverseHeight),
-                     corners]
+        var payload = [SIMD4(lowering.edges.x, lowering.edges.y, lowering.cornerRadii.x, lowering.alpha),
+                       SIMD4(Float(lowering.kind), Float(lowering.mode), lowering.strokeRadius, inverseHeight),
+                       corners]
+        if reconstructsLineY, lowering.kind == 3, lowering.mode == 1, inset == .zero,
+           let plane = RBCapsuleCoveragePlane.prepare(mesh.map { SIMD2($0.position.0, $0.position.1) },
+                                                       viewport: rasterViewport ?? viewport) {
+            plane.append(to: &payload)
+        }
+        constants = payload
         hasInnerMesh = inset != .zero
         bounds = CGRect(x: Int(lowering.drawBounds.origin.x), y: Int(lowering.drawBounds.origin.y),
                         width: Int(lowering.drawBounds.size.x), height: Int(lowering.drawBounds.size.y))
