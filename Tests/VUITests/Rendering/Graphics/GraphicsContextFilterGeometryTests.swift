@@ -110,6 +110,8 @@ final class GraphicsContextFilterGeometryTests: XCTestCase {
     func testNeutralColorFiltersPreservePlacementWithOffsetsAndViewports() throws {
         let device = try makeDeviceContext()
         let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         let resolution = CGSize(width: 32, height: 32)
         for viewport in [CGRect(origin: .zero, size: resolution), CGRect(x: 3, y: 5, width: 24, height: 20)] {
             for scale in [CGFloat(1), 2] {
@@ -324,10 +326,27 @@ final class GraphicsContextFilterGeometryTests: XCTestCase {
         }
     }
 
+    func testFilterOutputRoundingRequiresSingleSampleRGBA8Replacement() {
+        for format in [PixelFormat.rgba8Unorm, .rgba16Float, .bgra8Unorm, .rgba8Unorm_srgb] {
+            for samples in [1, 4] {
+                let eligible = format == .rgba8Unorm && samples == 1
+                for clear in [false, true] {
+                    XCTAssertEqual(RenderBackend.roundsRGBA8FilterOutput(
+                        format: format, sampleCount: samples, blendState: .opaque,
+                        destinationIsClear: clear), eligible)
+                    XCTAssertEqual(RenderBackend.roundsRGBA8FilterOutput(
+                        format: format, sampleCount: samples, blendState: .premultipliedAlphaBlend,
+                        destinationIsClear: clear), eligible && clear)
+                }
+            }
+        }
+    }
+
     func testFullscreenFiltersPreserveVertexAndConstantBits() throws {
         let device = try makeDeviceContext()
         let context = try makeContext(device)
         let texture = try makeTexture(device.device, width: 17, height: 31)
+        XCTAssertEqual(context.sourceTexture.pixelFormat, .rgba8Unorm)
         var projective = ProjectionTransform()
         projective.m13 = 0.125
         projective.m23 = -0.0625
@@ -349,7 +368,9 @@ final class GraphicsContextFilterGeometryTests: XCTestCase {
                 let parameters = (0..<8).map { kernel.offsets[$0] } +
                     (0..<8).map { kernel.weights[$0] } +
                     [17, 31, pass % 2 == 0 ? 1 : 0, pass % 2 == 0 ? 0 : 1]
-                let flags = [kernel.pairCount, RenderBackend.usesRGBA8LinearFiltering(texture) ? 128 : UInt32(0)]
+                // Capture always uses an opaque, single-sample RGBA8 target.
+                let sampling: UInt32 = RenderBackend.usesRGBA8LinearFiltering(texture) ? 128 : 0
+                let flags = [kernel.pairCount, sampling | 8]
                 let constants = parameters.withUnsafeBytes { Array($0) } +
                     flags.withUnsafeBytes { Array($0) } +
                     Array(repeating: UInt8(0), count: 12)
@@ -459,6 +480,10 @@ final class GraphicsContextFilterGeometryTests: XCTestCase {
 
     func testFiltersPreserveSampledTintedBlendedAndMSAAOutputOnGPU() throws {
         let device = try makeDeviceContext()
+        // Reuse the device pipelines. Each sequence still owns its context and command buffer.
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         let textures = try makePatternTextures(device)
         for kind in 0..<3 {
             for msaa in [false, true] {
@@ -639,7 +664,10 @@ private extension GraphicsContext {
             (0..<8).map { kernel.weights[$0] } +
             [Float(texture.width), Float(texture.height),
              blurPass % 2 == 0 ? 1 : 0, blurPass % 2 == 0 ? 0 : 1]
-        let flags = [kernel.pairCount, RenderBackend.usesRGBA8LinearFiltering(texture) ? 128 : UInt32(0)]
+        let sampling: UInt32 = RenderBackend.usesRGBA8LinearFiltering(texture) ? 128 : 0
+        let replace = renderPass.colorFormat == .rgba8Unorm && renderPass.sampleCount == 1 &&
+            blendState == .opaque && options.isEmpty
+        let flags = [kernel.pairCount, sampling | (replace ? 8 : 0)]
         // These reference draws have no padded receiving-origin displacement
         // and use the uploaded texture coordinates (pixel sample scale zero).
         let blurParameters = parameters.withUnsafeBytes { Array($0) } +

@@ -423,14 +423,7 @@ extension RBDisplayList {
                 if let item = builder.mergeLayerItem(layer, inverse: false) {
                     layer.destroy()
                     let basis = layerTransform(using: transform)
-                    var result = tail
-                    var child = item.clip
-                    while let node = child {
-                        result = node.clip.copy(using: basis, tail: result, inverse: false)
-                        child = node.next
-                    }
-                    item.clip = nil
-                    item.applyTransform(basis, applyingOuterState: false)
+                    let result = transferClips(from: item, using: basis, tail: tail, inverse: false)
                     return transform.makeClipList(from: item, alpha: opacity, mode: mode, next: result)
                 }
             }
@@ -523,14 +516,7 @@ extension RBDisplayList {
                 if effect.isEmpty {
                     let simplified = builder.simplifyClipLayer(layer, inverse: copiedMode == 1)
                     if let item = simplified.item {
-                        var result = tail
-                        var child = item.clip
-                        while let node = child {
-                            result = node.clip.copy(using: basis, tail: result, inverse: false)
-                            child = node.next
-                        }
-                        item.clip = nil
-                        item.applyTransform(basis, applyingOuterState: false)
+                        let result = transferClips(from: item, using: basis, tail: tail, inverse: false)
                         return transform.makeClipList(from: item, alpha: opacity, mode: copiedMode, next: result)
                     }
                 }
@@ -559,14 +545,7 @@ extension RBDisplayList {
                    layer.flags == 0, let item = layer.singleItem as? LayerItem,
                    item.effect.projection != nil, item.layer?.flags == 0,
                    let extracted = builder.mergeLayerItem(layer, inverse: copiedMode == 1) {
-                    var result = tail
-                    var child = extracted.clip
-                    while let node = child {
-                        result = node.clip.copy(using: basis, tail: result, inverse: inverse)
-                        child = node.next
-                    }
-                    extracted.clip = nil
-                    extracted.applyTransform(basis, applyingOuterState: false)
+                    let result = transferClips(from: extracted, using: basis, tail: tail, inverse: inverse)
                     return transform.makeClipList(from: extracted, alpha: opacity, mode: copiedMode, next: result)
                 }
                 if effect.projection != nil {
@@ -724,14 +703,7 @@ extension RBDisplayList {
                 let basis = layerTransform(using: transform)
                 let simplified = builder.simplifyClipLayer(layer, inverse: inverse || mode == 1)
                 if let item = simplified.item {
-                    var result = tail
-                    var node = item.clip
-                    while let current = node {
-                        result = current.clip.copy(using: basis, tail: result, inverse: false)
-                        node = current.next
-                    }
-                    item.clip = nil
-                    item.applyTransform(basis, applyingOuterState: false)
+                    let result = transferClips(from: item, using: basis, tail: tail, inverse: false)
                     return transform.makeClipList(
                         from: item,
                         alpha: opacity,
@@ -769,7 +741,7 @@ extension RBDisplayList {
                   item.state.style == nil, item.state.blendMode == .normal,
                   (0...1).contains(item.state.opacity),
                   case let .fill(path, shading, _) = item.contents,
-                  shading.properties.count == 1, case let .color(color) = shading.properties[0],
+                  case let .color(color)? = shading.singleProperty,
                   RBCoverage.Primitive(path: path) != nil,
                   RBDisplayList.Style.isFiniteInvertible(item.state.transform)
             else { return retainedCopy(using: transform, tail: tail, inverse: inverse) }
@@ -798,15 +770,23 @@ extension RBDisplayList {
                 return retainedCopy(using: transform, tail: tail, inverse: inverse)
             }
             layer.destroy()
+            let result = transferClips(from: copiedItem, using: childTransform, tail: tail, inverse: false)
+            return transform.makeClipList(from: copiedItem, alpha: opacity, mode: mode, next: result)
+        }
+
+        // Transfer only the receiving copy's clips. Detach them before
+        // transforming the item so their geometry is transformed exactly once.
+        private func transferClips(from item: Item, using basis: CachedTransform,
+                                   tail: ClipList?, inverse: Bool) -> ClipList? {
             var result = tail
-            var child = copiedItem.clip
+            var child = item.clip
             while let node = child {
-                result = node.clip.copy(using: childTransform, tail: result, inverse: false)
+                result = node.clip.copy(using: basis, tail: result, inverse: inverse)
                 child = node.next
             }
-            copiedItem.clip = nil
-            copiedItem.applyTransform(childTransform, applyingOuterState: false)
-            return transform.makeClipList(from: copiedItem, alpha: opacity, mode: mode, next: result)
+            item.clip = nil
+            item.applyTransform(basis, applyingOuterState: false)
+            return result
         }
 
         private func layerTransform(using transform: CachedTransform) -> CachedTransform {

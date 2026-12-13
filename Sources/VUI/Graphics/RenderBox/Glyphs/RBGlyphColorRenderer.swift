@@ -128,7 +128,7 @@ struct RBGlyphColorRenderer {
 
 extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Glyphs, Fill == RBFill.Color {
     func canRenderGlyphs(options: RBDisplayList.RenderingOptions) -> Bool {
-        let pixels = transform.concatenating(options.transform).concatenating(options.pixels)
+        let pixels = options.pixelTransform(for: transform)
         let linear = SIMD4(Double(pixels.a), -Double(pixels.b), Double(pixels.c), -Double(pixels.d))
         guard style == nil, blendMode == .normal, coverage.mode == 0, coverage.renderingStyle == 0x43d,
               alpha.isFinite, (0...1).contains(alpha), fill.value.colorSpace == .sRGB,
@@ -165,9 +165,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Glyphs, Fill =
             preconditionFailure("A prepared Glyph Item requires its active task context.")
         }
         let options = context.pointee.task.options
-        var pixels = transform.concatenating(options.transform).concatenating(options.pixels)
-        pixels.tx += CGFloat(offset.x)
-        pixels.ty += CGFloat(offset.y)
+        let pixels = options.pixelTransform(for: transform, offset: offset)
         var paint = fill
         let opacity = alpha * Float16(options.opacity)
         paint.value.components.w = Float(Float16(paint.value.components.w) * opacity)

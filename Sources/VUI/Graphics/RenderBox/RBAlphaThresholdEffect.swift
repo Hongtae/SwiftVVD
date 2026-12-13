@@ -17,6 +17,15 @@ struct RBAlphaThresholdEffect {
     var scale: Float { maximum == .infinity ? 1 : 1 / (max(minimum, maximum) - minimum) }
     var bias: Float { -minimum * scale }
 
+    var premultipliedTint: SIMD4<Float> {
+        let rgba = color.components
+        let alpha = Float(Float16(rgba.w))
+        return SIMD4(
+            Float(Float16(Float(Float16(rgba.x)) * alpha)),
+            Float(Float16(Float(Float16(rgba.y)) * alpha)),
+            Float(Float16(Float(Float16(rgba.z)) * alpha)), alpha)
+    }
+
     func bounds(_ bounds: CGRect) -> CGRect {
         guard minimum < maximum else { return .null }
         return minimum < 0 ? .infinite : bounds
@@ -37,14 +46,8 @@ struct RBAlphaThresholdEffect {
                         scissor: SIMD4<UInt32>?, shader: _Shader,
                         isolatesDerivativeQuads: Bool = false,
                         predecessor: RBThresholdNeighborCoverage.Plane? = nil) -> Bool {
-        let rgba = color.components
-        let alpha = Float(Float16(rgba.w))
-        let tint = SIMD4(
-            Float(Float16(Float(Float16(rgba.x)) * alpha)),
-            Float(Float16(Float(Float16(rgba.y)) * alpha)),
-            Float(Float16(Float(Float16(rgba.z)) * alpha)), alpha)
         let sourceChannel: UInt32 = pass.usesScalarColor ? 0 : UInt32(channel)
-        let constants = (tint, scale, bias,
+        let constants = (premultipliedTint, scale, bias,
                          UInt32(maximum == .infinity ? 1 : 0),
                          sourceChannel | (pass.usesScalarColor ? 4 : 0))
         var data = withUnsafeBytes(of: constants) { Data($0) }

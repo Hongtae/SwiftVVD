@@ -150,9 +150,7 @@ extension GraphicsContext {
             default: return false
             }
         }) else { return false }
-        let clipToPixels = CGAffineTransform(
-            a: viewport.width * 0.5, b: 0,
-            c: 0, d: -viewport.height * 0.5, tx: viewport.midX, ty: viewport.midY)
+        let clipToPixels = RBAffineTransform.clipToPixels(in: viewport)
         let worldToPixels = viewTransform.concatenating(clipToPixels)
         let worldBounds = bounds.applying(transform)
         let sourcePixels = worldBounds.applying(worldToPixels)

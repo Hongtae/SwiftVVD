@@ -52,7 +52,7 @@ final class RenderBackend {
     let usesSuppliedColorFormat: Bool
     let initialColorFormat: PixelFormat
     let colorInfo: RenderColorInfo
-    var colorMatrixBindings: ShaderBindingSet?
+    private var colorMatrixBindings: ShaderBindingSet?
     let renderTargets: RenderTargetSet
     var commandBuffer: CommandBuffer { renderFrame.commandBuffer! }
     let deviceResources: RenderDeviceResources
@@ -198,33 +198,13 @@ final class RenderBackend {
                            fragmentConstants: UnsafeRawBufferPointer? = nil,
                            bindsTexture: Bool = false,
                            bindings: ShaderBindingSet? = nil) -> Bool {
-        assert(shader != .stencil) // .stencil uses a different vertex format.
-
-        if vertices.isEmpty { return false }
         guard !bindsTexture || texture != nil ||
               deviceResources.device.features.contains(.nullResourceBindings) else { return false }
 
-        guard let renderState = deviceResources.renderState(frame: renderFrame,
-            shader: shader,
-            colorFormat: renderPass.colorFormat,
-            depthFormat: renderPass.depthFormat,
-            blendState: blendState,
-            sampleCount: renderPass.sampleCount) else {
-            Log.err("RenderBackend error: deviceResources.renderState failed.")
-            return false
-        }
-        guard let depthState = deviceResources.depthStencilState(stencil) else {
-            Log.err("RenderBackend error: deviceResources.depthStencilState failed.")
-            return false
-        }
-        guard let vertexBuffer = uploadBufferArena.copy(vertices) else {
-            Log.err("RenderBackend error: _makeBuffer failed.")
-            return false
-        }
-
+        guard let vertexBuffer = prepareDraw(renderPass: renderPass, shader: shader,
+                                             stencil: stencil, vertices: vertices,
+                                             blendState: blendState) else { return false }
         let encoder = renderPass.encoder
-        encoder.setRenderPipelineState(renderState)
-        encoder.setDepthStencilState(depthState)
         if let fragmentConstants {
             encoder.pushConstant(stages: .fragment, offset: 0,
                                  data: fragmentConstants)
@@ -236,17 +216,46 @@ final class RenderBackend {
             encoder.setResource(self.bindingSet1, index: 0)
         }
 
-        encoder.setCullMode(.none)
-        encoder.setVertexBuffer(
-            vertexBuffer.buffer,
-            offset: vertexBuffer.offset,
-            index: 0
-        )
-        encoder.draw(vertexStart: 0,
-                     vertexCount: vertices.count,
-                     instanceCount: 1,
-                     baseInstance: 0)
+        renderPass.drawTriangles(vertexBuffer, count: vertices.count)
         return true
     }
 
+    // The caller binds shader-specific resources after a successful upload.
+    func prepareDraw(renderPass: RenderCommandPass, shader: _Shader, stencil: _Stencil,
+                     vertices: [_Vertex], blendState: BlendState) -> RBBufferRegion? {
+        assert(shader != .stencil)
+        guard !vertices.isEmpty else { return nil }
+        guard let renderState = deviceResources.renderState(frame: renderFrame,
+            shader: shader,
+            colorFormat: renderPass.colorFormat,
+            depthFormat: renderPass.depthFormat,
+            blendState: blendState,
+            sampleCount: renderPass.sampleCount) else {
+            Log.err("RenderBackend error: deviceResources.renderState failed.")
+            return nil
+        }
+        guard let depthState = deviceResources.depthStencilState(stencil) else {
+            Log.err("RenderBackend error: deviceResources.depthStencilState failed.")
+            return nil
+        }
+        guard let vertexBuffer = uploadBufferArena.copy(vertices) else {
+            Log.err("RenderBackend error: _makeBuffer failed.")
+            return nil
+        }
+
+        let encoder = renderPass.encoder
+        encoder.setRenderPipelineState(renderState)
+        encoder.setDepthStencilState(depthState)
+        return vertexBuffer
+    }
+
+    func makeColorInputBindings() -> ShaderBindingSet? {
+        if colorMatrixBindings == nil {
+            colorMatrixBindings = deviceResources.makeColorMatrixBindings()
+        }
+        guard let bindings = colorMatrixBindings,
+              let buffer = colorInfo.makeBuffer(device: commandBuffer.device) else { return nil }
+        bindings.setBuffer(buffer, offset: 0, length: 16, binding: 1)
+        return bindings
+    }
 }

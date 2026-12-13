@@ -244,7 +244,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
               coverage.blurDistance == 0, coverage.strokeWidth.isFinite, coverage.strokeWidth >= 0,
               alpha.isFinite, (0...1).contains(alpha), fill.colorSpace == .sRGB,
               fill.canPrepareGeometry, options.viewport.origin == .zero else { return false }
-        let pixels = transform.concatenating(options.transform).concatenating(options.pixels)
+        let pixels = options.pixelTransform(for: transform)
         guard RBDisplayList.Style.isFiniteInvertible(pixels),
               fill.transform.map({ RBDisplayList.Style.isFiniteInvertible($0.pointee.cgAffineTransform) }) ?? true
         else { return false }
@@ -264,9 +264,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
             preconditionFailure("A Primitive item requires its active task and rendering parameters.")
         }
         let options = context.pointee.task.options
-        var pixels = transform.concatenating(options.transform).concatenating(options.pixels)
-        pixels.tx += CGFloat(offset.x)
-        pixels.ty += CGFloat(offset.y)
+        let pixels = options.pixelTransform(for: transform, offset: offset)
         return pass.renderPrimitive(coverage, gradient: fill, transform: pixels,
             alpha: Float(alpha * Float16(options.opacity)), masked: masked, blend: blend, params: params)
     }

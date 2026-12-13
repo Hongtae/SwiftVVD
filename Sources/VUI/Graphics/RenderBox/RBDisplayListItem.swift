@@ -260,7 +260,7 @@ extension RBDisplayList {
                 item = prepared
             } else if case let .text(drawing, shading) = recording.contents,
                case .glyphs = drawing.contents, let source = drawing.glyphSource,
-               shading.properties.count == 1, case .color = shading.properties[0],
+               case .color? = shading.singleProperty,
                let color = recording.color {
                 let sourceHeap = RBHeap.Storage.make(inlineCapacity: 256)
                 let coverage = source.makeCoverage(in: sourceHeap)
@@ -286,7 +286,7 @@ extension RBDisplayList {
                 item = GenericItem(coverage: coverage, fill: RBFill.Color(value: color),
                                    transform: state.transform, clip: state.clip)
             } else if case let .fill(path, shading, fillStyle) = recording.contents,
-               shading.properties.count == 1, case .color = shading.properties[0],
+               case .color? = shading.singleProperty,
                let color = recording.color, var coverage = RBCoverage.Primitive(path: path) {
                 coverage.mode = fillStyle.isAntialiased ? 0 : 1
                 item = GenericItem(coverage: coverage, fill: RBFill.Color(value: color),
@@ -294,7 +294,7 @@ extension RBDisplayList {
                 item.headerFlags |= 0x80
             } else if case let .fill(path, shading, fillStyle) = recording.contents,
                       case .path = path.storage,
-                      shading.properties.count == 1, case .color = shading.properties[0],
+                      case .color? = shading.singleProperty,
                       let color = recording.color {
                 item = GenericItem(coverage: RBCoverage.Path(path: path, style: fillStyle),
                     fill: RBFill.Color(value: color), transform: state.transform, clip: state.clip)

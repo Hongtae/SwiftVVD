@@ -179,28 +179,9 @@ struct RBPathFlattener {
                               start: SIMD2<Float>, end: SIMD2<Float>) -> Int {
         // Quantized reciprocal-root seeds retain the subdivision decision at
         // integer boundaries. Keep the same arithmetic on every backend.
-        func reciprocalRoot(_ value: Float) -> Float {
-            if value == 0 { return .infinity }
-            guard value > 0 else { return .nan }
-            if value.isInfinite { return 0 }
-            var exponent = Int((value.bitPattern >> 23) & 255)
-            var fraction = value.bitPattern & 0x7fffff
-            if exponent == 0 {
-                let shift = fraction.leadingZeroBitCount - 8
-                fraction = (fraction << shift) & 0x7fffff
-                exponent = 1 - shift
-            }
-            let midpoint = (Double(128 + (fraction >> 16)) + 0.5) /
-                (exponent & 1 == 1 ? 512 : 256)
-            let estimate = UInt32((256 / sqrt(midpoint)).rounded())
-            let seed = Float(bitPattern: UInt32((380 - exponent) / 2) << 23 |
-                             (estimate & 255) << 15)
-            let squared = seed * seed
-            let step = Float(3).addingProduct(-value, squared) * 0.5
-            return seed * step
-        }
         let squaredLength = curvature.x * curvature.x + curvature.y * curvature.y
-        let count = ceil(sqrt(factor / flatness) * reciprocalRoot(reciprocalRoot(squaredLength)))
+        let inverse = RBFloatMath.reciprocalRoot(squaredLength, steps: 1)
+        let count = ceil(sqrt(factor / flatness) * RBFloatMath.reciprocalRoot(inverse, steps: 1))
         guard count.isFinite else { return 0 }
         if count < 1 { return start == end ? 0 : 1 }
         return Int(min(count, 1024))

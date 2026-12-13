@@ -68,9 +68,7 @@ struct ImageTextureMapping {
 
 extension GraphicsContext {
     func imagePaintTransform(_ imageToUser: CGAffineTransform) -> CGAffineTransform {
-        let clipToPixel = CGAffineTransform(
-            a: viewport.width * 0.5, b: 0, c: 0, d: viewport.height * -0.5,
-            tx: viewport.midX, ty: viewport.midY)
+        let clipToPixel = RBAffineTransform.clipToPixels(in: viewport)
         let pixelTransform = transform.concatenating(viewTransform.concatenating(clipToPixel))
         let value = imageToUser.concatenating(pixelTransform)
         let determinant = value.a * value.d - value.b * value.c

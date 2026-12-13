@@ -176,8 +176,7 @@ extension RBDisplayList.Item {
                         "Color operations on these affine shadow options are not implemented.")
                     if case let .fill(path, shading, fillStyle) = contents {
                         guard shadow.radius > 0, fillStyle.isAntialiased, !fillStyle.isEOFilled,
-                              shading.properties.count == 1,
-                              case let .color(color) = shading.properties[0],
+                              case let .color(color)? = shading.singleProperty,
                               FilledPrimitive(path: path, color: color.resolve(in: state.environment))?.aspect == 1 else {
                             preconditionFailure("Color operations on this affine primitive shadow are not implemented.")
                         }

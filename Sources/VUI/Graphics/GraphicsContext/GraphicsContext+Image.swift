@@ -980,8 +980,7 @@ extension GraphicsContext {
 extension ImageDrawing {
     func tintColor(in environment: EnvironmentValues) -> BackendColor {
         guard let shading,
-              shading.properties.count == 1,
-              case let .color(color) = shading.properties[0] else {
+              case let .color(color)? = shading.singleProperty else {
             return .white
         }
         return color.backendColor(in: environment)

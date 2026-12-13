@@ -174,7 +174,7 @@ struct RBStrokeFlattener<Consumer: RBStrokeLineConsumer> {
         let b = (first - (second + second)) + end
         let curvature = SIMD2(max(abs(a.x), abs(b.x)), max(abs(a.y), abs(b.y)))
         let squared = curvature.x * curvature.x + curvature.y * curvature.y
-        let root = squared == 0 ? 0 : Self.reciprocalRoot(Self.reciprocalRoot(squared, steps: 1), steps: 1)
+        let root = squared == 0 ? 0 : RBFloatMath.reciprocalRoot(RBFloatMath.reciprocalRoot(squared, steps: 1), steps: 1)
         guard root.isFinite else { return false }
         let count = Int(min((root * countScale).rounded(.up), 1024))
         if count < 1, start == end { return true }
@@ -222,35 +222,10 @@ struct RBStrokeFlattener<Consumer: RBStrokeLineConsumer> {
         return true
     }
 
-    private static func reciprocalRoot(_ value: Float, steps: Int = 2) -> Float {
-        if value == 0 { return .infinity }
-        if value == .infinity { return 0 }
-        guard value > 0 && value.isFinite else { return .nan }
-        var exponent = Int(value.bitPattern >> 23)
-        var fraction = value.bitPattern & 0x7fffff
-        if exponent == 0 {
-            while fraction & 0x400000 == 0 {
-                fraction <<= 1
-                exponent -= 1
-            }
-            fraction = (fraction & 0x3fffff) << 1
-        }
-        let midpoint = exponent & 1 != 0
-            ? (128 + Int(fraction >> 16)) * 2 + 1
-            : ((256 + Int(fraction >> 15)) & ~1) * 2 + 2
-        let significand = Int((8192 / sqrt(Double(midpoint))).rounded())
-        var result = Float(bitPattern: UInt32((380 - exponent) / 2) << 23 |
-                           UInt32(significand - 256) << 15)
-        for _ in 0..<steps {
-            result *= Float(3).addingProduct(-value, result * result) * 0.5
-        }
-        return result
-    }
-
     private func limitedJoin(_ incoming: SIMD2<Float>, _ outgoing: SIMD2<Float>) -> Int16 {
         let a = incoming * incoming
         let b = outgoing * outgoing
-        let product = Self.reciprocalRoot(b.x + b.y) * Self.reciprocalRoot(a.x + a.y)
+        let product = RBFloatMath.reciprocalRoot(b.x + b.y) * RBFloatMath.reciprocalRoot(a.x + a.y)
         let cosine = ((incoming.x * outgoing.x) * product) + ((incoming.y * outgoing.y) * product)
         if cosine > 0.99 { return 1 }
         return (1 + cosine) * squaredMiterLimit < 2 ? 2 : 0

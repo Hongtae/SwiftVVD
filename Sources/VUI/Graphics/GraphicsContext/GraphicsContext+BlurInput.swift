@@ -21,16 +21,13 @@ extension GraphicsContext {
         let density = (axes.x + axes.y) * 0.5 * Float(contentScaleFactor)
         let scale = layerScale ?? style.filter.layerScale(density, minimum: minimumScale)
         guard scale.isFinite, scale > 0, scale <= 1 else { return false }
-        let clipToPixels = CGAffineTransform(
-            a: viewport.width * 0.5, b: 0,
-            c: 0, d: -viewport.height * 0.5,
-            tx: viewport.midX, ty: viewport.midY)
+        let clipToPixels = RBAffineTransform.clipToPixels(in: viewport)
         let worldToPixels = viewTransform.concatenating(clipToPixels)
         let worldToInput = worldToPixels.concatenating(
             CGAffineTransform(scaleX: CGFloat(scale), y: CGFloat(scale)))
         let inputBounds = bounds.applying(transform).applying(worldToInput)
         let radii = axes * (Float(contentScaleFactor) * scale * style.filter.radii)
-        let margin = SIMD2((radii.x * 2.8).rounded(.up), (radii.y * 2.8).rounded(.up))
+        let margin = RBFilter.GaussianBlur.pixelMargins(radii)
         let outputBounds = inputBounds.insetBy(dx: -CGFloat(margin.x), dy: -CGFloat(margin.y))
         let clip = style.clipBoundingRect.applying(worldToInput)
             .intersectionBounds(

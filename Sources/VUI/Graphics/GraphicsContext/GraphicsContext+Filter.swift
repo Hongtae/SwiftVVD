@@ -285,8 +285,8 @@ extension GraphicsContext {
     static func filterInputBounds(_ bounds: CGRect, style: RBDisplayList.Style) -> CGRect {
         if let blur = style as? RBDisplayList.FilterStyle<RBFilter.GaussianBlur> {
             guard !bounds.isNull, !bounds.isEmpty, !bounds.isInfinite else { return bounds }
-            let margin = SIMD2(max(0, (blur.filter.radii.x * 2.8).rounded(.up)),
-                               max(0, (blur.filter.radii.y * 2.8).rounded(.up)))
+            let margin = SIMD2(max(0, RBFilter.GaussianBlur.pixelMargin(blur.filter.radii.x)),
+                               max(0, RBFilter.GaussianBlur.pixelMargin(blur.filter.radii.y)))
             return CGRect(x: CGFloat(Float(bounds.minX) - margin.x),
                           y: CGFloat(Float(bounds.minY) - margin.y),
                           width: CGFloat(Float(bounds.width) + 2 * margin.x),
@@ -306,7 +306,7 @@ extension GraphicsContext {
             }
             return input.unapply(RBProjectionMatrix(matrix)) ? input.cgRect : RBRect.infinite.cgRect
         case let .blur(radius, _):
-            return RBDisplayList.Style.outset(bounds, by: max(0, (Float(radius) * 2.8).rounded(.up)))
+            return RBDisplayList.Style.outset(bounds, by: max(0, RBFilter.GaussianBlur.pixelMargin(Float(radius))))
         case let .shadow(_, radius, offset, _, options):
             let shadow = RBDisplayList.Style.outset(bounds, by: max(0, Float(radius) * 2.8),
                                                    offset: -offset)
@@ -459,9 +459,7 @@ extension GraphicsContext {
             guard renderBounds || storage.state.pointee.clipScissorRect != nil,
                   storage.state.pointee.maskTexture == nil,
                   !bounds.isNull, !bounds.isEmpty, !bounds.isInfinite else { return bounds }
-            let pixels = viewTransform.concatenating(CGAffineTransform(
-                a: viewport.width * 0.5, b: 0, c: 0, d: -viewport.height * 0.5,
-                tx: viewport.midX, ty: viewport.midY))
+            let pixels = viewTransform.concatenating(RBAffineTransform.clipToPixels(in: viewport))
             guard RBDisplayList.Style.isFiniteInvertible(pixels),
                   pixels.b == 0, pixels.c == 0 else { return bounds }
             return bounds.applying(pixels).integral.applying(pixels.inverted())
@@ -579,7 +577,7 @@ extension GraphicsContext {
                     bounds = options.contains(.shadowOnly) ? shadow : bounds.union(shadow)
                 }
             case let .blur(radius, _):
-                let amount = max(0, (Float(radius) * 2.8).rounded(.up))
+                let amount = max(0, RBFilter.GaussianBlur.pixelMargin(Float(radius)))
                 bounds = RBDisplayList.Style.outset(local, by: amount).applying(style.transform)
             case let .projectionTransform(matrix):
                 bounds = projectiveBounds(local, applying: matrix)?.applying(style.transform) ?? limit
@@ -639,9 +637,7 @@ extension GraphicsContext {
             else { return false }
             // A mask plane covers the receiver and supplies no finite item extent.
             let scissor = projectionInput.flatMap { bounds -> ScissorRect? in
-                let pixels = viewTransform.concatenating(CGAffineTransform(
-                    a: viewport.width * 0.5, b: 0, c: 0, d: -viewport.height * 0.5,
-                    tx: viewport.midX, ty: viewport.midY))
+                let pixels = viewTransform.concatenating(RBAffineTransform.clipToPixels(in: viewport))
                 var input = bounds.applying(pixels).integral
                 // A retained identity layer samples the source task's
                 // one-texel transparent border through the quadratic kernel.
@@ -765,7 +761,7 @@ extension GraphicsContext {
         let blurBounds = sourceBounds.map {
             let local = $0.applying(styleTransform.inverted())
             return RBDisplayList.Style.outset(
-                local, by: max(0, (Float(radius) * 2.8).rounded(.up))
+                local, by: max(0, RBFilter.GaussianBlur.pixelMargin(Float(radius)))
             )
             .applying(styleTransform)
         }
@@ -776,10 +772,7 @@ extension GraphicsContext {
 
     func filterScissorRect(bounds: CGRect) -> ScissorRect {
         guard !bounds.isEmpty else { return ScissorRect(x: 0, y: 0, width: 0, height: 0) }
-        let clipToPixels = CGAffineTransform(
-            a: viewport.width * 0.5, b: 0,
-            c: 0, d: -viewport.height * 0.5, tx: viewport.midX,
-            ty: viewport.midY)
+        let clipToPixels = RBAffineTransform.clipToPixels(in: viewport)
         let pixels = bounds.applying(viewTransform.concatenating(clipToPixels))
             .integral.intersectionBounds(viewport)
         if pixels.isNull || pixels.isEmpty {

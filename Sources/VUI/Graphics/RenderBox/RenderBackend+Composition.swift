@@ -146,48 +146,11 @@ extension RenderBackend {
             return false
         }
 
-        let makeVertex = { (x: Float, y: Float, u: Scalar, v: Scalar) in
-            _Vertex(position: (x, y),
-                    texcoord: (Float(u), Float(v)),
-                    color: color)
-        }
-
-        let invW = 1.0 / CGFloat(sourceDimensions.0)
-        let invH = 1.0 / CGFloat(sourceDimensions.1)
-        let u1 = textureFrame.minX * invW
-        let u2 = textureFrame.maxX * invW
-        let v1 = textureFrame.minY * invH
-        let v2 = textureFrame.maxY * invH
-        let bottomLeft = makeVertex(-1, -1, u1, v2)
-        let topLeft = makeVertex(-1, 1, u1, v1)
-        let bottomRight = makeVertex(1, -1, u2, v2)
-        let topRight = makeVertex(1, 1, u2, v1)
-        let vertices = [
-            bottomLeft, topLeft, bottomRight,
-            bottomRight, topLeft, topRight
-        ]
-
-        guard let renderState = deviceResources.renderState(frame: renderFrame,
-            shader: shader,
-            colorFormat: renderPass.colorFormat,
-            depthFormat: renderPass.depthFormat,
-            blendState: .opaque,
-            sampleCount: renderPass.sampleCount) else {
-            Log.err("RenderBackend error: deviceResources.renderState failed.")
-            return false
-        }
-        guard let depthState = deviceResources.depthStencilState(.ignore) else {
-            Log.err("RenderBackend error: deviceResources.depthStencilState failed.")
-            return false
-        }
-        guard let vertexBuffer = uploadBufferArena.copy(vertices) else {
-            Log.err("RenderBackend error: _makeBuffer failed.")
-            return false
-        }
-
+        let vertices = Self.textureQuad(source, source: textureFrame, color: color)
+        guard let vertexBuffer = prepareDraw(renderPass: renderPass, shader: shader,
+                                             stencil: .ignore, vertices: vertices,
+                                             blendState: .opaque) else { return false }
         let encoder = renderPass.encoder
-        encoder.setRenderPipelineState(renderState)
-        encoder.setDepthStencilState(depthState)
         self.bindingSet2.setTexture(source, binding: 0)
         self.bindingSet2.setTexture(backdrop, binding: 1)
         // An identity pixel map consumes the original texel without mixing
@@ -199,13 +162,7 @@ extension RenderBackend {
         encoder.setResource(self.bindingSet2, index: 0)
         if let coverage {
             if shader == .blendGradientCoverage {
-                if colorMatrixBindings == nil {
-                    colorMatrixBindings = deviceResources.makeColorMatrixBindings()
-                }
-                guard let bindings = colorMatrixBindings,
-                      let buffer = colorInfo.makeBuffer(device: commandBuffer.device)
-                else { return false }
-                bindings.setBuffer(buffer, offset: 0, length: 16, binding: 1)
+                guard let bindings = makeColorInputBindings() else { return false }
                 bindings.setTexture(coverage, binding: 0)
                 encoder.setResource(bindings, index: 1)
             } else {
@@ -214,17 +171,7 @@ extension RenderBackend {
             }
         }
 
-        encoder.setCullMode(.none)
-        encoder.setVertexBuffer(
-            vertexBuffer.buffer,
-            offset: vertexBuffer.offset,
-            index: 0
-        )
-
-        encoder.draw(vertexStart: 0,
-                     vertexCount: vertices.count,
-                     instanceCount: 1,
-                     baseInstance: 0)
+        renderPass.drawTriangles(vertexBuffer, count: vertices.count)
         return true
     }
 }

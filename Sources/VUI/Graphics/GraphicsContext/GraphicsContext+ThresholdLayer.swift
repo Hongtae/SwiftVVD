@@ -24,8 +24,7 @@ extension GraphicsContext {
             storage.state.pointee.maskTexture == nil,
             storage.state.pointee.clipScissorRect == nil,
             blendMode == .normal, opacity.isFinite, (0...1).contains(opacity),
-            shading.properties.count == 1,
-            case let .color(color) = shading.properties[0]
+            case let .color(color)? = shading.singleProperty
         else { return false }
         if fillStyle.isAntialiased, case .ellipse = path.storage,
            style.effect.minimum > 0, style.effect.canRenderPrepared, style.filterOptions.isEmpty,

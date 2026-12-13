@@ -29,7 +29,7 @@ extension RBDisplayList {
             let line = (coverage as? RBCoverage.Stroke<RBCoverage.StrokeablePath>).map {
                 $0.path.dash.isEmpty && $0.path.path.isSingleLine
             } == true
-            if shading.properties.count == 1, case .color = shading.properties[0],
+            if case .color? = shading.singleProperty,
                let color = recording.color, !line {
                 result = GenericItem(coverage: coverage.copy(in: heap), fill: RBFill.Color(value: color),
                     transform: state.transform, clip: state.clip)

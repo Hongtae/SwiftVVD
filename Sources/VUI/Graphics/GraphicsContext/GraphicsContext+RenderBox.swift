@@ -56,9 +56,7 @@ extension GraphicsContext {
                 .concatenating(CGAffineTransform(scaleX: contentScaleFactor, y: contentScaleFactor))
                 .concatenating(CGAffineTransform(translationX: viewport.minX, y: viewport.minY))
         } else {
-            pixels = viewTransform.concatenating(CGAffineTransform(
-                a: viewport.width * 0.5, b: 0, c: 0, d: -viewport.height * 0.5,
-                tx: viewport.midX, ty: viewport.midY))
+            pixels = viewTransform.concatenating(RBAffineTransform.clipToPixels(in: viewport))
         }
         let options = RBDisplayList.RenderingOptions(transform: transform, pixels: pixels,
             opacity: opacity, viewport: receiving, receiverClip: receiverClip)
@@ -231,7 +229,7 @@ extension GraphicsContext {
         var recording = RBDisplayList.Item.Recording(state: state,
             contents: .stroke(path, shading, style, isAntialiased: isAntialiased,
                               primitiveIsAntialiased: primitiveIsAntialiased), geometryBounds: bounds)
-        if shading.properties.count == 1, case let .color(color) = shading.properties[0] {
+        if case let .color(color)? = shading.singleProperty {
             recording.color = RecordedColor(color.resolveHDR(in: environment))
         } else if case let .resolved(.fillColor(paint)) = shading.storage {
             recording.color = paint.value
@@ -285,7 +283,7 @@ extension GraphicsContext {
     func drawGlyphRoot(_ drawing: TextDrawing, shading: Shading) -> Bool {
         guard drawing.glyphSource != nil, !drawing.clipBounds,
               case .glyphs = drawing.contents, storage.state.pointee.style == nil,
-              shading.properties.count == 1, case let .color(color) = shading.properties[0]
+              case let .color(color)? = shading.singleProperty
         else { return false }
         var state = DrawingState(self)
         state.transform = .identity
@@ -307,7 +305,7 @@ extension GraphicsContext {
         switch shading.storage {
         case .resolved(.fillGradient), .resolved(.fillColor), .resolved(.fillImage), .resolved(.tiledImage): break
         default:
-            guard shading.properties.count == 1, case .color = shading.properties[0] else { return false }
+            guard case .color? = shading.singleProperty else { return false }
         }
         var state = DrawingState(self)
         state.transform = .identity
@@ -316,7 +314,7 @@ extension GraphicsContext {
         state.style = nil
         var command = RBDisplayList.Item.Recording(state: state,
             contents: .fill(path, shading, style), geometryBounds: path.boundingBoxOfPath)
-        if shading.properties.count == 1, case let .color(color) = shading.properties[0] {
+        if case let .color(color)? = shading.singleProperty {
             command.color = RecordedColor(color.resolveHDR(in: environment))
         } else if case let .resolved(.fillColor(paint)) = shading.storage {
             command.color = paint.value
@@ -361,7 +359,7 @@ extension GraphicsContext {
             }
         }
         guard var coverage = RBCoverage.Primitive(path: path),
-              shading.properties.count == 1, case let .color(color) = shading.properties[0] else { return false }
+              case let .color(color)? = shading.singleProperty else { return false }
         coverage.mode = style.isAntialiased ? 0 : 1
         let paint = RecordedColor(color.resolveHDR(in: environment))
         let item = RBDisplayList.GenericItem(coverage: coverage, fill: RBFill.Color(value: paint),
@@ -462,7 +460,7 @@ extension GraphicsContext {
             source.appendItem(item)
             return layerReplayReceiver().drawPreparedRoot(source, sourceProfile: .init(rawValue: 0)) != .rejected
         }
-        guard shading.properties.count == 1, case let .color(color) = shading.properties[0] else { return false }
+        guard case let .color(color)? = shading.singleProperty else { return false }
         var coverage = RBCoverage.Primitive()
         coverage.kind = 1
         coverage.mode = 1

@@ -26,6 +26,24 @@ final class GraphicsContextPathAccumulatorTests: XCTestCase {
         }
     }
 
+    func testAdmissionAndSerializationShareGeometryChecks() {
+        let transforms = [CGAffineTransform.identity, CGAffineTransform(scaleX: 2, y: 2),
+                          CGAffineTransform(scaleX: 0, y: 1)]
+        let clips = [CGRect.infinite, CGRect(x: 5, y: 5, width: 12, height: 15),
+                     CGRect(x: -50, y: -50, width: 10, height: 10)]
+        for input in [Path(), path(0), path(1), path(2), path(3)] {
+            input.withRBPath { path in
+                for transform in transforms {
+                    for clip in clips {
+                        let accepted = RBPathAccumulator.canAccumulate(path, transform: transform, clip: clip)
+                        let buffer = RBPathAccumulator.buffer(for: path, transform: transform, clip: clip)
+                        XCTAssertEqual(accepted, buffer != nil)
+                    }
+                }
+            }
+        }
+    }
+
     func testUnsupportedBufferAndTransformKeepTheExistingRoute() {
         var long = Path()
         long.move(to: .zero)
@@ -47,6 +65,12 @@ final class GraphicsContextPathAccumulatorTests: XCTestCase {
         XCTAssertNotNil(RBPathAccumulator.buffer(for: polyline(8187), transform: .identity))
         // The committed bytes could fit, but the next edge's reserved capacity cannot.
         XCTAssertNil(RBPathAccumulator.buffer(for: polyline(8188), transform: .identity))
+        for count in [8187, 8188] {
+            polyline(count).withRBPath { path in
+                XCTAssertEqual(RBPathAccumulator.canAccumulate(path, transform: .identity, clip: .infinite),
+                               count == 8187)
+            }
+        }
     }
 
     func testCommittedRegionIsNotLimitedToTheMinimumAllocationRequest() throws {

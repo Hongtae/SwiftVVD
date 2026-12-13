@@ -8,6 +8,46 @@
 import Foundation
 
 enum RBFloatMath {
+    static func reciprocalRoot(_ value: Float, steps: Int = 2) -> Float {
+        if value == 0 { return .infinity }
+        if value == .infinity { return 0 }
+        guard value > 0 && value.isFinite else { return .nan }
+        return refinedInverseLength(value, steps: steps)
+    }
+
+    // Gradients use ordinary division for non-normal inputs. Stroke and
+    // path subdivision also refine positive subnormal lengths.
+    static func gradientInverseLength(_ squared: Float) -> Float {
+        guard squared.isNormal, squared > 0 else { return 1 / squared.squareRoot() }
+        return refinedInverseLength(squared, steps: 2)
+    }
+
+    // Retain the quantized seed and separately rounded square. Exact sqrt
+    // can shift cap endpoints, subdivision counts and periodic seams.
+    static func refinedInverseLength(_ value: Float, steps: Int) -> Float {
+        precondition(value > 0 && value.isFinite)
+        var exponent = Int(value.bitPattern >> 23)
+        var fraction = value.bitPattern & 0x7fffff
+        if exponent == 0 {
+            while fraction & 0x400000 == 0 {
+                fraction <<= 1
+                exponent -= 1
+            }
+            fraction = (fraction & 0x3fffff) << 1
+        }
+        let midpoint = exponent & 1 != 0
+            ? (128 + Int(fraction >> 16)) * 2 + 1
+            : ((256 + Int(fraction >> 15)) & ~1) * 2 + 2
+        let significand = Int((8192 / sqrt(Double(midpoint))).rounded())
+        var result = Float(bitPattern: UInt32((380 - exponent) / 2) << 23 |
+                           UInt32(significand - 256) << 15)
+        for _ in 0..<steps {
+            let square = result * result
+            result *= Float(3).addingProduct(-value, square) * 0.5
+        }
+        return result
+    }
+
     // Keep the estimate's sign for signed geometry extents, including zero
     // and infinity, before the two fused reciprocal corrections.
     static func reciprocal(_ value: Float) -> Float {

@@ -303,26 +303,7 @@ private func fused(_ sum: Point, _ a: Point, _ b: Point) -> Point {
 
 private func reciprocalRoot(_ value: Float) -> Float {
     guard value > 0, value.isFinite else { return 1 / value.squareRoot() }
-    var exponent = Int(value.bitPattern >> 23)
-    var fraction = value.bitPattern & 0x7fffff
-    if exponent == 0 {
-        while fraction & 0x400000 == 0 {
-            fraction <<= 1
-            exponent -= 1
-        }
-        fraction = (fraction & 0x3fffff) << 1
-    }
-    let midpoint = exponent & 1 != 0
-        ? (128 + Int(fraction >> 16)) * 2 + 1
-        : ((256 + Int(fraction >> 15)) & ~1) * 2 + 2
-    let significand = Int((8192 / sqrt(Double(midpoint))).rounded())
-    var result = Float(bitPattern: UInt32((380 - exponent) / 2) << 23 |
-                       UInt32(significand - 256) << 15)
-    for _ in 0..<2 {
-        let square = result * result
-        result *= Float(3).addingProduct(-value, square) * 0.5
-    }
-    return result
+    return RBFloatMath.refinedInverseLength(value, steps: 2)
 }
 
 private func norm(_ p: Point) -> Point {

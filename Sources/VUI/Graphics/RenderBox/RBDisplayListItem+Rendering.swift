@@ -499,9 +499,9 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == 
                   let value = fill.value.components[$0]
                   return value.isFinite && (0...1).contains(value)
               }), canRenderClips(options: options) else { return false }
-        let pixels = transform.concatenating(options.transform).concatenating(options.pixels)
+        let pixels = options.pixelTransform(for: transform)
         let basis = coverage.transform.map { $0.concatenating(pixels) } ?? pixels
-        return RBPathAccumulator.buffer(for: coverage.path, transform: basis, clip: options.viewport) != nil
+        return RBPathAccumulator.canAccumulate(coverage.path, transform: basis, clip: options.viewport)
     }
 
     func renderPath(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
@@ -512,9 +512,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == 
             preconditionFailure("A Path item requires its active task and rendering parameters.")
         }
         let options = context.pointee.task.options
-        var pixels = transform.concatenating(options.transform).concatenating(options.pixels)
-        pixels.tx += CGFloat(offset.x)
-        pixels.ty += CGFloat(offset.y)
+        let pixels = options.pixelTransform(for: transform, offset: offset)
         guard let immediate = RBPathImmediateRenderer(coverage: coverage, transform: pixels,
             pass: pass, arena: params.uploadBufferArena) else { return false }
         var color = fill
@@ -532,10 +530,10 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == 
               alpha.isFinite, (0...1).contains(alpha), fill.transform == nil, fill.colorSpace == .sRGB,
               options.viewport.origin == .zero, canRenderClips(options: options) else { return false }
         guard fill.canPrepareGeometry else { return false }
-        let pixels = transform.concatenating(options.transform).concatenating(options.pixels)
+        let pixels = options.pixelTransform(for: transform)
         let basis = coverage.transform.map { $0.concatenating(pixels) } ?? pixels
         guard RBDisplayList.Style.isFiniteInvertible(pixels) else { return false }
-        return RBPathAccumulator.buffer(for: coverage.path, transform: basis, clip: options.viewport) != nil
+        return RBPathAccumulator.canAccumulate(coverage.path, transform: basis, clip: options.viewport)
     }
 
     func renderGradient(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
@@ -546,9 +544,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == 
             preconditionFailure("A Path item requires its active task and rendering parameters.")
         }
         let options = context.pointee.task.options
-        var pixels = transform.concatenating(options.transform).concatenating(options.pixels)
-        pixels.tx += CGFloat(offset.x)
-        pixels.ty += CGFloat(offset.y)
+        let pixels = options.pixelTransform(for: transform, offset: offset)
         guard let immediate = RBPathImmediateRenderer(coverage: coverage, transform: pixels,
             pass: pass, arena: params.uploadBufferArena) else { return false }
         return immediate.render(fill, transform: RBAffineTransform(pixels),
@@ -567,7 +563,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Stroke<RBCover
                   let value = fill.value.components[$0]
                   return value.isFinite && (0...1).contains(value)
               }), canRenderClips(options: options) else { return false }
-        let pixels = transform.concatenating(options.transform).concatenating(options.pixels)
+        let pixels = options.pixelTransform(for: transform)
         guard RBDisplayList.Style.isFiniteInvertible(pixels) else { return false }
         return coverage.lines(transform: pixels, clip: RBRect(options.viewport)) != nil
     }
@@ -580,9 +576,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Stroke<RBCover
             preconditionFailure("A Stroke item requires its active task and rendering parameters.")
         }
         let options = context.pointee.task.options
-        var pixels = transform.concatenating(options.transform).concatenating(options.pixels)
-        pixels.tx += CGFloat(offset.x)
-        pixels.ty += CGFloat(offset.y)
+        let pixels = options.pixelTransform(for: transform, offset: offset)
         var color = fill
         color.value.components.w = Float(Float16(color.value.components.w) * (alpha * Float16(options.opacity)))
         return RBStroke.render(coverage: coverage, transform: pixels, color: color,
@@ -599,7 +593,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Stroke<RBCover
               fill.colorSpace == .sRGB, fill.stopStorage.count >= 2,
               fill.canPrepareGeometry,
               options.viewport.origin == .zero, canRenderClips(options: options) else { return false }
-        let pixels = transform.concatenating(options.transform).concatenating(options.pixels)
+        let pixels = options.pixelTransform(for: transform)
         guard RBDisplayList.Style.isFiniteInvertible(pixels) else { return false }
         return coverage.lines(transform: pixels, clip: RBRect(options.viewport)) != nil
     }
@@ -612,9 +606,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Stroke<RBCover
             preconditionFailure("A Stroke item requires its active task and rendering parameters.")
         }
         let options = context.pointee.task.options
-        var pixels = transform.concatenating(options.transform).concatenating(options.pixels)
-        pixels.tx += CGFloat(offset.x)
-        pixels.ty += CGFloat(offset.y)
+        let pixels = options.pixelTransform(for: transform, offset: offset)
         return RBStroke.render(coverage: coverage, transform: pixels, gradient: fill,
             alpha: Float(alpha * Float16(options.opacity)), masked: masked, blend: blend,
             in: pass, params: params)

@@ -8,6 +8,14 @@
 import Foundation
 
 struct RBAffineTransform: Equatable {
+    // Compose this last at each consumer. Precomposing the view and pixel
+    // transforms can change the rounded coordinate of a boundary.
+    static func clipToPixels(in viewport: CGRect) -> CGAffineTransform {
+        CGAffineTransform(a: viewport.width * 0.5, b: 0,
+                          c: 0, d: -viewport.height * 0.5,
+                          tx: viewport.midX, ty: viewport.midY)
+    }
+
     var x: SIMD2<Double>
     var y: SIMD2<Double>
     var origin: SIMD2<Double>

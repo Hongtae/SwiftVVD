@@ -60,15 +60,20 @@ struct RBColorInfo: Equatable {
     private mutating func includeColor(_ input: SIMD4<Float16>, colorSpace: RBColorSpace) {
         guard flags & 2 == 0 else { return }
         let linear = colorSpace == .linearSRGB
+        if Self.exceedsStandardRange(SIMD3(input.x, input.y, input.z), linear: linear) {
+            flags |= 2
+        }
+    }
+
+    // Each producer converts to its working space before classifying the
+    // rounded RGB components. Headroom and GPU publication stay independent.
+    static func exceedsStandardRange(_ rgb: SIMD3<Float16>, linear: Bool) -> Bool {
         let lower: SIMD3<Float16> = linear
             ? SIMD3(-0.050872802734375, -0.033111572265625, -0.0100250244140625)
             : SIMD3(-0.25, -0.199951171875, -0.0999755859375)
         let upper: SIMD3<Float16> = linear
             ? SIMD3(1.0693359375, 1.1171875, 1.0458984375)
             : SIMD3(1.0302734375, 1.0498046875, 1.01953125)
-        for index in 0..<3 where input[index] < lower[index] || input[index] > upper[index] {
-            flags |= 2
-            break
-        }
+        return (0..<3).contains { rgb[$0] < lower[$0] || rgb[$0] > upper[$0] }
     }
 }

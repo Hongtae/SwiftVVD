@@ -163,6 +163,15 @@ enum RBFilter {
         let options: GraphicsContext.BlurOptions
         var flags: UInt16 = 0
 
+        // Only the sampled Gaussian support rounds outward to whole pixels.
+        static func pixelMargin(_ radius: Float) -> Float {
+            (radius * 2.8).rounded(.up)
+        }
+
+        static func pixelMargins(_ radii: SIMD2<Float>) -> SIMD2<Float> {
+            SIMD2(pixelMargin(radii.x), pixelMargin(radii.y))
+        }
+
         init(radius: Float, options: GraphicsContext.BlurOptions) {
             radii = SIMD2(repeating: radius)
             self.options = options

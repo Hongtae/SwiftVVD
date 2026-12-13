@@ -104,8 +104,8 @@ struct RBPathAccumulator: RBPathFlattenedConsumer {
         maximumSubdivisionCount = max(maximumSubdivisionCount, count)
     }
 
-    private mutating func commitBuffer(bounds: CGRect, clip: CGRect) -> Buffer? {
-        guard fitsBuffer else { return nil }
+    private mutating func finishGeometry() -> Bool {
+        guard fitsBuffer else { return false }
         if curveMode && maximumSubdivisionCount == 1 {
             for (index, segment) in segments.enumerated() {
                 if index > 0 && segment.step == 0 { points.append(SIMD2(repeating: .infinity)) }
@@ -113,24 +113,30 @@ struct RBPathAccumulator: RBPathFlattenedConsumer {
             }
             curveMode = false
         }
+        if curveMode {
+            return !segments.isEmpty &&
+                segments.count * MemoryLayout<Segment>.stride <= Self.singleBufferCapacity
+        }
+        let byteCount = MemoryLayout<SIMD2<UInt32>>.size + points.count * MemoryLayout<SIMD2<Float>>.stride
+        return points.count > 1 && byteCount <= Self.singleBufferCapacity
+    }
+
+    private mutating func commitBuffer(bounds: CGRect, clip: CGRect) -> Buffer {
         let data: Data
         let edges: Int
         if curveMode {
-            guard !segments.isEmpty else { return nil }
             segments[0].first = UInt32(segments.count - 1)
             segments[0].step = Float(bitPattern: virtualCount)
             data = segments.withUnsafeBytes { Data($0) }
             edges = Int(virtualCount)
         } else {
-            guard points.count > 1 else { return nil }
             let header = [UInt32(points.count - 1), UInt32(0)]
             var bytes = header.withUnsafeBytes { Data($0) }
             bytes.append(points.withUnsafeBytes { Data($0) })
             data = bytes
             edges = points.count - 1
         }
-        // Larger paths retain the existing mask route until spilling is supported.
-        guard data.count <= Self.singleBufferCapacity else { return nil }
+        assert(data.count <= Self.singleBufferCapacity)
         return Buffer(data: data, edges: edges, containsLines: !curveMode,
                       bounds: bounds, clipBounds: clip)
     }
@@ -151,6 +157,18 @@ struct RBPathAccumulator: RBPathFlattenedConsumer {
     }
 
     mutating func accumulate(_ path: RBPath, transform: CGAffineTransform, clip: CGRect) -> Buffer? {
+        guard let bounds = prepare(path, transform: transform, clip: clip) else { return nil }
+        return commitBuffer(bounds: bounds, clip: clip)
+    }
+
+    // Admission needs the same clipping and capacity checks as the draw.
+    // Only the final pass owns serialized bytes and its actual pixel offset.
+    static func canAccumulate(_ path: RBPath, transform: CGAffineTransform, clip: CGRect) -> Bool {
+        var accumulator = Self()
+        return accumulator.prepare(path, transform: transform, clip: clip) != nil
+    }
+
+    private mutating func prepare(_ path: RBPath, transform: CGAffineTransform, clip: CGRect) -> CGRect? {
         guard RBDisplayList.Style.isFiniteInvertible(transform) else { return nil }
         path.forEach { element in
             switch element {
@@ -161,6 +179,6 @@ struct RBPathAccumulator: RBPathFlattenedConsumer {
         var flattener = RBPathFlattener()
         guard flattener.map(path, transform: transform, clip: clip, consumer: &self)
         else { return nil }
-        return commitBuffer(bounds: flattener.bounds, clip: clip)
+        return finishGeometry() ? flattener.bounds : nil
     }
 }

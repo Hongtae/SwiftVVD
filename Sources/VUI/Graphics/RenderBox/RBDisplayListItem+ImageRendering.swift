@@ -50,7 +50,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
               fill.tint.indices.allSatisfy({ fill.tint[$0].isFinite && (0...1).contains(fill.tint[$0]) }),
               RBDisplayList.Style.isFiniteInvertible(fill.transform),
               canRenderClips(options: options) else { return false }
-        let pixels = transform.concatenating(options.transform).concatenating(options.pixels)
+        let pixels = options.pixelTransform(for: transform)
         guard RBDisplayList.Style.isFiniteInvertible(pixels) else { return false }
         return coverage.lowering(pixelTransform:
             CGAffineTransform(scaleX: CGFloat(coverage.aspect), y: 1).concatenating(pixels),
@@ -66,9 +66,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         }
         guard let scissor = pass.scissor else { return true }
         let options = context.pointee.task.options
-        var pixels = transform.concatenating(options.transform).concatenating(options.pixels)
-        pixels.tx += CGFloat(offset.x)
-        pixels.ty += CGFloat(offset.y)
+        let pixels = options.pixelTransform(for: transform, offset: offset)
         let coverageOnly = blend.clipMode != nil
         let tint = fill.prepareTint(in: pass.colorSpace, alpha: alpha * (coverageOnly ? 1 : Float16(options.opacity)))
         guard let texture = state.preparedImage(for: self) else { return false }
@@ -140,10 +138,10 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == 
               [fill.window.origin.x, fill.window.origin.y, fill.window.size.x, fill.window.size.y].allSatisfy(\.isFinite),
               fill.window.size.x > 0, fill.window.size.y > 0,
               RBDisplayList.Style.isFiniteInvertible(fill.transform) else { return false }
-        let pixels = transform.concatenating(options.transform).concatenating(options.pixels)
+        let pixels = options.pixelTransform(for: transform)
         let basis = coverage.transform.map { $0.concatenating(pixels) } ?? pixels
         guard RBDisplayList.Style.isFiniteInvertible(pixels) else { return false }
-        return RBPathAccumulator.buffer(for: coverage.path, transform: basis, clip: options.viewport) != nil
+        return RBPathAccumulator.canAccumulate(coverage.path, transform: basis, clip: options.viewport)
     }
 
     func renderImage(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
@@ -154,9 +152,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == 
             preconditionFailure("A Path item requires its active task and rendering parameters.")
         }
         let options = context.pointee.task.options
-        var pixels = transform.concatenating(options.transform).concatenating(options.pixels)
-        pixels.tx += CGFloat(offset.x)
-        pixels.ty += CGFloat(offset.y)
+        let pixels = options.pixelTransform(for: transform, offset: offset)
         guard let immediate = RBPathImmediateRenderer(coverage: coverage, transform: pixels,
             pass: pass, arena: params.uploadBufferArena) else { return false }
         guard let texture = state.preparedImage(for: self) else { return false }

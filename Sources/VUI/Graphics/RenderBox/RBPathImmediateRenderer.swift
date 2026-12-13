@@ -32,53 +32,50 @@ struct RBPathImmediateRenderer {
         bounds = RBRect(buffer.bounds)
     }
 
-    func render(_ color: RBFill.Color, masked: Bool = false, blend: RBBlendFunction = .normal,
-                params: RBRenderParams) -> Bool {
+    private func withRenderer(_ draw: (RBPathRenderer) -> Bool) -> Bool {
         buffers.withUnsafeBufferPointer { buffers in
             let record = RBPathRenderer.Record(buffers: buffers, bounds: bounds, transform: .identity)
-            return RBPathRenderer(pass: pass, records: [record], rule: rule, mode: mode)
-                .render(color, masked: masked, blend: blend, params: params)
+            return draw(RBPathRenderer(pass: pass, records: [record], rule: rule, mode: mode))
+        }
+    }
+
+    func render(_ color: RBFill.Color, masked: Bool = false, blend: RBBlendFunction = .normal,
+                params: RBRenderParams) -> Bool {
+        withRenderer { renderer in
+            renderer.render(color, masked: masked, blend: blend, params: params)
         }
     }
 
     func renderCoverage(alpha: Float, inverse: Bool, first: Bool, params: RBRenderParams) -> Bool {
-        buffers.withUnsafeBufferPointer { buffers in
-            let record = RBPathRenderer.Record(buffers: buffers, bounds: bounds, transform: .identity)
-            return RBPathRenderer(pass: pass, records: [record], rule: rule, mode: mode)
-                .renderCoverage(alpha: alpha, inverse: inverse, first: first, params: params)
+        withRenderer { renderer in
+            renderer.renderCoverage(alpha: alpha, inverse: inverse, first: first, params: params)
         }
     }
 
     func render(_ paint: RBFill.Custom, coordinates: [SIMD2<Float>],
                 alpha: Float16, masked: Bool, blend: RBBlendFunction = .normal,
                 images: [Result<RBTexture.Owner, any Error>], params: RBRenderParams) -> Bool {
-        buffers.withUnsafeBufferPointer { buffers in
-            let record = RBPathRenderer.Record(buffers: buffers, bounds: bounds, transform: .identity)
-            let renderer = RBPathRenderer(pass: pass, records: [record], rule: rule, mode: mode)
-            return renderer.render(paint, coordinates: coordinates,
-                alpha: alpha, masked: masked, blend: blend, images: images, params: params)
+        withRenderer { renderer in
+            renderer.render(paint, coordinates: coordinates,
+                            alpha: alpha, masked: masked, blend: blend, images: images, params: params)
         }
     }
 
     func render(_ gradient: RBFill.Gradient, transform: RBAffineTransform,
                 masked: Bool = false, alpha: Float, blend: RBBlendFunction = .normal,
                 params: RBRenderParams) -> Bool {
-        buffers.withUnsafeBufferPointer { buffers in
-            let record = RBPathRenderer.Record(buffers: buffers, bounds: bounds, transform: .identity)
-            return RBPathRenderer(pass: pass, records: [record], rule: rule, mode: mode)
-                .render(gradient, transform: transform, masked: masked,
-                        alpha: alpha, blend: blend, params: params)
-        }
-    }
-    func render(_ image: RBFill.Image, transform: RBAffineTransform,
-                masked: Bool = false, alpha: Float, blend: RBBlendFunction = .normal,
-                texture: RBTexture, params: RBRenderParams) -> Bool {
-        buffers.withUnsafeBufferPointer { buffers in
-            let record = RBPathRenderer.Record(buffers: buffers, bounds: bounds, transform: .identity)
-            return RBPathRenderer(pass: pass, records: [record], rule: rule, mode: mode)
-                .render(image, transform: transform, masked: masked, alpha: alpha, blend: blend,
-                        texture: texture, params: params)
+        withRenderer { renderer in
+            renderer.render(gradient, transform: transform, masked: masked,
+                            alpha: alpha, blend: blend, params: params)
         }
     }
 
+    func render(_ image: RBFill.Image, transform: RBAffineTransform,
+                masked: Bool = false, alpha: Float, blend: RBBlendFunction = .normal,
+                texture: RBTexture, params: RBRenderParams) -> Bool {
+        withRenderer { renderer in
+            renderer.render(image, transform: transform, masked: masked, alpha: alpha, blend: blend,
+                            texture: texture, params: params)
+        }
+    }
 }

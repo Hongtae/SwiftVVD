@@ -21,8 +21,7 @@ extension RenderBackend {
               target.width <= Int(Int32.max), target.height <= Int(Int32.max) else { return false }
         let viewport = coordinates.viewport
         let pixels = coordinates.transform.concatenating(coordinates.viewTransform)
-            .concatenating(CGAffineTransform(a: viewport.width * 0.5, b: 0,
-                c: 0, d: -viewport.height * 0.5, tx: viewport.midX, ty: viewport.midY))
+            .concatenating(RBAffineTransform.clipToPixels(in: viewport))
         let item = RBDisplayList.GenericItem(coverage: coverage,
             fill: RBFill.Color(value: color), transform: .identity, clip: nil)
         let options = RBDisplayList.RenderingOptions(transform: .identity, pixels: pixels,
@@ -75,8 +74,7 @@ extension RenderBackend {
             }
             let viewport = coordinates.viewport
             let pixels = coordinates.transform.concatenating(coordinates.viewTransform)
-                .concatenating(CGAffineTransform(a: viewport.width * 0.5, b: 0,
-                    c: 0, d: -viewport.height * 0.5, tx: viewport.midX, ty: viewport.midY))
+                .concatenating(RBAffineTransform.clipToPixels(in: viewport))
             let params = RBRenderParams(frame: renderFrame, commandBuffer: commandBuffer,
                 deviceResources: deviceResources, uploadBufferArena: uploadBufferArena,
                 format: target.pixelFormat, size: SIMD2(Int32(target.width), Int32(target.height)),

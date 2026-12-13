@@ -61,10 +61,7 @@ extension GraphicsContext {
         let filterScale = transformsLayer ? min(1, 5.25 / max(layerRadii.x, layerRadii.y)) : 1
         let scale = layerScale * filterScale
         guard scale.isFinite, scale > 0, scale <= 1 else { return false }
-        let worldToPixels = viewTransform.concatenating(CGAffineTransform(
-            a: viewport.width * 0.5, b: 0,
-            c: 0, d: -viewport.height * 0.5,
-            tx: viewport.midX, ty: viewport.midY))
+        let worldToPixels = viewTransform.concatenating(RBAffineTransform.clipToPixels(in: viewport))
         let worldToInput = scale == 1 ? worldToPixels : worldToPixels.concatenating(
             CGAffineTransform(scaleX: CGFloat(scale), y: CGFloat(scale)))
         let offset = CGPoint(
@@ -76,7 +73,7 @@ extension GraphicsContext {
         let source = bounds.applying(transform).applying(worldToInput)
             .offsetBy(dx: pixelOffset.x, dy: pixelOffset.y)
         let radii = layerRadii * filterScale
-        let margin = SIMD2((radii.x * 2.8).rounded(.up), (radii.y * 2.8).rounded(.up))
+        let margin = RBFilter.GaussianBlur.pixelMargins(radii)
         let outputBounds = source.insetBy(dx: -CGFloat(margin.x), dy: -CGFloat(margin.y))
         // A directly consumed alpha task has a transparent outer border.
         // Its requested output remains inside that allocation.
@@ -380,8 +377,7 @@ extension GraphicsContext {
               opacity.isFinite, opacity > 0, opacity <= 1,
               RBDisplayList.Style.isFiniteInvertible(transform),
               RBDisplayList.Style.isFiniteInvertible(viewTransform),
-              shading.properties.count == 1,
-              case let .color(color) = shading.properties[0],
+              case let .color(color)? = shading.singleProperty,
               var source = FilledPrimitive(path: path, color: color.resolve(in: environment)),
               source.aspect != 1 else { return false }
         if let clip = shadow.clip {
@@ -390,9 +386,7 @@ extension GraphicsContext {
             // clip on the recorded Style while using the same raster basis
             // as the otherwise identical unclipped group.
             guard clip.isRectangular else { return false }
-            let pixels = viewTransform.concatenating(CGAffineTransform(
-                a: viewport.width * 0.5, b: 0, c: 0, d: -viewport.height * 0.5,
-                tx: viewport.midX, ty: viewport.midY))
+            let pixels = viewTransform.concatenating(RBAffineTransform.clipToPixels(in: viewport))
             var node: RBDisplayList.ClipNode? = clip
             while let current = node {
                 guard let primitive = current.clip as? RBDisplayList.GenericClip<RBCoverage.Primitive>,
@@ -461,9 +455,7 @@ extension GraphicsContext {
                                  shadow: RBDisplayList.ShadowStyle,
                                  in destination: GraphicsContext) -> ShadowPairResult {
         let worldToPixels = destination.viewTransform.concatenating(
-            CGAffineTransform(a: destination.viewport.width * 0.5, b: 0,
-                c: 0, d: -destination.viewport.height * 0.5,
-                tx: destination.viewport.midX, ty: destination.viewport.midY))
+            RBAffineTransform.clipToPixels(in: destination.viewport))
         let offset = CGPoint(
             x: shadow.transform.a * shadow.offset.x + shadow.transform.c * shadow.offset.y,
             y: shadow.transform.b * shadow.offset.x + shadow.transform.d * shadow.offset.y)

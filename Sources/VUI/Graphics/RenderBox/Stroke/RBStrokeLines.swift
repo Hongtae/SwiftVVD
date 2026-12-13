@@ -43,29 +43,7 @@ final class RBStrokeLines: RBStrokeLineConsumer {
             guard squaredLength > 0, squaredLength.isFinite else {
                 return value / sqrt(squaredLength)
             }
-            var exponent = Int(squaredLength.bitPattern >> 23)
-            var fraction = squaredLength.bitPattern & 0x7fffff
-            if exponent == 0 {
-                while fraction & 0x400000 == 0 {
-                    fraction <<= 1
-                    exponent -= 1
-                }
-                fraction = (fraction & 0x3fffff) << 1
-            }
-            let midpoint = exponent & 1 != 0
-                ? (128 + Int(fraction >> 16)) * 2 + 1
-                : ((256 + Int(fraction >> 15)) & ~1) * 2 + 2
-            let significand = Int((8192 / sqrt(Double(midpoint))).rounded())
-            var reciprocalRoot = Float(bitPattern: UInt32((380 - exponent) / 2) << 23 |
-                                       UInt32(significand - 256) << 15)
-            // Preserve the separately rounded squares and two reciprocal-root
-            // refinements before the final vector product. Division by an
-            // exact square root can shift the corrected endpoint by one ULP.
-            for _ in 0..<2 {
-                let square = reciprocalRoot * reciprocalRoot
-                reciprocalRoot *= Float(3).addingProduct(-squaredLength, square) * 0.5
-            }
-            return value * reciprocalRoot
+            return value * RBFloatMath.refinedInverseLength(squaredLength, steps: 2)
         }
         let direction = normalized(segment)
         let tangent = normalized(tangent)

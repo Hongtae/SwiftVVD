@@ -92,58 +92,7 @@ extension RenderBackend {
                                          sampler: SamplerState? = nil,
                                          quadraticSampling: Bool = false) -> Bool {
 
-        let invW = 1.0 / CGFloat(texture.width)
-        let invH = 1.0 / CGFloat(texture.height)
-        let uvMinX = Float(textureFrame.minX * invW)
-        let uvMaxX = Float(textureFrame.maxX * invW)
-        let uvMinY = Float(textureFrame.minY * invH)
-        let uvMaxY = Float(textureFrame.maxY * invH)
-
-        let color = color.float4
-        let makeVertex = { x, y, u, v in
-            _Vertex(position: (x, y), texcoord: (u, v), color: color)
-        }
-        // Reuse corners without changing the six-vertex triangle order.
-        let bottomLeft = makeVertex(-1, -1, uvMinX, uvMaxY)
-        let topLeft = makeVertex(-1,  1, uvMinX, uvMinY)
-        let bottomRight = makeVertex( 1, -1, uvMaxX, uvMaxY)
-        let topRight = makeVertex( 1,  1, uvMaxX, uvMinY)
-        let vertices = [
-            bottomLeft, topLeft, bottomRight,
-            bottomRight, topLeft, topRight
-        ]
-
-        guard let renderState = deviceResources.renderState(frame: renderFrame,
-            shader: .filterProjectionTransform,
-            colorFormat: renderPass.colorFormat,
-            depthFormat: renderPass.depthFormat,
-            blendState: blendState,
-            sampleCount: renderPass.sampleCount) else {
-            Log.err("RenderBackend error: deviceResources.renderState failed.")
-            return false
-        }
-        guard let depthState = deviceResources.depthStencilState(.ignore) else {
-            Log.err("RenderBackend error: deviceResources.depthStencilState failed.")
-            return false
-        }
-        guard let vertexBuffer = uploadBufferArena.copy(vertices) else {
-            Log.err("RenderBackend error: _makeBuffer failed.")
-            return false
-        }
-
-        let encoder = renderPass.encoder
-        encoder.setRenderPipelineState(renderState)
-        encoder.setDepthStencilState(depthState)
-
-        if let sampler { self.bindingSet1.setSamplerState(sampler, binding: 0) }
-        defer {
-            if sampler != nil {
-                self.bindingSet1.setSamplerState(deviceResources.defaultSampler, binding: 0)
-            }
-        }
-        self.bindingSet1.setTexture(texture, binding: 0)
-        encoder.setResource(self.bindingSet1, index: 0)
-
+        let vertices = Self.textureQuad(texture, source: textureFrame, color: color.float4)
         let data = (Float32(projectionTransform.m11),
                     Float32(projectionTransform.m12),
                     Float32(projectionTransform.m13), Float32(0),
@@ -154,20 +103,9 @@ extension RenderBackend {
                     Float32(projectionTransform.m32),
                     Float32(projectionTransform.m33), Float32(0),
                     UInt32(quadraticSampling ? 1 : 0))
-        withUnsafeBytes(of: data) {
-            encoder.pushConstant(stages: .fragment, offset: 0, data: $0)
-        }
-        encoder.setCullMode(.none)
-        encoder.setVertexBuffer(
-            vertexBuffer.buffer,
-            offset: vertexBuffer.offset,
-            index: 0
-        )
-        encoder.draw(vertexStart: 0,
-                     vertexCount: vertices.count,
-                     instanceCount: 1,
-                     baseInstance: 0)
-        return true
+        return encodeFilterQuad(renderPass: renderPass, shader: .filterProjectionTransform,
+                                vertices: vertices, texture: texture, blendState: blendState,
+                                sampler: sampler, usesColorInfo: false, constants: data)
     }
 
     func encodeColorMatrixFilter(renderPass: RenderCommandPass,
@@ -186,75 +124,11 @@ extension RenderBackend {
                                  halfAlphaTransform: Bool = false,
                                  destinationIsClear: Bool = false,
                                  sampler: SamplerState? = nil) -> Bool {
-        let invW = 1.0 / CGFloat(texture.width)
-        let invH = 1.0 / CGFloat(texture.height)
-        let uvMinX = Float(textureFrame.minX * invW)
-        let uvMaxX = Float(textureFrame.maxX * invW)
-        let uvMinY = Float(textureFrame.minY * invH)
-        let uvMaxY = Float(textureFrame.maxY * invH)
-
-        let color = color.float4
-        let makeVertex = { (x: Scalar, y: Scalar, u: Float, v: Float) in
-            _Vertex(position: Vector2(x, y).applying(viewTransform).float2,
-                    texcoord: (u, v),
-                    color: color)
-        }
-        let frame = frame.standardized
-        // Reuse corners without changing the six-vertex triangle order.
-        let bottomLeft = makeVertex(frame.minX, frame.maxY, uvMinX, uvMaxY)
-        let topLeft = makeVertex(frame.minX, frame.minY, uvMinX, uvMinY)
-        let bottomRight = makeVertex(frame.maxX, frame.maxY, uvMaxX, uvMaxY)
-        let topRight = makeVertex(frame.maxX, frame.minY, uvMaxX, uvMinY)
-        let vertices = [
-            bottomLeft, topLeft, bottomRight,
-            bottomRight, topLeft, topRight
-        ]
-
+        let vertices = Self.textureQuad(texture, source: textureFrame, color: color.float4,
+                                        destination: (frame, viewTransform))
         let shader: _Shader = normalized
             ? (linearColor ? .filterColorMatrixLinearNormalized : .filterColorMatrixNormalized)
             : (linearColor ? .filterColorMatrixLinear : .filterColorMatrix)
-        guard let renderState = deviceResources.renderState(frame: renderFrame,
-            shader: shader,
-            colorFormat: renderPass.colorFormat,
-            depthFormat: renderPass.depthFormat,
-            blendState: blendState,
-            sampleCount: renderPass.sampleCount)
-        else {
-            Log.err("RenderBackend error: deviceResources.renderState failed.")
-            return false
-        }
-        guard let depthState = deviceResources.depthStencilState(.ignore) else {
-            Log.err("RenderBackend error: deviceResources.depthStencilState failed.")
-            return false
-        }
-        guard let vertexBuffer = uploadBufferArena.copy(vertices) else {
-            Log.err("RenderBackend error: _makeBuffer failed.")
-            return false
-        }
-
-        let encoder = renderPass.encoder
-        encoder.setRenderPipelineState(renderState)
-        encoder.setDepthStencilState(depthState)
-
-        let bindings: ShaderBindingSet
-        if normalized {
-            if colorMatrixBindings == nil {
-                colorMatrixBindings = deviceResources.makeColorMatrixBindings()
-            }
-            guard let colorBindings = colorMatrixBindings,
-                  let buffer = colorInfo.makeBuffer(device: commandBuffer.device) else { return false }
-            colorBindings.setBuffer(buffer, offset: 0, length: 16, binding: 1)
-            bindings = colorBindings
-        } else { bindings = bindingSet1 }
-        if let sampler { bindings.setSamplerState(sampler, binding: 0) }
-        defer {
-            if sampler != nil {
-                bindings.setSamplerState(deviceResources.defaultSampler, binding: 0)
-            }
-        }
-        bindings.setTexture(texture, binding: 0)
-        encoder.setResource(bindings, index: 0)
-
         let needsStraightInput = linearColor || (!isPremultiplied && colorMatrix.filterUsesUnpremultipliedInput)
         let roundOutput = halfAlphaTransform && !linearColor && !normalized &&
             Self.roundsRGBA8FilterOutput(format: renderPass.colorFormat, sampleCount: renderPass.sampleCount,
@@ -267,19 +141,46 @@ extension RenderBackend {
             | (linearColor && !isPremultiplied && layerInput && !colorMatrix.filterHasAlpha ? 32 : 0)
             | (halfAlphaTransform ? 64 : 0)
             | (roundOutput ? 128 : 0)
-        withUnsafeBytes(of: (colorMatrix, inputFlags)) {
-            encoder.pushConstant(stages: .fragment, offset: 0, data: $0)
+        return encodeFilterQuad(renderPass: renderPass, shader: shader,
+                                vertices: vertices, texture: texture, blendState: blendState,
+                                sampler: sampler, usesColorInfo: normalized, constants: (colorMatrix, inputFlags))
+    }
+
+    func encodeAlphaThresholdFilter(renderPass: RenderCommandPass,
+                                    frame: CGRect, viewTransform: CGAffineTransform,
+                                    texture: Texture,
+                                    textureFrame: CGRect,
+                                    effect: RBAlphaThresholdEffect,
+                                    blendState: BlendState,
+                                    color: BackendColor,
+                                    normalized: Bool = false,
+                                    sampler: SamplerState? = nil) -> Bool {
+        let vertices = Self.textureQuad(texture, source: textureFrame, color: color.float4,
+                                        destination: (frame, viewTransform))
+        let data = (effect.premultipliedTint, effect.scale, effect.bias,
+                    UInt32(effect.maximum == .infinity ? 1 : 0), UInt32(normalized ? 1 : 0))
+        return encodeFilterQuad(renderPass: renderPass, shader: .filterAlphaThreshold,
+                                vertices: vertices, texture: texture, blendState: blendState,
+                                sampler: sampler, usesColorInfo: true, constants: data)
+    }
+
+    private func encodeFilterQuad<Constants>(renderPass: RenderCommandPass, shader: _Shader,
+                                             vertices: [_Vertex], texture: Texture, blendState: BlendState,
+                                             sampler: SamplerState?, usesColorInfo: Bool,
+                                             constants: Constants) -> Bool {
+        guard let buffer = prepareDraw(renderPass: renderPass, shader: shader, stencil: .ignore,
+                                       vertices: vertices, blendState: blendState),
+              let bindings = usesColorInfo ? makeColorInputBindings() : bindingSet1 else { return false }
+        if let sampler { bindings.setSamplerState(sampler, binding: 0) }
+        defer {
+            if sampler != nil { bindings.setSamplerState(deviceResources.defaultSampler, binding: 0) }
         }
-        encoder.setCullMode(.none)
-        encoder.setVertexBuffer(
-            vertexBuffer.buffer,
-            offset: vertexBuffer.offset,
-            index: 0
-        )
-        encoder.draw(vertexStart: 0,
-                     vertexCount: vertices.count,
-                     instanceCount: 1,
-                     baseInstance: 0)
+        bindings.setTexture(texture, binding: 0)
+        renderPass.encoder.setResource(bindings, index: 0)
+        withUnsafeBytes(of: constants) {
+            renderPass.encoder.pushConstant(stages: .fragment, offset: 0, data: $0)
+        }
+        renderPass.drawTriangles(buffer, count: vertices.count)
         return true
     }
 }

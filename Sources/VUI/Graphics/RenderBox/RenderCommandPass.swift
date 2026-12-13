@@ -91,6 +91,12 @@ struct RenderCommandPass {
         }
     }
 
+    func drawTriangles(_ vertices: RBBufferRegion, count: Int) {
+        encoder.setCullMode(.none)
+        encoder.setVertexBuffer(vertices.buffer, offset: vertices.offset, index: 0)
+        encoder.draw(vertexStart: 0, vertexCount: count, instanceCount: 1, baseInstance: 0)
+    }
+
     func end() {
         if self.encoder.isCompleted == false {
             self.encoder.endEncoding()

@@ -18,6 +18,17 @@ extension RBDisplayList {
         // The receiving format or singleton Color admission permits this range.
         // Preparation can consume a Style and change RGB after early checks.
         var permitsExtendedPrimitiveColor = false
+
+        func pixelTransform(for item: CGAffineTransform) -> CGAffineTransform {
+            item.concatenating(transform).concatenating(pixels)
+        }
+
+        func pixelTransform(for item: CGAffineTransform, offset: SIMD2<Int32>) -> CGAffineTransform {
+            var result = pixelTransform(for: item)
+            result.tx += CGFloat(offset.x)
+            result.ty += CGFloat(offset.y)
+            return result
+        }
     }
 
     struct Renderable {

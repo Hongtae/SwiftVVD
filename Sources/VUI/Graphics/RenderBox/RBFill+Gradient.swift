@@ -95,26 +95,21 @@ extension RBFill.Gradient {
         switch geometry {
         case let .axial(start, end):
             let dx = Float(end.x) - Float(start.x), dy = Float(end.y) - Float(start.y)
-            let length = Self.refinedInverseLength(dx * dx + dy * dy)
+            let length = RBFloatMath.gradientInverseLength(dx * dx + dy * dy)
             let x = (dx * length) * length, y = (dy * length) * length
             inverse.origin -= SIMD2(Double(Float(start.x)), Double(Float(start.y)))
             inverse = inverse * RBAffineTransform(x: SIMD2(Double(x), Double(-y)),
                 y: SIMD2(Double(y), Double(x)), origin: .zero)
         case let .radial(center, start, end):
             inverse.origin -= SIMD2(Double(Float(center.x)), Double(Float(center.y)))
-            var difference = Float(start) - Float(end)
-            if abs(difference) < 1 / 128 { difference = difference.sign == .minus ? -1 / 128 : 1 / 128 }
+            let difference = Self.radiusDifference(Float(start) - Float(end))
             globals[6] = -1 / difference
             globals[7] = Float(start) / difference
         case let .conic(center, angle):
             inverse.origin -= SIMD2(Double(Float(center.x)), Double(Float(center.y)))
-            let reciprocal: Float = 0.15915493667125702
-            let turn: Float = -6.2831854820251465
-            var radians = Float(angle.radians)
-            radians = radians.addingProduct(floor(radians * reciprocal), turn)
-            if radians > 3.1415927410125732 { radians += turn }
-            globals[6] = radians * -reciprocal
-            globals[7] = radians
+            let phase = Self.conicPhase(angle)
+            globals[6] = phase.x
+            globals[7] = phase.y
         default: preconditionFailure("Gradient geometry requires its specialized preparation.")
         }
         let width = Double(pass.viewport.width) * 0.5, height = Double(pass.viewport.height) * 0.5
@@ -146,17 +141,18 @@ extension RBFill.Gradient {
         state = (state & 0xffff) | (fill << 16)
     }
 
-    private static func refinedInverseLength(_ squared: Float) -> Float {
-        guard squared.isNormal, squared > 0 else { return 1 / squared.squareRoot() }
-        let bits = squared.bitPattern
-        let exponent = Int((bits >> 23) & 255), fraction = bits & 0x7fffff
-        let odd = exponent & 1 != 0
-        let bin = odd ? 128 + Int(fraction >> 16) : 256 + Int(fraction >> 15)
-        let midpoint = odd ? (Double(bin) + 0.5) / 512 : (Double(bin & ~1) + 1) / 512
-        let mantissa = UInt32((256 / midpoint.squareRoot()).rounded()) - 256
-        var result = Float(bitPattern: UInt32((380 - exponent) / 2) << 23 | mantissa << 15)
-        for _ in 0..<2 { result *= Float(3).addingProduct(-squared, result * result) * 0.5 }
-        return result
+    static func radiusDifference(_ value: Float) -> Float {
+        guard abs(value) < 1 / 128 else { return value }
+        return value.sign == .minus ? -1 / 128 : 1 / 128
+    }
+
+    static func conicPhase(_ angle: Angle) -> SIMD2<Float> {
+        let reciprocal: Float = 0.15915493667125702
+        let turn: Float = -6.2831854820251465
+        var radians = Float(angle.radians)
+        radians = radians.addingProduct(floor(radians * reciprocal), turn)
+        if radians > 3.1415927410125732 { radians += turn }
+        return SIMD2(radians * -reciprocal, radians)
     }
 }
 

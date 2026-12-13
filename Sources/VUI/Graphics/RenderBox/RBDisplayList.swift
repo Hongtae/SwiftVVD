@@ -260,8 +260,7 @@ extension RBDisplayList.Item {
         } else {
             switch contents {
             case let .fill(path, shading, style):
-                guard shading.properties.count == 1,
-                      case .color = shading.properties[0],
+                guard case .color? = shading.singleProperty,
                       FilledPrimitive(path: path, color: .init(red: 1, green: 1, blue: 1)) != nil
                 else { return nil }
                 minimum = style.isAntialiased ? 0 : 1

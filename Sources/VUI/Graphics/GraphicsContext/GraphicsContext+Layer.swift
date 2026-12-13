@@ -17,10 +17,7 @@ extension GraphicsContext {
                           environment: EnvironmentValues? = nil,
                           sharingResourcesFrom source: Storage? = nil) -> Self? {
         let extent = pixelExtent ?? viewport
-        var worldToPixels = viewTransform.concatenating(
-            CGAffineTransform(a: viewport.width * 0.5, b: 0,
-                              c: 0, d: -viewport.height * 0.5,
-                              tx: viewport.midX, ty: viewport.midY))
+        var worldToPixels = viewTransform.concatenating(RBAffineTransform.clipToPixels(in: viewport))
         if pixelScale != 1 {
             worldToPixels = worldToPixels.concatenating(
                 CGAffineTransform(scaleX: pixelScale, y: pixelScale))
@@ -242,8 +239,7 @@ extension GraphicsContext {
                       Float16(item.state.opacity) == 1,
                       RBDisplayList.Style.isFiniteInvertible(item.state.transform),
                       case let .fill(path, shading, _) = item.contents,
-                      shading.properties.count == 1,
-                      case .color = shading.properties[0],
+                      case .color? = shading.singleProperty,
                       let color = item.color,
                       FilledPrimitive(path: path, color: color.resolved)?.aspect == 1 else { return false }
             }
@@ -316,8 +312,7 @@ extension GraphicsContext {
             case let .stroke(path, shading, style, isAntialiased, _):
                 guard !isAntialiased,
                       FilledPrimitive.supportsRectangularStroke(path, style: style),
-                      shading.properties.count == 1,
-                      case .color = shading.properties[0] else { return nil }
+                      case .color? = shading.singleProperty else { return nil }
                 return item.geometryBounds.applying(matrix)
             case let .layer(children, frame: nil):
                 return primitiveBounds(children, transform: matrix)
@@ -326,13 +321,11 @@ extension GraphicsContext {
             }
         }
         let pixelExtent: CGRect?
-        if let first = storage.state.pointee.style?.executionStyles.first,
+        if let first = storage.state.pointee.style,
            first is RBDisplayList.FilterStyle<RBFilter.Custom> || first is RBDisplayList.CustomEffectStyle {
             // The padded input pass establishes both sampling clamps and the
             // pixel-pair basis used by hard curved coverage derivatives.
-            let pixels = viewTransform.concatenating(CGAffineTransform(
-                a: viewport.width * 0.5, b: 0, c: 0, d: -viewport.height * 0.5,
-                tx: viewport.midX, ty: viewport.midY))
+            let pixels = viewTransform.concatenating(RBAffineTransform.clipToPixels(in: viewport))
             let domain = bounds.intersectionBounds(deviceClipBoundingRect)
             let extent = domain.applying(pixels).integral.insetBy(dx: -1, dy: -1)
             if !domain.isNull, !domain.isEmpty,
@@ -345,10 +338,7 @@ extension GraphicsContext {
             }
         } else if blendMode == .copy,
            let sourceBounds = primitiveBounds(contents, transform: contentsTransform) {
-            let worldToPixels = viewTransform.concatenating(
-                CGAffineTransform(a: viewport.width * 0.5, b: 0,
-                                  c: 0, d: -viewport.height * 0.5,
-                                  tx: viewport.midX, ty: viewport.midY))
+            let worldToPixels = viewTransform.concatenating(RBAffineTransform.clipToPixels(in: viewport))
             let extent = sourceBounds.applying(worldToPixels).intersectionBounds(viewport)
                 .integral.insetBy(dx: -1, dy: -1)
             if [extent.minX, extent.minY, extent.width, extent.height].allSatisfy(\.isFinite),

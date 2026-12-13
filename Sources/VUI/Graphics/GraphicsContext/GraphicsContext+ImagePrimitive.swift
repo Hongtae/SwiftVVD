@@ -70,8 +70,7 @@ extension GraphicsContext {
         if frame.size.width < 0 || frame.size.height < 0 {
             // A reversed strip starts at the authored origin. Round that
             // endpoint in the framebuffer before converting to clip space.
-            let clipToPixel = CGAffineTransform(a: viewport.width * 0.5, b: 0,
-                c: 0, d: -viewport.height * 0.5, tx: viewport.midX, ty: viewport.midY)
+            let clipToPixel = RBAffineTransform.clipToPixels(in: viewport)
             let pixels = transform.concatenating(viewTransform.concatenating(clipToPixel))
             let x = Float(pixels.tx.addingProduct(pixels.a, frame.origin.x)
                 .addingProduct(pixels.c, frame.origin.y)) - Float(viewport.minX)

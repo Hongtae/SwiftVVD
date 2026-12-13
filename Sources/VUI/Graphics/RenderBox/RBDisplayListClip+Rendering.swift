@@ -13,7 +13,7 @@ extension RBDisplayList.GenericClip where Coverage == RBCoverage.Path {
         guard mode <= 1, alpha.isFinite, (0...1).contains(alpha),
               coverage.rule <= 1, coverage.mode <= 1, coverage.scalar == 0 else { return false }
         let basis = coverage.transform.map { $0.concatenating(transform) } ?? transform
-        return RBPathAccumulator.buffer(for: coverage.path, transform: basis, clip: viewport) != nil
+        return RBPathAccumulator.canAccumulate(coverage.path, transform: basis, clip: viewport)
     }
 
     func renderCoverage(in pass: RBRenderPass, offset: SIMD2<Int32>, first: Bool,

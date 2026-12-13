@@ -51,8 +51,7 @@ extension RenderBackend {
         } else if lowering.mode == 2 {
             // Normalize the blurred primitive after its frame reaches pixels.
             // The receiving viewport scale is a Float operand of each axis.
-            let clipToPixels = CGAffineTransform(a: viewport.width * 0.5, b: 0,
-                c: 0, d: -viewport.height * 0.5, tx: viewport.midX, ty: viewport.midY)
+            let clipToPixels = RBAffineTransform.clipToPixels(in: viewport)
             lowering.pixelTransform = CGAffineTransform(scaleX: CGFloat(primitive.aspect), y: 1)
                 .concatenating(transform).concatenating(viewTransform.concatenating(clipToPixels))
         }

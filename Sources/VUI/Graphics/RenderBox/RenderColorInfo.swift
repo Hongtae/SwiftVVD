@@ -25,20 +25,14 @@ final class RenderColorInfo {
         // Range classification uses half-precision components in the
         // color function's output space. These limits include the small
         // excursion that still fits the normalized rendering path.
-        let lower: SIMD3<Float> = linear
-            ? SIMD3(-0.050872802734375, -0.033111572265625, -0.0100250244140625)
-            : SIMD3(-0.25, -0.199951171875, -0.0999755859375)
-        let upper: SIMD3<Float> = linear
-            ? SIMD3(1.0693359375, 1.1171875, 1.0458984375)
-            : SIMD3(1.0302734375, 1.0498046875, 1.01953125)
-        func component(_ value: Float) -> Float {
-            guard linear else { return Float(Float16(value)) }
+        func component(_ value: Float) -> Float16 {
+            guard linear else { return Float16(value) }
             let magnitude = abs(value)
             let decoded = magnitude <= 0.04045 ? magnitude / 12.92 : pow((magnitude + 0.055) / 1.055, 2.4)
-            return Float(Float16(value < 0 ? -decoded : decoded))
+            return Float16(value < 0 ? -decoded : decoded)
         }
         let rgb = SIMD3(component(color.x), component(color.y), component(color.z))
-        guard (0..<3).contains(where: { rgb[$0] < lower[$0] || rgb[$0] > upper[$0] }) else { return }
+        guard RBColorInfo.exceedsStandardRange(rgb, linear: linear) else { return }
         includeExtendedRange()
     }
 

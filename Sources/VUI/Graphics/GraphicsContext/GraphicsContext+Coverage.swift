@@ -60,8 +60,7 @@ extension GraphicsContext {
     var needsSourceCoverage: Bool { blendMode.requiresSourceCoverage }
 
     func isTransparentNormalSource(_ shading: Shading) -> Bool {
-        guard blendMode == .normal, !hasFilters, shading.properties.count == 1,
-              case let .color(color) = shading.properties[0] else { return false }
+        guard blendMode == .normal, !hasFilters, case let .color(color)? = shading.singleProperty else { return false }
         return color.resolve(in: environment).opacity == 0
     }
 

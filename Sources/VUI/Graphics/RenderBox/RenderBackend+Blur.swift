@@ -225,48 +225,11 @@ extension RenderBackend {
                           Float(fragmentOutputOffset.y)),
             pixelSampleScale: pixelSampleScale)
 
-        let invW = 1.0 / CGFloat(texture.width)
-        let invH = 1.0 / CGFloat(texture.height)
-        let uvMinX = Float(textureFrame.minX * invW)
-        let uvMaxX = Float(textureFrame.maxX * invW)
-        let uvMinY = Float(textureFrame.minY * invH)
-        let uvMaxY = Float(textureFrame.maxY * invH)
-        let color = color.float4
-        let makeVertex = { x, y, u, v in
-            _Vertex(position: (x, y), texcoord: (u, v), color: color)
-        }
-        // Reuse corners without changing the six-vertex triangle order.
-        let bottomLeft = makeVertex(-1, -1, uvMinX, uvMaxY)
-        let topLeft = makeVertex(-1,  1, uvMinX, uvMinY)
-        let bottomRight = makeVertex( 1, -1, uvMaxX, uvMaxY)
-        let topRight = makeVertex( 1,  1, uvMaxX, uvMinY)
-        let vertices = [
-            bottomLeft, topLeft, bottomRight,
-            bottomRight, topLeft, topRight
-        ]
-
-        guard let renderState = deviceResources.renderState(frame: renderFrame,
-            shader: .filterBlur,
-            colorFormat: renderPass.colorFormat,
-            depthFormat: renderPass.depthFormat,
-            blendState: blendState,
-            sampleCount: renderPass.sampleCount) else {
-            Log.err("RenderBackend error: deviceResources.renderState failed.")
-            return false
-        }
-        guard let depthState = deviceResources.depthStencilState(.ignore) else {
-            Log.err("RenderBackend error: deviceResources.depthStencilState failed.")
-            return false
-        }
-        guard let vertexBuffer = uploadBufferArena.copy(vertices) else {
-            Log.err("RenderBackend error: _makeBuffer failed.")
-            return false
-        }
-
+        let vertices = Self.textureQuad(texture, source: textureFrame, color: color.float4)
+        guard let vertexBuffer = prepareDraw(renderPass: renderPass, shader: .filterBlur,
+                                             stencil: .ignore, vertices: vertices,
+                                             blendState: blendState) else { return false }
         let encoder = renderPass.encoder
-        encoder.setRenderPipelineState(renderState)
-        encoder.setDepthStencilState(depthState)
-
         guard let bindings = commandBuffer.device.makeShaderBindingSet(
             layout: ShaderBindingSetLayout(bindings: [
                 ShaderBinding(binding: 0, type: .textureSampler, arrayLength: 1),
@@ -284,16 +247,7 @@ extension RenderBackend {
         withUnsafeBytes(of: blurParameters) {
             encoder.pushConstant(stages: .fragment, offset: 0, data: $0)
         }
-        encoder.setCullMode(.none)
-        encoder.setVertexBuffer(
-            vertexBuffer.buffer,
-            offset: vertexBuffer.offset,
-            index: 0
-        )
-        encoder.draw(vertexStart: 0,
-                     vertexCount: vertices.count,
-                     instanceCount: 1,
-                     baseInstance: 0)
+        renderPass.drawTriangles(vertexBuffer, count: vertices.count)
         return true
     }
 }

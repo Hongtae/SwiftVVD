@@ -113,10 +113,7 @@ extension RenderBackend {
               transform.c == 0, transform.d == 1,
               viewport.width.isFinite, viewport.height.isFinite,
               viewport.width > 0, viewport.height > 0 else { return nil }
-        let pixelBasis = transform.concatenating(viewTransform).concatenating(
-            CGAffineTransform(a: viewport.width * 0.5, b: 0,
-                              c: 0, d: -viewport.height * 0.5,
-                              tx: viewport.midX, ty: viewport.midY))
+        let pixelBasis = transform.concatenating(viewTransform).concatenating(RBAffineTransform.clipToPixels(in: viewport))
         guard pixelBasis.a == 1, pixelBasis.b == 0,
               pixelBasis.c == 0, pixelBasis.d == 1,
               pixelBasis.tx.isFinite, pixelBasis.ty.isFinite else { return nil }
@@ -581,6 +578,34 @@ extension RenderBackend {
                 addStrokeCap(point, CGPoint(x: -1, y: 0))
             }
         }
+
+        func addCurve(from start: CGPoint, to end: CGPoint, length: CGFloat,
+                      startDirection: @autoclosure () -> CGPoint, endDirection: @autoclosure () -> CGPoint,
+                      interpolate: (CGFloat) -> CGPoint, tangent: (CGFloat) -> CGPoint) {
+            hasStrokeSegment = true
+            guard length > .ulpOfOne else { return }
+            // Sample in pixels while stroke width, tangents and dash lengths stay in user space.
+            let step = 1.0 / (length * pixelScale)
+            var t = step
+            var point = start
+            var direction = startDirection()
+            if let previous = currentDir, continuesPaintedDash() {
+                addStrokeJoin(start, previous, direction)
+            }
+            initialDir = initialDir ?? direction
+            while t < 1.0 {
+                let next = interpolate(t)
+                let nextDirection = tangent(t).normalized()
+                addStrokeLine(point, next, direction, nextDirection)
+                point = next
+                direction = nextDirection
+                t += step
+            }
+            let last = endDirection()
+            addStrokeLine(point, end, direction, last)
+            currentDir = last
+        }
+
         path.forEach { element in
             switch element {
             case .move(let to):
@@ -625,62 +650,18 @@ extension RenderBackend {
                 currentPoint = p1
             case .quadCurve(let p2, let p1):
                 if let p0 = currentPoint {
-                    hasStrokeSegment = true
                     let curve = QuadraticBezier(p0: p0, p1: p1, p2: p2)
-                    let length = curve.approximateLength()
-                    if length > .ulpOfOne {
-                        // Keep curve sampling in pixels while stroke width,
-                        // tangents and dash lengths remain in user space.
-                        let step = 1.0 / (length * pixelScale)
-                        var t = step
-                        var pt0 = p0
-                        let startDir = curve.startDirection
-                        if let previousDir = currentDir, continuesPaintedDash() {
-                            addStrokeJoin(p0, previousDir, startDir)
-                        }
-                        initialDir = initialDir ?? startDir
-                        var d0 = startDir
-                        while t < 1.0 {
-                            let pt1 = curve.interpolate(t)
-                            let d1 = curve.tangent(t).normalized()
-                            addStrokeLine(pt0, pt1, d0, d1)
-                            pt0 = pt1
-                            d0 = d1
-                            t += step
-                        }
-                        let d1 = curve.endDirection
-                        addStrokeLine(pt0, p2, d0, d1)
-                        currentDir = d1
-                    }
+                    addCurve(from: p0, to: p2, length: curve.approximateLength(),
+                             startDirection: curve.startDirection, endDirection: curve.endDirection,
+                             interpolate: curve.interpolate, tangent: curve.tangent)
                 }
                 currentPoint = p2
             case .curve(let p3, let p1, let p2):
                 if let p0 = currentPoint {
-                    hasStrokeSegment = true
                     let curve = CubicBezier(p0: p0, p1: p1, p2: p2, p3: p3)
-                    let length = curve.approximateLength()
-                    if length > .ulpOfOne {
-                        let step = 1.0 / (length * pixelScale)
-                        var t = step
-                        var pt0 = p0
-                        let startDir = curve.startDirection
-                        if let previousDir = currentDir, continuesPaintedDash() {
-                            addStrokeJoin(p0, previousDir, startDir)
-                        }
-                        initialDir = initialDir ?? startDir
-                        var d0 = startDir
-                        while t < 1.0 {
-                            let pt1 = curve.interpolate(t)
-                            let d1 = curve.tangent(t).normalized()
-                            addStrokeLine(pt0, pt1, d0, d1)
-                            pt0 = pt1
-                            d0 = d1
-                            t += step
-                        }
-                        let d1 = curve.endDirection
-                        addStrokeLine(pt0, p3, d0, d1)
-                        currentDir = d1
-                    }
+                    addCurve(from: p0, to: p3, length: curve.approximateLength(),
+                             startDirection: curve.startDirection, endDirection: curve.endDirection,
+                             interpolate: curve.interpolate, tangent: curve.tangent)
                 }
                 currentPoint = p3
             case .closeSubpath:

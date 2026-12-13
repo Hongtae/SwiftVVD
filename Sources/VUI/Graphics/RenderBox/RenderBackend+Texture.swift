@@ -9,6 +9,32 @@ import Foundation
 import VVD
 
 extension RenderBackend {
+    // Full-pass draws already use clip coordinates. A destination frame
+    // instead supplies corners in drawing space, including the Y inversion.
+    static func textureQuad(_ texture: Texture, source: CGRect, color: Float4,
+                            destination: (frame: CGRect, transform: CGAffineTransform)? = nil) -> [_Vertex] {
+        let invW = 1.0 / CGFloat(texture.width)
+        let invH = 1.0 / CGFloat(texture.height)
+        let u0 = Float(source.minX * invW), u1 = Float(source.maxX * invW)
+        let v0 = Float(source.minY * invH), v1 = Float(source.maxY * invH)
+        let frame = destination?.frame.standardized
+        func vertex(right: Bool, bottom: Bool) -> _Vertex {
+            let position: Float2
+            if let frame, let destination {
+                position = Vector2(right ? frame.maxX : frame.minX, bottom ? frame.maxY : frame.minY)
+                    .applying(destination.transform).float2
+            } else {
+                position = (right ? 1 : -1, bottom ? -1 : 1)
+            }
+            return _Vertex(position: position, texcoord: (right ? u1 : u0, bottom ? v1 : v0), color: color)
+        }
+        let bottomLeft = vertex(right: false, bottom: true)
+        let topLeft = vertex(right: false, bottom: false)
+        let bottomRight = vertex(right: true, bottom: true)
+        let topRight = vertex(right: true, bottom: false)
+        return [bottomLeft, topLeft, bottomRight, bottomRight, topLeft, topRight]
+    }
+
     func fullTextureVertices() -> [_Vertex] {
         [
             .init(position: (-1, -1), texcoord: (0, 1), color: (1, 1, 1, 1)),

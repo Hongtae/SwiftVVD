@@ -23,7 +23,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
               coverage.strokeWidth.isFinite, coverage.strokeWidth >= 0, coverage.blurDistance == 0,
               alpha.isFinite, (0...1).contains(alpha),
               canRenderClips(options: options, allowsPath: coverage.mode == 1) else { return false }
-        let pixels = transform.concatenating(options.transform).concatenating(options.pixels)
+        let pixels = options.pixelTransform(for: transform)
         guard RBDisplayList.Style.isFiniteInvertible(pixels) else { return false }
         if coverage.kind == 0 { return true }
         let geometry = CGAffineTransform(scaleX: CGFloat(coverage.aspect), y: 1).concatenating(pixels)
@@ -46,9 +46,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         }
         guard pass.scissor != nil else { return true }
         let options = context.pointee.task.options
-        var pixels = transform.concatenating(options.transform).concatenating(options.pixels)
-        pixels.tx += CGFloat(offset.x)
-        pixels.ty += CGFloat(offset.y)
+        let pixels = options.pixelTransform(for: transform, offset: offset)
         let geometry = CGAffineTransform(scaleX: CGFloat(coverage.aspect), y: 1).concatenating(pixels)
         let region = CGRect(x: Int(pass.scissor!.x), y: Int(pass.scissor!.y),
                             width: Int(pass.scissor!.z), height: Int(pass.scissor!.w))
@@ -178,9 +176,9 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == 
         guard style == nil, blendMode == .normal || blendMode == .multiply,
               coverage.rule <= 1, coverage.mode <= 1,
               alpha.isFinite, (0...1).contains(alpha), canRenderClips(options: options) else { return false }
-        let pixels = transform.concatenating(options.transform).concatenating(options.pixels)
+        let pixels = options.pixelTransform(for: transform)
         let basis = coverage.transform.map { $0.concatenating(pixels) } ?? pixels
-        return RBPathAccumulator.buffer(for: coverage.path, transform: basis, clip: options.viewport) != nil
+        return RBPathAccumulator.canAccumulate(coverage.path, transform: basis, clip: options.viewport)
     }
 
     func renderCustom(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
@@ -190,9 +188,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == 
             preconditionFailure("A Custom Path requires its active task and parameters.")
         }
         let options = context.pointee.task.options
-        var pixels = transform.concatenating(options.transform).concatenating(options.pixels)
-        pixels.tx += CGFloat(offset.x)
-        pixels.ty += CGFloat(offset.y)
+        let pixels = options.pixelTransform(for: transform, offset: offset)
         guard let immediate = RBPathImmediateRenderer(coverage: coverage, transform: pixels,
                 pass: pass, arena: params.uploadBufferArena),
               let width = Int32(exactly: pass.viewport.width), let height = Int32(exactly: pass.viewport.height)
@@ -211,7 +207,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Stroke<RBCover
         guard style == nil, blendMode == .normal, coverage.kind == 0, coverage.flags == 15,
               coverage.mode <= 1, alpha.isFinite, (0...1).contains(alpha),
               canRenderClips(options: options), clip == nil || clip!.isRectangular else { return false }
-        let pixels = transform.concatenating(options.transform).concatenating(options.pixels)
+        let pixels = options.pixelTransform(for: transform)
         guard RBDisplayList.Style.isFiniteInvertible(pixels) else { return false }
         return coverage.lines(transform: pixels, clip: RBRect(options.viewport)) != nil
     }
@@ -223,9 +219,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Stroke<RBCover
             preconditionFailure("A Custom Stroke requires its active task and parameters.")
         }
         let options = context.pointee.task.options
-        var pixels = transform.concatenating(options.transform).concatenating(options.pixels)
-        pixels.tx += CGFloat(offset.x)
-        pixels.ty += CGFloat(offset.y)
+        let pixels = options.pixelTransform(for: transform, offset: offset)
         return RBStroke.render(coverage: coverage, transform: pixels, custom: fill,
             alpha: alpha * Float16(options.opacity), masked: masked,
             images: state.preparedCustomImages(for: self), in: pass, params: params)

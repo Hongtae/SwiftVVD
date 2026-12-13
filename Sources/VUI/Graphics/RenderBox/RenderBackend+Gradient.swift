@@ -90,25 +90,6 @@ extension RenderBackend {
         let viewTransform = coordinates.viewTransform
         let viewport = coordinates.viewport
         let data = paint.stops
-        func refinedInverseLength(_ squared: Float) -> Float {
-            guard squared.isNormal, squared > 0 else {
-                return 1 / squared.squareRoot()
-            }
-            // Retain the binned seed and two Float refinement steps. A
-            // directly rounded reciprocal differs at periodic seams.
-            let bits = squared.bitPattern
-            let exponent = Int((bits >> 23) & 255)
-            let fraction = bits & 0x7fffff
-            let odd = exponent & 1 != 0
-            let bin = odd ? 128 + Int(fraction >> 16) : 256 + Int(fraction >> 15)
-            let midpoint = odd ? (Double(bin) + 0.5) / 512 : (Double(bin & ~1) + 1) / 512
-            let mantissa = UInt32((256 / midpoint.squareRoot()).rounded()) - 256
-            var result = Float(bitPattern: UInt32((380 - exponent) / 2) << 23 | mantissa << 15)
-            for _ in 0..<2 {
-                result *= Float(3).addingProduct(-squared, result * result) * 0.5
-            }
-            return result
-        }
         let viewportToUser = transform.concatenating(viewTransform).inverted()
         let conicFramebufferCoordinates: UInt32 = 1 << 31
         var paintOptions = paint.options
@@ -119,10 +100,7 @@ extension RenderBackend {
         case .axial:
             shader = .linearGradient
         case let .radial(_, start, end):
-            var difference = Float(start) - Float(end)
-            if abs(difference) < 1 / 128 {
-                difference = difference.sign == .minus ? -1 / 128 : 1 / 128
-            }
+            let difference = RBFill.Gradient.radiusDifference(Float(start) - Float(end))
             parameters = SIMD4(-1 / difference, Float(start) / difference, 0, 0)
             shader = .radialGradient
         case let .radial2(start, startRadius, end, endRadius):
@@ -141,16 +119,13 @@ extension RenderBackend {
                 swap(&start, &end)
                 swap(&r0, &r1)
             }
-            var difference = r0 - r1
-            if abs(difference) < 1 / 128 {
-                difference = difference.sign == .minus ? -1 / 128 : 1 / 128
-            }
+            let difference = RBFill.Gradient.radiusDifference(r0 - r1)
             let offset = r0 / difference
             let delta = end - start
             let focal = SIMD2(start.x.addingProduct(delta.x, offset),
                               start.y.addingProduct(delta.y, offset))
             let axis = end - focal
-            let inverseLength = refinedInverseLength(axis.x * axis.x + axis.y * axis.y)
+            let inverseLength = RBFloatMath.gradientInverseLength(axis.x * axis.x + axis.y * axis.y)
             let direction = axis * inverseLength
             var ratio = r1 * inverseLength
             var inverse = transform.concatenating(viewTransform).inverted()
@@ -179,13 +154,8 @@ extension RenderBackend {
             parameters = SIMD4(offset, ratio, flipped ? 1 : 0, 0)
             shader = .radial2Gradient
         case let .conic(center, angle):
-            let inverseTurn: Float = 0.15915493667125702
-            let negativeTurn: Float = -6.2831854820251465
-            var radians = Float(angle.radians)
-            radians = radians.addingProduct(
-                floor(radians * inverseTurn), negativeTurn)
-            if radians > 3.1415927410125732 { radians += negativeTurn }
-            parameters = SIMD4(radians * -inverseTurn, radians, 0, 0)
+            let phase = RBFill.Gradient.conicPhase(angle)
+            parameters = SIMD4(phase.x, phase.y, 0, 0)
             paintOptions &= ~conicFramebufferCoordinates
             if viewportToUser.a == viewport.width * 0.5, viewportToUser.b == 0,
                viewportToUser.c == 0, viewportToUser.d == viewport.height * -0.5 {
@@ -216,7 +186,7 @@ extension RenderBackend {
                 // limit explicitly instead of interpolating nonfinite values.
                 axialTransform = SIMD3(0, 0, Float.greatestFiniteMagnitude)
             } else {
-                let inverseLength = refinedInverseLength(dx * dx + dy * dy)
+                let inverseLength = RBFloatMath.gradientInverseLength(dx * dx + dy * dy)
                 let ax = CGFloat((dx * inverseLength) * inverseLength)
                 let ay = CGFloat((dy * inverseLength) * inverseLength)
                 axialTransform = SIMD3(
@@ -348,8 +318,7 @@ extension RenderBackend {
             let pixels = CGAffineTransform(scaleX: CGFloat(primitive.aspect), y: 1)
                 .concatenating(transform)
                 .concatenating(viewTransform)
-                .concatenating(CGAffineTransform(a: viewport.width * 0.5, b: 0,
-                    c: 0, d: -viewport.height * 0.5, tx: viewport.midX, ty: viewport.midY))
+                .concatenating(RBAffineTransform.clipToPixels(in: viewport))
             guard let lowering = primitive.lowering(pixelTransform: pixels, clipBounds: viewport),
                   (1...11).contains(lowering.kind),
                   lowering.mode <= 1 else { return false }

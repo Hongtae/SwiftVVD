@@ -276,8 +276,7 @@ extension GraphicsContext {
                   context.blendMode == .normal,
                   context.opacity.isFinite, (0...1).contains(context.opacity),
                   RBDisplayList.Style.isFiniteInvertible(context.transform),
-                  shading.properties.count == 1,
-                  case let .color(color) = shading.properties[0] else { return nil }
+                  case let .color(color)? = shading.singleProperty else { return nil }
             let resolved = color.resolve(in: context.environment)
             guard [resolved.red, resolved.green, resolved.blue, resolved.opacity].allSatisfy({
                 $0.isFinite && (0...1).contains($0)
@@ -420,8 +419,8 @@ extension GraphicsContext {
               storage.state.pointee.maskTexture == nil,
               storage.state.pointee.clipScissorRect == nil,
               RBDisplayList.Style.isFiniteInvertible(transform),
-              let shadow = storage.state.pointee.style?.executionStyles.first as? RBDisplayList.ShadowStyle,
-              shading.properties.count == 1, case let .color(color) = shading.properties[0],
+              let shadow = storage.state.pointee.style as? RBDisplayList.ShadowStyle,
+              case let .color(color)? = shading.singleProperty,
               var primitive = FilledPrimitive(path: path, color: color.resolve(in: environment)),
               primitive.aspect == 1 else { return nil }
         if shadow.options.contains(.invertsAlpha) {

@@ -88,8 +88,8 @@ extension RBFilter.GaussianBlur: RBLayerFilterValue {
         guard !bounds.isEmpty,
               abs(bounds.size.x) < .greatestFiniteMagnitude,
               abs(bounds.size.y) < .greatestFiniteMagnitude else { return }
-        let margin = SIMD2(fmaxf(0, (radii.x * 2.8).rounded(.up)),
-                           fmaxf(0, (radii.y * 2.8).rounded(.up)))
+        let margin = SIMD2(fmaxf(0, RBFilter.GaussianBlur.pixelMargin(radii.x)),
+                           fmaxf(0, RBFilter.GaussianBlur.pixelMargin(radii.y)))
         bounds.outset(by: margin)
     }
 

@@ -57,8 +57,7 @@ extension GraphicsContext {
         guard case .rect = path.storage,
               Float16(opacity) == 1, let first = storage.state.pointee.style,
               blendMode == .normal || blendMode == .copy && first.next == nil,
-              shading.properties.count == 1,
-              case let .color(color) = shading.properties[0] else { return false }
+              case let .color(color)? = shading.singleProperty else { return false }
         var paint = RBFill.Color(value: RecordedColor(color.resolve(in: environment)))
         var transparentInput = paint.value.components.w == 0
         var remaining: RBDisplayList.Style? = first
@@ -164,7 +163,7 @@ extension GraphicsContext {
             return
         }
         if storage.state.pointee.style is RBDisplayList.ColorMatrixStyle,
-           shading.properties.count == 1, case .color = shading.properties[0],
+           case .color? = shading.singleProperty,
            drawWithPreparedStyle(includingColorMatrix: true, content: {
                $0.draw(shading: shading, bounds: bounds)
            }) { return }
@@ -234,10 +233,7 @@ extension GraphicsContext {
             // A plane retains the receiving clip in local coordinates. Its
             // transformed corners also define gradient interpolation precision.
             let pixels = drawing.transform.concatenating(drawing.viewTransform)
-                .concatenating(CGAffineTransform(
-                    a: drawing.viewport.width * 0.5, b: 0, c: 0,
-                    d: -drawing.viewport.height * 0.5,
-                    tx: drawing.viewport.midX, ty: drawing.viewport.midY))
+                .concatenating(RBAffineTransform.clipToPixels(in: drawing.viewport))
             let receiving = drawing.storage.state.pointee.clipScissorRect
                 .map { $0.intersectionBounds(drawing.viewport) } ?? drawing.viewport
             let local = RBRect(receiving).applying(pixels.inverted())
