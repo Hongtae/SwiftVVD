@@ -6,8 +6,10 @@
 //
 
 #if ENABLE_METAL
+import Darwin
 import Foundation
 import Metal
+import Synchronization
 
 final class MetalGraphicsDevice: GraphicsDevice, @unchecked Sendable {
 
@@ -31,13 +33,22 @@ final class MetalGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         return supported
     }
     let device: MTLDevice
+    private let pipelineCache: (storage: any PipelineCacheStorage,
+                                archive: MTLBinaryArchive,
+                                directory: URL)?
+    private let pipelineCacheUsed = Mutex(false)
 
 #if DEBUG
     private let shutdownBlockingDebugTask: Task<Void, Never>
 #endif
 
-    init(device: MTLDevice) {
+    init(device: MTLDevice, pipelineCache: (any PipelineCacheStorage)? = nil) {
         self.device = device
+        if let pipelineCache, let (archive, directory) = Self.openArchive(device, storage: pipelineCache) {
+            self.pipelineCache = (pipelineCache, archive, directory)
+        } else {
+            self.pipelineCache = nil
+        }
 
 #if DEBUG
         // This dummy task blocks application shutdown while graphics resources retain
@@ -61,16 +72,19 @@ final class MetalGraphicsDevice: GraphicsDevice, @unchecked Sendable {
 #endif
     }
 
-    convenience init?(requiredFeatures: GraphicsDeviceFeatures = []) {
+    convenience init?(requiredFeatures: GraphicsDeviceFeatures = [],
+                      pipelineCache: (any PipelineCacheStorage)? = nil) {
         if let device = MTLCreateSystemDefaultDevice(),
            Self.features(of: device).isSuperset(of: requiredFeatures) {
-            self.init(device: device)
+            self.init(device: device, pipelineCache: pipelineCache)
             return
         }
-        self.init(requiredFeatures: requiredFeatures) { _ in true }
+        self.init(requiredFeatures: requiredFeatures, pipelineCache: pipelineCache) { _ in true }
     }
 
-    convenience init?(requiredFeatures: GraphicsDeviceFeatures = [], _ selector: (String) -> Bool) {
+    convenience init?(requiredFeatures: GraphicsDeviceFeatures = [],
+                      pipelineCache: (any PipelineCacheStorage)? = nil,
+                      _ selector: (String) -> Bool) {
         var device: MTLDevice? = nil
 
 #if os(macOS) || targetEnvironment(macCatalyst)
@@ -83,13 +97,13 @@ final class MetalGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         }
 #endif
         if let device {
-            self.init(device: device)
+            self.init(device: device, pipelineCache: pipelineCache)
         } else {
             return nil
         }
     }
 
-    convenience init?(name: String) {
+    convenience init?(name: String, pipelineCache: (any PipelineCacheStorage)? = nil) {
         var device: MTLDevice? = nil
 
         if name.isEmpty {
@@ -110,13 +124,14 @@ final class MetalGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         }
 
         if let device {
-            self.init(device: device)
+            self.init(device: device, pipelineCache: pipelineCache)
         } else {
             return nil
         }
     }
 
     deinit {
+        closeArchive()
 #if DEBUG
         shutdownBlockingDebugTask.cancel()
 #endif
@@ -469,13 +484,14 @@ final class MetalGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         var pipelineReflection: MTLRenderPipelineReflection? = nil
         let pipelineState: MTLRenderPipelineState
         do {
-            if reflection != nil {
-                let options: MTLPipelineOption = [.bindingInfo, .bufferTypeInfo]
-                pipelineState = try self.device.makeRenderPipelineState(descriptor: desc,
-                                                                        options: options,
-                                                                        reflection: &pipelineReflection)
-            } else {
-                pipelineState = try self.device.makeRenderPipelineState(descriptor: desc)
+            pipelineState = try makePipeline(register: { try $0.addRenderPipelineFunctions(descriptor: desc) }) { archives in
+                desc.binaryArchives = archives
+                if reflection != nil {
+                    return try device.makeRenderPipelineState(descriptor: desc,
+                                                              options: [.bindingInfo, .bufferTypeInfo],
+                                                              reflection: &pipelineReflection)
+                }
+                return try device.makeRenderPipelineState(descriptor: desc)
             }
         } catch {
             Log.err("MTLDevice.makeRenderPipelineState error: \(error)")
@@ -589,9 +605,12 @@ final class MetalGraphicsDevice: GraphicsDevice, @unchecked Sendable {
         var pipelineReflection: MTLComputePipelineReflection? = nil
         let pipelineState: MTLComputePipelineState
         do {
-            pipelineState = try self.device.makeComputePipelineState(descriptor: desc,
-                                                                     options: options,
-                                                                     reflection: &pipelineReflection)
+            pipelineState = try makePipeline(register: { try $0.addComputePipelineFunctions(descriptor: desc) }) { archives in
+                desc.binaryArchives = archives
+                return try device.makeComputePipelineState(descriptor: desc,
+                                                           options: options,
+                                                           reflection: &pipelineReflection)
+            }
         } catch {
             Log.err("MTLDevice.makeComputePipelineState error: \(error)")
             return nil
@@ -864,6 +883,92 @@ final class MetalGraphicsDevice: GraphicsDevice, @unchecked Sendable {
             return MetalSemaphore(device: self, event: event)
         }
         return nil
+    }
+}
+
+private extension MetalGraphicsDevice {
+    static func openArchive(_ device: MTLDevice,
+                            storage: any PipelineCacheStorage) -> (MTLBinaryArchive, URL)? {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString,
+                                                                        isDirectory: true)
+        do {
+            try files.createDirectory(at: directory, withIntermediateDirectories: false,
+                                      attributes: [.posixPermissions: 0o700])
+        } catch {
+            Log.warn("Cannot create Metal archive directory: \(error)")
+            return nil
+        }
+
+        // Metal opens archives by URL. Keep the input intact for the full device lifetime.
+        do {
+            if let data = try storage.load(api: .metal, deviceID: device.architecture.name),
+               !data.isEmpty {
+                let input = directory.appendingPathComponent("input.metallib")
+                try data.write(to: input)
+                let descriptor = MTLBinaryArchiveDescriptor()
+                descriptor.url = input
+                return (try device.makeBinaryArchive(descriptor: descriptor), directory)
+            }
+        } catch {
+            Log.warn("Cannot restore Metal archive: \(error)")
+        }
+        do {
+            return (try device.makeBinaryArchive(descriptor: MTLBinaryArchiveDescriptor()), directory)
+        } catch {
+            try? files.removeItem(at: directory)
+            Log.warn("Cannot create Metal archive: \(error)")
+            return nil
+        }
+    }
+
+    func makePipeline<T>(register: (MTLBinaryArchive) throws -> Void,
+                         create: ([MTLBinaryArchive]?) throws -> T) throws -> T {
+        if let archive = pipelineCache?.archive {
+            do {
+                // An archive lookup must not race another descriptor's registration.
+                return try pipelineCacheUsed.withLock { used in
+                    try register(archive)
+                    let pipeline = try create([archive])
+                    used = true
+                    return pipeline
+                }
+            } catch {
+                Log.warn("Retrying Metal pipeline without its archive: \(error)")
+            }
+        }
+        return try create(nil)
+    }
+
+    func closeArchive() {
+        guard let cache = pipelineCache else { return }
+        defer { try? FileManager.default.removeItem(at: cache.directory) }
+        guard pipelineCacheUsed.withLock({ $0 }) else { return }
+        do {
+            let output = cache.directory.appendingPathComponent("output.metallib")
+            try cache.archive.serialize(to: output)
+            let data = try Self.mapSnapshot(at: output)
+            try cache.storage.save(data, api: .metal, deviceID: device.architecture.name)
+        } catch {
+            Log.warn("Cannot save Metal archive: \(error)")
+        }
+    }
+
+    static func mapSnapshot(at url: URL) throws -> Data {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        guard let size = Int(exactly: try file.seekToEnd()), size > 0 else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        // The store may keep or mutate its Data after device teardown. A private
+        // mapping survives unlink and close, and releases with the last Data owner.
+        guard let bytes = mmap(nil, size, PROT_READ | PROT_WRITE, MAP_PRIVATE, file.fileDescriptor, 0),
+              bytes != MAP_FAILED else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        let data = Data(bytesNoCopy: bytes, count: size, deallocator: .unmap)
+        try FileManager.default.removeItem(at: url)
+        return data
     }
 }
 #endif //if ENABLE_METAL

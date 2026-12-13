@@ -227,8 +227,9 @@ fileprivate var deviceNamePrefix: String? = {
 /// Selects a device that provides every required feature, or returns nil.
 /// Supported optional features are enabled at device creation. Check
 /// `device.features` before using them. Backends can also enable features by default.
-/// Vulkan loads the optional store at creation and saves at most once at
-/// teardown. Without a store, the pipeline cache stays in memory.
+/// The selected backend loads the optional store at creation and saves at most
+/// once at teardown. With no store, Metal skips explicit binary archives and
+/// Vulkan uses an in-memory cache.
 public func makeGraphicsDeviceContext(
     api: GraphicsAPI = .auto,
     required requiredFeatures: GraphicsDeviceFeatures = [],
@@ -274,12 +275,14 @@ public func makeGraphicsDeviceContext(
 #if ENABLE_METAL
         var device: MetalGraphicsDevice? = nil
         if let deviceNamePrefix {
-            device = MetalGraphicsDevice(requiredFeatures: requiredFeatures) { name in
+            device = MetalGraphicsDevice(requiredFeatures: requiredFeatures,
+                                         pipelineCache: pipelineCache) { name in
                 name.lowercased().hasPrefix(deviceNamePrefix)
             }
         }
         if device == nil {
-            device = MetalGraphicsDevice(requiredFeatures: requiredFeatures)
+            device = MetalGraphicsDevice(requiredFeatures: requiredFeatures,
+                                         pipelineCache: pipelineCache)
         }
         if let device {
             return GraphicsDeviceContext(device: device)
