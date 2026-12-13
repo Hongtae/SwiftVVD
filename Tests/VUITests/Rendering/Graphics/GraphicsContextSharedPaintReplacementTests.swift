@@ -5,8 +5,14 @@ import XCTest
 
 final class GraphicsContextSharedPaintReplacementTests: XCTestCase {
     func testPublicPreparedPaintReplacementAndProviderReuse() throws {
-        try checkReplacement(references: Dictionary(uniqueKeysWithValues: replacementReferences.enumerated().map { ($0.offset, $0.element) }),
-                             font: .system(size: 8), capturePrefix: "")
+        let fontURL = try XCTUnwrap(defaultFontURL)
+        XCTAssertEqual(SHA256.hash(data: try Data(contentsOf: fontURL)).string,
+                       "0fe599aba604c33d7ac9bb5f642dd15198bf7fbf037b0bbb78b4dcb89d340fc5")
+        let references = Dictionary(uniqueKeysWithValues: replacementReferences.indices.map {
+            ($0, replacementReferences[$0])
+        })
+        try checkReplacement(references: references, font: .system(size: 8), capturePrefix: "",
+                             textResourceReferences: sharedTextResourceReferences)
     }
 
     func testSharedTextWithRegisteredFontResource() throws {
@@ -14,7 +20,34 @@ final class GraphicsContextSharedPaintReplacementTests: XCTestCase {
                              font: .custom("Roboto-Regular", fixedSize: 8), capturePrefix: "roboto-")
     }
 
-    private func checkReplacement(references: [Int: String], font: VUI.Font, capturePrefix: String) throws {
+    private func referencePixels(_ encoded: String) throws -> [UInt8] {
+        let compressed = try XCTUnwrap(Data(base64Encoded: encoded))
+        let stream = OutputStream.toMemory()
+        guard case .success = decompress(input: InputStream(data: compressed), output: stream, algorithm: .zstd)
+        else { throw CocoaError(.fileReadCorruptFile) }
+        return Array(try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data))
+    }
+
+    // Only the text draw uses a different font in the original system images.
+    // Check the surrounding draws against those images as well as the complete
+    // frame against the registered font below.
+    private func checkSystemFontControl(_ pixels: [UInt8], original: [UInt8], width: Int, label: String) {
+        XCTAssertEqual(pixels.count, original.count, label)
+        var outside = 0
+        var full = 0
+        for (index, pair) in zip(pixels, original).enumerated() {
+            let delta = abs(Int(pair.0) - Int(pair.1))
+            full = max(full, delta)
+            let pixel = index / 4
+            let point = CGPoint(x: pixel % width, y: pixel / width)
+            if !replacementRect.contains(point) { outside = max(outside, delta) }
+        }
+        XCTAssertLessThanOrEqual(outside, 2, label)
+        print("\(label), SF vs Roboto maximum \(full), outside text \(outside)")
+    }
+
+    private func checkReplacement(references: [Int: String], font: VUI.Font, capturePrefix: String,
+                                  textResourceReferences: [Int: String] = [:]) throws {
         let device = try makeGraphicsTestDeviceContext()
         let previous = appContext
         appContext = StyleTestAppContext(graphicsDeviceContext: device)
@@ -37,11 +70,9 @@ final class GraphicsContextSharedPaintReplacementTests: XCTestCase {
         let size = CGSize(width: 40, height: 32)
         let selected = ProcessInfo.processInfo.environment["VUI_SHARED_PAINT_INPUT"].flatMap(Int.init)
         for input in references.keys.sorted() where selected == nil || selected == input {
-            let compressed = try XCTUnwrap(Data(base64Encoded: references[input]!))
-            let stream = OutputStream.toMemory()
-            guard case .success = decompress(input: InputStream(data: compressed), output: stream, algorithm: .zstd)
-            else { return XCTFail("Invalid replacement reference") }
-            let reference = Array(try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data))
+            let original = try referencePixels(XCTUnwrap(references[input]))
+            let resource = try textResourceReferences[input].map(referencePixels)
+            let reference = resource ?? original
             var variants: [[UInt8]] = []
             for msaa in [false, true] {
                 for recorded in [false, true] {
@@ -66,15 +97,19 @@ final class GraphicsContextSharedPaintReplacementTests: XCTestCase {
                     XCTAssertNoThrow(try commands.commit())
                     wait(for: [done], timeout: 10)
                     let pixels = try readGraphicsRGBA8(target, device: device, clampsRGBToAlpha: false)
-                    XCTAssertEqual(pixels.count, reference.count)
+                    let label = "input \(input), recorded \(recorded), msaa \(msaa)"
+                    XCTAssertEqual(pixels.count, reference.count, label)
+                    if resource != nil {
+                        checkSystemFontControl(pixels, original: original, width: Int(size.width), label: label)
+                    }
                     if input % 32 == 19 || input % 32 == 20 {
                         let hasTextInk = (0..<18).contains { y in
                             (14..<40).contains { x in pixels[(y * 40 + x) * 4 + 3] != 0 }
                         }
                         XCTAssertTrue(hasTextInk, "input \(input), text resources must produce visible ink")
                     }
-                    let maximum = zip(pixels, reference).map { abs(Int($0)-Int($1)) }.max()!
-                    XCTAssertLessThanOrEqual(maximum, 2, "input \(input), recorded \(recorded), msaa \(msaa)")
+                    let maximum = try XCTUnwrap(zip(pixels, reference).map { abs(Int($0) - Int($1)) }.max())
+                    XCTAssertLessThanOrEqual(maximum, 2, label)
                     variants.append(pixels)
                     if let folder = ProcessInfo.processInfo.environment["VUI_SHARED_PAINT_CAPTURE_DIRECTORY"] {
                         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
@@ -92,6 +127,8 @@ private func replacementFill(_ context: GraphicsContext, _ shading: GraphicsCont
     context.fill(Path(rect), with: shading, style: .init(antialiased: false))
 }
 
+private let replacementRect = CGRect(x: 18, y: 3, width: 11, height: 10)
+
 private func replacementPaint(_ root: inout GraphicsContext, _ input: Int, _ shader: VUI.Shader, _ image: VUI.Image, _ font: VUI.Font) {
     let operation = input % 32
     root.opacity = 0.75
@@ -103,7 +140,7 @@ private func replacementPaint(_ root: inout GraphicsContext, _ input: Int, _ sha
         root.environment.colorScheme = .dark
     }
     root.drawLayer { replacementFill($0, .color(.blue), CGRect(x: 3, y: 3, width: 9, height: 8)) }
-    let rect = CGRect(x: 18, y: 3, width: 11, height: 10)
+    let rect = replacementRect
     let mesh = MeshGradient(width: 2, height: 2,
         points: [.init(0, 0), .init(1, 0), .init(0, 1), .init(1, 1)],
         colors: [.red, .red, .red, .red])
