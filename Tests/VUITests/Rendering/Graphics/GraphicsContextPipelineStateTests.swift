@@ -515,6 +515,9 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
         let otherState = try XCTUnwrap(other.renderState(key) as? TestRenderState)
         weak var observed: TestRenderState?
         var deviceResources: RenderDeviceResources? = makeRenderDeviceResources(device)
+        // Initialization retains the logical device on its queue. Isolate the
+        // cache's own lifetime from that temporary reference.
+        deviceResources?.renderDevice.withQueueContext {}
         do {
             let state = try XCTUnwrap(deviceResources?.renderState(key) as? TestRenderState)
             XCTAssertFalse(state === otherState)

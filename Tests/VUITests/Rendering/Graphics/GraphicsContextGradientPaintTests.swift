@@ -3,11 +3,13 @@ import VVD
 import XCTest
 @testable import VUI
 
-final class GraphicsContextGradientPaintTests: XCTestCase {
-    private var device: GraphicsDeviceContext!
+final class GraphicsContextGradientPaintTests: GraphicsDeviceTestCase {
     private var retainedDeviceResources: AnyObject?
-    override func setUpWithError() throws { device = try makeGraphicsTestDeviceContext() }
-    override func tearDownWithError() throws { retainedDeviceResources = nil; device = nil }
+
+    override func tearDown() async throws {
+        retainedDeviceResources = nil
+        try await super.tearDown()
+    }
 
     private func render(palette: Int, route: Int, transformed: Bool,
                         resolved: Bool, recorded: Bool) throws -> [UInt8] {

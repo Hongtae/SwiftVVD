@@ -3,7 +3,7 @@ import VVD
 import XCTest
 @testable import VUI
 
-final class RBLayerPreparationTests: XCTestCase {
+final class RBLayerPreparationTests: GraphicsDeviceTestCase {
     private let viewport = CGRect(x: 0, y: 0, width: 31, height: 29)
     private let input = RBBounds(origin: SIMD2(0, -2), size: SIMD2(33, 33))
 
@@ -58,7 +58,7 @@ final class RBLayerPreparationTests: XCTestCase {
 
     private func withState(_ body: (RBDisplayList.RenderState, RBDisplayList.RenderingOptions,
                                     RenderPassCountingCommandBuffer) throws -> Void) throws {
-        let device = try makeGraphicsTestDeviceContext()
+        let device = try XCTUnwrap(self.device)
         let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(try XCTUnwrap(device.renderQueue()).makeCommandBuffer()))
         // Metadata preparation needs a logical owner and receiving parameters,
         // but does not compile shaders or construct a render pipeline.

@@ -38,27 +38,7 @@ private final class TextureRestoreFaultDevice: GraphicsDeviceFeatureMask, @unche
     }
 }
 
-final class RBTextureTests: XCTestCase {
-    private var device: GraphicsDeviceContext!
-
-    override func setUpWithError() throws {
-        device = try makeGraphicsTestDeviceContext()
-    }
-
-    override func tearDown() async throws {
-        device = nil
-        // Let the backend service release its native Device before XCTest
-        // unloads validation libraries at process exit.
-        RBDevice.purgeSharedDevices()
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while await MainActor.run(body: { !detachedServiceTasks.isEmpty }),
-              ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let finished = await MainActor.run { detachedServiceTasks.isEmpty }
-        XCTAssertTrue(finished)
-    }
-
+final class RBTextureTests: GraphicsDeviceTestCase {
     private func texture() throws -> Texture {
         try XCTUnwrap(device.device.makeTexture(descriptor: .init(
             textureType: .type2D, pixelFormat: .rgba8Unorm,

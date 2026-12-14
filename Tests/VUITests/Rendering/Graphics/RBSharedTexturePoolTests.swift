@@ -7,21 +7,8 @@ import XCTest
 import Metal
 #endif
 
-final class RBSharedTexturePoolTests: XCTestCase {
-    private var context: GraphicsDeviceContext!
-
-    override func setUpWithError() throws { context = try makeGraphicsTestDeviceContext() }
-
-    override func tearDown() async throws {
-        context = nil
-        RBDevice.purgeSharedDevices()
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while await MainActor.run(body: { !detachedServiceTasks.isEmpty }), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let finished = await MainActor.run { detachedServiceTasks.isEmpty }
-        XCTAssertTrue(finished)
-    }
+final class RBSharedTexturePoolTests: GraphicsDeviceTestCase {
+    private var context: GraphicsDeviceContext { device }
 
     private static func wait(_ semaphore: DispatchSemaphore, until timeout: DispatchTime) async -> Bool {
         await withCheckedContinuation { continuation in
@@ -298,6 +285,51 @@ final class RBSharedTexturePoolTests: XCTestCase {
             XCTAssertTrue(pendingGPU.calls.isEmpty)
             XCTAssertFalse(pending.isVolatile)
             XCTAssertFalse(older.isVolatile)
+        }
+    }
+
+    func testCollectionPreservesFrameWrapAndExactPressureAndAgeBoundaries() {
+        let owner = RBDevice(device: nil)
+        let device = owner.rbDevice
+        device.withQueueContext {
+            let capacity = 128 * 1024 * 1024
+            func append(frame: UInt32, age: UInt32) -> RBTexture {
+                let texture = RBTexture(texture: MetadataTexture(bytes: capacity / 4), sharedUsage: 1)
+                texture.setFrameID(frame, age: age)
+                device.texturePool.append(.init(texture))
+                return texture
+            }
+
+            let previous = append(frame: .max, age: 970)
+            let current = append(frame: 1, age: 999)
+            let pending = append(frame: 2, age: 0)
+            let behind = append(frame: 1, age: 0)
+            XCTAssertEqual(device.texturePool.bytes, capacity)
+            var next = UInt32.max
+            device.pruneTextures(completed: 1, now: 1000, nextCollection: &next)
+            XCTAssertEqual(device.texturePool.count, 4)
+            XCTAssertTrue(previous.isVolatile)
+            XCTAssertFalse(current.isVolatile)
+            XCTAssertFalse(pending.isVolatile)
+            XCTAssertFalse(behind.isVolatile)
+            XCTAssertEqual(next, 1)
+
+            next = .max
+            device.pruneTextures(completed: 1, now: 1001, nextCollection: &next)
+            XCTAssertTrue(current.isVolatile)
+            XCTAssertEqual(next, 569)
+
+            next = .max
+            device.pruneTextures(completed: 1, now: 1570, nextCollection: &next)
+            XCTAssertEqual(device.texturePool.count, 3)
+            XCTAssertEqual(previous.ownerCount, 0)
+            XCTAssertEqual(next, 29)
+
+            next = .max
+            device.pruneTextures(completed: 2, now: 1599, nextCollection: &next)
+            XCTAssertEqual(device.texturePool.count, 0)
+            XCTAssertEqual(device.texturePool.bytes, 0)
+            XCTAssertEqual(next, .max)
         }
     }
 

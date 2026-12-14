@@ -3,7 +3,7 @@ import VVD
 import XCTest
 @testable import VUI
 
-final class GraphicsContextSharedPaintReplacementTests: XCTestCase {
+final class GraphicsContextSharedPaintReplacementTests: GraphicsDeviceTestCase {
     func testPublicPreparedPaintReplacementAndProviderReuse() throws {
         let fontURL = try XCTUnwrap(defaultFontURL)
         XCTAssertEqual(SHA256.hash(data: try Data(contentsOf: fontURL)).string,
@@ -48,7 +48,7 @@ final class GraphicsContextSharedPaintReplacementTests: XCTestCase {
 
     private func checkReplacement(references: [Int: String], font: VUI.Font, capturePrefix: String,
                                   textResourceReferences: [Int: String] = [:]) throws {
-        let device = try makeGraphicsTestDeviceContext()
+        let device = try XCTUnwrap(self.device)
         let previous = appContext
         appContext = StyleTestAppContext(graphicsDeviceContext: device)
         defer { appContext = previous }

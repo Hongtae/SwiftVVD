@@ -3,9 +3,9 @@ import VVD
 import XCTest
 @testable import VUI
 
-final class GraphicsContextGradientFillTests: XCTestCase {
+final class GraphicsContextGradientFillTests: GraphicsDeviceTestCase {
     func testCompoundGradientFillWholePixelsAndReplay() throws {
-        let device = try XCTUnwrap(makeGraphicsTestDeviceContext())
+        let device = try XCTUnwrap(self.device)
         var retainedDeviceResources: AnyObject?
         let output = ProcessInfo.processInfo.environment["VUI_GRADIENT_FILL_CAPTURE_DIRECTORY"]
         for index in references.indices {

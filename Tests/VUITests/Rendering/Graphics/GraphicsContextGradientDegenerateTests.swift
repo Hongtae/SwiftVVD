@@ -3,9 +3,9 @@ import VVD
 import XCTest
 @testable import VUI
 
-final class GraphicsContextGradientDegenerateTests: XCTestCase {
+final class GraphicsContextGradientDegenerateTests: GraphicsDeviceTestCase {
     func testOriginalDegenerateGradientPixelsAndReplay() throws {
-        let device = try XCTUnwrap(makeGraphicsTestDeviceContext())
+        let device = try XCTUnwrap(self.device)
         var retainedDeviceResources: AnyObject?
         let output = ProcessInfo.processInfo.environment["VUI_GRADIENT_DEGENERATE_CAPTURE_DIRECTORY"]
         let selected = ProcessInfo.processInfo.environment["VUI_GRADIENT_DEGENERATE_SCENE"].flatMap(Int.init)

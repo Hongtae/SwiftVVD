@@ -2,7 +2,7 @@ import XCTest
 import VVD
 @testable import VUI
 
-final class GraphicsContextZeroSourceCompositionTests: XCTestCase {
+final class GraphicsContextZeroSourceCompositionTests: GraphicsDeviceTestCase {
     private enum Route {
         case reference, direct, recorded, moved
     }
@@ -74,6 +74,10 @@ final class GraphicsContextZeroSourceCompositionTests: XCTestCase {
         let buffer = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
         let context = try makeContext(buffer, width: width, height: height,
                                       scale: scale, msaa: msaa, seed: seed)
+        // Keep the source/composition exchange under test. A prepared
+        // root can discard a transparent primitive before any composition.
+        context.drawingBackend.copiesLayerContents = true
+        context.storage.destinationList.builder.setProfile(.init(rawValue: 0))
         let path = Path(roundedRect: CGRect(x: 3.25, y: 4.5, width: 21.5, height: 19.25),
                         cornerRadius: 3.5)
         let recording = context.recordingContext(
@@ -95,10 +99,10 @@ final class GraphicsContextZeroSourceCompositionTests: XCTestCase {
             // The reference starts directly at composition. Public primitive
             // drawing first emits its analytic source, including zero paint.
             let expectedPasses = route == .reference ? 1 : 2
-            XCTAssertEqual(buffer.descriptors.count, passCount + expectedPasses)
+            XCTAssertEqual(buffer.descriptors.count, passCount + expectedPasses, "\(route)")
             XCTAssertTrue(context.backdrop === nextBackdrop)
             XCTAssertTrue(context.renderTargets.composited === oldBackdrop)
-            let descriptor = try XCTUnwrap(buffer.descriptors.last)
+            let descriptor = try XCTUnwrap(buffer.descriptors.last, "\(route)")
             XCTAssertNil(descriptor.depthStencilAttachment.renderTarget)
             XCTAssertNil(descriptor.colorAttachments.first?.resolveTarget)
             XCTAssertTrue(descriptor.colorAttachments.first?.renderTarget === nextBackdrop)
@@ -127,7 +131,9 @@ final class GraphicsContextZeroSourceCompositionTests: XCTestCase {
     }
 
     func testTransparentCompositionPreservesEveryAlphaAndColorByte() throws {
-        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         for (width, height) in [(256, 256), (257, 259)] {
             for scale: CGFloat in [1, 2] {
                 for msaa in [false, true] {
@@ -156,7 +162,9 @@ final class GraphicsContextZeroSourceCompositionTests: XCTestCase {
     }
 
     func testTransparentCompositionPreservesDeferredBindingsAndFollowingDraws() throws {
-        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         for seed in [0, 53] {
             let expected = try render(device, route: .reference,
                 width: 257, height: 259, scale: 2, msaa: true,

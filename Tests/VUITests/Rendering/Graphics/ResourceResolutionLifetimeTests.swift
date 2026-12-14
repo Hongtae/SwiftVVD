@@ -35,7 +35,12 @@ final class ResourceResolutionLifetimeTests: XCTestCase {
             wrapper = shared
             logical = shared.rbDevice
             XCTAssertTrue(RBDevice.sharedDevice(device) === shared)
-            XCTAssertFalse(RBDevice(device: device).rbDevice === shared.rbDevice)
+            let independent = RBDevice(device: device)
+            XCTAssertFalse(independent.rbDevice === shared.rbDevice)
+            // Preloading owns both logical devices until their queues finish.
+            // Isolate the shared selector and the explicit owner below.
+            independent.rbDevice.queue.sync {}
+            shared.rbDevice.queue.sync {}
             if retainingLogicalDevice { external = shared.rbDevice }
         }
         populate()

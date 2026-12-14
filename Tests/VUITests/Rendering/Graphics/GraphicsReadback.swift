@@ -78,6 +78,19 @@ final class GraphicsTestDeviceServiceScope {
     }
 }
 
+extension XCTestCase {
+    // Suites mixing GPU and CPU tests should start a device only for a case
+    // that needs one. The teardown block retains the service IDs, not the GPU.
+    @MainActor
+    func makeScopedGraphicsDevice() async throws -> GraphicsDeviceContext {
+        let services = GraphicsTestDeviceServiceScope()
+        let device = try makeGraphicsTestDeviceContext()
+        addTeardownBlock { try await services.finish() }
+        try await services.register(device)
+        return device
+    }
+}
+
 // Synchronous drawing helpers can use an asynchronously managed device.
 // Drain only the services registered by this test before XCTest exits.
 class GraphicsDeviceTestCase: XCTestCase {
@@ -103,47 +116,13 @@ func withGraphicsTestDeviceContext(
     makeDevice: () throws -> GraphicsDeviceContext = makeGraphicsTestDeviceContext,
     _ body: (GraphicsDeviceContext) throws -> Void
 ) async throws {
-    let existingTasks = Set(detachedServiceTasks.keys)
+    let services = GraphicsTestDeviceServiceScope()
     var context: GraphicsDeviceContext? = try makeDevice()
-    let expectsService: Bool
-    #if DEBUG
-        expectsService = true
-    #elseif os(Windows) || os(Linux) || os(Android)
-        // Test targets do not inherit VVD's ENABLE_VULKAN build setting.
-        expectsService = {
-            var backend = context?.device
-            while let wrapper = backend as? GraphicsDeviceFeatureMask { backend = wrapper.base }
-            return backend is VulkanGraphicsDevice
-        }()
-    #else
-        expectsService = false
-    #endif
-
-    @MainActor
-    func waitUntil(_ predicate: () -> Bool) async throws -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-        while !predicate() && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        return predicate()
-    }
-
-    if expectsService {
-        let registered = try await waitUntil {
-            !Set(detachedServiceTasks.keys).subtracting(existingTasks).isEmpty
-        }
-        XCTAssertTrue(registered, "The graphics device service must register before rendering")
-    }
-    let taskIDs = Set(detachedServiceTasks.keys).subtracting(existingTasks)
+    try await services.register(try XCTUnwrap(context))
     let result = Result { try body(try XCTUnwrap(context)) }
     context = nil
-    // XCTest does not run the application finalizer. Finish this device's
-    // services asynchronously before the process unloads native validation.
-    RBDevice.purgeSharedDevices()
-    let finished = try await waitUntil {
-        Set(detachedServiceTasks.keys).isDisjoint(with: taskIDs)
-    }
-    XCTAssertTrue(finished, "The graphics device service must finish before the test returns")
+    // XCTest exits without running the application's device finalizer.
+    try await services.finish()
     try result.get()
 }
 

@@ -39,12 +39,13 @@ final class RBRenderFrameFailureTests: XCTestCase {
     @MainActor
     func testDeviceAttachmentPolicySeparatesDefaultsRequestsAndStorage() async throws {
         try await withGraphicsTestDeviceContext { real in
+            let sharedQueue = try XCTUnwrap(real.device.makeCommandQueue(flags: .render))
             for restricted in [false, true] {
                 let features = restricted
                     ? real.device.features.subtracting(.transientAttachmentMemory) : real.device.features
                 let gpu = AttachmentPolicyDevice(real.device, features: features)
                 let specialized = features.contains(.transientAttachmentMemory)
-                let queue = try XCTUnwrap(gpu.makeCommandQueue(flags: .render))
+                let queue = gpu.wrapping(sharedQueue)
                 let owner = RBDevice(device: gpu)
                 let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(
                     commandQueue: queue, renderDevice: owner.rbDevice))
@@ -408,12 +409,13 @@ final class RBRenderFrameFailureTests: XCTestCase {
     @MainActor
     func testOptionalLayerFailurePreservesTaskEncodingAndLateTargetInstallation() async throws {
         try await withGraphicsTestDeviceContext { real in
+            let sharedQueue = try XCTUnwrap(real.device.makeCommandQueue(flags: .render))
             var observations: [[String: Any]] = []
             for scenario in ["normal", "optional-nil", "replacement", "replace-existing"] {
                 let fails = scenario == "optional-nil" || scenario == "replacement"
                 let gpu = FailingAttachmentDevice(real.device,
                     format: fails ? .rgba8Unorm : .invalid)
-                let queue = try XCTUnwrap(gpu.makeCommandQueue(flags: .render))
+                let queue = gpu.wrapping(sharedQueue)
                 let commands = try XCTUnwrap(queue.makeCommandBuffer())
                 let owner = RBDevice(device: gpu)
                 let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(

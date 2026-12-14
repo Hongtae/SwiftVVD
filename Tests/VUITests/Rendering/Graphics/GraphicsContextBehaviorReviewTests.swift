@@ -3,17 +3,18 @@ import VVD
 import XCTest
 @testable import VUI
 
-final class GraphicsContextBehaviorReviewTests: XCTestCase {
+final class GraphicsContextBehaviorReviewTests: GraphicsDeviceTestCase {
     private func capture(_ scenes: [Int], check: ([UInt8], Int, Bool) -> Void)
         throws
     {
-        let device = try makeGraphicsTestDeviceContext()
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         let output = ProcessInfo.processInfo.environment[
             "VUI_GRAPHICS_REVIEW_CAPTURE_DIRECTORY"
         ].map { URL(fileURLWithPath: $0) }
         for scene in scenes {
             for recorded in [false, true] {
-                let queue = try XCTUnwrap(device.renderQueue())
                 let commands = try XCTUnwrap(queue.makeCommandBuffer())
                 let size = CGSize(width: 32, height: 32)
                 var context = try XCTUnwrap(
@@ -23,7 +24,6 @@ final class GraphicsContextBehaviorReviewTests: XCTestCase {
                         contentOffset: .zero,
                         contentScaleFactor: 1, resolution: size,
                         commandBuffer: commands))
-                let retainedDeviceResources = context.deviceResources
                 context.clear(with: .clear)
                 if recorded {
                     var recorder = context.recordingContext(size: size)
@@ -44,7 +44,6 @@ final class GraphicsContextBehaviorReviewTests: XCTestCase {
                             "vui-\(scene)-\(recorded).rgba"))
                 }
                 check(pixels, scene, recorded)
-                withExtendedLifetime(retainedDeviceResources) {}
             }
         }
     }

@@ -229,8 +229,9 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         }
     }
 
-    func testSmoothStrokeUploadFailureEndsPassesWithoutPublishingDestination() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testSmoothStrokeUploadFailureEndsPassesWithoutPublishingDestination() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let queue = try XCTUnwrap(device.renderQueue())
         for profile in 0..<3 {
             let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
@@ -270,8 +271,9 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         }
     }
 
-    func testFailedFiltersEndEncoderAndPermitFollowingWork() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testFailedFiltersEndEncoderAndPermitFollowingWork() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let queue = try XCTUnwrap(device.renderQueue())
         let filters: [GraphicsContext.Filter] = [.colorMatrix(.identity), .colorMultiply(.red),
             .blur(radius: 1), .projectionTransform(ProjectionTransform(CGAffineTransform(translationX: 1, y: 0))),
@@ -296,12 +298,13 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
             let done = expectation(description: "Following clear completes")
             commands.addCompletedHandler { _ in done.fulfill() }
             XCTAssertNoThrow(try commands.commit())
-            wait(for: [done], timeout: 10)
+            await fulfillment(of: [done], timeout: 10)
         }
     }
 
-    func testFailedCompositionEndsEncoderWithoutPublishingOutput() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testFailedCompositionEndsEncoderWithoutPublishingOutput() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let queue = try XCTUnwrap(device.renderQueue())
         let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
         let size = CGSize(width: 16, height: 16)
@@ -331,11 +334,12 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         let done = expectation(description: "Following work completes")
         commands.addCompletedHandler { _ in done.fulfill() }
         XCTAssertNoThrow(try commands.commit())
-        wait(for: [done], timeout: 10)
+        await fulfillment(of: [done], timeout: 10)
     }
 
-    func testExtendedColorPromotionPublishesOnlyAfterBothCopies() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testExtendedColorPromotionPublishesOnlyAfterBothCopies() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let queue = try XCTUnwrap(device.renderQueue())
         for allowed in [0, 1] {
             let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
@@ -368,8 +372,9 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         }
     }
 
-    func testNormalizedColorFilterFailurePreservesExtendedInputs() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testNormalizedColorFilterFailurePreservesExtendedInputs() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let queue = try XCTUnwrap(device.renderQueue())
         let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
         let context = try failingUploadContext(commands, size: size, colorFormat: .rgba16Float)
@@ -527,8 +532,9 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
             renderFrame: frame, colorFormat: colorFormat))
     }
 
-    func testCoverageFailureStopsDestructiveCompositionAndEndsEncoder() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testCoverageFailureStopsDestructiveCompositionAndEndsEncoder() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let queue = try XCTUnwrap(device.renderQueue())
         let path = Path(CGRect(x: 4, y: 4, width: 8, height: 8))
         let coverage: [GraphicsContext.SourceCoverage] = [.viewport, .fill(path, FillStyle()),
@@ -552,8 +558,9 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         }
     }
 
-    func testFailedSampledShadowDoesNotPublishContentBounds() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testFailedSampledShadowDoesNotPublishContentBounds() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let queue = try XCTUnwrap(device.renderQueue())
         let ellipse = Path(ellipseIn: CGRect(x: 6, y: 6, width: 18, height: 10))
         for opacity in [1.0, 0.5] {
@@ -571,8 +578,9 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         }
     }
 
-    func testSampledShadowRetainsOnlyWrittenInkWhenForegroundFails() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testSampledShadowRetainsOnlyWrittenInkWhenForegroundFails() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let queue = try XCTUnwrap(device.renderQueue())
         let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
         var drawing = try context(commands)
@@ -603,8 +611,9 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         XCTAssertGreaterThan(pixels[(11 * Int(size.width) + 23) * 4 + 3], 0)
     }
 
-    func testFailedPreparedFillDoesNotPublishContentBounds() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testFailedPreparedFillDoesNotPublishContentBounds() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let queue = try XCTUnwrap(device.renderQueue())
         for extended in [false, true] {
             let rejecting = RejectingUploadDevice(base: device.device)
@@ -630,8 +639,9 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         }
     }
 
-    func testLayerCompositionAndPreparedFillPublishOnlyEncodedBounds() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testLayerCompositionAndPreparedFillPublishOnlyEncodedBounds() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let queue = try XCTUnwrap(device.renderQueue())
         let rect = CGRect(x: 4, y: 4, width: 16, height: 16)
         let red = GraphicsContext.Shading.color(.sRGB, red: 1, green: 0, blue: 0)
@@ -828,8 +838,9 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         }
     }
 
-    func testFailedLayerCopyDoesNotPublishContentBounds() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testFailedLayerCopyDoesNotPublishContentBounds() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(device.renderQueue()?.makeCommandBuffer()))
         let root = try context(commands, rejectUploads: true)
         try clearWithoutUpload(root, color: .blue)
@@ -846,8 +857,9 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         XCTAssertEqual(Array(try readGraphicsRGBA8(GraphicsDeviceFeatureMask.unwrappedTexture(root.backdrop), device: device).prefix(4)), [0,0,255,255])
     }
 
-    func testExtendedFilterInputFailurePreservesParentDestination() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testExtendedFilterInputFailurePreservesParentDestination() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let queue = try XCTUnwrap(device.renderQueue())
         for rejectUploads in [false, true] {
             let rejecting = RejectingCompositionCommands(try XCTUnwrap(queue.makeCommandBuffer()))
@@ -875,8 +887,9 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         }
     }
 
-    func testMaskResolveReportsRejectedUpload() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testMaskResolveReportsRejectedUpload() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let queue = try XCTUnwrap(device.renderQueue())
         for allowed in [0, 1] {
             let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
@@ -891,8 +904,9 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         }
     }
 
-    func testMaskApplicationFailureStopsComposition() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testMaskApplicationFailureStopsComposition() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let queue = try XCTUnwrap(device.renderQueue())
         for filteredRectangle in [false, true] {
             let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
@@ -916,8 +930,9 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         }
     }
 
-    func testPathMaskFillFailureRetainsPriorTextureAndClosesCoverage() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testPathMaskFillFailureRetainsPriorTextureAndClosesCoverage() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let queue = try XCTUnwrap(device.renderQueue())
         let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
         var context = try context(commands, rejectUploads: true, allowedAllocations: 1)
@@ -940,8 +955,9 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         finish(commands)
     }
 
-    func testInverseImageClipUploadFailureRetainsPriorTextureAndClosesCoverage() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testInverseImageClipUploadFailureRetainsPriorTextureAndClosesCoverage() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let queue = try XCTUnwrap(device.renderQueue())
         // Prepare the image before injecting failures into the mask draw.
         let texture = try XCTUnwrap(VVD.Image(width: 2, height: 2, pixelFormat: .rgba8,

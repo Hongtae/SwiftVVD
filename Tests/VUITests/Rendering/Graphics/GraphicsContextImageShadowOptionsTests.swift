@@ -3,9 +3,8 @@ import VVD
 import XCTest
 @testable import VUI
 
-final class GraphicsContextImageShadowOptionsTests: XCTestCase {
+final class GraphicsContextImageShadowOptionsTests: GraphicsDeviceTestCase {
     func testShadowOptionsAndColorSpaces() throws {
-        let device = try XCTUnwrap(makeGraphicsTestDeviceContext())
         let queue = try XCTUnwrap(device.renderQueue())
         let texture = try XCTUnwrap(VVD.Image(width: 4, height: 2, pixelFormat: .rgba8,
             data: Data(filteredImageBytes())).makeTexture(commandQueue: queue))

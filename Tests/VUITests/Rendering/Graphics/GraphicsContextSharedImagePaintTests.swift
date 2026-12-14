@@ -3,9 +3,9 @@ import VVD
 import XCTest
 @testable import VUI
 
-final class GraphicsContextSharedImagePaintTests: XCTestCase {
+final class GraphicsContextSharedImagePaintTests: GraphicsDeviceTestCase {
     func testEmptyAnyGradientRetainsImagePaint() throws {
-        let device = try XCTUnwrap(makeGraphicsTestDeviceContext())
+        let device = try XCTUnwrap(self.device)
         let queue = try XCTUnwrap(device.renderQueue())
         let bytes = Data([[UInt8]](repeating: [51, 179, 77, 255], count: 16).flatMap { $0 })
         let texture = try XCTUnwrap(VVD.Image(width: 4, height: 4, pixelFormat: .rgba8,

@@ -3,12 +3,12 @@ import VVD
 import XCTest
 @testable import VUI
 
-final class GraphicsContextGradientColorModeTests: XCTestCase {
+final class GraphicsContextGradientColorModeTests: GraphicsDeviceTestCase {
     private var retainedDeviceResources: AnyObject?
     override func tearDownWithError() throws { retainedDeviceResources = nil }
 
     func testPublicCanvasGradientColorsAndExplicitResolution() throws {
-        let device = try XCTUnwrap(makeGraphicsTestDeviceContext())
+        let device = try XCTUnwrap(self.device)
         var firstMode: [[UInt8]] = []
         for scene in 0..<36 {
             let stream = OutputStream.toMemory()

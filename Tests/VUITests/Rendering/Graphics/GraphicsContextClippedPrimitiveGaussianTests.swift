@@ -3,22 +3,7 @@ import VVD
 import XCTest
 @testable import VUI
 
-final class GraphicsContextClippedPrimitiveGaussianTests: XCTestCase {
-    private var device: GraphicsDeviceContext!
-    private var deviceServices: GraphicsTestDeviceServiceScope!
-
-    override func setUp() async throws {
-        deviceServices = await GraphicsTestDeviceServiceScope()
-        device = try makeGraphicsTestDeviceContext()
-        try await deviceServices.register(device)
-    }
-
-    override func tearDown() async throws {
-        device = nil
-        try await deviceServices.finish()
-        deviceServices = nil
-    }
-
+final class GraphicsContextClippedPrimitiveGaussianTests: GraphicsDeviceTestCase {
     func testReducedPrimitiveClipsPreservePreparedTasksAndReceiving() throws {
         try checkReducedPrimitiveClips(disableHalf: false)
     }

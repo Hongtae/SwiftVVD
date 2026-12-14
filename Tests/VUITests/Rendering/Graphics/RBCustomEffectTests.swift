@@ -283,8 +283,12 @@ final class RBCustomEffectTests: XCTestCase {
         }
     }
 
-    func testFramedLayerCallbacksKeepTheCompleteCustomMaskDomain() throws {
-        let device = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testFramedLayerCallbacksKeepTheCompleteCustomMaskDomain() async throws {
+        try await withCustomDevice(checkFramedLayerCallbacks)
+    }
+
+    private func checkFramedLayerCallbacks(_ device: GraphicsDeviceContext) throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "custom_effect_task", withExtension: "zst"))
         let stream = OutputStream.toMemory()
         guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
@@ -333,16 +337,26 @@ final class RBCustomEffectTests: XCTestCase {
         }
     }
 
-    func testMixedBlendSiblingsKeepTheCompleteCustomMaskDomain() throws {
-        try checkMixedBlendRoot(.plusLighter, reference: "custom_effect_mixed_root", prefix: "mixed")
+    @MainActor
+    func testMixedBlendSiblingsKeepTheCompleteCustomMaskDomain() async throws {
+        try await withCustomDevice { device in
+            try checkMixedBlendRoot(.plusLighter, reference: "custom_effect_mixed_root", prefix: "mixed", device: device)
+        }
     }
 
-    func testMultiplySiblingsKeepTheCompleteCustomMaskDomain() throws {
-        try checkMixedBlendRoot(.multiply, reference: "custom_effect_multiply_root", prefix: "multiply")
+    @MainActor
+    func testMultiplySiblingsKeepTheCompleteCustomMaskDomain() async throws {
+        try await withCustomDevice { device in
+            try checkMixedBlendRoot(.multiply, reference: "custom_effect_multiply_root", prefix: "multiply", device: device)
+        }
     }
 
-    func testAllBlendSiblingsKeepCompleteCustomMaskDomains() throws {
-        let originalDevice = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testAllBlendSiblingsKeepCompleteCustomMaskDomains() async throws {
+        try await withCustomDevice(checkAllBlendSiblings)
+    }
+
+    private func checkAllBlendSiblings(_ originalDevice: GraphicsDeviceContext) throws {
         let device: GraphicsDeviceContext
         if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
             device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
@@ -420,8 +434,12 @@ final class RBCustomEffectTests: XCTestCase {
         }
     }
 
-    func testMaskedBlendSiblingsKeepCompleteCustomMaskDomains() throws {
-        let originalDevice = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testMaskedBlendSiblingsKeepCompleteCustomMaskDomains() async throws {
+        try await withCustomDevice(checkMaskedBlendSiblings)
+    }
+
+    private func checkMaskedBlendSiblings(_ originalDevice: GraphicsDeviceContext) throws {
         let device: GraphicsDeviceContext
         if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
             device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
@@ -499,8 +517,12 @@ final class RBCustomEffectTests: XCTestCase {
         }
     }
 
-    func testPathSiblingsKeepCompleteCustomMaskDomains() throws {
-        let originalDevice = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testPathSiblingsKeepCompleteCustomMaskDomains() async throws {
+        try await withCustomDevice(checkPathSiblings)
+    }
+
+    private func checkPathSiblings(_ originalDevice: GraphicsDeviceContext) throws {
         let device: GraphicsDeviceContext
         if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
             device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
@@ -714,8 +736,12 @@ final class RBCustomEffectTests: XCTestCase {
         }
     }
 
-    func testPrimitiveImageSiblingsKeepCompleteCustomMaskDomains() throws {
-        let originalDevice = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testPrimitiveImageSiblingsKeepCompleteCustomMaskDomains() async throws {
+        try await withCustomDevice(checkPrimitiveImageSiblings)
+    }
+
+    private func checkPrimitiveImageSiblings(_ originalDevice: GraphicsDeviceContext) throws {
         let device: GraphicsDeviceContext
         if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
             device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
@@ -804,8 +830,12 @@ final class RBCustomEffectTests: XCTestCase {
         }
     }
 
-    func testStrokeGradientSiblingsKeepCompleteCustomMaskDomains() throws {
-        let originalDevice = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testStrokeGradientSiblingsKeepCompleteCustomMaskDomains() async throws {
+        try await withCustomDevice(checkStrokeGradientSiblings)
+    }
+
+    private func checkStrokeGradientSiblings(_ originalDevice: GraphicsDeviceContext) throws {
         let device: GraphicsDeviceContext
         if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
             device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
@@ -912,8 +942,12 @@ final class RBCustomEffectTests: XCTestCase {
         }
     }
 
-    func testStrokeGradientPalettesAndOptionsKeepCompleteCustomMaskDomains() throws {
-        let originalDevice = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testStrokeGradientPalettesAndOptionsKeepCompleteCustomMaskDomains() async throws {
+        try await withCustomDevice(checkStrokeGradientPalettesAndOptions)
+    }
+
+    private func checkStrokeGradientPalettesAndOptions(_ originalDevice: GraphicsDeviceContext) throws {
         let device: GraphicsDeviceContext
         if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
             device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
@@ -1025,8 +1059,12 @@ final class RBCustomEffectTests: XCTestCase {
         }
     }
 
-    func testStrokeGradientTransformsKeepCompleteCustomMaskDomains() throws {
-        let originalDevice = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testStrokeGradientTransformsKeepCompleteCustomMaskDomains() async throws {
+        try await withCustomDevice(checkStrokeGradientTransforms)
+    }
+
+    private func checkStrokeGradientTransforms(_ originalDevice: GraphicsDeviceContext) throws {
         let device: GraphicsDeviceContext
         if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
             device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
@@ -1152,8 +1190,12 @@ final class RBCustomEffectTests: XCTestCase {
         }
     }
 
-    func testStrokeColorSiblingsKeepCompleteCustomMaskDomains() throws {
-        let originalDevice = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testStrokeColorSiblingsKeepCompleteCustomMaskDomains() async throws {
+        try await withCustomDevice(checkStrokeColorSiblings)
+    }
+
+    private func checkStrokeColorSiblings(_ originalDevice: GraphicsDeviceContext) throws {
         let device: GraphicsDeviceContext
         if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
             device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
@@ -1243,8 +1285,12 @@ final class RBCustomEffectTests: XCTestCase {
         }
     }
 
-    func testPrimitiveGradientSiblingsKeepCompleteCustomMaskDomains() throws {
-        let originalDevice = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testPrimitiveGradientSiblingsKeepCompleteCustomMaskDomains() async throws {
+        try await withCustomDevice(checkPrimitiveGradientSiblings)
+    }
+
+    private func checkPrimitiveGradientSiblings(_ originalDevice: GraphicsDeviceContext) throws {
         let device: GraphicsDeviceContext
         if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
             device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
@@ -1339,8 +1385,12 @@ final class RBCustomEffectTests: XCTestCase {
         }
     }
 
-    func testGradientSiblingsKeepCompleteCustomMaskDomains() throws {
-        let originalDevice = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testGradientSiblingsKeepCompleteCustomMaskDomains() async throws {
+        try await withCustomDevice(checkGradientSiblings)
+    }
+
+    private func checkGradientSiblings(_ originalDevice: GraphicsDeviceContext) throws {
         let device: GraphicsDeviceContext
         if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
             device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
@@ -1441,8 +1491,12 @@ final class RBCustomEffectTests: XCTestCase {
         }
     }
 
-    func testColorBurnWithIdenticalDestinationBytes() throws {
-        let originalDevice = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testColorBurnWithIdenticalDestinationBytes() async throws {
+        try await withCustomDevice(checkColorBurn)
+    }
+
+    private func checkColorBurn(_ originalDevice: GraphicsDeviceContext) throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "custom_effect_blend_precision", withExtension: "zst"))
         let stream = OutputStream.toMemory()
         guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
@@ -1521,8 +1575,7 @@ final class RBCustomEffectTests: XCTestCase {
     }
 
     private func checkMixedBlendRoot(_ blend: GraphicsContext.BlendMode, reference resource: String,
-                                    prefix: String) throws {
-        let originalDevice = try makeGraphicsTestDeviceContext()
+                                    prefix: String, device originalDevice: GraphicsDeviceContext) throws {
         let device: GraphicsDeviceContext
         if ProcessInfo.processInfo.environment["VUI_CUSTOM_BLEND_DISABLE_FLOAT16"] == "1" {
             device = GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(originalDevice.device,
@@ -1598,8 +1651,12 @@ final class RBCustomEffectTests: XCTestCase {
         }
     }
 
-    func testImageCallbacksPublishOneRecordedBatchBeforeRasterization() throws {
-        let device = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testImageCallbacksPublishOneRecordedBatchBeforeRasterization() async throws {
+        try await withCustomDevice(checkImageCallbacks)
+    }
+
+    private func checkImageCallbacks(_ device: GraphicsDeviceContext) throws {
         let queue = try XCTUnwrap(device.renderQueue())
         retainedResources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
         let renderDevice = RBDevice.sharedDevice(queue.device)

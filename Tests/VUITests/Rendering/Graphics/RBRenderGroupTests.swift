@@ -3,22 +3,7 @@ import VVD
 import XCTest
 @testable import VUI
 
-final class RBRenderGroupTests: XCTestCase {
-    private var deviceServices: GraphicsTestDeviceServiceScope!
-    private var device: GraphicsDeviceContext!
-
-    override func setUp() async throws {
-        deviceServices = await GraphicsTestDeviceServiceScope()
-        device = try makeGraphicsTestDeviceContext()
-        try await deviceServices.register(device)
-    }
-
-    override func tearDown() async throws {
-        device = nil
-        try await deviceServices.finish()
-        deviceServices = nil
-    }
-
+final class RBRenderGroupTests: GraphicsDeviceTestCase {
     private final class Renderer: RBFilter.MultipassRenderer {
         let blur: RBFilter.BlurRenderer
         var visit: (RBDisplayList.RenderState, RBRenderPass, Int, SIMD2<Int32>, Texture, SIMD2<Int32>) -> Void = { _, _, _, _, _, _ in }

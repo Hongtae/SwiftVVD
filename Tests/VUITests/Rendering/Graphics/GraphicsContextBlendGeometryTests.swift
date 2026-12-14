@@ -4,7 +4,7 @@ import XCTest
 import VVD
 @testable import VUI
 
-final class GraphicsContextBlendGeometryTests: XCTestCase {
+final class GraphicsContextBlendGeometryTests: GraphicsDeviceTestCase {
     private final class CaptureEncoder: RenderCommandEncoder {
         var isCompleted = false
         var commandBuffer: CommandBuffer { fatalError("Only vertex uploads are captured") }
@@ -68,13 +68,6 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
                          baseInstance: Int) {
             XCTFail("Texture quads must use the non-indexed vertex draw")
         }
-    }
-
-    private func makeDeviceContext() throws -> GraphicsDeviceContext {
-        guard let context = makeGraphicsDeviceContext() else {
-            throw XCTSkip("Graphics device unavailable")
-        }
-        return context
     }
 
     private func makeContext(_ deviceContext: GraphicsDeviceContext) throws -> GraphicsContext {
@@ -143,7 +136,6 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
     }
 
     func testBlendQuadPreservesVertexBitsAcrossDimensionsFramesAndModes() throws {
-        let device = try makeDeviceContext()
         let context = try makeContext(device)
         let pairs = try [(7, 13), (32, 16), (17, 31)].map {
             try makeTexturePair(device.device, width: $0.0, height: $0.1)
@@ -179,7 +171,6 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
     }
 
     func testBlendQuadPreservesUVBitsAcrossFloatingPointBoundaries() throws {
-        let device = try makeDeviceContext()
         let context = try makeContext(device)
         let pairs = try [(1, 1), (7, 13), (17, 31)].map {
             try makeTexturePair(device.device, width: $0.0, height: $0.1)
@@ -227,7 +218,6 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
     }
 
     func testBlendQuadReadsCurrentDimensionsAcrossCopiesAndLayers() throws {
-        let device = try makeDeviceContext()
         let root = try makeContext(device)
         let pairA = try makeTexturePair(device.device, width: 8, height: 16)
         let pairB = try makeTexturePair(device.device, width: 17, height: 7)
@@ -255,7 +245,6 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
     }
 
     func testBlendRejectsEveryDimensionMismatchBeforeRecording() throws {
-        let device = try makeDeviceContext()
         let context = try makeContext(device)
         for size in [(4, 7, 1), (3, 8, 1), (3, 7, 2)] {
             for reference in [true, false] {
@@ -286,7 +275,6 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
     }
 
     func testNormalBlendKeepsModulationAndSelectsExtendedInputPipeline() throws {
-        let device = try makeDeviceContext()
         let context = try makeContext(device)
         func texture(_ format: PixelFormat) throws -> Texture {
             try XCTUnwrap(device.device.makeTexture(descriptor: .init(
@@ -340,7 +328,6 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
     }
 
     func testUnitRGBA8NormalBlendSelectsTransparentTexelPipeline() throws {
-        let device = try makeDeviceContext()
         let context = try makeContext(device)
         let textures = try makeTexturePair(device.device, width: 32, height: 32)
         // Pipeline admission uses the uploaded Float values, including values
@@ -478,7 +465,9 @@ final class GraphicsContextBlendGeometryTests: XCTestCase {
     }
 
     func testBlendPreservesModesSamplingOpacityAndMSAAOnGPU() throws {
-        let device = try makeDeviceContext()
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         let textures = try makePatternTextures(device)
         for msaa in [false, true] {
             var normalOutputs: [[UInt8]] = []

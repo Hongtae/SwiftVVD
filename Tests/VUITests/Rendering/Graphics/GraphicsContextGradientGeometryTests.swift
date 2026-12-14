@@ -4,8 +4,9 @@ import XCTest
 @testable import VUI
 
 final class GraphicsContextGradientGeometryTests: XCTestCase {
-    func testOriginalGradientGeometryPixelsAndReplay() throws {
-        let device = try XCTUnwrap(makeGraphicsTestDeviceContext())
+    @MainActor
+    func testOriginalGradientGeometryPixelsAndReplay() async throws {
+        let device = try await makeScopedGraphicsDevice()
         var retainedDeviceResources: AnyObject?
         let output = ProcessInfo.processInfo.environment["VUI_GRADIENT_GEOMETRY_CAPTURE_DIRECTORY"]
         for (index, scene) in scenes.enumerated() {
@@ -30,7 +31,7 @@ final class GraphicsContextGradientGeometryTests: XCTestCase {
                 let done = expectation(description: "replacement gradient readback")
                 commands.addCompletedHandler { _ in done.fulfill() }
                 XCTAssertNoThrow(try commands.commit())
-                wait(for: [done], timeout: 10)
+                await fulfillment(of: [done], timeout: 10)
                 let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
                 if let output {
                     try Data(pixels).write(to: URL(fileURLWithPath: output)

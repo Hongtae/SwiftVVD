@@ -2,7 +2,7 @@ import XCTest
 import VVD
 @testable import VUI
 
-final class GraphicsContextCompositionReuseTests: XCTestCase {
+final class GraphicsContextCompositionReuseTests: GraphicsDeviceTestCase {
     private enum Encoder: CaseIterable {
         case reference, normal, zeroSource
     }
@@ -123,7 +123,9 @@ final class GraphicsContextCompositionReuseTests: XCTestCase {
     }
 
     func testTransparentCompositionNormalizesHiddenColorBeforeReuse() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext(), "A real graphics device is required")
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         let width = 256, height = 256
         let bytes = pixels(width: width, height: height, pattern: .colorAlphaPairs, hiddenColor: true)
         let expected = pixels(width: width, height: height, pattern: .colorAlphaPairs)
@@ -135,7 +137,9 @@ final class GraphicsContextCompositionReuseTests: XCTestCase {
     }
 
     func testNormalizedBackdropIsStableAcrossFullFrameComposition() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext(), "A real graphics device is required")
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         for (width, height) in [(256, 256), (257, 259), (1720, 1536)] {
             for pattern in Pattern.allCases {
                 let bytes = pixels(width: width, height: height, pattern: pattern)
@@ -152,7 +156,9 @@ final class GraphicsContextCompositionReuseTests: XCTestCase {
     }
 
     func testFractionalSamplingCannotPreserveTheOldBackdrop() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext(), "A real graphics device is required")
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         let width = 257, height = 259
         let bytes = pixels(width: width, height: height, pattern: .premultiplied)
         let frame = CGRect(x: 0.25, y: 0.5, width: Double(width) - 0.5, height: Double(height) - 1)
@@ -167,7 +173,9 @@ final class GraphicsContextCompositionReuseTests: XCTestCase {
     }
 
     func testFullCompositionEstablishesStableExteriorForFollowingComposition() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext(), "A real graphics device is required")
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         for (width, height) in [(256, 256), (257, 259), (1720, 1536)] {
             for pattern in [Pattern.colorAlphaPairs, .sparseAlpha] {
                 let bytes = pixels(width: width, height: height, pattern: pattern, hiddenColor: true)
@@ -195,7 +203,9 @@ final class GraphicsContextCompositionReuseTests: XCTestCase {
     }
 
     func testNormalizedBackdropIdentityAtLargeOddDimensions() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext(), "A real graphics device is required")
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         for (width, height) in [(4093, 257), (8191, 257), (16381, 257), (257, 16381)] {
             let bytes = pixels(width: width, height: height, pattern: .sparseAlpha)
             for encoder in [Encoder.reference, .normal] {
@@ -301,7 +311,9 @@ final class GraphicsContextCompositionReuseTests: XCTestCase {
     }
 
     func testDifferenceAndSourceRegionsPreserveEveryIntermediateTarget() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext(), "A real graphics device is required")
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         for (width, height) in [(65, 67), (257, 259), (1720, 1536)] {
             let expected = try renderRegions(device, width: width, height: height, route: .full)
             let actual = try renderRegions(device, width: width, height: height, route: .reuse)
@@ -313,7 +325,9 @@ final class GraphicsContextCompositionReuseTests: XCTestCase {
     }
 
     func testSourceRegionAloneLeavesThePreviousTargetContents() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext(), "A real graphics device is required")
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         let expected = try renderRegions(device, width: 65, height: 67, route: .full)
         let sourceOnly = try renderRegions(device, width: 65, height: 67, route: .sourceOnly)
         assertPixelsEqual(sourceOnly[0], expected[0], width: 65, "first full reconstruction")

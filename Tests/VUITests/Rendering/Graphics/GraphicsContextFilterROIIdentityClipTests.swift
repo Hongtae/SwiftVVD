@@ -3,7 +3,7 @@ import VVD
 import XCTest
 @testable import VUI
 
-final class GraphicsContextFilterROIIdentityClipTests: XCTestCase {
+final class GraphicsContextFilterROIIdentityClipTests: GraphicsDeviceTestCase {
     func testIdentityColorFiltersPreserveCopyCoverage() throws {
         try checkScenes(Array(0..<9) + Array(21..<27) + Array(31..<35))
     }
@@ -31,7 +31,7 @@ final class GraphicsContextFilterROIIdentityClipTests: XCTestCase {
     }
 
     private func checkScenes(_ scenes: [Int], comparePixels: Bool = true) throws {
-        let physical = try makeGraphicsTestDeviceContext()
+        let physical = try XCTUnwrap(self.device)
         let limited = TextureLimitDevice(physical.device)
         let device = GraphicsDeviceContext(device: limited)
         let owner = RBDevice(device: limited)

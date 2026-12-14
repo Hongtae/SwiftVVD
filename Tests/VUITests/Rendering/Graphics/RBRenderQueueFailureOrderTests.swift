@@ -2068,10 +2068,11 @@ final class RBRenderQueueFailureOrderTests: XCTestCase {
         let executed: [Int]
     }
 
-    func testSchedulingAndFailureUseCompleteCommandOperands() throws {
+    @MainActor
+    func testSchedulingAndFailureUseCompleteCommandOperands() async throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "custom_path_failure_queues", withExtension: "json"))
         let captures = try JSONDecoder().decode([Capture].self, from: Data(contentsOf: url))
-        let context = try makeGraphicsTestDeviceContext()
+        let context = try await makeScopedGraphicsDevice()
         let owner = RBDevice(device: context.device)
         for capture in captures {
             let queue = RBRenderQueue()

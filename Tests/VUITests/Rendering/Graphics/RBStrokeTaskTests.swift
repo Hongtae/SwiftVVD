@@ -14,8 +14,6 @@ final class RBStrokeTaskTests: XCTestCase {
         let instances: [Int]
         let clip: [Int]
     }
-    private var retainedResources: RenderDeviceResources?
-    override func tearDownWithError() throws { retainedResources = nil }
 
     private func fixtures() throws -> [Fixture] {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "stroke_task_receiving", withExtension: "json"))
@@ -95,8 +93,11 @@ final class RBStrokeTaskTests: XCTestCase {
         }
     }
 
-    func testStrokeColorCommandsAndCompleteImagesReachGPU() throws {
-        let device = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testStrokeColorCommandsAndCompleteImagesReachGPU() async throws {
+        let device = try await makeScopedGraphicsDevice()
+        var retainedResources: RenderDeviceResources?
+        defer { withExtendedLifetime(retainedResources) {} }
         let url = try XCTUnwrap(Bundle.module.url(forResource: "stroke_task", withExtension: "zst"))
         let stream = OutputStream.toMemory()
         guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
@@ -142,7 +143,7 @@ final class RBStrokeTaskTests: XCTestCase {
             let done = expectation(description: "Stroke completion")
             commands.addCompletedHandler { _ in done.fulfill() }
             XCTAssertNoThrow(try commands.commit())
-            wait(for: [done], timeout: 15)
+            await fulfillment(of: [done], timeout: 15)
             // Queued operations use logical buffer IDs. Compare the globals
             // actually submitted with the stroke coverage draw, before its cap word.
             let constants = commands.encoders.flatMap(\.drawFragmentConstantUpdates).compactMap { $0 }
@@ -160,8 +161,11 @@ final class RBStrokeTaskTests: XCTestCase {
         }
     }
 
-    func testRecordedPublicStrokeAndStrokedFillUseTypedTasks() throws {
-        let device = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testRecordedPublicStrokeAndStrokedFillUseTypedTasks() async throws {
+        let device = try await makeScopedGraphicsDevice()
+        var retainedResources: RenderDeviceResources?
+        defer { withExtendedLifetime(retainedResources) {} }
         let url = try XCTUnwrap(Bundle.module.url(forResource: "stroke_task", withExtension: "zst"))
         let stream = OutputStream.toMemory()
         guard case .success = decompress(input: InputStream(url: url)!, output: stream, algorithm: .zstd) else {
@@ -203,11 +207,16 @@ final class RBStrokeTaskTests: XCTestCase {
             let done = expectation(description: "Recorded Stroke completion")
             commands.addCompletedHandler { _ in done.fulfill() }
             XCTAssertNoThrow(try commands.commit())
-            wait(for: [done], timeout: 15)
+            await fulfillment(of: [done], timeout: 15)
             let pixels = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
             let expected = references.subdata(in: index * 16384..<(index + 1) * 16384)
             let maximum = zip(pixels, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0
             XCTAssertLessThanOrEqual(maximum, 2, "recorded scene \(index)")
+            if let folder = ProcessInfo.processInfo.environment["VUI_STROKE_TASK_CAPTURE_DIRECTORY"] {
+                let directory = URL(fileURLWithPath: folder)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try Data(pixels).write(to: directory.appendingPathComponent("public-\(test).rgba"))
+            }
             XCTAssertTrue(commands.descriptors.contains {
                 $0.colorAttachments.count > 1 && $0.colorAttachments[1].renderTarget?.pixelFormat == .rg16Float
             }, "coverage attachment scene \(index), replay \(replay)")

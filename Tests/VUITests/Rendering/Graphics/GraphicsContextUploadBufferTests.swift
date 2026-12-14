@@ -575,10 +575,9 @@ final class GraphicsContextUploadBufferTests: XCTestCase {
         ))
     }
 
-    func testArenaCopiesAlignedSlicesIntoOneBuffer() throws {
-        guard let deviceContext = makeGraphicsDeviceContext() else {
-            throw XCTSkip("Graphics device unavailable")
-        }
+    @MainActor
+    func testArenaCopiesAlignedSlicesIntoOneBuffer() async throws {
+        let deviceContext = try await makeScopedGraphicsDevice()
 
         let owner = RBDevice(device: deviceContext.device)
         let frame = RBRenderFrame(device: owner.rbDevice)
@@ -635,10 +634,9 @@ final class GraphicsContextUploadBufferTests: XCTestCase {
         return ObjectIdentifier(value as AnyObject)
     }
 
-    func testCopiesAndLayersPreserveExecutionResourceBoundaries() throws {
-        guard let device = makeGraphicsDeviceContext() else {
-            throw XCTSkip("Graphics device unavailable")
-        }
+    @MainActor
+    func testCopiesAndLayersPreserveExecutionResourceBoundaries() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let queue = try XCTUnwrap(device.renderQueue())
         let context = try makeContext(commandBuffer: XCTUnwrap(queue.makeCommandBuffer()))
         var copy = context
@@ -683,10 +681,9 @@ final class GraphicsContextUploadBufferTests: XCTestCase {
         XCTAssertFalse(context.drawingBackend.colorInfo === nextFrame.drawingBackend.colorInfo)
     }
 
-    func testScratchReuseDoesNotOverwriteEarlierUploads() throws {
-        guard let device = makeGraphicsDeviceContext() else {
-            throw XCTSkip("Graphics device unavailable")
-        }
+    @MainActor
+    func testScratchReuseDoesNotOverwriteEarlierUploads() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let queue = try XCTUnwrap(device.renderQueue())
         let context = try makeContext(commandBuffer: XCTUnwrap(queue.makeCommandBuffer()))
         func upload(_ path: Path) throws -> (
@@ -956,8 +953,9 @@ extension GraphicsContextUploadBufferTests {
         withExtendedLifetime((arena, region, owner)) {}
     }
 
-    func testActualPoolRestoresDiscardedMappingBeforeNextFrameUpload() throws {
-        let gpu = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testActualPoolRestoresDiscardedMappingBeforeNextFrameUpload() async throws {
+        let gpu = try await makeScopedGraphicsDevice()
         let owner = RBDevice(device: gpu.device)
         func submit(_ step: Int) throws -> RBBuffer {
             let commands = try XCTUnwrap(gpu.renderQueue()?.makeCommandBuffer())
@@ -986,7 +984,7 @@ extension GraphicsContextUploadBufferTests {
         let first = try submit(0)
         let deadline = Date().addingTimeInterval(10)
         while owner.rbDevice.withQueueContext({ first.ownerCount != 1 }), Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.001)
+            try await Task.sleep(for: .milliseconds(1))
         }
         owner.rbDevice.withQueueContext {
             XCTAssertEqual(first.ownerCount, 1)
@@ -1005,8 +1003,9 @@ extension GraphicsContextUploadBufferTests {
         withExtendedLifetime(owner) {}
     }
 
-    func testGlyphRegionsReachMetalAfterCPUOwnersRetireAndOnResubmission() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testGlyphRegionsReachMetalAfterCPUOwnersRetireAndOnResubmission() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let owner = RBDevice(device: device.device)
         let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
         weak var weakFrame: RBRenderFrame?

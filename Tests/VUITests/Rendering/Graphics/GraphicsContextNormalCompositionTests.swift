@@ -2,7 +2,7 @@ import XCTest
 import VVD
 @testable import VUI
 
-final class GraphicsContextNormalCompositionTests: XCTestCase {
+final class GraphicsContextNormalCompositionTests: GraphicsDeviceTestCase {
     private enum Pattern: CaseIterable {
         case alphaPairs, transparent, sparse, opaque
     }
@@ -120,7 +120,9 @@ final class GraphicsContextNormalCompositionTests: XCTestCase {
     }
 
     func testNormalCompositionPreservesWholeRGBAAcrossAlphaSamplingAndTargetReuse() throws {
-        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         for (width, height) in [(256, 256), (257, 259)] {
             let frames = [CGRect(x: 0, y: 0, width: width, height: height),
                           CGRect(x: 0.25, y: 0.5, width: Double(width) - 0.5, height: Double(height) - 1),
@@ -146,10 +148,13 @@ final class GraphicsContextNormalCompositionTests: XCTestCase {
 
     private func renderDrawing(_ device: GraphicsDeviceContext, route: Route,
                                scale: CGFloat, msaa: Bool, repetitions: Int,
-                               opaqueBackdrop: Bool = false) throws -> ([UInt8], CGRect) {
+                               opaqueBackdrop: Bool = false, layer: Bool = true) throws -> ([UInt8], CGRect) {
         let queue = try XCTUnwrap(device.renderQueue())
         let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
         let context = try context(commands, width: 65, height: 67, scale: scale, msaa: msaa)
+        // A layer receiver uses the separate source and blend passes. The
+        // prepared root writes directly to its destination.
+        context.drawingBackend.copiesLayerContents = layer
         var backdrop = pixels(width: 65, height: 67, source: false, pattern: .alphaPairs)
         if opaqueBackdrop {
             for offset in stride(from: 3, to: backdrop.count, by: 4) {
@@ -178,10 +183,11 @@ final class GraphicsContextNormalCompositionTests: XCTestCase {
                     if route == .moved { list.moveContents().draw(in: context) }
                     else { list.draw(in: context) }
                 }
-                XCTAssertEqual(commands.descriptors.count, count + 2)
-                XCTAssertTrue(context.backdrop === next)
-                XCTAssertTrue(context.renderTargets.composited === before)
-                let attachment = commands.descriptors[count].colorAttachments[0]
+                context.finish()
+                XCTAssertEqual(commands.descriptors.count, count + (layer ? 2 : 1))
+                XCTAssertTrue(context.backdrop === (layer ? next : before))
+                XCTAssertTrue(context.renderTargets.composited === (layer ? before : next))
+                let attachment = try XCTUnwrap(commands.descriptors.dropFirst(count).first?.colorAttachments.first)
                 // Analytic distance coverage uses one source sample under
                 // either backend preference, before the independent blend.
                 XCTAssertEqual(attachment.renderTarget?.sampleCount, 1)
@@ -204,8 +210,31 @@ final class GraphicsContextNormalCompositionTests: XCTestCase {
         return (try readback(context, device: device), context.contentBoundingRect)
     }
 
+    func testPreparedPrimitivesKeepTheirDestinationAcrossReplay() throws {
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
+        for scale: CGFloat in [1, 2] {
+            for msaa in [false, true] {
+                let expected = try renderDrawing(device, route: .direct,
+                    scale: scale, msaa: msaa, repetitions: 3, layer: false)
+                let original = pixels(width: 65, height: 67, source: false, pattern: .alphaPairs)
+                XCTAssertNotEqual(expected.0, original)
+                XCTAssertEqual(Array(expected.0.suffix(4)), Array(original.suffix(4)))
+                for route in [Route.recorded, .moved] {
+                    let actual = try renderDrawing(device, route: route,
+                        scale: scale, msaa: msaa, repetitions: 3, layer: false)
+                    assertPixelsEqual(actual.0, expected.0, "scale \(scale), MSAA \(msaa), \(route)")
+                    XCTAssertEqual(actual.1, expected.1)
+                }
+            }
+        }
+    }
+
     func testNormalCompositionPreservesMSAARecordedOwnershipAndFollowingDraws() throws {
-        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         for scale: CGFloat in [1, 2] {
             for msaa in [false, true] {
                 for repetitions in [1, 3] {
@@ -224,7 +253,9 @@ final class GraphicsContextNormalCompositionTests: XCTestCase {
     }
 
     func testNormalCompositionPreservesUnitBackdropAcrossRecordedDraws() throws {
-        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         for scale: CGFloat in [1, 2] {
             for msaa in [false, true] {
                 let expected = try renderDrawing(device, route: .reference,

@@ -176,14 +176,14 @@ private func rqScenes() -> [RQScene] {
     return scenes
 }
 
-final class GraphicsContextFilterChainTests: XCTestCase {
-    private var device: GraphicsDeviceContext!
-    private var retainedDeviceResources: AnyObject?
-    override func setUpWithError() throws { device = try XCTUnwrap(makeGraphicsDeviceContext()) }
-    override func tearDownWithError() throws {
+final class GraphicsContextFilterChainTests: GraphicsDeviceTestCase {
+    private var retainedDeviceResources: RenderDeviceResources?
+
+    override func tearDown() async throws {
         retainedDeviceResources = nil
-        device = nil
+        try await super.tearDown()
     }
+
     private func render(_ name: String, recorded: Bool) throws -> [UInt8] {
         try render(recorded: recorded, paint: XCTUnwrap(rqScenes().first { $0.name == name }).paint)
     }
