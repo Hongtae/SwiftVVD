@@ -602,7 +602,7 @@ extension GraphicsContext {
             return encodeCustomShaderShadingCommand(renderPass: renderPass, shader: shader,
                 preparedImages: preparedImages,
                 boundingRect: shaderBounds.isNull ? bounds : shaderBounds, stencil: stencil,
-                blendState: blendState, geometryBounds: shaderGeometryBounds)
+                blendState: blendState, geometryBounds: shaderGeometryBounds).succeeded
         case let .fillGradient(gradient, geometry, options):
             return encodeGradient(renderPass: renderPass,
                                   gradient: gradient, geometry: geometry, options: options,

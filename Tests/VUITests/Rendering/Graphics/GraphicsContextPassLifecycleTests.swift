@@ -66,7 +66,7 @@ final class GraphicsContextPassLifecycleTests: XCTestCase {
                 (profile == 3 ? [] : [.white.opacity(0.25), blue]))
             let shading: GraphicsContext.Shading = profile == 0 ? .color(blue) :
                 .linearGradient(gradient, startPoint: .zero, endPoint: CGPoint(x: 32, y: 0))
-            XCTAssertTrue(control.encodeSmoothStrokeSource(path, style: style, shading: shading))
+            XCTAssertEqual(control.encodeSmoothStrokeSource(path, style: style, shading: shading), .encoded)
             XCTAssertTrue(control.drawSource())
             weak var storage: GraphicsContext.Storage?
             func prepare() throws -> (RenderBackend, RenderBackend.DrawingCoordinates,

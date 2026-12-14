@@ -160,10 +160,12 @@ extension RenderBackend {
         _ = frame.bufferID(indexBuffer.resource)
         let cap: UInt32 = lineCap == .butt ? 2 : (lineCap == .square ? 1 : 0)
         let basis = transform.concatenating(viewTransform)
-        let constants: (Float2, Float2, Float2, Float, UInt32) = smooth ? (
+        let stroke: (Float2, Float2, Float2, Float, UInt32) = smooth ? (
             (Float(basis.a), Float(basis.b)), (Float(basis.c), Float(basis.d)),
             (Float(basis.tx), Float(basis.ty)), Float(1 / (transform.a * contentScaleFactor)), cap) : (
             (Float(2 / viewport.width), 0), (0, Float(-2 / viewport.height)), (-1, 1), 1, cap)
+        let constants = (stroke, SIMD4(Float(viewport.width), Float(viewport.height),
+                                       Float(viewport.minX), Float(viewport.minY)))
         let encoder = renderPass.encoder
         encoder.setDepthStencilState(depth)
         encoder.setCullMode(.none)

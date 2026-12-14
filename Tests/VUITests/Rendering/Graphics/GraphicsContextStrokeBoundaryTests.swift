@@ -4,12 +4,14 @@ import XCTest
 @testable import VUI
 
 final class GraphicsContextStrokeBoundaryTests: XCTestCase {
+    private var retainedResources: RenderDeviceResources?
     private let blue: [UInt8] = [0, 136, 255, 255]
     private let white: [UInt8] = [255, 255, 255, 255]
 
     @MainActor
     func testLineAndCollinearCurveJoinsHaveIdenticalCoverage() async throws {
         try await withGraphicsTestDeviceContext { device in
+            defer { retainedResources = nil }
             for base in stride(from: 0, to: 9, by: 3) {
                 let native = try reference(base)
                 XCTAssertEqual(try reference(base + 1), native)
@@ -33,6 +35,7 @@ final class GraphicsContextStrokeBoundaryTests: XCTestCase {
     @MainActor
     func testBevelAndRoundJoinCompleteRasterOutput() async throws {
         try await withGraphicsTestDeviceContext { device in
+            defer { retainedResources = nil }
             for scene in 3..<9 {
                 let native = try reference(scene)
                 var immediate: [UInt8]?
@@ -51,6 +54,7 @@ final class GraphicsContextStrokeBoundaryTests: XCTestCase {
     @MainActor
     func testStraightAndCoincidentControlCapsCompleteRasterOutput() async throws {
         try await withGraphicsTestDeviceContext { device in
+            defer { retainedResources = nil }
             for scene in 9..<21 {
                 let native = try reference(scene)
                 var immediate: [UInt8]?
@@ -69,6 +73,7 @@ final class GraphicsContextStrokeBoundaryTests: XCTestCase {
     @MainActor
     func testFirstCurveCapsUseTheStartTangent() async throws {
         try await withGraphicsTestDeviceContext { device in
+            defer { retainedResources = nil }
             for scene in 32..<36 {
                 let native = try reference(scene)
                 let nativeButt = try reference(30 + scene % 2)
@@ -85,6 +90,7 @@ final class GraphicsContextStrokeBoundaryTests: XCTestCase {
     @MainActor
     func testZeroLengthRoundContoursAndDashAdmission() async throws {
         try await withGraphicsTestDeviceContext { device in
+            defer { retainedResources = nil }
             // A move alone, nonround cap, and initial dash gap must stay empty.
             for scene in [21, 22, 36, 45] {
                 let native = try reference(scene)
@@ -120,6 +126,7 @@ final class GraphicsContextStrokeBoundaryTests: XCTestCase {
     @MainActor
     func testAllBoundaryControlsReplayExactly() async throws {
         try await withGraphicsTestDeviceContext { device in
+            defer { retainedResources = nil }
             for scene in 0..<47 {
                 XCTAssertEqual(try render(scene, recorded: true, device: device),
                                try render(scene, recorded: false, device: device), "scene \(scene)")
@@ -154,6 +161,7 @@ final class GraphicsContextStrokeBoundaryTests: XCTestCase {
             sceneResources: SceneResources(), environment: .init(),
             viewport: CGRect(origin: .zero, size: size), contentOffset: .zero,
             contentScaleFactor: 1, resolution: size, commandBuffer: commands))
+        retainedResources = context.deviceResources
         context.clear(with: .clear)
         if recorded {
             var recorder = context.recordingContext(size: size)
@@ -173,7 +181,6 @@ final class GraphicsContextStrokeBoundaryTests: XCTestCase {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try Data(bytes).write(to: folder.appendingPathComponent("vui-\(scene)-\(recorded).rgba"))
         }
-        withExtendedLifetime(context.deviceResources) {}
         return bytes
     }
 }

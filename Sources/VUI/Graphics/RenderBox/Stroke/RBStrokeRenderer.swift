@@ -115,10 +115,16 @@ extension RBStroke {
             -1 - Float(pass.viewport.minX) * sx, 1 - Float(pass.viewport.minY) * sy,
             0, 0, pass.depth, 0, reciprocal]
         var constants = globals.withUnsafeBytes { Data($0) }
-        // The portable shader receives the selected cap as an explicit operand.
-        constants.append(withUnsafeBytes(of: cap) { Data($0) })
-        guard let region = lines.points.withUnsafeBytes({ params.uploadBufferArena.copy($0, alignment: 16) }),
-              let globalsRegion = constants.withUnsafeBytes({ params.uploadBufferArena.copy($0, alignment: 4) })
+        // The stroke basis can include shear and scale. The shader needs the
+        // actual viewport to place the quad on the framebuffer grid.
+        withUnsafeBytes(of: cap) { constants.append(contentsOf: $0) }
+        let viewport = SIMD4(Float(pass.viewport.width), Float(pass.viewport.height),
+                             Float(pass.viewport.minX), Float(pass.viewport.minY))
+        withUnsafeBytes(of: viewport) { constants.append(contentsOf: $0) }
+        let raster = Raster(lines.points, info: info, basis: basis, viewport: pass.viewport, clip: clip)
+        guard let (region, offset) = raster.upload(lines.points, in: params.uploadBufferArena) else { return false }
+        withUnsafeBytes(of: offset) { constants.append(contentsOf: $0) }
+        guard let globalsRegion = constants.withUnsafeBytes({ params.uploadBufferArena.copy($0, alignment: 4) })
         else { return false }
         var stages: [(_Shader, Int, UInt32)] = [
             (info.mode == 1 ? .strokeLinesTask : .strokeLinesTaskSmooth, lines.points.count - 3, low)]
@@ -155,10 +161,15 @@ extension RBStroke {
                 buffers: pass.commandBuffers, read: depthRole == .read ? 0x28 : 8, write: stencil == .none ? 8 : 9,
                 flags: depthRole.rawValue | 0x40, stencil: stencil,
                 stencilReference: stencil == .none ? 0 : 1, encode: { state in
-                    guard let encoder = state.renderPass?.encoder,
-                          let binding = resources.device.makeShaderBindingSet(layout: ShaderBindingSetLayout(
-                            bindings: [ShaderBinding(binding: 0, type: .storageBuffer, arrayLength: 1)]))
-                    else { preconditionFailure("A Stroke command requires its pass and point binding.") }
+                    guard let encoder = state.renderPass?.encoder else {
+                        preconditionFailure("A Stroke command requires its active pass.")
+                    }
+                    let layout = ShaderBindingSetLayout(bindings: [
+                        ShaderBinding(binding: 0, type: .storageBuffer, arrayLength: 1)
+                    ])
+                    guard let binding = resources.device.makeShaderBindingSet(layout: layout) else {
+                        throw RBRenderQueue.EncodingFailure.unavailablePipeline
+                    }
                     let points = state.buffer(at: pointsID)!, globals = state.buffer(at: globalsID)!
                     binding.setBuffer(points.buffer, offset: pointOffset, length: pointSize, binding: 0)
                     encoder.setRenderPipelineState(pipeline)

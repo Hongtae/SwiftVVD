@@ -57,8 +57,17 @@ extension RenderBackend {
                             pathSource: PathSource? = nil,
                             rasterReceiver: StyleRasterReceiver? = nil) -> Bool {
         if !shadowAbove, blendMode == .normal, let pathSource, let rasterReceiver,
-           composeShadowPathGroup(pathSource, coordinates: coordinates, receiver: rasterReceiver) {
-            return true
+           renderTargets.colorFormat == .rgba8Unorm {
+            let original = rasterReceiver.coordinates
+            let pixels = coordinates.transform.concatenating(original.viewTransform)
+                .concatenating(RBAffineTransform.clipToPixels(in: original.viewport))
+            if let geometry = RBPathImmediateRenderer.Geometry(
+                coverage: pathSource.coverage, transform: pixels, viewport: original.viewport) {
+                let encoded = composeShadowPathGroup(geometry, color: pathSource.color,
+                    coordinates: coordinates, receiver: rasterReceiver)
+                if !encoded { finishShadowComposition() }
+                return encoded
+            }
         }
         let viewport = coordinates.viewport
         // The first item of an isolated group blends against transparency.
@@ -88,7 +97,8 @@ extension RenderBackend {
         return encoded
     }
 
-    private func composeShadowPathGroup(_ path: PathSource, coordinates: DrawingCoordinates,
+    private func composeShadowPathGroup(_ geometry: RBPathImmediateRenderer.Geometry,
+                                        color: RecordedColor, coordinates: DrawingCoordinates,
                                         receiver: StyleRasterReceiver) -> Bool {
         let original = receiver.coordinates
         guard let group = commandBuffer.device.makeTexture(descriptor: TextureDescriptor(
@@ -100,13 +110,10 @@ extension RenderBackend {
         guard copyTexture(renderTargets.source, to: group, viewport: original.viewport,
             frame: inputFrame, transform: original.viewTransform, textureFrame: coordinates.viewport)
         else { return false }
-        let raster = DrawingCoordinates(transform: coordinates.transform,
-            viewTransform: original.viewTransform, viewport: original.viewport,
-            contentOffset: original.contentOffset, contentScaleFactor: original.contentScaleFactor,
-            userToDeviceScale: original.userToDeviceScale)
         // Foreground paint is evaluated in the receiving pass. Reusing its
         // quantized filter-input pixels changes a later nonlinear group blend.
-        guard renderPathLayerPaint(path, coordinates: raster, target: group) else { return false }
+        guard renderPathLayerPaint(geometry, color: color, viewport: original.viewport, target: group)
+        else { return false }
         let groupFrame = CGRect(origin: -original.contentOffset,
             size: original.viewport.size / original.contentScaleFactor)
         guard copyTexture(group, to: renderTargets.composited, viewport: coordinates.viewport,

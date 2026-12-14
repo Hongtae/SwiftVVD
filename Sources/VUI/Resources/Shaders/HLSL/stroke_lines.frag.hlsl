@@ -17,12 +17,49 @@
 #define STROKE_LINES_ENTRY stroke_lines
 #endif
 
-float4 STROKE_LINES_ENTRY(float2 position : TEXCOORD0, float2 radius_input : TEXCOORD1,
-                    float length_value : TEXCOORD2, float2 caps : TEXCOORD3) : STROKE_TARGET {
+#if defined(STROKE_TASK) && !defined(STROKE_SMOOTH)
+uint center_index(uint range, uint pixel) {
+    uint first = range & 0xffff;
+    return clamp(pixel, first, range >> 16) - first;
+}
+
+float center_value(uint offset, uint lane) {
+    return asfloat(points.Load((offset + lane) * 4));
+}
+#endif
+
+float4 STROKE_LINES_ENTRY(
+#if defined(STROKE_TASK) && !defined(STROKE_SMOOTH)
+    float4 screen : SV_Position,
+    [[vk::location(4)]] nointerpolation uint4 raster : TEXCOORD4,
+#endif
+    [[vk::location(0)]] float2 position : TEXCOORD0,
+    [[vk::location(1)]] float2 radius_input : TEXCOORD1,
+    [[vk::location(2)]] float length_value : TEXCOORD2,
+    [[vk::location(3)]] float2 caps : TEXCOORD3) : STROKE_TARGET {
+#if defined(STROKE_TASK) && !defined(STROKE_SMOOTH)
+    if (raster.x != 0) {
+        uint2 pixel = (raster.x >> 31) != 0 ? uint2(screen.yx) : uint2(screen.xy);
+        uint start = raster.x & 0x7fffffff;
+        uint count = raster.y - start;
+        uint span = (raster.z >> 16) - (raster.z & 0xffff) + 1;
+        uint lane = center_index(raster.z, pixel.x);
+        // Long straight runs store just the two ends. The middle has
+        // constant radius and is entirely between the two cap planes.
+        if (span == count || lane < count / 2) {
+            position.x = center_value(start, lane);
+        } else if (lane >= span - count / 2) {
+            position.x = center_value(start, lane - (span - count));
+        }
+        position.y = center_value(raster.y, center_index(raster.w, pixel.y));
+    }
+#endif
     float along = position.x;
     float ratio = along / length_value;
     float t = saturate(ratio);
-    float radius = lerp(radius_input.x, radius_input.y, t);
+    // A constant-width segment must keep its radius exactly, even at a
+    // fractional distance where two weighted terms would round separately.
+    float radius = mad(t, radius_input.y - radius_input.x, radius_input.x);
     #ifdef STROKE_SMOOTH
     float effective_radius = max(radius, globals.recip_scale * 0.5);
     half weight = half(radius / effective_radius);

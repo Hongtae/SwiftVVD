@@ -20,6 +20,28 @@ final class RBStrokeTaskTests: XCTestCase {
         return try JSONDecoder().decode([Fixture].self, from: Data(contentsOf: url))
     }
 
+    func testAxisSamplesStayBoundedByStrokeWidth() {
+        func bytes(width: Int, smooth: Bool = false, diagonal: Bool = false) -> Int {
+            let bounds = CGRect(x: 0, y: 0, width: width, height: 32)
+            let info = RBCoverage.StrokeInfo(kind: 0, cap: .butt, join: .miter,
+                                             flags: 0, mode: smooth ? 0 : 1, miterLimit: 10, alpha: 1)
+            func point(_ x: Int, _ y: Int, _ join: Int16) -> RBStroke.LinePoint {
+                .init(position: SIMD2(Float(x), Float(y)), radius: 3, alpha: 1, join: join)
+            }
+            let points = [point(0, 16, -3), point(8, 16, 1),
+                          point(width - 8, diagonal ? 24 : 16, 1), point(width, 16, -3)]
+            let raster = RBStroke.Raster(points, info: info, basis: .identity,
+                                         viewport: bounds, clip: bounds)
+            return raster.additionalByteCount
+        }
+
+        // One record, five samples per end and eight across the line.
+        XCTAssertEqual(bytes(width: 64), 16 + (5 + 5 + 8) * 4)
+        XCTAssertEqual(bytes(width: 8192), bytes(width: 64))
+        XCTAssertEqual(bytes(width: 64, smooth: true), 0)
+        XCTAssertEqual(bytes(width: 64, diagonal: true), 0)
+    }
+
     func testTypedStrokeCopyRetainsNestedPathAndIndependentHeapPayloads() throws {
         let (path, style, _) = Self.scene(12)
         var source: RBDisplayList.GenericItem<RBCoverage.Path, RBFill.Color>? = .init(
@@ -145,10 +167,17 @@ final class RBStrokeTaskTests: XCTestCase {
             XCTAssertNoThrow(try commands.commit())
             await fulfillment(of: [done], timeout: 15)
             // Queued operations use logical buffer IDs. Compare the globals
-            // actually submitted with the stroke coverage draw, before its cap word.
+            // submitted with the stroke draw, including the portable raster inputs.
             let constants = commands.encoders.flatMap(\.drawFragmentConstantUpdates).compactMap { $0 }
-            let globals = try XCTUnwrap(constants.first { $0.count == fixture.globals.count + 4 })
-            XCTAssertEqual(globals.prefix(fixture.globals.count), fixture.globals, "scene \(fixture.scene)")
+            var expectedGlobals = fixture.globals
+            let cap: UInt32 = style.lineCap == .butt ? 2 : style.lineCap == .square ? 1 : 0
+            withUnsafeBytes(of: cap) { expectedGlobals.append(contentsOf: $0) }
+            withUnsafeBytes(of: SIMD4<Float>(64, 64, 0, 0)) { expectedGlobals.append(contentsOf: $0) }
+            let submitted = try XCTUnwrap(constants.first {
+                $0.count == expectedGlobals.count + 4 && $0.starts(with: expectedGlobals)
+            }, "scene \(fixture.scene)")
+            let offset = submitted.suffix(4).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
+            XCTAssertTrue(offset == 0 || offset == fixture.points.count)
             let pixels = try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: false)
             let expected = references.subdata(in: fixture.scene * 16384..<(fixture.scene + 1) * 16384)
             let maximum = zip(pixels, expected).map { abs(Int($0) - Int($1)) }.max() ?? 0

@@ -124,16 +124,20 @@ extension GraphicsContext {
                 receiver.transform = item.transform
                 primitive.coverage = item.coverage
                 let images = receiver.drawingBackend.prepareCustomImages(item.fill.closure)
-                if let pass = receiver.beginRenderPass(enableStencil: false, enableMSAA: false) {
-                    let encoded = receiver.encodeCustomShaderShadingCommand(renderPass: pass,
-                        shader: shader, preparedImages: images, boundingRect: paintBounds, stencil: .ignore,
-                        blendState: .opaque, primitive: primitive, customFill: item.fill)
-                    pass.end()
-                    if encoded {
-                        guard receiver.drawSource(coverage: .primitive(primitive, coversMesh: !style.isAntialiased)) else { return true }
-                        recordContentBounds(path.boundingBoxOfPath)
-                        return true
-                    }
+                guard let pass = receiver.beginRenderPass(enableStencil: false, enableMSAA: false) else {
+                    return true
+                }
+                let result = receiver.encodeCustomShaderShadingCommand(
+                    renderPass: pass, shader: shader, preparedImages: images,
+                    boundingRect: paintBounds, stencil: .ignore, blendState: .opaque,
+                    primitive: primitive, customFill: item.fill)
+                pass.end()
+                if result == .failed { return true }
+                if result.succeeded {
+                    let coverage = SourceCoverage.primitive(primitive, coversMesh: !style.isAntialiased)
+                    guard receiver.drawSource(coverage: coverage) else { return true }
+                    recordContentBounds(path.boundingBoxOfPath)
+                    return true
                 }
             }
         }
@@ -184,10 +188,14 @@ extension GraphicsContext {
             guard !bounds.isNull, !bounds.isEmpty,
                   [extent.minX, extent.minY, extent.width, extent.height].allSatisfy(\.isFinite),
                   extent.width > 0, extent.height > 0,
-                  extent.width < CGFloat(Int32.max), extent.height < CGFloat(Int32.max),
-                  var layer = makeLayerContext(pixelExtent: extent) else { return false }
+                  extent.width < CGFloat(Int32.max), extent.height < CGFloat(Int32.max)
+            else { return false }
+            guard var layer = makeLayerContext(pixelExtent: extent) else { return true }
             layer.transform = transform
-            guard let clipped = layer.resolvingClips(recordedClipValues) else { return false }
+            guard let clipped = layer.resolvingClips(recordedClipValues) else {
+                if layer.contentBoundsState.hasFailedPaint { contentBoundsState.hasFailedPaint = true }
+                return true
+            }
             input = clipped
         }
         guard let pass = input.beginRenderPass(enableStencil: false, enableMSAA: false) else {
@@ -203,12 +211,15 @@ extension GraphicsContext {
         if result.succeeded {
             if cropped {
                 guard input.applyMaskToSource(),
-                      let output = beginRenderPass(enableStencil: false) else { return false }
+                      let output = beginRenderPass(enableStencil: false) else {
+                    contentBoundsState.hasFailedPaint = true
+                    return true
+                }
                 let copied = encodeDrawTextureCommand(renderPass: output, texture: input.sourceTexture,
                     frame: CGRect(origin: -input.contentOffset, size: input.viewport.size / contentScaleFactor),
                     transform: .identity, textureFrame: input.viewport, blendState: .opaque, color: .white)
                 output.end()
-                guard copied else { return false }
+                guard copied else { return true }
             }
             let alpha = primitive.color.w
             let color = alpha == 0 ? SIMD4<Float>.zero : SIMD4(
@@ -409,8 +420,13 @@ extension GraphicsContext {
                         if case let .color(color)? = resolved.properties.first {
                             let source = RenderBackend.PathSource(coverage: .init(path: path, style: style),
                                 color: RecordedColor(color.resolveHDR(in: environment)))
-                            if drawingBackend.renderPathSource(source.coverage, color: source.color,
-                                coordinates: drawingCoordinates) {
+                            let result = drawingBackend.renderPathSource(
+                                source.coverage, color: source.color, coordinates: drawingCoordinates)
+                            if result == .failed {
+                                contentBoundsState.hasFailedPaint = true
+                                return
+                            }
+                            if result == .encoded {
                                 guard drawSource(coverage: .fill(path, style), pathSource: source,
                                                  colorOperations: resolved.supportsColorOperations,
                                                  colorInput: resolved.resolvedColorInput) else { return }
@@ -452,6 +468,10 @@ extension GraphicsContext {
                                             transparent: isTransparentNormalSource(resolved))
                         return
                     }
+                    // This buffer covers a nonempty target. A missing mask
+                    // means its pass failed after the coverage was selected.
+                    contentBoundsState.hasFailedPaint = true
+                    return
                 }
             }
         }
@@ -480,17 +500,29 @@ extension GraphicsContext {
                    [constant.color.linearRed, constant.color.linearGreen,
                     constant.color.linearBlue].allSatisfy({ (0...1).contains($0) }),
                    (0...1).contains(constant.color.opacity) {
-                    if constant.color.opacity == 0, compositeTransparentSource() {
-                        recordContentBounds(path.boundingBoxOfPath,
-                                            transparent: true)
+                    if constant.color.opacity == 0 {
+                        guard compositeTransparentSource() else {
+                            contentBoundsState.hasFailedPaint = true
+                            return
+                        }
+                        recordContentBounds(path.boundingBoxOfPath, transparent: true)
                         return
                     }
-                    if !style.isEOFilled, drawSolidRoundedSource(path: path,
-                        geometry: prepared, color: color,
-                        antialiased: !environment.disableMSAA && style.isAntialiased) {
-                        guard drawSource() else { return }
-                        recordContentBounds(path.boundingBoxOfPath)
-                        return
+                    if !style.isEOFilled {
+                        let result = drawSolidRoundedSource(
+                            path: path, geometry: prepared, color: color,
+                            antialiased: !environment.disableMSAA && style.isAntialiased)
+                        switch result {
+                        case .unsupported: break
+                        case .empty: return
+                        case .failed:
+                            contentBoundsState.hasFailedPaint = true
+                            return
+                        case .encoded:
+                            guard drawSource() else { return }
+                            recordContentBounds(path.boundingBoxOfPath)
+                            return
+                        }
                     }
                 }
             }
@@ -569,14 +601,14 @@ extension GraphicsContext {
     }
 
     private func drawSolidRoundedSource(path: Path, geometry: StencilPathFillGeometry,
-                                        color: Color, antialiased: Bool) -> Bool {
+                                        color: Color, antialiased: Bool) -> RenderBackend.PaintResult {
         guard case let .roundedRect(shape) = path.storage, shape.style == .circular,
-              let cornerSize = shape.radii.cornerSize else { return false }
+              let cornerSize = shape.radii.cornerSize else { return .unsupported }
         let width = cornerSize.width, height = cornerSize.height
         guard width.isFinite, height.isFinite, width > 0, height > 0,
               width <= shape.rect.width * 0.5, height <= shape.rect.height * 0.5,
               RBDisplayList.Style.isFiniteInvertible(transform.concatenating(viewTransform)),
-              geometry.vertices.allSatisfy({ $0.0.isFinite && $0.1.isFinite }) else { return false }
+              geometry.vertices.allSatisfy({ $0.0.isFinite && $0.1.isFinite }) else { return .unsupported }
 
         // A single convex contour needs coverage, not accumulated winding.
         // Keep the original fan and reject any opposing triangles introduced
@@ -591,9 +623,9 @@ extension GraphicsContext {
                 - (Double(b.1) - Double(a.1)) * (Double(c.0) - Double(a.0))
             positive = positive || cross > 0
             negative = negative || cross < 0
-            if positive && negative { return false }
+            if positive && negative { return .unsupported }
         }
-        guard positive || negative else { return false }
+        guard positive || negative else { return .unsupported }
         let color = Self.premultipliedVertexColor(color.backendColor(in: environment))
         let vertices = geometry.vertices.map {
             _Vertex(position: $0, texcoord: (0, 0), color: color)
@@ -601,10 +633,10 @@ extension GraphicsContext {
         // Keep per-sample color storage and resolve before normal composition.
         guard let vertexBuffer = makeBuffer(vertices),
               let indexBuffer = makeBuffer(geometry.triangleIndices),
-              let pass = beginRenderPass(enableStencil: false, enableMSAA: antialiased) else { return false }
+              let pass = beginRenderPass(enableStencil: false, enableMSAA: antialiased) else { return .failed }
         defer { pass.end() }
         guard let state = drawingBackend.pipeline(for: pass, shader: .solidColor, blendState: .opaque),
-              let depth = drawingBackend.depthStencilState(.ignore) else { return false }
+              let depth = drawingBackend.depthStencilState(.ignore) else { return .failed }
         pass.encoder.setRenderPipelineState(state)
         pass.encoder.setDepthStencilState(depth)
         pass.encoder.setCullMode(.none)
@@ -616,6 +648,7 @@ extension GraphicsContext {
                                  instanceCount: 1,
                                  baseVertex: 0,
                                  baseInstance: 0)
-        return drawingBackend.endSourcePass(pass, scissor: sourceScissorRect, target: sourceTexture)
+        return drawingBackend.endSourcePass(pass, scissor: sourceScissorRect,
+                                            target: sourceTexture) ? .encoded : .failed
     }
 }

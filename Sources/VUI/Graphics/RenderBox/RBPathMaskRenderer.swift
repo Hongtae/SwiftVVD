@@ -33,6 +33,7 @@ struct RBPathMaskRenderer {
                                        blendOperation: .add, writeMask: .green), sampleCount: 1),
             let resolveState = context.deviceResources.renderState(frame: context.drawingBackend.renderFrame, shader: .pathResolve,
                 colorFormat: .r16Float, depthFormat: .invalid, blendState: .opaque, sampleCount: 1),
+            let depth = context.deviceResources.depthStencilState(.ignore),
             let data = buffer.data.withUnsafeBytes({ context.makeBuffer($0) }),
             let inputs = device.makeShaderBindingSet(layout: ShaderBindingSetLayout(bindings: [
                 ShaderBinding(binding: 0, type: .storageBuffer, arrayLength: 1)
@@ -56,7 +57,7 @@ struct RBPathMaskRenderer {
         let encoder = pass.encoder
         encoder.setScissorRect(scissor)
         encoder.setRenderPipelineState(state)
-        encoder.setDepthStencilState(context.deviceResources.depthStencilState(.ignore))
+        encoder.setDepthStencilState(depth)
         encoder.setCullMode(.none)
         encoder.setResource(inputs, index: 0)
         withUnsafeBytes(of: globals) { encoder.pushConstant(stages: .vertex, offset: 0, data: $0) }
@@ -81,7 +82,7 @@ struct RBPathMaskRenderer {
         let output = resolve.encoder
         output.setScissorRect(scissor)
         output.setRenderPipelineState(resolveState)
-        output.setDepthStencilState(context.deviceResources.depthStencilState(.ignore))
+        output.setDepthStencilState(depth)
         output.setCullMode(.none)
         output.setResource(coverage, index: 0)
         withUnsafeBytes(of: flags) { output.pushConstant(stages: .fragment, offset: 0, data: $0) }

@@ -16,39 +16,39 @@ extension GraphicsContext {
     }
 
     func encodeSmoothStrokeSource(_ path: Path, style: StrokeStyle,
-                          shading: Shading) -> Bool {
-        guard let property = shading.singleProperty else { return false }
-        let color: Color.Resolved?
-        switch property {
-        case let .color(value): color = value.resolve(in: environment)
-        case let .linearGradient(_, _, _, options) where options.isEmpty: color = nil
-        default: return false
-        }
+                                  shading: Shading) -> RenderBackend.PaintResult {
         guard viewport.origin == .zero, viewport.size == resolution,
               recordedClips.isEmpty, storage.state.pointee.maskTexture == nil,
-              !hasFilters, blendMode == .normal,
-              let points = analyticStrokePoints(path, style: style, smooth: true),
-              let mask = drawingBackend.makeSmoothStrokeCoverage(points: points,
-                  lineCap: style.lineCap, coordinates: drawingCoordinates)
-        else { return false }
+              !hasFilters, blendMode == .normal, let property = shading.singleProperty
+        else { return .unsupported }
+
         let paint: RenderBackend.SmoothStrokePaint
-        if let color {
+        switch property {
+        case let .color(value):
+            let color = value.resolve(in: environment)
             paint = .color(Color(color).backendColor(in: environment).float4)
-        } else if case let .linearGradient(gradient, start, end, options) = property {
-            var gradient = gradient.resolve(in: environment)
-            gradient.colorSpace = .device
-            switch resolvedGradientPaint(gradient, options: options) {
+        case let .linearGradient(gradient, start, end, options) where options.isEmpty:
+            var resolved = gradient.resolve(in: environment)
+            resolved.colorSpace = .device
+            switch resolvedGradientPaint(resolved, options: options) {
             case let .color(color):
-                let resolved = Color(Color(color).resolve(in: environment))
-                paint = .constantGradient(solidColorVertices(solidShadingColor(resolved), bounds: nil))
+                let value = Color(Color(color).resolve(in: environment))
+                paint = .constantGradient(solidColorVertices(solidShadingColor(value), bounds: nil))
             case let .gradient(value):
                 paint = .gradient(value, .axial(start, end))
             case nil:
-                return false
+                return .unsupported
             }
-        } else { return false }
+        default:
+            return .unsupported
+        }
+        guard let points = analyticStrokePoints(path, style: style, smooth: true),
+              points.count >= 4 else { return .unsupported }
+        guard let mask = drawingBackend.makeSmoothStrokeCoverage(
+            points: points, lineCap: style.lineCap, coordinates: drawingCoordinates)
+        else { return .failed }
         return drawingBackend.paintSmoothStroke(mask: mask, paint: paint,
-            coordinates: drawingCoordinates, scissor: sourceScissorRect)
+            coordinates: drawingCoordinates, scissor: sourceScissorRect) ? .encoded : .failed
     }
 
     func encodeAnalyticStroke(renderPass: RenderCommandPass,
@@ -104,10 +104,20 @@ extension GraphicsContext {
                                     bounds strokeBounds: CGRect) {
         if drawStrokeRoot(path, shading: shading, style: style, isAntialiased: isAntialiased,
                           primitiveIsAntialiased: primitiveIsAntialiased, bounds: strokeBounds) { return }
-        if isAntialiased, encodeSmoothStrokeSource(path, style: style, shading: shading) {
-            guard drawSource() else { return }
-            recordContentBounds(strokeBounds, transparent: isTransparentNormalSource(shading))
-            return
+        if isAntialiased {
+            switch encodeSmoothStrokeSource(path, style: style, shading: shading) {
+            case .unsupported:
+                break
+            case .failed:
+                contentBoundsState.hasFailedPaint = true
+                return
+            case .empty:
+                return
+            case .encoded:
+                guard drawSource() else { return }
+                recordContentBounds(strokeBounds, transparent: isTransparentNormalSource(shading))
+                return
+            }
         }
         if drawWithGradientColorFunctions(shading: shading, content: {
             $0.stroke(path, with: $1, style: style, isAntialiased: isAntialiased,
@@ -229,12 +239,13 @@ extension GraphicsContext {
             let resolvedShader = shader.resolve(output)
             let images = output.drawingBackend.prepareCustomImages(resolvedShader.closure)
             guard let pass = output.beginRenderPass(enableStencil: false, enableMSAA: false) else { return }
-            let encoded = output.encodeCustomShaderShadingCommand(
+            let result = output.encodeCustomShaderShadingCommand(
                 renderPass: pass, shader: resolvedShader, preparedImages: images,
                 boundingRect: shader.bounds.isNull ? path.boundingBoxOfPath : shader.bounds,
                 stencil: .ignore, blendState: .opaque, primitive: primitive)
             pass.end()
-            if encoded {
+            if result == .failed { return }
+            if result.succeeded {
                 // Smooth line coverage preserves the receiving mesh's uncovered pixels.
                 guard output.drawSource(coverage: .primitive(primitive,
                                                      coversMesh: !hasMask && !primitive.isAntialiased,

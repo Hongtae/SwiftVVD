@@ -5,6 +5,8 @@
 //  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
+#include "raster_grid.hlsli"
+
 struct PathGlobals {
     float2 matrix0;
     float2 matrix1;
@@ -23,23 +25,10 @@ struct PathGlobals {
 [[vk::push_constant]] ConstantBuffer<PathGlobals> globals;
 [[vk::binding(0, 0)]] ByteAddressBuffer segments;
 
-float path_raster_snap(float value) {
-    if (abs(value) >= 32768) return value;
-    precise float scaled = abs(value) * 256;
-    float integral = floor(scaled);
-    float fraction = scaled - integral;
-    float rounded = (integral + (fraction >= 0.5 ? 1 : 0)) * (1.0 / 256);
-    return asfloat(asuint(rounded) | (asuint(value) & 0x80000000));
-}
-
 float4 path_raster_position(float4 position) {
     if (globals.raster_size.x == 0) return position;
-    float2 scale = globals.viewport_size * float2(0.5, -0.5);
-    float2 origin = globals.viewport_origin + float2(scale.x, -scale.y);
-    precise float2 pixel = mad(position.xy, scale, origin);
-    pixel = float2(path_raster_snap(pixel.x), path_raster_snap(pixel.y));
-    float2 raster_scale = globals.raster_size * float2(0.5, -0.5);
-    position.xy = (pixel - (globals.raster_origin + float2(raster_scale.x, -raster_scale.y))) / raster_scale;
+    float2 pixel = raster_grid_pixel(position.xy, globals.viewport_size, globals.viewport_origin);
+    position.xy = raster_grid_position(pixel, globals.raster_size, globals.raster_origin);
     return position;
 }
 

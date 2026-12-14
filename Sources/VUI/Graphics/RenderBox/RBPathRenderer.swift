@@ -159,10 +159,15 @@ struct RBPathRenderer {
                 indexBufferID: indexID, buffers: pass.commandBuffers, read: read, write: write,
                 flags: depthRole.rawValue | 0x40,
                 stencil: stage.stencil, stencilReference: UInt8(stage.reference), encode: { state in
-                    guard let encoder = state.renderPass?.encoder,
-                          let bindings = resources.device.makeShaderBindingSet(layout:
-                            ShaderBindingSetLayout(bindings: [ShaderBinding(binding: 0, type: .storageBuffer, arrayLength: 1)]))
-                    else { preconditionFailure("A Path command requires its active pass and segment binding.") }
+                    guard let encoder = state.renderPass?.encoder else {
+                        preconditionFailure("A Path command requires its active pass.")
+                    }
+                    let layout = ShaderBindingSetLayout(bindings: [
+                        ShaderBinding(binding: 0, type: .storageBuffer, arrayLength: 1)
+                    ])
+                    guard let bindings = resources.device.makeShaderBindingSet(layout: layout) else {
+                        throw RBRenderQueue.EncodingFailure.unavailablePipeline
+                    }
                     let segment = state.buffer(at: segmentID)!
                     bindings.setBuffer(segment.buffer, offset: segmentOffset, length: segmentSize, binding: 0)
                     let globals = state.buffer(at: globalsID)!

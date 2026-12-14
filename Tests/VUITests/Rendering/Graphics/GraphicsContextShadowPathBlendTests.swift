@@ -3,9 +3,8 @@ import VVD
 import XCTest
 @testable import VUI
 
-final class GraphicsContextShadowPathBlendTests: XCTestCase {
+final class GraphicsContextShadowPathBlendTests: GraphicsDeviceTestCase {
     func testShadowPathSourceAcrossAllOuterBlends() throws {
-        let device = try makeGraphicsTestDeviceContext()
         let queue = try XCTUnwrap(device.renderQueue())
         let compressed = try XCTUnwrap(Data(base64Encoded: shadowPathBlendReferences))
         let stream = OutputStream.toMemory()

@@ -9,10 +9,13 @@
 
 struct StrokeLinesVertex {
     float4 position : SV_Position;
-    float2 stroke_position : TEXCOORD0;
-    float2 stroke_radius : TEXCOORD1;
-    float stroke_length : TEXCOORD2;
-    float2 stroke_caps : TEXCOORD3;
+    [[vk::location(0)]] float2 stroke_position : TEXCOORD0;
+    [[vk::location(1)]] float2 stroke_radius : TEXCOORD1;
+    [[vk::location(2)]] float stroke_length : TEXCOORD2;
+    [[vk::location(3)]] float2 stroke_caps : TEXCOORD3;
+#ifdef STROKE_TASK
+    [[vk::location(4)]] nointerpolation uint4 raster : TEXCOORD4;
+#endif
 };
 
 #ifndef STROKE_VERTEX_ENTRY
@@ -35,7 +38,8 @@ StrokeLinesVertex STROKE_VERTEX_ENTRY(StrokeInput input, uint vid : SV_VertexID)
         return result;
     }
     float2 segment = input.next.xy - input.anchor.xy;
-    float length_value = length(segment);
+    float squared_length = dot(segment, segment);
+    precise float length_value = squared_length > 0 ? squared_length * rsqrt(squared_length) : 0;
     float2 direction = normalize(length_value > 0 ? segment : input.anchor.xy - input.previous.xy);
     bool2 caps = bool2(input.previous.w == -3, input.following.w == -3);
     float2 origin = input.anchor.xy;
@@ -71,5 +75,11 @@ StrokeLinesVertex STROKE_VERTEX_ENTRY(StrokeInput input, uint vid : SV_VertexID)
     result.stroke_radius = float2(input.anchor.z, input.next.z);
     result.stroke_length = length_value;
     result.stroke_caps = float2(caps);
+#ifdef STROKE_TASK
+    result.raster = 0;
+    if (globals.raster_offset != 0) {
+        result.raster = points.Load4(globals.raster_offset + instance * 16);
+    }
+#endif
     return result;
 }

@@ -5,6 +5,8 @@
 //  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
+#include "raster_grid.hlsli"
+
 struct StrokeGlobals {
     float2 view_matrix0;
     float2 view_matrix1;
@@ -16,6 +18,11 @@ struct StrokeGlobals {
 #endif
     float recip_scale;
     uint cap_kind;
+    float2 viewport_size;
+    float2 viewport_origin;
+#ifdef STROKE_TASK
+    uint raster_offset;
+#endif
 };
 [[vk::push_constant]] ConstantBuffer<StrokeGlobals> globals;
 
@@ -38,6 +45,8 @@ float2 perpendicular(float2 direction) { return float2(-direction.y, direction.x
 float4 stroke_position(float2 coordinate) {
     float2 q = mad(coordinate.x, globals.view_matrix0,
                    mad(coordinate.y, globals.view_matrix1, globals.view_matrix2));
+    float2 pixel = raster_grid_pixel(q, globals.viewport_size, globals.viewport_origin);
+    q = raster_grid_position(pixel, globals.viewport_size, globals.viewport_origin);
 #ifdef STROKE_TASK
     return float4(q, globals.depth * 2.3283064365386963e-10, 1);
 #else

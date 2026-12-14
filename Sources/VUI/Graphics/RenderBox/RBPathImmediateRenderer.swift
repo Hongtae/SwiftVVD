@@ -18,16 +18,40 @@ struct RBPathImmediateRenderer {
     private let mode: UInt8
     private unowned let pass: RBRenderPass
 
+    // Geometry admission precedes allocation. A caller can choose another
+    // representation for unsupported geometry without retrying a failed upload.
+    struct Geometry {
+        let accumulator: RBPathAccumulator
+        let buffer: RBPathAccumulator.Buffer
+        let rule: UInt8
+        let mode: UInt8
+
+        init?(coverage: RBCoverage.Path, transform: CGAffineTransform, viewport: CGRect) {
+            var accumulator = RBPathAccumulator()
+            let basis = coverage.transform.map { $0.concatenating(transform) } ?? transform
+            guard let buffer = accumulator.accumulate(coverage.path, transform: basis, clip: viewport)
+            else { return nil }
+            self.accumulator = accumulator
+            self.buffer = buffer
+            rule = coverage.rule
+            mode = coverage.mode
+        }
+    }
+
     init?(coverage: RBCoverage.Path, transform: CGAffineTransform,
           pass: RBRenderPass, arena: RenderUploadBufferArena) {
-        var accumulator = RBPathAccumulator()
-        let basis = coverage.transform.map { $0.concatenating(transform) } ?? transform
-        guard let buffer = accumulator.accumulate(coverage.path, transform: basis, clip: pass.viewport),
-              let region = buffer.data.withUnsafeBytes({ arena.copy($0, alignment: 16) }) else { return nil }
-        self.accumulator = accumulator
+        guard let geometry = Geometry(coverage: coverage, transform: transform, viewport: pass.viewport)
+        else { return nil }
+        self.init(geometry: geometry, pass: pass, arena: arena)
+    }
+
+    init?(geometry: Geometry, pass: RBRenderPass, arena: RenderUploadBufferArena) {
+        let buffer = geometry.buffer
+        guard let region = buffer.data.withUnsafeBytes({ arena.copy($0, alignment: 16) }) else { return nil }
+        accumulator = geometry.accumulator
         self.pass = pass
-        rule = coverage.rule
-        mode = coverage.mode
+        rule = geometry.rule
+        mode = geometry.mode
         buffers = [.init(region: region, edges: buffer.edges, containsLines: buffer.containsLines)]
         bounds = RBRect(buffer.bounds)
     }

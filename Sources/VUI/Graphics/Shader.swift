@@ -668,7 +668,7 @@ extension GraphicsContext {
         geometryBounds: CGRect? = nil,
         primitive: FilledPrimitive? = nil,
         customFill: RBFill.Custom? = nil
-    ) -> Bool {
+    ) -> RenderBackend.PaintResult {
         // Paint resolution preserves its resources, not the receiving drawing
         // basis. Convert the current pass plane through the user-to-pixel
         // transform so later transforms, density and scratch offsets remain
@@ -680,7 +680,7 @@ extension GraphicsContext {
         let paint = customFill ?? RBFill.Custom(closure: shader.closure, bounds: RBRect(boundingRect),
             flags: shader.options.contains(.dithersColor) ? 1 : 0)
         guard let width = Int32(exactly: viewport.width),
-              let height = Int32(exactly: viewport.height) else { return false }
+              let height = Int32(exactly: viewport.height) else { return .unsupported }
         // The pass uses local pixel coordinates. Its viewport origin belongs
         // to the receiving transform, independently of the paint's basis.
         let receiver = RBAffineTransform(mapping) * RBAffineTransform(
@@ -706,8 +706,8 @@ extension GraphicsContext {
                 .concatenating(mapping)
             guard !primitive.inverted, primitive.blurRadius == 0,
                   let lowering = primitive.lowering(pixelTransform: geometryMapping, clipBounds: viewport),
-                  (1...11).contains(lowering.kind), lowering.mode <= 1 else { return false }
-            if lowering.drawBounds.isEmpty { return true }
+                  (1...11).contains(lowering.kind), lowering.mode <= 1 else { return .unsupported }
+            if lowering.drawBounds.isEmpty { return .empty }
             let matrix = lowering.pixelTransform ?? geometryMapping
             let sx = 2 / Float(viewport.width), sy = -2 / Float(viewport.height)
             let x = Float(matrix.tx.addingProduct(matrix.a, lowering.frame.minX)
@@ -783,7 +783,7 @@ extension GraphicsContext {
             vertices = [makeVertex(-1, -1, 0, 1), makeVertex(-1, 1, 0, 0), makeVertex(1, -1, 1, 1),
                         makeVertex(1, -1, 1, 1), makeVertex(-1, 1, 0, 0), makeVertex(1, 1, 1, 0)]
         }
-        return drawingBackend.encodeCustomShaderCommand(
+        let result = drawingBackend.encodeCustomShaderCommand(
             renderPass: renderPass,
             closure: shader.closure,
             preparedImages: preparedImages,
@@ -798,7 +798,14 @@ extension GraphicsContext {
             primitiveCoverage: primitiveCoverage,
             primitiveIndexDraws: primitiveIndexDraws,
             customFill: paint
-        ).handled
+        )
+        switch result {
+        case .queued, .encoded: return .encoded
+        case .rejectedArguments, .unavailable: return .empty
+        case .failed:
+            contentBoundsState.hasFailedPaint = true
+            return .failed
+        }
     }
 
 

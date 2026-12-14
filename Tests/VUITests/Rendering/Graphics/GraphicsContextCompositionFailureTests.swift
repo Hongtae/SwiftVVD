@@ -6,12 +6,14 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
     private final class RejectingUploadDevice: GraphicsDeviceFeatureMask, @unchecked Sendable {
         override var name: String { "Rejecting upload device" }
         private var allowedAllocations: Int
+        var rejectNextStrokeMask = false
         var rejectNextBlurTexture = false
         var rejectNextExtendedTarget = false
         var rejectNextLayerTarget = false
         var rejectNextPipeline = false
         var rejectNextDepth = false
         var rejectNextBinding = false
+        var rejectNextGeometryBinding = false
         var rejectsUploads = false
         private(set) var rejectedUploads = 0
 
@@ -31,6 +33,11 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         }
 
         override func makeShaderBindingSet(layout: ShaderBindingSetLayout) -> ShaderBindingSet? {
+            if rejectNextGeometryBinding, layout.bindings.count == 1,
+               layout.bindings[0].type == .storageBuffer {
+                rejectNextGeometryBinding = false
+                return nil
+            }
             if rejectNextBinding {
                 rejectNextBinding = false
                 return nil
@@ -47,6 +54,10 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         }
 
         override func makeTexture(descriptor: TextureDescriptor) -> Texture? {
+            if rejectNextStrokeMask && descriptor.pixelFormat == .r16Float {
+                rejectNextStrokeMask = false
+                return nil
+            }
             if rejectNextLayerTarget && descriptor.usage.contains([.renderTarget, .copySource]) {
                 rejectNextLayerTarget = false
                 return nil
@@ -835,6 +846,237 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
                 let center = (texture.height / 2 * texture.width + texture.width / 2) * 4
                 XCTAssertEqual(Array(pixels[center..<(center + 4)]), [0, 0, 255, 255], "\(paint)")
             }
+        }
+    }
+
+    @MainActor
+    func testRejectedCustomDrawStopsBeforeStencilRetryAndLayerCopy() async throws {
+        let url = Bundle.module.bundleURL
+        let bundle = try XCTUnwrap(Bundle(url: url.deletingLastPathComponent()
+            .appendingPathComponent(url.lastPathComponent.replacingOccurrences(of: "VUITests", with: "VUI"))))
+        let library = ShaderLibrary(url: try XCTUnwrap(bundle.url(forResource: "custom_filter_dither.frag",
+            withExtension: "spv", subdirectory: "SPIRV")))
+        let shader = Shader(function: ShaderFunction(library: library, name: "custom_filter_dither"),
+                            arguments: [.float4(0.375, 0.375, 0.375, 0.75)])
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            enum Failure: CaseIterable {
+                case fillBinding, strokeBinding, taskBinding, pipeline, depth
+            }
+            for failure in Failure.allCases {
+                let gpu = RejectingUploadDevice(base: device.device)
+                let commands = try XCTUnwrap(gpu.wrapping(queue).makeCommandBuffer())
+                var root = try context(commands)
+                try clearWithoutUpload(root, color: .blue)
+                root.blendMode = .copy
+                root.rasterizeLayer(in: root.viewport) { layer, _ in
+                    layer.drawingBackend.copiesLayerContents = failure != .taskBinding
+                    switch failure {
+                    case .pipeline: gpu.rejectNextPipeline = true
+                    case .depth: gpu.rejectNextDepth = true
+                    default: gpu.rejectNextBinding = true
+                    }
+                    if failure == .strokeBinding {
+                        var path = Path()
+                        path.move(to: CGPoint(x: 4, y: 12))
+                        path.addLine(to: CGPoint(x: 28, y: 12))
+                        layer.stroke(path, with: .shader(shader), style: StrokeStyle(lineWidth: 4),
+                                     isAntialiased: false)
+                    } else {
+                        layer.fill(Path(layer.viewport.insetBy(dx: 4, dy: 4)), with: .shader(shader))
+                    }
+                    layer.finish()
+                    XCTAssertFalse(gpu.rejectNextBinding || gpu.rejectNextPipeline || gpu.rejectNextDepth,
+                                   "\(failure)")
+                    XCTAssertFalse(layer.contentBoundsState.hasFilterInput)
+                }
+                XCTAssertFalse(root.contentBoundsState.hasFilterInput)
+                finish(commands)
+                let texture = GraphicsDeviceFeatureMask.unwrappedTexture(root.backdrop)
+                let pixels = try readGraphicsRGBA8(texture, device: device)
+                let changed = stride(from: 0, to: pixels.count, by: 4).filter {
+                    Array(pixels[$0..<($0 + 4)]) != [0, 0, 255, 255]
+                }
+                XCTAssertEqual(changed.count, 0, "\(failure)")
+            }
+        }
+    }
+
+    @MainActor
+    func testRejectedCoverageDoesNotRetryOrCompositeTheClearedSource() async throws {
+        let url = Bundle.module.bundleURL
+        let bundle = try XCTUnwrap(Bundle(url: url.deletingLastPathComponent()
+            .appendingPathComponent(url.lastPathComponent.replacingOccurrences(of: "VUITests", with: "VUI"))))
+        let library = ShaderLibrary(url: try XCTUnwrap(bundle.url(forResource: "custom_position_color.frag",
+            withExtension: "spv", subdirectory: "SPIRV")))
+        let shader = Shader(function: ShaderFunction(library: library, name: "custom_position_color"),
+                            arguments: [])
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            enum Failure: CaseIterable {
+                case pathMask, maskDepth, shadowPath, rounded, zero, ellipse
+            }
+            for failure in Failure.allCases {
+                let gpu = RejectingUploadDevice(base: device.device)
+                let commands = try XCTUnwrap(gpu.wrapping(queue).makeCommandBuffer())
+                var root = try context(commands)
+                try clearWithoutUpload(root, color: .blue)
+                root.blendMode = .copy
+                root.rasterizeLayer(in: root.viewport) { layer, _ in
+                    layer.drawingBackend.copiesLayerContents = true
+                    switch failure {
+                    case .pathMask, .maskDepth, .shadowPath:
+                        var path = Path()
+                        path.move(to: CGPoint(x: 4, y: 4))
+                        path.addQuadCurve(to: CGPoint(x: 21, y: 22), control: CGPoint(x: 26, y: 4))
+                        path.addLine(to: CGPoint(x: 4, y: 22))
+                        path.closeSubpath()
+                        if failure == .shadowPath {
+                            layer.addFilter(.shadow(radius: 1))
+                        }
+                        gpu.rejectNextGeometryBinding = failure != .maskDepth
+                        gpu.rejectNextDepth = failure == .maskDepth
+                        layer.fill(path, with: .color(.white))
+                    case .ellipse:
+                        layer.addFilter(.colorShader(shader))
+                        gpu.rejectNextLayerTarget = true
+                        layer.fill(Path(ellipseIn: layer.viewport.insetBy(dx: 4, dy: 4)),
+                                   with: .color(.white), style: .init(antialiased: false))
+                    case .rounded, .zero:
+                        // A reset mask keeps the immediate stencil receiver active.
+                        layer.maskTexture = layer.deviceResources.defaultMaskTexture
+                        let rect = layer.viewport.insetBy(dx: 4, dy: 4)
+                        gpu.rejectNextPipeline = true
+                        layer.fill(Path(roundedRect: rect, cornerRadius: 3, style: .circular),
+                                   with: .color(failure == .zero ? .clear : .white))
+                    }
+                    layer.finish()
+                    XCTAssertFalse(gpu.rejectNextGeometryBinding || gpu.rejectNextPipeline ||
+                                   gpu.rejectNextLayerTarget || gpu.rejectNextDepth,
+                                   "\(failure)")
+                    XCTAssertFalse(layer.contentBoundsState.hasFilterInput)
+                }
+                XCTAssertFalse(root.contentBoundsState.hasFilterInput)
+                finish(commands)
+                let texture = GraphicsDeviceFeatureMask.unwrappedTexture(root.backdrop)
+                let pixels = try readGraphicsRGBA8(texture, device: device)
+                let changed = stride(from: 0, to: pixels.count, by: 4).filter {
+                    Array(pixels[$0..<($0 + 4)]) != [0, 0, 255, 255]
+                }
+                XCTAssertEqual(changed.count, 0, "\(failure)")
+            }
+        }
+    }
+
+    @MainActor
+    func testRejectedShadowPathPassRestoresForegroundInsteadOfPublishingTheGroup() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            let gpu = RejectingUploadDevice(base: device.device)
+            let commands = try XCTUnwrap(gpu.wrapping(queue).makeCommandBuffer())
+            let context = try context(commands)
+            let backend = context.drawingBackend
+            let coordinates = context.drawingCoordinates
+            let viewport = context.viewport
+            let foreground = context.sourceTexture
+            let background = context.backdrop
+            let pass = try XCTUnwrap(context.beginRenderPass(
+                viewport: viewport, renderTarget: foreground, loadAction: .clear, clearColor: .blue,
+                useStencil: false, useMSAA: false))
+            pass.end()
+            var path = Path()
+            path.move(to: CGPoint(x: 4, y: 4))
+            path.addQuadCurve(to: CGPoint(x: 21, y: 22), control: CGPoint(x: 26, y: 4))
+            path.addLine(to: CGPoint(x: 4, y: 22))
+            path.closeSubpath()
+            let source = RenderBackend.PathSource(coverage: .init(path: path, style: .init()),
+                color: RecordedColor(Color.white.resolve(in: context.environment)))
+            let receiver = RenderBackend.StyleRasterReceiver(coordinates: coordinates,
+                size: SIMD2(foreground.width, foreground.height))
+            XCTAssertTrue(backend.makeShadowSource(
+                .image(frame: viewport, textureFrame: viewport, inverted: false),
+                coordinates: coordinates))
+            gpu.rejectNextGeometryBinding = true
+            let encoded = backend.composeShadowGroup(blendMode: .normal, shadowAbove: false,
+                coordinates: coordinates, pathSource: source, rasterReceiver: receiver)
+            backend.finish()
+            XCTAssertFalse(gpu.rejectNextGeometryBinding)
+            XCTAssertFalse(encoded)
+            XCTAssertTrue(context.sourceTexture === foreground)
+            XCTAssertTrue(context.backdrop === background)
+            finish(commands)
+            let texture = GraphicsDeviceFeatureMask.unwrappedTexture(context.sourceTexture)
+            let pixels = try readGraphicsRGBA8(texture, device: device)
+            XCTAssertEqual(Array(pixels.prefix(4)), [0, 0, 255, 255])
+        }
+    }
+
+    @MainActor
+    func testRejectedSmoothStrokeDoesNotRetryOrCopyItsLayerClear() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            let gpu = RejectingUploadDevice(base: device.device)
+            let commands = try XCTUnwrap(gpu.wrapping(queue).makeCommandBuffer())
+            var root = try context(commands)
+            try clearWithoutUpload(root, color: .blue)
+            root.blendMode = .copy
+            var path = Path()
+            path.move(to: CGPoint(x: 4, y: 16))
+            path.addLine(to: CGPoint(x: 16, y: 4))
+            path.addLine(to: CGPoint(x: 28, y: 16))
+            let style = StrokeStyle(lineWidth: 4, lineCap: .round)
+
+            root.rasterizeLayer(in: root.viewport) { layer, _ in
+                layer.drawingBackend.copiesLayerContents = true
+                gpu.rejectNextStrokeMask = true
+                layer.stroke(path, with: .color(.white), style: style, isAntialiased: true)
+                layer.finish()
+                XCTAssertFalse(gpu.rejectNextStrokeMask)
+                XCTAssertFalse(layer.contentBoundsState.hasFilterInput)
+            }
+            XCTAssertFalse(root.contentBoundsState.hasFilterInput)
+            finish(commands)
+            let texture = GraphicsDeviceFeatureMask.unwrappedTexture(root.backdrop)
+            let pixels = try readGraphicsRGBA8(texture, device: device)
+            let changed = stride(from: 0, to: pixels.count, by: 4).filter {
+                Array(pixels[$0..<($0 + 4)]) != [0, 0, 255, 255]
+            }
+            XCTAssertEqual(changed.count, 0)
+        }
+    }
+
+    @MainActor
+    func testRejectedPathAndStrokeBindingsLeaveTheBackdropIntact() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            let gpu = RejectingUploadDevice(base: device.device)
+            let commands = try XCTUnwrap(gpu.wrapping(queue).makeCommandBuffer())
+            let context = try context(commands)
+            try clearWithoutUpload(context, color: .blue)
+            var path = Path()
+            path.move(to: CGPoint(x: 4, y: 4))
+            path.addQuadCurve(to: CGPoint(x: 21, y: 22), control: CGPoint(x: 26, y: 4))
+            path.addLine(to: CGPoint(x: 4, y: 22))
+            path.closeSubpath()
+
+            for stroke in [false, true] {
+                gpu.rejectNextGeometryBinding = true
+                if stroke {
+                    context.stroke(path, with: .color(.white), lineWidth: 3)
+                } else {
+                    context.fill(path, with: .color(.white))
+                }
+                context.finish()
+                XCTAssertFalse(gpu.rejectNextGeometryBinding, "stroke \(stroke)")
+                XCTAssertTrue(context.contentBoundsState.bounds.isNull)
+                XCTAssertFalse(context.contentBoundsState.hasFilterInput)
+            }
+
+            finish(commands)
+            let texture = GraphicsDeviceFeatureMask.unwrappedTexture(context.backdrop)
+            let pixels = try readGraphicsRGBA8(texture, device: device)
+            XCTAssertEqual(pixels, Array(repeating: [UInt8(0), 0, 255, 255],
+                                         count: texture.width * texture.height).flatMap { $0 })
         }
     }
 

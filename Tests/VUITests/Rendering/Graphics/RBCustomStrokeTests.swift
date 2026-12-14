@@ -5,7 +5,6 @@ import XCTest
 
 final class RBCustomStrokeTests: XCTestCase {
     private var retainedResources: RenderDeviceResources?
-    override func tearDownWithError() throws { retainedResources = nil }
     private let viewport = CGRect(x: 0, y: 0, width: 24, height: 24)
     private let affine = CGAffineTransform(a: 0.875, b: 0.125, c: -0.125, d: 1, tx: 2.5, ty: -1.25)
 
@@ -52,8 +51,10 @@ final class RBCustomStrokeTests: XCTestCase {
             style: .init(antialiased: scene & 8 != 0))
     }
 
-    func testActualPublicStrokeCompleteImages() throws {
-        let device = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testActualPublicStrokeCompleteImages() async throws {
+        let device = try await makeScopedGraphicsDevice()
+        defer { retainedResources = nil }
         let library = try library()
         let reference = try references("public_custom_stroke", count: 32)
         func stroke(_ context: inout GraphicsContext, scene: Int) {
@@ -158,8 +159,10 @@ final class RBCustomStrokeTests: XCTestCase {
         }
     }
 
-    func testCustomVisitorCompleteImagesAndReplay() throws {
-        let device = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testCustomVisitorCompleteImagesAndReplay() async throws {
+        let device = try await makeScopedGraphicsDevice()
+        defer { retainedResources = nil }
         let library = try library()
         let reference = try references("custom_copy_visitor", count: 64)
         var images: [[UInt8]] = []
@@ -184,8 +187,10 @@ final class RBCustomStrokeTests: XCTestCase {
         }
     }
 
-    func testCustomStrokeFailureOrderAndCompleteImages() throws {
-        let device = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testCustomStrokeFailureOrderAndCompleteImages() async throws {
+        let device = try await makeScopedGraphicsDevice()
+        defer { retainedResources = nil }
         let library = try library()
         let good = shader(library), rejected = shader(library, kind: 1), missing = shader(library, kind: 2)
         let reference = try references("custom_stroke_preparation", count: 14)
@@ -217,8 +222,10 @@ final class RBCustomStrokeTests: XCTestCase {
         }
     }
 
-    func testCustomStrokeQueuesCoverageBeforeArgumentRejection() throws {
-        let device = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testCustomStrokeQueuesCoverageBeforeArgumentRejection() async throws {
+        let device = try await makeScopedGraphicsDevice()
+        defer { retainedResources = nil }
         let library = try library()
         for kind in 0..<3 {
             let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
@@ -252,7 +259,29 @@ final class RBCustomStrokeTests: XCTestCase {
             let operations = try XCTUnwrap(pass.queue).operations
             XCTAssertEqual(operations.map { $0.state.x & 63 }, kind == 1 ? [14, 15] : [14, 15, 22])
             XCTAssertEqual(frame.functionSnapshot.count, 2, "Function is registered even when arguments fail")
-            XCTAssertEqual(pass.bufferBindings[0].length, kind == 1 ? 48 : 80)
+            let binding = pass.bufferBindings[0]
+            if kind == 1 {
+                let coverage = try XCTUnwrap(operations.last)
+                let globals = try XCTUnwrap(coverage.buffers.first)
+                XCTAssertEqual(globals.identifier, frame.commandBufferID(binding.identifier))
+                XCTAssertEqual(globals.offset, binding.offset)
+                XCTAssertEqual(globals.length, binding.length)
+                // The rejected paint leaves the stroke globals in place,
+                // including the framebuffer extent and sample table offset.
+                XCTAssertEqual(binding.length, 68)
+                if binding.length == 68 {
+                    let buffer = try XCTUnwrap(frame.bufferSnapshot[Int(binding.identifier)]?.takeUnretainedValue())
+                    let data = UnsafeRawBufferPointer(start: buffer.contents.advanced(by: binding.offset),
+                                                      count: binding.length)
+                    XCTAssertEqual(data.loadUnaligned(fromByteOffset: 48, as: SIMD4<Float>.self), SIMD4(24, 24, 0, 0))
+                    let table = Int(data.loadUnaligned(fromByteOffset: 64, as: UInt32.self))
+                    let points = try XCTUnwrap(coverage.buffers.dropFirst().first)
+                    XCTAssertEqual(table % MemoryLayout<RBStroke.LinePoint>.stride, 0)
+                    XCTAssertLessThan(table, points.length)
+                }
+            } else {
+                XCTAssertEqual(binding.length, 80)
+            }
             XCTAssertEqual(pass.bufferBindings[1].identifier, 0)
             XCTAssertEqual(pass.bufferBindings[3].identifier, 0)
             XCTAssertTrue(pass.commandTextures.isEmpty)
@@ -270,8 +299,10 @@ final class RBCustomStrokeTests: XCTestCase {
         }
     }
 
-    func testCustomFillStateUsesInfoBeforeImageBinding() throws {
-        let device = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testCustomFillStateUsesInfoBeforeImageBinding() async throws {
+        let device = try await makeScopedGraphicsDevice()
+        defer { retainedResources = nil }
         let library = try library()
         let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
         let context = try makeContext(device, commands: commands)

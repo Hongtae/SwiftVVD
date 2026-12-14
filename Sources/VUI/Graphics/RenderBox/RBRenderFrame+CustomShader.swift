@@ -432,7 +432,13 @@ extension RBRenderFrame {
                 default:
                     Log.error("Custom shader '\(functionName)' failed to load: \(error.localizedDescription)")
                 }
-                result = .unavailable
+                // A missing function produces a transparent paint. A device
+                // allocation failure cannot supply even that input.
+                if case .pipelineCreationFailed? = error as? ShaderLibrary.BackendError {
+                    result = .failed
+                } else {
+                    result = .unavailable
+                }
                 throw RBRenderQueue.EncodingFailure.unavailablePipeline
             }
         }
@@ -488,7 +494,7 @@ extension RBRenderFrame {
                         } catch {
                             Log.error("Custom shader '\(functionName)' failed: \(error.localizedDescription)")
                             result = .failed
-                            return
+                            throw RBRenderQueue.EncodingFailure.unavailablePipeline
                         }
                     }
                     guard let encoding else { return }
@@ -549,7 +555,7 @@ extension RBRenderFrame {
         deviceResources: RenderDeviceResources,
         taskDepth: RBDepthState?,
         taskStencil: RBStencilState
-    ) throws -> CustomShaderEncoding? {
+    ) throws -> CustomShaderEncoding {
         let device = pipeline.function.function.device
         var bindings = try pipeline.function.makeBindingSets(sourceTexture: sourceTexture,
             imageTextures: prepared.imageTextureIDs.map { state.texture(at: $0)!.gpuTexture },
@@ -589,7 +595,10 @@ extension RBRenderFrame {
                     index: -1, size: layout.size, capacity: prepared.pushConstants.count)
             }
         }
-        guard let depth = taskDepth.map({ deviceResources.depthStencilState(depth: $0, stencil: taskStencil) }) ?? deviceResources.depthStencilState(stencil) else { return nil }
+        let depth = taskDepth.map {
+            deviceResources.depthStencilState(depth: $0, stencil: taskStencil)
+        } ?? deviceResources.depthStencilState(stencil)
+        guard let depth else { throw RBRenderQueue.EncodingFailure.unavailablePipeline }
         return CustomShaderEncoding(pipeline: pipeline.state, depth: depth, bindings: bindings)
     }
 }

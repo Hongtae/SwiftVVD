@@ -498,7 +498,7 @@ extension GraphicsContext {
                     boundingRect: shaderBounds.isNull ? bounds : shaderBounds,
                     stencil: stencil,
                     blendState: blendState,
-                    geometryBounds: shaderGeometryBounds)
+                    geometryBounds: shaderGeometryBounds).succeeded
             case let .meshGradient(mesh):
                 vertices = meshGradientVertices(mesh, bounds: bounds)
             case let .tiledImage(image, origin, sourceRect, scale):
