@@ -479,7 +479,7 @@ extension GraphicsContext {
                                       options: options,
                                       stencil: stencil,
                                       blendState: blendState,
-                                      bounds: coversViewport ? .null : bounds)
+                                      bounds: coversViewport ? .null : bounds) == .encoded
             case let .conicGradient(gradient, center, angle, options):
                 var value = gradient.resolve(in: environment)
                 value.colorSpace = .device
@@ -489,7 +489,7 @@ extension GraphicsContext {
                                       options: options,
                                       stencil: stencil,
                                       blendState: blendState,
-                                      bounds: coversViewport ? .null : bounds)
+                                      bounds: coversViewport ? .null : bounds) == .encoded
             case let .shader(shader, shaderBounds):
                 return encodeCustomShaderShadingCommand(
                     renderPass: renderPass,
@@ -508,7 +508,7 @@ extension GraphicsContext {
                                            sourceRect: sourceRect,
                                            scale: scale,
                                            stencil: stencil,
-                                           blendState: blendState)
+                                           blendState: blendState).succeeded
             }
         }
 

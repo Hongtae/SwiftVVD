@@ -49,6 +49,7 @@ extension GraphicsContext {
         deviceClipBoundingRect = .null
         storage.state.pointee.clipScissorRect = .zero
         storage.state.pointee.maskCoverageRect = .null
+        contentBoundsState.hasFailedPaint = true
         drawingBackend.renderFrame.invalidateResults()
         return false
     }

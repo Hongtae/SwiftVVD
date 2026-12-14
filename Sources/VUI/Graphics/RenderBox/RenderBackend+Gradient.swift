@@ -85,7 +85,7 @@ extension RenderBackend {
         blendState: BlendState, bounds: CGRect,
         primitive: FilledPrimitive? = nil, planeBounds: CGRect? = nil,
         coordinates: DrawingCoordinates
-    ) -> Bool {
+    ) -> PaintResult {
         let transform = coordinates.transform
         let viewTransform = coordinates.viewTransform
         let viewport = coordinates.viewport
@@ -313,7 +313,7 @@ extension RenderBackend {
             case .radialGradient: selectedShader = .primitiveRadialGradient
             case .radial2Gradient: selectedShader = .primitiveRadial2Gradient
             case .conicGradient: selectedShader = .primitiveConicGradient
-            default: return false
+            default: return .unsupported
             }
             let pixels = CGAffineTransform(scaleX: CGFloat(primitive.aspect), y: 1)
                 .concatenating(transform)
@@ -321,8 +321,8 @@ extension RenderBackend {
                 .concatenating(RBAffineTransform.clipToPixels(in: viewport))
             guard let lowering = primitive.lowering(pixelTransform: pixels, clipBounds: viewport),
                   (1...11).contains(lowering.kind),
-                  lowering.mode <= 1 else { return false }
-            if lowering.drawBounds.isEmpty { return true }
+                  lowering.mode <= 1 else { return .unsupported }
+            if lowering.drawBounds.isEmpty { return .empty }
             let matrix = lowering.pixelTransform ?? pixels
             let sx = Float(2 / viewport.width), sy = Float(-2 / viewport.height)
             let x = Float(matrix.tx.addingProduct(matrix.a, lowering.frame.origin.x)
@@ -405,8 +405,8 @@ extension RenderBackend {
            let coordinates = RBGradientRaster.coordinates(for: primitiveVertices, in: viewport,
                                                           permitsViewportClipping: conicNeedsRaster) {
             guard let buffer = coordinates.withUnsafeBytes({
-                uploadBufferArena.copyTransport($0, alignment: 256)
-            }) else { return false }
+                upload($0, alignment: 256, transport: true)
+            }) else { return .failed }
             rasterCoordinates = buffer
             selectedShader = conicNeedsRaster ? .primitiveConicGradientRaster : .primitiveRadial2GradientRaster
         } else {
@@ -423,16 +423,12 @@ extension RenderBackend {
             shaderBindings.append(ShaderBinding(binding: 2, type: .storageBuffer, arrayLength: 1))
         }
         guard
-            let state = deviceResources.renderState(frame: renderFrame,
-                shader: selectedShader,
-                colorFormat: renderPass.colorFormat,
-                depthFormat: renderPass.depthFormat,
-                blendState: blendState, sampleCount: renderPass.sampleCount),
-            let depth = deviceResources.depthStencilState(stencil),
-            let vertexBuffer = primitive == nil ? uploadBufferArena.copy(vertices) : uploadBufferArena.copy(primitiveVertices),
-            let stopBuffer = uploadBufferArena.copy(data),
+            let state = pipeline(for: renderPass, shader: selectedShader, blendState: blendState),
+            let depth = depthStencilState(stencil),
+            let vertexBuffer = primitive == nil ? upload(vertices) : upload(primitiveVertices),
+            let stopBuffer = upload(data),
             let bindings = commandBuffer.device.makeShaderBindingSet(layout: ShaderBindingSetLayout(bindings: shaderBindings))
-        else { return false }
+        else { return .failed }
         for draw in primitiveIndexDraws {
             _ = renderFrame.bufferID(draw.region.resource)
         }
@@ -497,6 +493,6 @@ extension RenderBackend {
         } else {
             encoder.draw(vertexStart: 0, vertexCount: vertices.count, instanceCount: 1, baseInstance: 0)
         }
-        return true
+        return .encoded
     }
 }

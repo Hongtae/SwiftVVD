@@ -231,14 +231,9 @@ extension RenderBackend {
             bottomRight, topLeft, topRight,
         ]
 
-        guard let renderState = deviceResources.renderState(frame: renderFrame,
-            shader: .projectiveImage,
-            colorFormat: renderPass.colorFormat,
-            depthFormat: renderPass.depthFormat,
-            blendState: .opaque,
-            sampleCount: renderPass.sampleCount
-        ), let depthState = deviceResources.depthStencilState(.ignore),
-           let vertexBuffer = uploadBufferArena.copy(vertices) else {
+        guard let renderState = pipeline(for: renderPass, shader: .projectiveImage, blendState: .opaque),
+              let depthState = depthStencilState(.ignore),
+              let vertexBuffer = upload(vertices) else {
             Log.error("RenderBackend projective layer pipeline creation failed.")
             return false
         }

@@ -40,7 +40,7 @@ extension RenderBackend {
             transform: coordinates.transform,
             blendState: inverse ? Self.maskIntersectionBlendState(inverse: true) : .opaque,
             clipBounds: bounds, mayDiscardAlpha: false, requiresClipCoverage: true,
-            coordinates: raster)
+            coordinates: raster).succeeded
         pass.end()
         guard encoded,
               let target = commandBuffer.device.makeTexture(descriptor: TextureDescriptor(

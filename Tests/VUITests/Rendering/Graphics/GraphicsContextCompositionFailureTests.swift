@@ -8,6 +8,10 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         private var allowedAllocations: Int
         var rejectNextBlurTexture = false
         var rejectNextExtendedTarget = false
+        var rejectNextLayerTarget = false
+        var rejectNextPipeline = false
+        var rejectNextDepth = false
+        var rejectNextBinding = false
         var rejectsUploads = false
         private(set) var rejectedUploads = 0
 
@@ -16,7 +20,37 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
             super.init(base, features: base.features)
         }
 
+        override func makeRenderPipelineState(
+            descriptor: RenderPipelineDescriptor,
+            reflection: UnsafeMutablePointer<PipelineReflection>?) -> RenderPipelineState? {
+            if rejectNextPipeline {
+                rejectNextPipeline = false
+                return nil
+            }
+            return super.makeRenderPipelineState(descriptor: descriptor, reflection: reflection)
+        }
+
+        override func makeShaderBindingSet(layout: ShaderBindingSetLayout) -> ShaderBindingSet? {
+            if rejectNextBinding {
+                rejectNextBinding = false
+                return nil
+            }
+            return super.makeShaderBindingSet(layout: layout)
+        }
+
+        override func makeDepthStencilState(descriptor: DepthStencilDescriptor) -> DepthStencilState? {
+            if rejectNextDepth {
+                rejectNextDepth = false
+                return nil
+            }
+            return super.makeDepthStencilState(descriptor: descriptor)
+        }
+
         override func makeTexture(descriptor: TextureDescriptor) -> Texture? {
+            if rejectNextLayerTarget && descriptor.usage.contains([.renderTarget, .copySource]) {
+                rejectNextLayerTarget = false
+                return nil
+            }
             if rejectNextExtendedTarget && descriptor.pixelFormat == .rgba16Float {
                 rejectNextExtendedTarget = false
                 return nil
@@ -640,6 +674,156 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
                     }
                 }
                 XCTAssertEqual(pixels, expected)
+            }
+        }
+    }
+
+    @MainActor
+    func testFailedLayerUploadAndFilterKeepParentPixels() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            enum Failure: CaseIterable {
+                case solid, path, gradient, stroke, image, blur, promotion, child, expanded
+                case primitiveShadow, fadedShadow, imageShadow, pipeline, depth
+            }
+            for failure in Failure.allCases {
+                let gpu = RejectingUploadDevice(base: device.device)
+                let commands = try XCTUnwrap(gpu.wrapping(queue).makeCommandBuffer())
+                var root = try context(commands)
+                try clearWithoutUpload(root, color: .blue)
+                let backdrop = root.backdrop
+                root.blendMode = .copy
+                try root.rasterizeLayer(in: root.viewport) { layer, _ in
+                    layer.drawingBackend.copiesLayerContents = true
+                    switch failure {
+                    case .pipeline: gpu.rejectNextPipeline = true
+                    case .depth: gpu.rejectNextDepth = true
+                    case .child, .expanded:
+                        gpu.rejectNextLayerTarget = true
+                    case .promotion:
+                        gpu.rejectNextExtendedTarget = true
+                    case .primitiveShadow, .fadedShadow, .imageShadow:
+                        gpu.rejectNextBlurTexture = true
+                        if failure == .fadedShadow { layer.opacity = 0.5 }
+                        layer.addFilter(.shadow(color: .black, radius: 2, x: 1))
+                    case .blur:
+                        gpu.rejectNextBlurTexture = true
+                        layer.addFilter(.blur(radius: 2))
+                    default:
+                        let frame = layer.drawingBackend.renderFrame
+                        let length = frame.device.sharedBufferCapacity
+                        _ = try XCTUnwrap(frame.allocateBufferRegion(length: length, alignment: 4))
+                        _ = try XCTUnwrap(frame.allocateTransportBufferRegion(length: length, alignment: 4))
+                        gpu.rejectsUploads = true
+                    }
+                    let rect = layer.viewport.insetBy(dx: 8, dy: 8)
+                    switch failure {
+                    case .child:
+                        layer.rasterizeLayer(in: layer.viewport) { _, _ in XCTFail("Unavailable child") }
+                    case .expanded:
+                        layer.addFilter(.shadow(color: .red, radius: 0, x: -40, options: .shadowOnly))
+                        XCTAssertTrue(layer.drawWithExtendedFilterInput(
+                            bounds: CGRect(x: 48, y: 4, width: 8, height: 8)) { _ in
+                            XCTFail("Unavailable expanded input")
+                        })
+                    case .promotion:
+                        layer.addFilter(.brightness(0.125))
+                        layer.fill(Path(rect), with: .color(.white))
+                    case .solid, .blur:
+                        layer.fill(Path(rect), with: .color(.white))
+                    case .path:
+                        var path = Path()
+                        path.move(to: rect.origin)
+                        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+                        path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+                        path.closeSubpath()
+                        layer.fill(path, with: .color(.white))
+                    case .gradient, .pipeline, .depth:
+                        layer.fill(Path(rect), with: .linearGradient(
+                            Gradient(colors: [.red, .blue]), startPoint: rect.origin,
+                            endPoint: CGPoint(x: rect.maxX, y: rect.minY)))
+                    case .stroke:
+                        layer.stroke(Path(rect), with: .color(.white), lineWidth: 3)
+                    case .primitiveShadow, .fadedShadow:
+                        layer.fill(Path(ellipseIn: rect), with: .color(.red))
+                    case .image, .imageShadow:
+                        let image = VUI.Image(decorative: backdrop, scale: 1, orientation: .up)
+                        layer.draw(image.interpolation(.low), in: rect)
+                    }
+                    layer.finish()
+                    switch failure {
+                    case .pipeline: XCTAssertFalse(gpu.rejectNextPipeline)
+                    case .depth: XCTAssertFalse(gpu.rejectNextDepth)
+                    case .child, .expanded: XCTAssertFalse(gpu.rejectNextLayerTarget)
+                    case .promotion: XCTAssertFalse(gpu.rejectNextExtendedTarget)
+                    case .blur, .primitiveShadow, .fadedShadow, .imageShadow:
+                        XCTAssertFalse(gpu.rejectNextBlurTexture, "\(failure)")
+                    default: XCTAssertGreaterThan(gpu.rejectedUploads, 0, "\(failure)")
+                    }
+                    gpu.rejectsUploads = false
+                }
+                XCTAssertTrue(root.backdrop === backdrop, "\(failure)")
+                XCTAssertFalse(root.contentBoundsState.hasFilterInput, "\(failure)")
+                // Invalid frame diagnostics remain sticky. The next target
+                // has its own paint outcome and must still be writable.
+                root.blendMode = .normal
+                root.rasterizeLayer(in: root.viewport) { next, _ in
+                    next.fill(Path(next.viewport.insetBy(dx: 8, dy: 8)), with: .color(.white))
+                }
+                XCTAssertTrue(root.contentBoundsState.hasCompositableContent, "\(failure)")
+                finish(commands)
+                let texture = GraphicsDeviceFeatureMask.unwrappedTexture(root.backdrop)
+                let bytes = try readGraphicsRGBA8(texture, device: device)
+                XCTAssertEqual(Array(bytes.prefix(4)), [0, 0, 255, 255], "\(failure)")
+                let center = (texture.height / 2 * texture.width + texture.width / 2) * 4
+                XCTAssertEqual(Array(bytes[center..<(center + 4)]), [255, 255, 255, 255], "\(failure)")
+            }
+        }
+    }
+
+    @MainActor
+    func testRejectedPrimitivePaintDoesNotRetryWithStencilCoverage() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            enum Paint: CaseIterable {
+                case ellipse, image, tiled, gradientBinding
+            }
+            for paint in Paint.allCases {
+                let gpu = RejectingUploadDevice(base: device.device)
+                let commands = try XCTUnwrap(gpu.wrapping(queue).makeCommandBuffer())
+                var root = try context(commands)
+                try clearWithoutUpload(root, color: .blue)
+                let backdrop = root.backdrop
+                let source = VUI.Image(decorative: backdrop, scale: 1, orientation: .up).interpolation(.low)
+                root.blendMode = .copy
+                root.rasterizeLayer(in: root.viewport) { layer, _ in
+                    layer.drawingBackend.copiesLayerContents = true
+                    let rect = layer.viewport.insetBy(dx: 4, dy: 4)
+                    gpu.rejectNextPipeline = paint != .gradientBinding
+                    gpu.rejectNextBinding = paint == .gradientBinding
+                    switch paint {
+                    case .ellipse:
+                        layer.fill(Path(ellipseIn: rect), with: .color(.white))
+                    case .image:
+                        layer.draw(source, in: rect)
+                    case .tiled:
+                        layer.fill(Path(rect), with: .tiledImage(source))
+                    case .gradientBinding:
+                        layer.fill(Path(rect), with: .linearGradient(
+                            Gradient(colors: [.red, .blue]), startPoint: rect.origin,
+                            endPoint: CGPoint(x: rect.maxX, y: rect.minY)))
+                    }
+                    layer.finish()
+                    XCTAssertFalse(gpu.rejectNextPipeline, "\(paint)")
+                    XCTAssertFalse(gpu.rejectNextBinding, "\(paint)")
+                }
+                XCTAssertFalse(root.contentBoundsState.hasFilterInput, "\(paint)")
+                finish(commands)
+                let texture = GraphicsDeviceFeatureMask.unwrappedTexture(root.backdrop)
+                let pixels = try readGraphicsRGBA8(texture, device: device)
+                XCTAssertEqual(Array(pixels.prefix(4)), [0, 0, 255, 255], "\(paint)")
+                let center = (texture.height / 2 * texture.width + texture.width / 2) * 4
+                XCTAssertEqual(Array(pixels[center..<(center + 4)]), [0, 0, 255, 255], "\(paint)")
             }
         }
     }

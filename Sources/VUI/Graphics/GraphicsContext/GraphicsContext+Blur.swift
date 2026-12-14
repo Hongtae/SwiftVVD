@@ -17,7 +17,10 @@ extension GraphicsContext {
         let encoded = drawingBackend.applyBlur(radii: radii, options: options, viewport: viewport,
             outputScissor: outputBounds.map { filterScissorRect(bounds: $0) },
             linearColor: linearColor)
-        if !encoded { drawingBackend.renderFrame.invalidateResults() }
+        if !encoded {
+            contentBoundsState.hasFailedPaint = true
+            drawingBackend.renderFrame.invalidateResults()
+        }
         return encoded
     }
 }

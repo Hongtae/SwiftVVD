@@ -60,7 +60,7 @@ extension GraphicsContext {
             options: options,
             stencil: stencil,
             blendState: blendState,
-            bounds: bounds)
+            bounds: bounds) == .encoded
     }
 
     enum GradientPaint {
@@ -91,9 +91,9 @@ extension GraphicsContext {
         stencil: _Stencil, blendState: BlendState, bounds: CGRect,
         primitive: FilledPrimitive? = nil, planeBounds: CGRect? = nil,
         constantColor: Color.ResolvedHDR? = nil, paintOpacity: Float = 1
-    ) -> Bool {
+    ) -> RenderBackend.PaintResult {
         guard let paint = resolvedGradientPaint(gradient, options: options,
-            constantColor: constantColor, paintOpacity: paintOpacity) else { return false }
+            constantColor: constantColor, paintOpacity: paintOpacity) else { return .empty }
         switch paint {
         case let .color(color):
             func half(_ value: Float) -> Float { Float(Float16(value)) }
@@ -102,7 +102,7 @@ extension GraphicsContext {
                 primitive.color = SIMD4(half(half(color.red) * alpha),
                                        half(half(color.green) * alpha),
                                        half(half(color.blue) * alpha), alpha)
-                return encodePrimitive(renderPass: renderPass, primitive: primitive,
+                return encodePrimitivePaint(renderPass: renderPass, primitive: primitive,
                                        transform: transform, blendState: blendState,
                                        mayDiscardAlpha: false)
             }
@@ -111,12 +111,14 @@ extension GraphicsContext {
                 shading: .color(Color(color)),
                 stencil: stencil,
                 blendState: blendState,
-                bounds: bounds)
+                bounds: bounds) ? .encoded : .failed
         case let .gradient(paint):
-            return drawingBackend.encodeGradient(renderPass: renderPass, paint: paint,
+            let result = drawingBackend.encodeGradient(renderPass: renderPass, paint: paint,
                 geometry: geometry, stencil: stencil, blendState: blendState,
                 bounds: bounds, primitive: primitive, planeBounds: planeBounds,
                 coordinates: drawingCoordinates)
+            if result == .failed { contentBoundsState.hasFailedPaint = true }
+            return result
         }
     }
 }

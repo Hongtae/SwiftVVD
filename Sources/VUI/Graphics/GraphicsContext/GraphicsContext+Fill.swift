@@ -81,17 +81,17 @@ extension GraphicsContext {
         }
 
         if let primitive = shadowPrimitive {
-            if let renderPass = beginRenderPass(enableStencil: false, enableMSAA: false) {
-                let encoded = encodePrimitive(renderPass: renderPass, primitive: primitive, transform: transform)
-                renderPass.end()
-                if encoded {
-                    let alpha = primitive.color.w
-                    let color = alpha == 0 ? SIMD4<Float>.zero : SIMD4(
-                        primitive.color.x / alpha, primitive.color.y / alpha, primitive.color.z / alpha, alpha)
-                    guard drawSource(primitive: primitive, colorOperations: true, colorInput: color) else { return }
-                    recordContentBounds(path.boundingBoxOfPath)
-                    return
-                }
+            guard let renderPass = beginRenderPass(enableStencil: false, enableMSAA: false) else { return }
+            let result = encodePrimitivePaint(renderPass: renderPass, primitive: primitive, transform: transform)
+            renderPass.end()
+            if result == .failed { return }
+            if result.succeeded {
+                let alpha = primitive.color.w
+                let color = alpha == 0 ? SIMD4<Float>.zero : SIMD4(
+                    primitive.color.x / alpha, primitive.color.y / alpha, primitive.color.z / alpha, alpha)
+                guard drawSource(primitive: primitive, colorOperations: true, colorInput: color) else { return }
+                recordContentBounds(path.boundingBoxOfPath)
+                return
             }
         }
 
@@ -190,10 +190,17 @@ extension GraphicsContext {
             guard let clipped = layer.resolvingClips(recordedClipValues) else { return false }
             input = clipped
         }
-        guard let pass = input.beginRenderPass(enableStencil: false, enableMSAA: false) else { return false }
-        let encoded = input.encodePrimitive(renderPass: pass, primitive: primitive, transform: transform)
+        guard let pass = input.beginRenderPass(enableStencil: false, enableMSAA: false) else {
+            contentBoundsState.hasFailedPaint = true
+            return true
+        }
+        let result = input.encodePrimitivePaint(renderPass: pass, primitive: primitive, transform: transform)
         pass.end()
-        if encoded {
+        if result == .failed {
+            contentBoundsState.hasFailedPaint = true
+            return true
+        }
+        if result.succeeded {
             if cropped {
                 guard input.applyMaskToSource(),
                       let output = beginRenderPass(enableStencil: false) else { return false }
@@ -284,24 +291,23 @@ extension GraphicsContext {
                 (style.isAntialiased && drawsDestructivePath) {
                 primitive.isAntialiased = style.isAntialiased
                 if let primitiveItem { primitive.coverage = primitiveItem.coverage }
-                if let pass = (receiving ?? self).beginRenderPass(enableStencil: false, enableMSAA: false) {
-                    let encoded = encodePrimitive(renderPass: pass,
-                                                  primitive: primitive,
-                                                  transform: primitiveItem?.transform ?? transform,
-                                                  blendState: .opaque,
-                                                  mayDiscardAlpha: false)
-                    pass.end()
-                    if encoded {
-                        // Hard replacement and destination-in cover the expanded
-                        // mesh, including transparent corners outside the shape.
-                        guard (receiving ?? self).drawSource(coverage: .primitive(
-                            primitive, coversMesh: drawsHardReplacement || drawsHardDestinationIn),
-                            colorOperations: true,
-                            colorInput: SIMD4(resolvedColor.red, resolvedColor.green,
-                                              resolvedColor.blue, resolvedColor.opacity)) else { return }
-                        recordContentBounds(path.boundingBoxOfPath)
-                        return
-                    }
+                guard let pass = (receiving ?? self).beginRenderPass(enableStencil: false, enableMSAA: false) else { return }
+                let result = encodePrimitivePaint(
+                    renderPass: pass, primitive: primitive,
+                    transform: primitiveItem?.transform ?? transform,
+                    blendState: .opaque, mayDiscardAlpha: false)
+                pass.end()
+                if result == .failed { return }
+                if result.succeeded {
+                    // Hard replacement and destination-in cover the expanded
+                    // mesh, including transparent corners outside the shape.
+                    guard (receiving ?? self).drawSource(coverage: .primitive(
+                        primitive, coversMesh: drawsHardReplacement || drawsHardDestinationIn),
+                        colorOperations: true,
+                        colorInput: SIMD4(resolvedColor.red, resolvedColor.green,
+                                          resolvedColor.blue, resolvedColor.opacity)) else { return }
+                    recordContentBounds(path.boundingBoxOfPath)
+                    return
                 }
             }
         }
@@ -312,16 +318,16 @@ extension GraphicsContext {
            var primitive = FilledPrimitive(path: path, color: Color.white.resolve(in: environment)),
            let image = lineStrokeImage(shading) {
             primitive.isAntialiased = style.isAntialiased
-            if let pass = beginRenderPass(enableStencil: false, enableMSAA: false) {
-                let encoded = encodeRepeatedImage(renderPass: pass, image: image.image,
-                    origin: image.origin, sourceRect: image.sourceRect, scale: image.scale,
-                    stencil: .ignore, blendState: .opaque, primitive: primitive, imagePaint: image.paint)
-                pass.end()
-                if encoded {
-                    guard drawSource(coverage: .primitive(primitive, coversMesh: !style.isAntialiased)) else { return }
-                    recordContentBounds(path.boundingBoxOfPath)
-                    return
-                }
+            guard let pass = beginRenderPass(enableStencil: false, enableMSAA: false) else { return }
+            let result = encodeRepeatedImage(renderPass: pass, image: image.image,
+                origin: image.origin, sourceRect: image.sourceRect, scale: image.scale,
+                stencil: .ignore, blendState: .opaque, primitive: primitive, imagePaint: image.paint)
+            pass.end()
+            if result == .failed { return }
+            if result.succeeded {
+                guard drawSource(coverage: .primitive(primitive, coversMesh: !style.isAntialiased)) else { return }
+                recordContentBounds(path.boundingBoxOfPath)
+                return
             }
         }
         if drawsNormalPrimitive || drawsReplacementPrimitive,
@@ -331,20 +337,19 @@ extension GraphicsContext {
            var primitive = FilledPrimitive(path: path, color: Color.white.resolve(in: environment)),
            let gradient = lineStrokeGradient(shading) {
             primitive.isAntialiased = style.isAntialiased
-            if let pass = beginRenderPass(enableStencil: false, enableMSAA: false) {
-                let encoded = encodeGradient(renderPass: pass, gradient: gradient.gradient,
-                    geometry: gradient.geometry, options: gradient.options, stencil: .ignore,
-                    blendState: .opaque, bounds: .null, primitive: primitive,
-                    constantColor: gradient.constantColor)
-                pass.end()
-                if encoded {
-                    guard drawSource(coverage: .primitive(primitive, coversMesh: drawsHardReplacement),
-                                     colorOperations: shading.supportsColorOperations,
-                                     colorInput: shading.resolvedColorInput) else { return }
-                    recordContentBounds(path.boundingBoxOfPath)
-                    return
-                }
+            guard let pass = beginRenderPass(enableStencil: false, enableMSAA: false) else { return }
+            let result = encodeGradient(renderPass: pass, gradient: gradient.gradient,
+                geometry: gradient.geometry, options: gradient.options, stencil: .ignore,
+                blendState: .opaque, bounds: .null, primitive: primitive,
+                constantColor: gradient.constantColor)
+            pass.end()
+            if result == .encoded {
+                guard drawSource(coverage: .primitive(primitive, coversMesh: drawsHardReplacement),
+                                 colorOperations: shading.supportsColorOperations,
+                                 colorInput: shading.resolvedColorInput) else { return }
+                recordContentBounds(path.boundingBoxOfPath)
             }
+            if result != .unsupported { return }
         }
         let usesPathCoverage: Bool
         var usesGradientPathCoverage = false
@@ -427,7 +432,7 @@ extension GraphicsContext {
                             painted = masked.encodeGradient(renderPass: pass, gradient: gradient.gradient,
                                 geometry: gradient.geometry, options: gradient.options,
                                 stencil: .ignore, blendState: .opaque, bounds: .null,
-                                planeBounds: plane, constantColor: gradient.constantColor)
+                                planeBounds: plane, constantColor: gradient.constantColor) == .encoded
                         } else {
                             painted = masked.encodeShadingBoxCommand(
                                 renderPass: pass,
@@ -516,7 +521,7 @@ extension GraphicsContext {
                     painted = encodeGradient(renderPass: renderPass, gradient: gradient.gradient,
                         geometry: gradient.geometry, options: gradient.options,
                         stencil: stencil, blendState: .opaque, bounds: .null,
-                        planeBounds: plane, constantColor: gradient.constantColor)
+                        planeBounds: plane, constantColor: gradient.constantColor) == .encoded
                 } else {
                     painted = encodeShadingBoxCommand(
                         renderPass: renderPass,
@@ -598,12 +603,8 @@ extension GraphicsContext {
               let indexBuffer = makeBuffer(geometry.triangleIndices),
               let pass = beginRenderPass(enableStencil: false, enableMSAA: antialiased) else { return false }
         defer { pass.end() }
-        guard let state = deviceResources.renderState(frame: drawingBackend.renderFrame, shader: .solidColor,
-                                               colorFormat: pass.colorFormat,
-                                               depthFormat: pass.depthFormat,
-                                               blendState: .opaque,
-                                               sampleCount: pass.sampleCount),
-            let depth = deviceResources.depthStencilState(.ignore) else { return false }
+        guard let state = drawingBackend.pipeline(for: pass, shader: .solidColor, blendState: .opaque),
+              let depth = drawingBackend.depthStencilState(.ignore) else { return false }
         pass.encoder.setRenderPipelineState(state)
         pass.encoder.setDepthStencilState(depth)
         pass.encoder.setCullMode(.none)

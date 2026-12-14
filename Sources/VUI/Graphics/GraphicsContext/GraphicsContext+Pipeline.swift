@@ -94,13 +94,10 @@ extension GraphicsContext {
     }
 
     func makeBuffer<T>(_ data: [T]) -> RBBufferRegion? {
-        uploadBufferArena.copy(data)
+        drawingBackend.upload(data)
     }
 
     func makeBuffer(_ data: UnsafeRawBufferPointer) -> RBBufferRegion? {
-        uploadBufferArena.copy(
-            data,
-            alignment: RenderUploadBufferArena.allocationAlignment
-        )
+        drawingBackend.upload(data)
     }
 }

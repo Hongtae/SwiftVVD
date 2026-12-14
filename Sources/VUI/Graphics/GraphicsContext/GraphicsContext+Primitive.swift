@@ -447,6 +447,16 @@ extension GraphicsContext {
                          transform: CGAffineTransform, blendState: BlendState? = nil,
                          clipBounds: CGRect? = nil, mayDiscardAlpha: Bool = true,
                          coversMesh: Bool = false, requiresClipCoverage: Bool = false) -> Bool {
+        encodePrimitivePaint(renderPass: renderPass, primitive: primitive, transform: transform,
+            blendState: blendState, clipBounds: clipBounds, mayDiscardAlpha: mayDiscardAlpha,
+            coversMesh: coversMesh, requiresClipCoverage: requiresClipCoverage).succeeded
+    }
+
+    func encodePrimitivePaint(renderPass: RenderCommandPass, primitive: FilledPrimitive,
+                              transform: CGAffineTransform, blendState: BlendState? = nil,
+                              clipBounds: CGRect? = nil, mayDiscardAlpha: Bool = true,
+                              coversMesh: Bool = false, requiresClipCoverage: Bool = false)
+        -> RenderBackend.PaintResult {
         drawingBackend.encodePrimitive(renderPass: renderPass, primitive: primitive,
             transform: transform, blendState: blendState, clipBounds: clipBounds,
             mayDiscardAlpha: mayDiscardAlpha, coversMesh: coversMesh,

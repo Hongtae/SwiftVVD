@@ -31,7 +31,8 @@ final class GraphicsContextPaintOutcomeTests: XCTestCase {
         context.commandBuffer.addCompletedHandler { _ in done.signal() }
         try context.commandBuffer.commit()
         XCTAssertEqual(done.wait(timeout: .now() + 15), .success)
-        return try readGraphicsRGBA8(context.backdrop, device: device)
+        return try readGraphicsRGBA8(GraphicsDeviceFeatureMask.unwrappedTexture(context.backdrop),
+                                 device: device)
     }
 
     private func image(_ color: BackendColor, device: GraphicsDeviceContext) throws -> VUI.Image {
@@ -325,6 +326,31 @@ final class GraphicsContextPaintOutcomeTests: XCTestCase {
     }
 
     @MainActor
+    func testLayerCannotCopyAnImageFromAnotherDevice() async throws {
+        try await withDevice { device, queue in
+            let source = try image(.white, device: device).interpolation(.low)
+            let receiver = GraphicsDeviceFeatureMask(device.device, features: device.device.features)
+            let receivingQueue = receiver.wrapping(queue)
+            let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: receivingQueue))
+            defer { withExtendedLifetime(resources) {} }
+            for mode: GraphicsContext.BlendMode in [.normal, .multiply] {
+                var context = try makeContext(XCTUnwrap(receivingQueue.makeCommandBuffer()))
+                context.clear(with: .blue)
+                context.blendMode = .copy
+                context.rasterizeLayer(in: viewport) { layer, _ in
+                    layer.drawingBackend.copiesLayerContents = true
+                    layer.blendMode = mode
+                    layer.draw(source, in: viewport.insetBy(dx: 4, dy: 4))
+                }
+                let pixels = try read(context, device: device)
+                let start = (16 * 32 + 16) * 4
+                XCTAssertEqual(Array(pixels[start..<(start + 4)]), [0, 0, 255, 255])
+                XCTAssertFalse(context.contentBoundsState.hasCompositableContent)
+            }
+        }
+    }
+
+    @MainActor
     func testLayerCannotCopyAnUnavailablePaint() async throws {
         try await withDevice { device, queue in
             let rect = viewport.insetBy(dx: 4, dy: 4)
@@ -346,6 +372,32 @@ final class GraphicsContextPaintOutcomeTests: XCTestCase {
                 let start = (16 * 32 + 16) * 4
                 XCTAssertEqual(Array(pixels[start..<(start + 4)]), [0, 0, 255, 255], "sized \(sized)")
                 XCTAssertFalse(context.contentBoundsState.hasCompositableContent, "sized \(sized)")
+            }
+        }
+    }
+
+    @MainActor
+    func testLayerDoesNotReplaceDestinationAfterARejectedEncoder() async throws {
+        try await withDevice { device, queue in
+            let rect = viewport.insetBy(dx: 4, dy: 4)
+            for path in 0..<4 {
+                let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
+                var context = try makeContext(commands)
+                context.clear(with: .blue)
+                context.blendMode = .copy
+                context.rasterizeLayer(in: viewport) { layer, _ in
+                    if path != 0 { layer.drawingBackend.copiesLayerContents = true }
+                    if path == 2 { layer.addFilter(.blur(radius: 12)) }
+                    if path == 3 { layer.blendMode = .multiply }
+                    commands.rejectNextRenderEncoder = true
+                    layer.fill(Path(rect), with: .color(.white))
+                    layer.finish()
+                }
+                XCTAssertFalse(commands.rejectNextRenderEncoder)
+                let pixels = try read(context, device: device)
+                let start = (16 * 32 + 16) * 4
+                XCTAssertEqual(Array(pixels[start..<(start + 4)]), [0, 0, 255, 255], "draw \(path)")
+                XCTAssertFalse(context.contentBoundsState.hasCompositableContent, "draw \(path)")
             }
         }
     }

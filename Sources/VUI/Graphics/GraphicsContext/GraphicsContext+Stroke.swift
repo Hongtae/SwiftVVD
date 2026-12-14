@@ -172,12 +172,12 @@ extension GraphicsContext {
                     x: Int(viewport.minX), y: Int(viewport.minY),
                     width: Int(viewport.width), height: Int(viewport.height))))
             }
-            let encoded = output.encodeGradient(renderPass: pass, gradient: gradient.gradient,
+            let result = output.encodeGradient(renderPass: pass, gradient: gradient.gradient,
                 geometry: gradient.geometry, options: gradient.options, stencil: .ignore,
                 blendState: .opaque, bounds: .null, primitive: primitive,
                 constantColor: gradient.constantColor)
             pass.end()
-            if encoded {
+            if result == .encoded {
                 if !replacesPlane {
                     guard output.drawSource(coverage: .primitive(primitive, coversMesh: !primitive.isAntialiased),
                                             colorOperations: shading.supportsColorOperations,
@@ -185,8 +185,8 @@ extension GraphicsContext {
                                             sourceBounds: strokeBounds.applying(transform)) else { return }
                 }
                 recordContentBounds(strokeBounds, transparent: isTransparentNormalSource(shading))
-                return
             }
+            if result != .unsupported { return }
         }
 
         if !isAntialiased, let image = imageLine,
@@ -196,14 +196,15 @@ extension GraphicsContext {
            let output = recordedClips.isEmpty ? self
                 : resolvingClips(recordedClipValues, roundingRectangles: true,
                                  primitiveBounds: strokeBounds.applying(transform)),
-           output.storage.state.pointee.maskTexture == nil,
-           let pass = output.beginRenderPass(enableStencil: false, enableMSAA: false) {
+           output.storage.state.pointee.maskTexture == nil {
+            guard let pass = output.beginRenderPass(enableStencil: false, enableMSAA: false) else { return }
             primitive.isAntialiased = primitiveIsAntialiased
-            let encoded = output.encodeRepeatedImage(renderPass: pass, image: image.image,
+            let result = output.encodeRepeatedImage(renderPass: pass, image: image.image,
                 origin: image.origin, sourceRect: image.sourceRect, scale: image.scale,
                 stencil: .ignore, blendState: .opaque, primitive: primitive, imagePaint: image.paint)
             pass.end()
-            if encoded {
+            if result == .failed { return }
+            if result.succeeded {
                 guard output.drawSource(coverage: .primitive(primitive, coversMesh: !primitive.isAntialiased),
                                         sourceBounds: strokeBounds.applying(transform)) else { return }
                 recordContentBounds(strokeBounds, transparent: false)
@@ -253,8 +254,8 @@ extension GraphicsContext {
             guard case let .color(color)? = shading.singleProperty else { return nil }
             return FilledPrimitive(stroke: path, style: style, color: color.resolve(in: environment))
         }
-        if !isAntialiased, var primitive = solidStroke(),
-           let pass = beginRenderPass(enableStencil: false, enableMSAA: false) {
+        if !isAntialiased, var primitive = solidStroke() {
+            guard let pass = beginRenderPass(enableStencil: false, enableMSAA: false) else { return }
             // Preserve the mode selected before replayed clips or offscreen
             // inputs prepare another path in the shared scratch shape.
             primitive.isAntialiased = primitive.isAntialiased && primitiveIsAntialiased
@@ -275,10 +276,11 @@ extension GraphicsContext {
                     pass.encoder.setScissorRect(clippedSourceScissor(scissor))
                 }
             }
-            let encoded = encodePrimitive(renderPass: pass, primitive: primitive,
+            let result = encodePrimitivePaint(renderPass: pass, primitive: primitive,
                                           transform: transform, blendState: .opaque)
             pass.end()
-            if encoded {
+            if result == .failed { return }
+            if result.succeeded {
                 let alpha = primitive.color.w
                 let color = alpha == 0 ? SIMD4<Float>.zero : SIMD4(
                     primitive.color.x / alpha, primitive.color.y / alpha, primitive.color.z / alpha, alpha)

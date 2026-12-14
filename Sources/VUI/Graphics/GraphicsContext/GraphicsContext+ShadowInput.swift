@@ -165,7 +165,11 @@ extension GraphicsContext {
             shifted.storage.state.pointee.contentBoundsState = ContentBoundsState()
             content(shifted)
             if !shadowOnly, !shadowAbove { drawUngroupedForeground() }
-            if shifted.contentBoundsState.hasFilterInput { recordContentBounds(bounds) }
+            if shifted.contentBoundsState.hasFilterInput {
+                recordContentBounds(bounds)
+            } else if shifted.contentBoundsState.hasFailedPaint {
+                contentBoundsState.hasFailedPaint = true
+            }
             return true
         }
         // Independent destructive paint remains in the receiving pass's
@@ -208,11 +212,17 @@ extension GraphicsContext {
                     width: CGFloat(draw.size.x), height: CGFloat(draw.size.y))
             }
         }
+        // A dropped pass in a private shadow target is terminal for this
+        // draw. Keep any foreground already written to the receiver.
+        func rejectShadow() -> Bool {
+            contentBoundsState.hasFailedPaint = true
+            return true
+        }
         let separatePaint = shadowBlend != .normal && !directPaintBlend
         if separatePaint {
             guard var paint = group.makeLayerContext(pixelExtent: shadowPaintExtent,
                 discardsColor: drawingBackend.discardsColor, colorFormat: scale != 1 ? .rgba16Float : nil)
-            else { return true }
+            else { return rejectShadow() }
             paint.transform = transform
             paint.receiveClip(storage.state.pointee.clip)
             shadowReceiver = paint
@@ -238,7 +248,7 @@ extension GraphicsContext {
             shifted.addFilter(.colorMatrix(matrix), options: [], usesDefaultColorSpace: true)
             shifted.storage.state.pointee.contentBoundsState = ContentBoundsState()
             content(shifted)
-            guard shifted.contentBoundsState.hasFilterInput else { return true }
+            guard layerOutput(shifted) != nil, shifted.contentBoundsState.hasFilterInput else { return true }
         } else {
             // Shifting the raster basis samples the source at its final shadow
             // position. Translating a finished texture resamples its edge alpha.
@@ -249,7 +259,7 @@ extension GraphicsContext {
             guard var input = makeLayerContext(pixelExtent: inputExtent,
                 pixelScale: CGFloat(scale),
                 discardsColor: drawingBackend.discardsColor)
-            else { return true }
+            else { return rejectShadow() }
             input.transform = transform
             input.opacity = 1
             input.receiveClip(storage.state.pointee.clip)
@@ -257,25 +267,27 @@ extension GraphicsContext {
             content(input)
             // Fully offscreen geometry can still leave the entire inverted
             // receiving domain visible without rasterizing a source quad.
-            guard input.contentBoundsState.hasFilterInput || (inverted && finiteOutput.isEmpty)
+            guard layerOutput(input) != nil,
+                  input.contentBoundsState.hasFilterInput || input.drawingBackend.hasQueuedFilterInput ||
+                    (inverted && finiteOutput.isEmpty)
             else { return true }
             input.drawingBackend.prepareSampledShadowInput()
             // Reduced receiving samples neighboring texels outside its ROI.
             // Keep the complete filtered input until that resampling finishes.
             if shadow.radius > 0 {
                 guard input.applyBlur(radii: radii, options: [], outputBounds: scale == 1
-                    ? outputWorld.offsetBy(dx: -offset.x, dy: -offset.y) : nil) else { return true }
+                    ? outputWorld.offsetBy(dx: -offset.x, dy: -offset.y) : nil) else { return rejectShadow() }
             }
             let shadowTexture: Texture
             if scale != 1 {
                 guard let colored = input.makeLayerContext(pixelExtent: input.viewport,
-                    discardsColor: drawingBackend.discardsColor) else { return true }
+                    discardsColor: drawingBackend.discardsColor) else { return rejectShadow() }
                 guard colored.drawingBackend.drawShadowColor(input.sourceTexture,
                     viewport: colored.viewport,
                     frame: extent.offsetBy(dx: -pixelOffset.x, dy: -pixelOffset.y)
                         .applying(worldToInput.inverted()),
                     viewTransform: colored.viewTransform, textureFrame: input.viewport,
-                    matrix: matrix, blendState: .opaque, destinationIsClear: true) else { return true }
+                    matrix: matrix, blendState: .opaque, destinationIsClear: true) else { return rejectShadow() }
                 shadowTexture = colored.backdrop
             } else { shadowTexture = input.sourceTexture }
             let scissor = shadowReceiver.filterScissorRect(bounds: outputWorld)
@@ -297,25 +309,25 @@ extension GraphicsContext {
                     matrix: matrix, blendState: .premultipliedAlphaBlend,
                     destinationIsClear: separatePaint || !foregroundFirst, scissor: scissor)
             }
-            guard encoded else { return true }
+            guard encoded else { return rejectShadow() }
         }
         if separatePaint {
             var shadowTexture = shadowReceiver.backdrop
             if shadowPaintExtent != group.viewport {
                 guard let expanded = group.makeLayerContext(pixelExtent: group.viewport)
-                else { return true }
+                else { return rejectShadow() }
                 guard expanded.drawingBackend.copyTexture(shadowTexture, to: expanded.backdrop,
                     viewport: expanded.viewport,
                     frame: shadowPaintExtent.offsetBy(dx: groupExtent.minX, dy: groupExtent.minY)
                         .applying(worldToPixels.inverted()),
                     transform: CGAffineTransform.identity.concatenating(expanded.transform)
                         .concatenating(expanded.viewTransform),
-                    textureFrame: shadowReceiver.viewport, loadAction: .load) else { return true }
+                    textureFrame: shadowReceiver.viewport, loadAction: .load) else { return rejectShadow() }
                 shadowTexture = expanded.backdrop
             }
             guard group.drawingBackend.compose(viewport: group.viewport, source: shadowTexture,
                 blendMode: shadowBlend, opacity: 1, coverage: nil,
-                preservesZeroAlphaColor: false, normalizesSource: false) else { return true }
+                preservesZeroAlphaColor: false, normalizesSource: false) else { return rejectShadow() }
         }
         // Grouped paint consumes opacity after both items. Ungrouped paint
         // keeps each item's opacity and the requested foreground order.
@@ -339,7 +351,7 @@ extension GraphicsContext {
             guard receiver.drawingBackend.compose(viewport: receiver.viewport,
                 source: group.backdrop, blendMode: shadow.blendMode,
                 opacity: Double(itemOpacity), coverage: nil,
-                preservesZeroAlphaColor: false, normalizesSource: false) else { return true }
+                preservesZeroAlphaColor: false, normalizesSource: false) else { return rejectShadow() }
             if !shadowOnly, !shadowAbove { drawUngroupedForeground() }
             recordContentBounds(bounds)
             return true
@@ -351,13 +363,13 @@ extension GraphicsContext {
             transform: CGAffineTransform.identity.concatenating(receiver.transform)
                 .concatenating(receiver.viewTransform),
             textureFrame: group.viewport, scissor: groupScissor)
-        guard copied, receiver.applyMaskToSource() else { return true }
+        guard copied, receiver.applyMaskToSource() else { return rejectShadow() }
         if !grouped, shadow.blendMode != .normal {
             guard receiver.applyBlendMode(blendMode: shadow.blendMode,
-                opacity: Double(itemOpacity), applyMask: false) else { return true }
+                opacity: Double(itemOpacity), applyMask: false) else { return rejectShadow() }
         } else {
             guard receiver.drawingBackend.drawShadowGroup(viewport: receiver.viewport,
-                scissor: groupScissor, opacity: itemOpacity) else { return true }
+                scissor: groupScissor, opacity: itemOpacity) else { return rejectShadow() }
         }
         receiver.drawingBackend.resetShadowSource(viewport: receiver.viewport,
             scissor: receiver.sourceScissorRect)
@@ -443,7 +455,10 @@ extension GraphicsContext {
         guard var group = makeLayerContext(pixelExtent: viewport) else { return true }
         group.transform = transform
         guard encodeShadowPair(source, bounds: bounds, shadow: shadow, in: group) == .complete,
-              let copy = beginRenderPass(enableStencil: false) else { return true }
+              let copy = beginRenderPass(enableStencil: false) else {
+            contentBoundsState.hasFailedPaint = true
+            return true
+        }
         let frame = CGRect(origin: -contentOffset, size: viewport.size / contentScaleFactor)
         var receiver = self
         receiver.transform = .identity
@@ -451,11 +466,15 @@ extension GraphicsContext {
             frame: frame, transform: .identity, textureFrame: group.viewport,
             blendState: .opaque, color: .white)
         copy.end()
-        guard copied, let output = beginRenderPassBackdropTarget() else { return true }
+        guard copied, let output = beginRenderPassBackdropTarget() else {
+            contentBoundsState.hasFailedPaint = true
+            return true
+        }
         let encoded = drawingBackend.encodePrimitiveGroup(renderPass: output, opacity: groupOpacity)
         output.end()
         if let reset = beginRenderPass(enableStencil: false) { reset.end() }
         if encoded { recordContentBounds(bounds) }
+        else { contentBoundsState.hasFailedPaint = true }
         return true
     }
 
@@ -473,7 +492,7 @@ extension GraphicsContext {
             metadata.transform = shadow.transform
             metadata.recordContentBounds(ink)
         case .failed:
-            break
+            contentBoundsState.hasFailedPaint = true
         }
     }
 

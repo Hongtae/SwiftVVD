@@ -23,7 +23,7 @@ extension RenderBackend {
                          transform: CGAffineTransform, blendState: BlendState? = nil,
                          clipBounds: CGRect? = nil, mayDiscardAlpha: Bool = true,
                          coversMesh: Bool = false, requiresClipCoverage: Bool = false,
-                         coordinates: DrawingCoordinates) -> Bool {
+                         coordinates: DrawingCoordinates) -> PaintResult {
         let viewTransform = coordinates.viewTransform
         let viewport = coordinates.viewport
         let contentOffset = coordinates.contentOffset
@@ -41,10 +41,10 @@ extension RenderBackend {
         pixelClip = pixelClip.intersectionBounds(viewport)
         guard var lowering = primitive.lowering(pixelTransform: pixelTransform,
             clipBounds: pixelClip, mayDiscardAlpha: mayDiscardAlpha,
-            requiresClipCoverage: requiresClipCoverage) else { return false }
+            requiresClipCoverage: requiresClipCoverage) else { return .unsupported }
         // Empty draw bounds consume the command without submitting geometry.
         // Keep semantic bounds and the original signed primitive intact.
-        if lowering.drawBounds.isEmpty { return true }
+        if lowering.drawBounds.isEmpty { return .empty }
         if requiresClipCoverage {
             lowering.pixelTransform = pixelTransform
         } else if lowering.mode == 2 {
@@ -81,6 +81,6 @@ extension RenderBackend {
             lowering.kind == 2 && lowering.mode == 1
         return draw.encode(in: renderPass, backend: self, blendState: blendState,
                            clipsInverseRectangle: clipsInverseRectangle,
-                           usesPixelCenterCoordinates: usesPixelCenterCoordinates)
+                           usesPixelCenterCoordinates: usesPixelCenterCoordinates) ? .encoded : .failed
     }
 }

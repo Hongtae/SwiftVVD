@@ -36,6 +36,7 @@ extension GraphicsContext {
             contentScaleFactor: scale,
             backend: backend,
             sharingResourcesFrom: source) else {
+            contentBoundsState.hasFailedPaint = true
             return nil
         }
         if pixelExtent != nil {
@@ -55,7 +56,10 @@ extension GraphicsContext {
         // The child has its own pass owner but shares the submission frame.
         // Finish the parent's queued draws before the child starts encoding.
         finish()
-        guard context.clear(with: .clear) else { return nil }
+        guard context.clear(with: .clear) else {
+            contentBoundsState.hasFailedPaint = true
+            return nil
+        }
         return context
     }
 
@@ -73,10 +77,16 @@ extension GraphicsContext {
             viewport: CGRect(x: 0, y: 0, width: width, height: height),
             contentOffset: .zero,
             contentScaleFactor: self.contentScaleFactor,
-            backend: backend) else { return nil }
+            backend: backend) else {
+            contentBoundsState.hasFailedPaint = true
+            return nil
+        }
         context.symbols = self.symbols
         finish()
-        guard context.clear(with: .clear) else { return nil }
+        guard context.clear(with: .clear) else {
+            contentBoundsState.hasFailedPaint = true
+            return nil
+        }
         return context
     }
 
@@ -101,10 +111,12 @@ extension GraphicsContext {
     // Do not submit a layer's initialization clear as the result of a
     // rejected paint. A completed sibling or a valid transparent command
     // still supplies the layer. Read bounds only after pending draws finish.
-    private func layerOutput(_ layer: GraphicsContext) -> Texture? {
+    func layerOutput(_ layer: GraphicsContext) -> Texture? {
         let texture = layer.backdrop
         let state = layer.contentBoundsState
-        if state.hasFailedPaint && !state.hasFilterInput {
+        let backend = layer.drawingBackend
+        if (state.hasFailedPaint || backend.hasDroppedCommands) &&
+            !state.hasFilterInput && !backend.hasQueuedFilterInput {
             contentBoundsState.hasFailedPaint = true
             return nil
         }

@@ -47,6 +47,7 @@ extension GraphicsContext {
 
     @discardableResult
     func preserveExtendedColor() -> Bool {
-        drawingBackend.preserveExtendedColor()
+        guard drawingBackend.preserveExtendedColor() else { return contentBoundsState.rejectPaint() }
+        return true
     }
 }

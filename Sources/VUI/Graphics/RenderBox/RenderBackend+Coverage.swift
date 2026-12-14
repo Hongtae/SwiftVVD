@@ -70,7 +70,7 @@ extension RenderBackend {
             guard encodePrimitive(renderPass: pass, primitive: primitive,
                                   transform: transform, blendState: .opaque,
                                   mayDiscardAlpha: false,
-                                  coversMesh: requiresMesh, coordinates: coordinates) else { return nil }
+                                  coversMesh: requiresMesh, coordinates: coordinates).succeeded else { return nil }
             return texture
         case let .glyphs(batches, vertices, scissor):
             if let scissor { pass.encoder.setScissorRect(scissor) }

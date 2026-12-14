@@ -201,13 +201,10 @@ extension GraphicsContext {
         guard prepared.gpuTexture != nil || deviceResources.device.features.contains(.nullResourceBindings),
               let sourceColorSpace = prepared.colorSpace,
               let transferBindings = deviceResources.imageTransferBindings,
-              let state = deviceResources.renderState(frame: drawingBackend.renderFrame,
-            shader: shader,
-            colorFormat: renderPass.colorFormat,
-            depthFormat: renderPass.depthFormat,
-            blendState: compositing == .normal ? .premultipliedAlphaBlend : .opaque,
-            sampleCount: renderPass.sampleCount),
-              let depth = deviceResources.depthStencilState(.ignore),
+              let state = drawingBackend.pipeline(for: renderPass,
+                                                  shader: shader,
+                                                  blendState: compositing == .normal ? .premultipliedAlphaBlend : .opaque),
+              let depth = drawingBackend.depthStencilState(.ignore),
               let buffer = makeBuffer(vertices)
         else { return .failed }
         let encoder = renderPass.encoder
@@ -326,7 +323,7 @@ extension GraphicsContext {
     }
 
     func drawCompositedImage(_ image: ImageDrawing, rect: CGRect,
-                             style: FillStyle, paint: RBFill.Image?) -> Bool {
+                             style: FillStyle, paint: RBFill.Image?) -> ImagePrimitiveResult? {
         guard recording == nil, storage.state.pointee.style == nil,
               (blendMode == .normal && !drawingBackend.discardsColor)
                 || canCompositeImagePrimitive(blendMode: blendMode),
@@ -336,22 +333,21 @@ extension GraphicsContext {
               RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
               (0...1).contains(opacity), rect.width > 0, rect.height > 0,
               case .texture = image.image.contents
-        else { return false }
-        guard let source = prepareImage(image, rect: rect, paint: paint) else { return true }
+        else { return nil }
+        guard let source = prepareImage(image, rect: rect, paint: paint) else { return .failed }
         guard let pass = blendMode == .normal
             ? beginRenderPassBackdropTarget()
             : drawingBackend.beginBackdropComposition(viewport: viewport, copiesBackdrop: true)
-        else { return true }
+        else { return .failed }
         defer { pass.end() }
-        guard encodeImagePrimitive(renderPass: pass, image: image, source: source,
+        let result = encodeImagePrimitive(renderPass: pass, image: image, source: source,
                 rect: rect, style: style, color: paint.map {
                     let tint = $0.prepareTint(in: renderTargets.colorSpace)
                     return BackendColor(tint.x, tint.y, tint.z, tint.w)
                 } ?? image.premultipliedTintColor(in: environment, colorSpace: renderTargets.colorSpace),
-                usesImageAlpha: paint?.usesImageAlpha, compositing: blendMode) == .encoded
-        else { return true }
+                usesImageAlpha: paint?.usesImageAlpha, compositing: blendMode)
+        guard result == .encoded else { return result }
         if blendMode != .normal { renderTargets.switchCompositedToBackdrop() }
-        recordContentBounds(rect)
-        return true
+        return .encoded
     }
 }

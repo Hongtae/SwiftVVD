@@ -110,26 +110,23 @@ extension RenderBackend {
         if geometry.vertices.count < 3 { return false }
         if geometry.triangleIndices.isEmpty { return false }
 
-        guard let vertexBuffer = self.uploadBufferArena.copy(geometry.vertices) else {
+        guard let vertexBuffer = self.upload(geometry.vertices) else {
             Log.err("GraphicsContext error: _makeBuffer failed.")
             return false
         }
-        guard let indexBuffer = self.uploadBufferArena.copy(geometry.triangleIndices) else {
+        guard let indexBuffer = self.upload(geometry.triangleIndices) else {
             Log.err("GraphicsContext error: _makeBuffer failed.")
             return false
         }
 
         // pipeline states for generate polygon winding numbers
-        guard let pipelineState = deviceResources.renderState(frame: renderFrame,
-            shader: .stencil,
-            colorFormat: renderPass.colorFormat,
-            depthFormat: renderPass.depthFormat,
-            blendState: BlendState(writeMask: []),
-            sampleCount: renderPass.sampleCount) else {
+        guard let pipelineState = pipeline(for: renderPass,
+                                           shader: .stencil,
+                                           blendState: BlendState(writeMask: [])) else {
             Log.err("GraphicsContext error: deviceResources.renderState failed.")
             return false
         }
-        guard let depthState = deviceResources.depthStencilState(.makeFill) else {
+        guard let depthState = depthStencilState(.makeFill) else {
             Log.err("GraphicsContext error: deviceResources.depthStencilState failed.")
             return false
         }

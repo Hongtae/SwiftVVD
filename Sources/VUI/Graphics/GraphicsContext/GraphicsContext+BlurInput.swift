@@ -21,7 +21,10 @@ extension GraphicsContext {
         let density = (axes.x + axes.y) * 0.5 * Float(contentScaleFactor)
         let scale = layerScale ?? style.filter.layerScale(density, minimum: minimumScale)
         guard scale.isFinite, scale > 0, scale <= 1 else { return false }
-        let clipToPixels = RBAffineTransform.clipToPixels(in: viewport)
+        // Reduced inputs sample on a viewport-local grid. Padding in the
+        // destination must not shift that grid by a fraction of a texel.
+        let inputViewport = scale == 1 ? viewport : CGRect(origin: .zero, size: viewport.size)
+        let clipToPixels = RBAffineTransform.clipToPixels(in: inputViewport)
         let worldToPixels = viewTransform.concatenating(clipToPixels)
         let worldToInput = worldToPixels.concatenating(
             CGAffineTransform(scaleX: CGFloat(scale), y: CGFloat(scale)))
@@ -31,7 +34,7 @@ extension GraphicsContext {
         let outputBounds = inputBounds.insetBy(dx: -CGFloat(margin.x), dy: -CGFloat(margin.y))
         let clip = style.clipBoundingRect.applying(worldToInput)
             .intersectionBounds(
-                viewport.applying(
+                inputViewport.applying(
                     CGAffineTransform(scaleX: CGFloat(scale), y: CGFloat(scale))
                 ))
         if !requiresInputLayer, !drawingBackend.discardsColor, scale == 1, clip.contains(outputBounds) { return false }
@@ -56,6 +59,7 @@ extension GraphicsContext {
               extent.width > 0, extent.height > 0,
               extent.width < CGFloat(Int32.max), extent.height < CGFloat(Int32.max)
         else {
+            contentBoundsState.hasFailedPaint = true
             Log.error("GraphicsContext blur input extent is invalid.")
             return true
         }
@@ -73,7 +77,10 @@ extension GraphicsContext {
                     (contentScaleFactor * CGFloat(scale))),
                 contentScaleFactor: contentScaleFactor * CGFloat(scale),
                 backend: backend)
-        else { return true }
+        else {
+            contentBoundsState.hasFailedPaint = true
+            return true
+        }
         input.viewTransform =
             worldToInput
             .concatenating(
@@ -106,7 +113,10 @@ extension GraphicsContext {
             input.drawingBackend.fragmentOutputOffset = drawingBackend.fragmentOutputOffset +
                 CGPoint(x: extent.minX - viewport.minX, y: extent.minY - viewport.minY)
         }
-        guard input.clear(with: .clear) else { return true }
+        guard input.clear(with: .clear) else {
+            contentBoundsState.hasFailedPaint = true
+            return true
+        }
         if !recordedClips.isEmpty {
             guard let clipped = input.resolvingClips(recordedClipValues) else {
                 return true
@@ -114,8 +124,8 @@ extension GraphicsContext {
             input = clipped
         }
         content(input)
-        let texture = input.backdrop
-        guard input.contentBoundsState.hasFilterInput || input.drawingBackend.hasQueuedFilterInput
+        guard let texture = layerOutput(input),
+              input.contentBoundsState.hasFilterInput || input.drawingBackend.hasQueuedFilterInput
         else { return true }
         if input.colorFormat == .rgba16Float && !preserveExtendedColor() {
             return true
@@ -137,6 +147,8 @@ extension GraphicsContext {
                     .insetBy(dx: -0.5, dy: -0.5))
         if encoded && destination.applyBlendMode(applyMask: true) {
             recordContentBounds(bounds)
+        } else {
+            contentBoundsState.hasFailedPaint = true
         }
         return true
     }

@@ -17,6 +17,9 @@ final class RenderBackend {
     private(set) var renderPass: RBRenderPass?
     private var queuedPublications: [(CGRect?) -> Void] = []
     private(set) var hasQueuedFilterInput = false
+    // Local to this target set. An unavailable encoder in an empty layer
+    // must not turn its initial clear into a successful draw.
+    private(set) var hasDroppedCommands = false
     var hasExtendedFilterInput = false
     // Draw-local coordinate operands. Keep their composition order at each
     // consumer; precomposing a shared matrix changes floating-point rounding.
@@ -27,6 +30,14 @@ final class RenderBackend {
         let contentOffset: CGPoint
         let contentScaleFactor: CGFloat
         let userToDeviceScale: CGFloat
+    }
+
+    // Only unsupported geometry may try another renderer. A resource
+    // failure consumes the selected draw without submitting another paint.
+    enum PaintResult {
+        case unsupported, encoded, empty, failed
+
+        var succeeded: Bool { self == .encoded || self == .empty }
     }
 
     struct FilterReceiver {
@@ -112,6 +123,7 @@ final class RenderBackend {
                                 extraAttachments: extraAttachments,
                                 encodingStatus: .init(),
                                 recordsBackdropBounds: recordsBackdropBounds)
+        if pass == nil { hasDroppedCommands = true }
         renderPass = pass
         return pass
     }
@@ -128,7 +140,9 @@ final class RenderBackend {
         renderPass = nil
         pass?.finish()
         renderFrame.endEncoding()
-        guard let pass, pass.recordsBackdropBounds, let status = pass.encodingStatus else { return }
+        guard let pass, let status = pass.encodingStatus else { return }
+        if status.droppedCommands { hasDroppedCommands = true }
+        guard pass.recordsBackdropBounds else { return }
         let written = status.encodedBounds
         if hasExtendedFilterInput && !written.isNull { hasQueuedFilterInput = true }
         let restriction = status.droppedCommands ? written : nil
@@ -155,6 +169,7 @@ final class RenderBackend {
             Log.error("Failed to clear drawing region.")
             return false
         }
+        hasDroppedCommands = false
         return true
     }
 
@@ -168,7 +183,10 @@ final class RenderBackend {
 
         let colorAttachment: RenderPassColorAttachmentDescriptor
         if useMSAA {
-            guard let msaaTarget = renderTargets.multisampleColorTarget(for: renderTarget) else { return nil }
+            guard let msaaTarget = renderTargets.multisampleColorTarget(for: renderTarget) else {
+                hasDroppedCommands = true
+                return nil
+            }
             colorAttachment = RenderPassColorAttachmentDescriptor(
                 renderTarget: msaaTarget,
                 loadAction: .clear,
@@ -187,7 +205,10 @@ final class RenderBackend {
         if useStencil {
             let stencil: Texture
             if useMSAA {
-                guard let target = renderTargets.multisampleStencilTarget(for: renderTarget) else { return nil }
+                guard let target = renderTargets.multisampleStencilTarget(for: renderTarget) else {
+                    hasDroppedCommands = true
+                    return nil
+                }
                 stencil = target
             } else {
                 stencil = renderTargets.stencilBuffer
@@ -205,10 +226,12 @@ final class RenderBackend {
                          viewport: CGRect,
                          sampleCount: Int = 1) -> RenderCommandPass? {
         finish()
-        return RenderCommandPass(commandBuffer: commandBuffer,
-                                 descriptor: descriptor,
-                                 viewport: viewport,
-                                 sampleCount: sampleCount)
+        let pass = RenderCommandPass(commandBuffer: commandBuffer,
+                                     descriptor: descriptor,
+                                     viewport: viewport,
+                                     sampleCount: sampleCount)
+        if pass == nil { hasDroppedCommands = true }
+        return pass
     }
 
     @discardableResult
@@ -244,24 +267,53 @@ final class RenderBackend {
     }
 
     // The caller binds shader-specific resources after a successful upload.
+    // The arena is shared across a frame. Attribute a missing upload to
+    // the target that requested it, so a later layer can still draw.
+    func upload<T>(_ values: [T]) -> RBBufferRegion? {
+        let region = uploadBufferArena.copy(values)
+        if region == nil && !values.isEmpty { hasDroppedCommands = true }
+        return region
+    }
+
+    func upload(_ bytes: UnsafeRawBufferPointer,
+                alignment: Int = RenderUploadBufferArena.allocationAlignment,
+                transport: Bool = false) -> RBBufferRegion? {
+        let region = transport ? uploadBufferArena.copyTransport(bytes, alignment: alignment) :
+            uploadBufferArena.copy(bytes, alignment: alignment)
+        if region == nil && !bytes.isEmpty { hasDroppedCommands = true }
+        return region
+    }
+
+    // The frame caches states for all of its targets. A failed lookup drops
+    // a draw only on the target that requested it.
+    func pipeline(for pass: RenderCommandPass, shader: _Shader,
+                  blendState: BlendState) -> RenderPipelineState? {
+        let pipeline = deviceResources.renderState(frame: renderFrame, shader: shader,
+            colorFormat: pass.colorFormat, depthFormat: pass.depthFormat,
+            blendState: blendState, sampleCount: pass.sampleCount)
+        if pipeline == nil { hasDroppedCommands = true }
+        return pipeline
+    }
+
+    func depthStencilState(_ stencil: _Stencil) -> DepthStencilState? {
+        let state = deviceResources.depthStencilState(stencil)
+        if state == nil { hasDroppedCommands = true }
+        return state
+    }
+
     func prepareDraw(renderPass: RenderCommandPass, shader: _Shader, stencil: _Stencil,
                      vertices: [_Vertex], blendState: BlendState) -> RBBufferRegion? {
         assert(shader != .stencil)
         guard !vertices.isEmpty else { return nil }
-        guard let renderState = deviceResources.renderState(frame: renderFrame,
-            shader: shader,
-            colorFormat: renderPass.colorFormat,
-            depthFormat: renderPass.depthFormat,
-            blendState: blendState,
-            sampleCount: renderPass.sampleCount) else {
+        guard let renderState = pipeline(for: renderPass, shader: shader, blendState: blendState) else {
             Log.err("RenderBackend error: deviceResources.renderState failed.")
             return nil
         }
-        guard let depthState = deviceResources.depthStencilState(stencil) else {
+        guard let depthState = depthStencilState(stencil) else {
             Log.err("RenderBackend error: deviceResources.depthStencilState failed.")
             return nil
         }
-        guard let vertexBuffer = uploadBufferArena.copy(vertices) else {
+        guard let vertexBuffer = upload(vertices) else {
             Log.err("RenderBackend error: _makeBuffer failed.")
             return nil
         }

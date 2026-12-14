@@ -68,11 +68,9 @@ struct RBImageDraw {
         guard case let .texture(resource) = image.image.contents,
               let texture = backend.prepareImageTexture(resource),
               let bindings = resources.makeImageBindingSet(texture.gpuTexture, interpolation: image.image.interpolation),
-              let pipeline = resources.renderState(frame: backend.renderFrame, shader: .imageCoverageMask,
-                colorFormat: pass.colorFormat, depthFormat: pass.depthFormat,
-                blendState: .opaque, sampleCount: pass.sampleCount),
-              let depth = resources.depthStencilState(.ignore),
-              let vertices = backend.uploadBufferArena.copy(vertices) else { return false }
+              let pipeline = backend.pipeline(for: pass, shader: .imageCoverageMask, blendState: .opaque),
+              let depth = backend.depthStencilState(.ignore),
+              let vertices = backend.upload(vertices) else { return false }
         let frame = backend.renderFrame
         let indexDraws = frame.device.primitiveIndexDraws(hasInnerMesh: hasInnerMesh)
         for draw in indexDraws { _ = frame.bufferID(draw.region.resource) }

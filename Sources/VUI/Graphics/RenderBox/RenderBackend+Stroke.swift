@@ -65,7 +65,7 @@ extension RenderBackend {
         switch paint {
         case let .gradient(value, geometry):
             painted = encodeGradient(renderPass: input, paint: value, geometry: geometry,
-                stencil: .ignore, blendState: .opaque, bounds: .null, coordinates: coordinates)
+                stencil: .ignore, blendState: .opaque, bounds: .null, coordinates: coordinates) == .encoded
         case let .constantGradient(vertices):
             painted = encodeDrawCommand(renderPass: input, shader: .solidColor, stencil: .ignore,
                 vertices: vertices, texture: nil, blendState: .opaque)
@@ -132,18 +132,14 @@ extension RenderBackend {
         let viewport = coordinates.viewport
         let contentScaleFactor = coordinates.contentScaleFactor
         guard renderPass.sampleCount == 1, points.count >= 4,
-              let depth = deviceResources.depthStencilState(smooth ? .ignore : .makeStroke),
-              let linesState = deviceResources.renderState(frame: renderFrame,
-                shader: smooth ? .strokeLinesSmooth : .strokeLines, colorFormat: renderPass.colorFormat,
-                depthFormat: renderPass.depthFormat,
-                blendState: smooth ? .lighten : BlendState(writeMask: []),
-                sampleCount: 1) else { return false }
+              let depth = depthStencilState(smooth ? .ignore : .makeStroke),
+              let linesState = pipeline(for: renderPass,
+                                        shader: smooth ? .strokeLinesSmooth : .strokeLines,
+                                        blendState: smooth ? .lighten : BlendState(writeMask: [])) else { return false }
         let hasJoins = points.contains { $0.join == 0 || $0.join == 2 || $0.join == -2 }
-        let joinsState = hasJoins ? deviceResources.renderState(frame: renderFrame,
-                shader: smooth ? .strokeJoinsSmooth : .strokeJoins, colorFormat: renderPass.colorFormat,
-                depthFormat: renderPass.depthFormat,
-                blendState: smooth ? .lighten : BlendState(writeMask: []),
-                sampleCount: 1) : nil
+        let joinsState = hasJoins ? pipeline(for: renderPass,
+                                             shader: smooth ? .strokeJoinsSmooth : .strokeJoins,
+                                             blendState: smooth ? .lighten : BlendState(writeMask: [])) : nil
         guard !hasJoins || joinsState != nil else { return false }
         func packed(_ point: RBStroke.LinePoint) -> SIMD4<Float> {
             SIMD4(point.position.x, point.position.y, point.radius, Float(point.join))
@@ -156,9 +152,9 @@ extension RenderBackend {
             StrokeInstance(previous: packed(points[index]), anchor: packed(points[index + 1]),
                            next: packed(points[index + 2]), following: .zero)
         } : []
-        let joinBuffer = hasJoins ? uploadBufferArena.copy(joins) : nil
+        let joinBuffer = hasJoins ? upload(joins) : nil
         guard !hasJoins || joinBuffer != nil,
-              let lineBuffer = uploadBufferArena.copy(lines) else { return false }
+              let lineBuffer = upload(lines) else { return false }
         let frame = renderFrame
         let indexBuffer = frame.device.indexRegions[2]
         _ = frame.bufferID(indexBuffer.resource)
@@ -722,22 +718,19 @@ extension RenderBackend {
 
         if vertexData.count < 3 { return false }
 
-        guard let vertexBuffer = self.uploadBufferArena.copy(vertexData) else {
+        guard let vertexBuffer = self.upload(vertexData) else {
             Log.err("GraphicsContext error: _makeBuffer failed.")
             return false
         }
 
         // pipeline states for generate polygon winding numbers
-        guard let pipelineState = deviceResources.renderState(frame: renderFrame,
-            shader: .stencil,
-            colorFormat: renderPass.colorFormat,
-            depthFormat: renderPass.depthFormat,
-            blendState: BlendState(writeMask: []),
-            sampleCount: renderPass.sampleCount) else {
+        guard let pipelineState = pipeline(for: renderPass,
+                                           shader: .stencil,
+                                           blendState: BlendState(writeMask: [])) else {
             Log.err("GraphicsContext error: deviceResources.renderState failed.")
             return false
         }
-        guard let depthState = deviceResources.depthStencilState(.makeStroke) else {
+        guard let depthState = depthStencilState(.makeStroke) else {
             Log.err("GraphicsContext error: deviceResources.depthStencilState failed.")
             return false
         }

@@ -25,7 +25,7 @@ extension RenderBackend {
         case let .primitive(primitive, transform, clipBounds, mayDiscardAlpha):
             encoded = encodePrimitive(renderPass: pass, primitive: primitive,
                 transform: transform, clipBounds: clipBounds,
-                mayDiscardAlpha: mayDiscardAlpha, coordinates: coordinates)
+                mayDiscardAlpha: mayDiscardAlpha, coordinates: coordinates).succeeded
         case let .image(frame, textureFrame, inverted):
             let sampler = inverted ? commandBuffer.device.makeSamplerState(descriptor:
                 SamplerDescriptor(addressModeU: .clampToZero, addressModeV: .clampToZero,

@@ -245,7 +245,7 @@ extension GraphicsContext {
                 options: gradient.options, stencil: .ignore, blendState: .opaque,
                 bounds: CGRect(x: CGFloat(local.origin.x), y: CGFloat(local.origin.y),
                                width: CGFloat(local.size.x), height: CGFloat(local.size.y)),
-                constantColor: gradient.constantColor, paintOpacity: Float(drawing.opacity))
+                constantColor: gradient.constantColor, paintOpacity: Float(drawing.opacity)) == .encoded
         } else {
             painted = drawing.encodeShadingBoxCommand(
                 renderPass: pass,
@@ -589,7 +589,7 @@ extension GraphicsContext {
                 texture: nil, blendState: blendState)
         case let .tiledImage(image, origin, sourceRect, scale):
             return encodeRepeatedImage(renderPass: renderPass, image: image, origin: origin,
-                sourceRect: sourceRect, scale: scale, stencil: stencil, blendState: blendState)
+                sourceRect: sourceRect, scale: scale, stencil: stencil, blendState: blendState).succeeded
         case let .fillImage(image):
             return encodeImagePaint(renderPass: renderPass, image: image,
                                     stencil: stencil, blendState: blendState)
@@ -607,7 +607,7 @@ extension GraphicsContext {
             return encodeGradient(renderPass: renderPass,
                                   gradient: gradient, geometry: geometry, options: options,
                                   stencil: stencil, blendState: blendState,
-                                  bounds: coversViewport ? .null : bounds)
+                                  bounds: coversViewport ? .null : bounds) == .encoded
         case let .gradient(gradient, geometry, options):
             if let color = gradient.constantColor {
                 return encodeResolvedShadingBoxCommand(
@@ -627,7 +627,7 @@ extension GraphicsContext {
                                   options: options,
                                   stencil: stencil,
                                   blendState: blendState,
-                                  bounds: coversViewport ? .null : bounds)
+                                  bounds: coversViewport ? .null : bounds) == .encoded
         case let .style(style):
             let value: Shading?
             switch style.fill {

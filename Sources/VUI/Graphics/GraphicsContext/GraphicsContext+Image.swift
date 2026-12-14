@@ -209,7 +209,14 @@ extension GraphicsContext {
                 return
             }
         }
-        if drawCompositedImage(image, rect: rect, style: style, paint: preparedPaint) { return }
+        if let result = drawCompositedImage(image, rect: rect, style: style, paint: preparedPaint) {
+            switch result {
+            case .encoded: recordContentBounds(rect)
+            case .failed: contentBoundsState.hasFailedPaint = true
+            case .empty: break
+            }
+            return
+        }
         if storage.state.pointee.style != nil, drawWithExtendedFilterInput(
             bounds: rect,
             minimumScale: image.hasRasterSource && image.image.interpolation == .low
@@ -248,10 +255,13 @@ extension GraphicsContext {
                 drawing = receiving
             }
 
-            guard let prepared = drawing.prepareImage(image, rect: rect, paint: preparedPaint) else { return }
+            guard let prepared = drawing.prepareImage(image, rect: rect, paint: preparedPaint) else {
+                contentBoundsState.hasFailedPaint = true
+                return
+            }
             if let renderPass = drawing.beginRenderPass(enableStencil: false) {
                 // Hard and smooth images share the prepared paint coordinates.
-                guard drawing.encodeImagePrimitive(
+                let result = drawing.encodeImagePrimitive(
                     renderPass: renderPass,
                     image: image,
                     source: prepared,
@@ -262,12 +272,12 @@ extension GraphicsContext {
                         return BackendColor(tint.x, tint.y, tint.z, tint.w)
                     } ?? image.premultipliedTintColor(in: environment,
                         colorSpace: drawing.renderTargets.colorSpace),
-                    usesImageAlpha: preparedPaint?.usesImageAlpha) == .encoded
-                else {
-                    renderPass.end()
+                    usesImageAlpha: preparedPaint?.usesImageAlpha)
+                renderPass.end()
+                guard result == .encoded else {
+                    if result == .failed { contentBoundsState.hasFailedPaint = true }
                     return
                 }
-                renderPass.end()
                 let coverage: SourceCoverage
                 if needsSourceCoverage, style.isAntialiased,
                    var primitive = FilledPrimitive(
@@ -686,7 +696,7 @@ extension GraphicsContext {
         if image.coordinateMode == 2 {
             return encodeRepeatedImage(renderPass: renderPass, image: image.image, origin: .zero,
                 sourceRect: image.window.cgRect, scale: 1, stencil: stencil,
-                blendState: blendState, imagePaint: image)
+                blendState: blendState, imagePaint: image).succeeded
         }
         guard case let .texture(resource) = image.image.contents,
               let prepared = drawingBackend.prepareImageTexture(resource) else { return contentBoundsState.rejectPaint() }
@@ -726,7 +736,11 @@ extension GraphicsContext {
                              origin: CGPoint, sourceRect: CGRect, scale: CGFloat,
                              stencil: _Stencil, blendState: BlendState,
                              primitive: FilledPrimitive? = nil,
-                             imagePaint: RBFill.Image? = nil) -> Bool {
+                             imagePaint: RBFill.Image? = nil) -> RenderBackend.PaintResult {
+        func fail() -> RenderBackend.PaintResult {
+            contentBoundsState.hasFailedPaint = true
+            return .failed
+        }
         let prepared: RBTexture?
         if case let .texture(bitmap) = image.contents {
             prepared = drawingBackend.prepareImageTexture(bitmap)
@@ -735,14 +749,14 @@ extension GraphicsContext {
                 context.draw(ResolvedImage(resolved: image, baseline: 0),
                              in: CGRect(origin: .zero, size: image.size))
             }
-            guard let bitmap else { return contentBoundsState.rejectPaint() }
+            guard let bitmap else { return fail() }
             prepared = drawingBackend.prepareImageTexture(bitmap)
         } else {
-            return contentBoundsState.rejectPaint()
+            return fail()
         }
-        guard let prepared else { return contentBoundsState.rejectPaint() }
+        guard let prepared else { return fail() }
         let texture = prepared.gpuTexture
-        guard texture != nil || deviceResources.device.features.contains(.nullResourceBindings) else { return contentBoundsState.rejectPaint() }
+        guard texture != nil || deviceResources.device.features.contains(.nullResourceBindings) else { return fail() }
 
         // Keep the source rectangle in image coordinates. Its origin also
         // changes the image-to-user translation before periodic sampling.
@@ -795,15 +809,15 @@ extension GraphicsContext {
         var primitiveConstants: Data?
         var capsulePlane: RBCapsuleCoveragePlane?
         if let primitive {
-            guard valid else { return contentBoundsState.rejectPaint() }
+            guard valid else { return fail() }
             let pixels = CGAffineTransform(scaleX: CGFloat(primitive.aspect), y: 1)
                 .concatenating(transform)
                 .concatenating(CGAffineTransform(translationX: contentOffset.x, y: contentOffset.y))
                 .concatenating(CGAffineTransform(scaleX: contentScaleFactor, y: contentScaleFactor))
                 .concatenating(CGAffineTransform(translationX: viewport.minX, y: viewport.minY))
             guard let lowering = primitive.lowering(pixelTransform: pixels, clipBounds: viewport),
-                  (1...11).contains(lowering.kind), lowering.mode <= 1 else { return contentBoundsState.rejectPaint() }
-            if lowering.drawBounds.isEmpty { return true }
+                  (1...11).contains(lowering.kind), lowering.mode <= 1 else { return .unsupported }
+            if lowering.drawBounds.isEmpty { return .empty }
             let matrix = lowering.pixelTransform ?? pixels
             let sx = Float(2 / viewport.width), sy = Float(-2 / viewport.height)
             let x = Float(matrix.tx.addingProduct(matrix.a, lowering.frame.minX)
@@ -874,11 +888,11 @@ extension GraphicsContext {
         }
         let shader: _Shader = primitive == nil ? .tiledImage :
             capsulePlane == nil ? .tiledImagePrimitive : .tiledImageCapsule
-        guard let renderState = deviceResources.renderState(frame: drawingBackend.renderFrame, shader: shader,
-                  colorFormat: renderPass.colorFormat, depthFormat: renderPass.depthFormat,
-                  blendState: blendState, sampleCount: renderPass.sampleCount),
-              let depth = deviceResources.depthStencilState(stencil),
-              let vertexBuffer = primitive == nil ? makeBuffer(vertices) : makeBuffer(primitiveVertices) else { return contentBoundsState.rejectPaint() }
+        guard let renderState = drawingBackend.pipeline(for: renderPass,
+                                                        shader: shader,
+                                                        blendState: blendState),
+              let depth = drawingBackend.depthStencilState(stencil),
+              let vertexBuffer = primitive == nil ? makeBuffer(vertices) : makeBuffer(primitiveVertices) else { return fail() }
         for draw in primitiveIndexDraws {
             _ = drawingBackend.renderFrame.bufferID(draw.region.resource)
         }
@@ -909,10 +923,10 @@ extension GraphicsContext {
         }
         if let samples = capsulePlane?.samples {
             guard let slice = samples.withUnsafeBytes({
-                uploadBufferArena.copyTransport($0, alignment: 256)
+                drawingBackend.upload($0, alignment: 256, transport: true)
             }), let binding = deviceResources.device.makeShaderBindingSet(layout: .init(bindings: [
                 .init(binding: 0, type: .storageBuffer, arrayLength: 1)
-            ])) else { return contentBoundsState.rejectPaint() }
+            ])) else { return fail() }
             binding.setBuffer(slice.buffer, offset: slice.offset,
                               length: samples.count * MemoryLayout<UInt32>.stride, binding: 0)
             encoder.setResource(binding, index: 1)
@@ -954,7 +968,7 @@ extension GraphicsContext {
             encoder.draw(vertexStart: 0, vertexCount: vertices.count,
                          instanceCount: 1, baseInstance: 0)
         }
-        return true
+        return .encoded
     }
 
     @discardableResult

@@ -199,6 +199,12 @@ extension GraphicsContext {
         let extent = CGRect(x: floor(requested.minX), y: floor(requested.minY),
             width: ceil(requested.maxX) - floor(requested.minX),
             height: ceil(requested.maxY) - floor(requested.minY))
+        // Once the expanded receiver is selected, a failed copy or allocation
+        // must not expose the enclosing layer's initial clear as output.
+        var published = false
+        defer {
+            if !published { contentBoundsState.hasFailedPaint = true }
+        }
         guard [extent.minX, extent.minY, extent.width, extent.height].allSatisfy(\.isFinite),
               extent.width > 0, extent.height > 0,
               extent.width < CGFloat(Int32.max), extent.height < CGFloat(Int32.max) else {
@@ -269,13 +275,14 @@ extension GraphicsContext {
                 .offsetBy(dx: -extent.minX, dy: -extent.minY)
         }
         content(expanded)
-        let texture = expanded.backdrop
+        guard let texture = layerOutput(expanded) else { return true }
         if expanded.colorFormat == .rgba16Float && !preserveExtendedColor() { return true }
 
         if drawingBackend.publishBackdrop(texture,
             viewport: viewport, frame: frame,
             transform: CGAffineTransform.identity.concatenating(viewTransform),
             textureFrame: viewport.offsetBy(dx: -extent.minX, dy: -extent.minY)) {
+            published = true
             contentBoundsState.bounds = contentBoundsState.bounds.union(expanded.contentBoundsState.bounds)
             contentBoundsState.compositableBounds = contentBoundsState.compositableBounds.union(expanded.contentBoundsState.compositableBounds)
             contentBoundsState.hasCompositableContent = contentBoundsState.hasCompositableContent ||

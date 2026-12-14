@@ -162,11 +162,9 @@ struct RBPrimitiveColorDraw {
         }
         let blend = blendState ?? (backend.deviceResources.primitiveOutputUsesFloat16
             ? .premultipliedAlphaBlend : .opaque)
-        guard let pipelineState = backend.deviceResources.renderState(frame: frame, shader: shader,
-                  colorFormat: pass.colorFormat, depthFormat: pass.depthFormat,
-                  blendState: blend, sampleCount: pass.sampleCount),
-              let depth = backend.deviceResources.depthStencilState(.ignore),
-              let vertexBuffer = backend.uploadBufferArena.copy(vertices) else { return false }
+        guard let pipelineState = backend.pipeline(for: pass, shader: shader, blendState: blend),
+              let depth = backend.depthStencilState(.ignore),
+              let vertexBuffer = backend.upload(vertices) else { return false }
         for draw in indexDraws { _ = frame.bufferID(draw.region.resource) }
         let encoder = pass.encoder
         if let rasterViewport { RBPrimitiveRaster.setViewport(rasterViewport, on: encoder) }
