@@ -100,6 +100,92 @@ final class RBFrameCompletionOrderTests: XCTestCase {
     }
 
     @MainActor
+    func testDiscardedUploadsAreReusableWithoutInventingACompletion() async throws {
+        try await withGraphicsTestDeviceContext { graphics in
+            let queue = try XCTUnwrap(graphics.renderQueue())
+            let owner = RBDevice(device: graphics.device)
+            let device = owner.rbDevice
+            // Keep an older recording live. Its storage must remain pinned even
+            // when later frames from the same logical device are abandoned.
+            let commands = try XCTUnwrap(queue.makeCommandBuffer())
+            let pinned = RBRenderFrame(device: device, commandBuffer: commands)
+            let first = try XCTUnwrap(pinned.allocateBufferRegion(length: 64, alignment: 4))
+            func discard() throws -> ObjectIdentifier {
+                let frame = RBRenderFrame(device: device, commandBuffer: try XCTUnwrap(queue.makeCommandBuffer()))
+                let region = try XCTUnwrap(frame.allocateBufferRegion(length: 64, alignment: 4))
+                XCTAssertFalse(region.resource === first.resource)
+                frame.endEncoding()
+                return ObjectIdentifier(region.resource)
+            }
+            var buffers = Set<ObjectIdentifier>()
+            for _ in 0..<32 {
+                buffers.insert(try discard())
+            }
+            device.withQueueContext {
+                device.recycleBuffers()
+                XCTAssertEqual(buffers.count, 1)
+                XCTAssertEqual(device.allocatedBufferBytes, 2 * device.sharedBufferCapacity)
+                XCTAssertEqual(device.busyBuffers.count, 1)
+                XCTAssertEqual(device.completedBufferFrameID, 0)
+            }
+            try XCTUnwrap(commands.makeCopyCommandEncoder()).endEncoding()
+            try submit(commands)
+            XCTAssertEqual(device.completedBufferFrameID, pinned.frameID)
+            withExtendedLifetime((owner, pinned)) {}
+        }
+    }
+
+    @MainActor
+    func testRetiredUploadsDoNotWaitForAnUnrelatedOlderRecording() async throws {
+        try await withGraphicsTestDeviceContext { graphics in
+            let queue = try XCTUnwrap(graphics.renderQueue())
+            let owner = RBDevice(device: graphics.device)
+            let device = owner.rbDevice
+            let first = try XCTUnwrap(queue.makeCommandBuffer())
+            let pinned = RBRenderFrame(device: device, commandBuffer: first)
+            let pending = try XCTUnwrap(pinned.allocateBufferRegion(length: 64, alignment: 4))
+
+            func upload(submitCommands: Bool) throws -> RBBuffer {
+                let commands = submitCommands ? try XCTUnwrap(queue.makeCommandBuffer()) : nil
+                let frame = RBRenderFrame(device: device, commandBuffer: commands)
+                let region = try XCTUnwrap(frame.allocateBufferRegion(length: 64, alignment: 4))
+                let resource = region.resource
+                XCTAssertFalse(resource === pending.resource)
+                if let commands {
+                    try XCTUnwrap(commands.makeCopyCommandEncoder()).endEncoding()
+                    try submit(commands)
+                    // A completed recording is still resubmittable.
+                    device.withQueueContext {
+                        _ = device.recycleBuffers()
+                        XCTAssertEqual(device.busyBuffers.count, 2)
+                    }
+                }
+                return resource
+            }
+
+            for submitted in [true, false] {
+                let resource = try upload(submitCommands: submitted)
+                // The completion signal can arrive before the backend drops
+                // its final command reference.
+                let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+                while device.withQueueContext({ resource.ownerCount > 1 }), ContinuousClock.now < deadline {
+                    Thread.sleep(forTimeInterval: 0.001)
+                }
+                device.withQueueContext {
+                    XCTAssertEqual(resource.ownerCount, 1)
+                    _ = device.recycleBuffers()
+                    XCTAssertEqual(device.busyBuffers.count, 1)
+                    XCTAssertEqual(resource.frameID, 0)
+                    XCTAssertEqual(device.completedBufferFrameID, 0)
+                }
+            }
+            try XCTUnwrap(first.makeCopyCommandEncoder()).endEncoding()
+            try submit(first)
+            withExtendedLifetime((owner, pinned)) {}
+        }
+    }
+
+    @MainActor
     func testDiscardedRecordingClosesItsOutstandingCollectionBoundary() async throws {
         try await withGraphicsTestDeviceContext { graphics in
             let queue = try XCTUnwrap(graphics.renderQueue())

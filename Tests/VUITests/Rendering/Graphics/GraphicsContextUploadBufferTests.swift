@@ -334,6 +334,7 @@ final class GraphicsContextUploadBufferTests: XCTestCase {
             frame = nil
             device.completeFrame(id)
             device.recycleBuffers(now: 1000)
+            XCTAssertEqual(device.freeBuffers.first?.owner?.resource.age, 1000)
             var next = UInt32.max
             device.pruneBuffers(now: 1002, nextCollection: &next)
             gpu.metrics[0].restorationFails = true
@@ -433,7 +434,14 @@ final class GraphicsContextUploadBufferTests: XCTestCase {
         frame = nil
         // The pool outlives Frame; the borrowed region owns neither resource.
         XCTAssertEqual(buffer?.ownerCount, 1)
-        owner.rbDevice.withQueueContext { owner.rbDevice.busyBuffers.removeAll() }
+        owner.rbDevice.withQueueContext {
+            // The collector may already have moved this CPU-only frame's
+            // storage. Drain it explicitly before checking the borrowed view.
+            owner.rbDevice.recycleBuffers()
+            XCTAssertEqual(owner.rbDevice.busyBuffers.count, 0)
+            XCTAssertEqual(owner.rbDevice.freeBuffers.count, 1)
+            owner.rbDevice.freeBuffers.removeAll()
+        }
         XCTAssertNil(buffer)
         XCTAssertTrue(device.metrics[0].released)
         withExtendedLifetime(region) {}
@@ -934,7 +942,14 @@ extension GraphicsContextUploadBufferTests {
         XCTAssertNotNil(weakBuffer)
         frame = nil
         XCTAssertEqual(weakBuffer?.ownerCount, 1)
-        owner.rbDevice.withQueueContext { owner.rbDevice.busyBuffers.removeAll() }
+        owner.rbDevice.withQueueContext {
+            // The collector may already have moved this CPU-only frame's
+            // storage. Drain it explicitly before checking the borrowed view.
+            owner.rbDevice.recycleBuffers()
+            XCTAssertEqual(owner.rbDevice.busyBuffers.count, 0)
+            XCTAssertEqual(owner.rbDevice.freeBuffers.count, 1)
+            owner.rbDevice.freeBuffers.removeAll()
+        }
         XCTAssertNil(weakBuffer)
         XCTAssertTrue(gpu.metrics[0].released)
         // Keep borrowed values alive without dereferencing their retired owner.

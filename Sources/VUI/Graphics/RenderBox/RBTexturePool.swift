@@ -119,24 +119,9 @@ extension RBDevice.Device {
 
     func pruneTextures(completed: UInt32, now: UInt32, nextCollection: inout UInt32) {
         dispatchPrecondition(condition: .onQueue(queue))
-        while let node = texturePool.first {
-            let texture = node.owner!.resource
-            if Int32(bitPattern: texture.frameID &- completed) > 0 { break }
-            let threshold = now &- (texture.allocatedSize == 0 || texturePool.bytes > 134_217_728 ? 30 : 600)
-            if texture.age > threshold {
-                nextCollection = min(nextCollection, texture.age &- threshold)
-                break
-            }
-            _ = texturePool.remove(node)
-        }
-        let threshold = now &- 2
-        var node = texturePool.first
-        while let entry = node {
-            let texture = entry.owner!.resource
-            if Int32(bitPattern: texture.frameID &- completed) > 0 { break }
-            if texture.age <= threshold { texture.makeVolatileIfUnrecorded() }
-            else { nextCollection = min(nextCollection, texture.age &- threshold) }
-            node = entry.next
+        texturePool.pruneCompletedPrefix(completed: completed, now: now,
+                                         nextCollection: &nextCollection) {
+            $0.allocatedSize == 0
         }
     }
 }

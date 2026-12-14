@@ -91,24 +91,7 @@ extension RBDevice.Device {
 
     func pruneHeaps(completed: UInt32, now: UInt32, nextCollection: inout UInt32) {
         dispatchPrecondition(condition: .onQueue(queue))
-        while let node = heapPool.first {
-            let heap = node.owner!.resource
-            if Int32(bitPattern: heap.frameID &- completed) > 0 { break }
-            let threshold = now &- (heapPool.bytes > 134_217_728 ? 30 : 600)
-            if heap.age > threshold {
-                nextCollection = min(nextCollection, heap.age &- threshold)
-                break
-            }
-            _ = heapPool.remove(node)
-        }
-        let threshold = now &- 2
-        var node = heapPool.first
-        while let entry = node {
-            let heap = entry.owner!.resource
-            if Int32(bitPattern: heap.frameID &- completed) > 0 { break }
-            if heap.age <= threshold { heap.makeVolatileIfUnrecorded() }
-            else { nextCollection = min(nextCollection, heap.age &- threshold) }
-            node = entry.next
-        }
+        heapPool.pruneCompletedPrefix(completed: completed, now: now,
+                                      nextCollection: &nextCollection)
     }
 }

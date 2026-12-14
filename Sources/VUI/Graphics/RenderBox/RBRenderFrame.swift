@@ -13,6 +13,7 @@ final class RBRenderFrame {
         let device: RBDevice.Device
         let frameID: UInt32
         var textureResidencies: [ObjectIdentifier: RBResource.RecordingResidency] = [:]
+        var sharedBuffers: [RBBuffer.Owner] = []
 
         init(device: RBDevice.Device, frameID: UInt32) {
             self.device = device
@@ -21,7 +22,19 @@ final class RBRenderFrame {
 
         func completed() { device.completeFrame(frameID) }
 
-        deinit { device.releaseFrameRecording(frameID) }
+        deinit {
+            device.releaseFrameRecording(frameID)
+            guard !sharedBuffers.isEmpty else { return }
+            // The last recording owner retires both discarded and completed
+            // commands, even if an older frame still holds the frontier back.
+            // A later registration must keep its own stamp.
+            device.withQueueContext {
+                let age = RBDevice.Device.currentAge
+                for owner in sharedBuffers where owner.resource.frameID == frameID {
+                    owner.resource.setFrameID(0, age: age)
+                }
+            }
+        }
     }
 
     private final class CurrentKey: @unchecked Sendable {}
@@ -157,7 +170,13 @@ final class RBRenderFrame {
         let snapshot = buffers.snapshot
         for index in 1..<snapshot.count {
             if let resource = snapshot[index]?.takeRetainedValue() {
-                resource.withRecyclingContext { resource.releaseOwner() }
+                resource.withRecyclingContext {
+                    // CPU-only frames have no recording to retire their use.
+                    if recording == nil && resource.isShared && resource.frameID == frameID {
+                        resource.setFrameID(0, age: RBDevice.Device.currentAge)
+                    }
+                    resource.releaseOwner()
+                }
             }
         }
     }
@@ -178,13 +197,10 @@ final class RBRenderFrame {
             if buffer.index == 0 {
                 buffer.retainOwner()
                 buffer.index = UInt32(buffers.append(.passRetained(buffer)))
-                if buffer.isShared, let commandBuffer {
+                if buffer.isShared, let recording {
                     // Completed portable commands can be submitted again. Their
                     // separate storage owner retires only with the recording.
-                    // This lease only pins storage. Its final release is
-                    // serialized by the resource's recycling context.
-                    let recording = UnsafeSendableBox(RBBuffer.Owner(buffer))
-                    commandBuffer.addCompletedHandler { _ in withExtendedLifetime(recording) {} }
+                    recording.sharedBuffers.append(RBBuffer.Owner(buffer))
                 }
             }
             if command && commandBufferIndices[buffer.index] == nil {

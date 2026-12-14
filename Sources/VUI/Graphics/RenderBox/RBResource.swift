@@ -89,7 +89,10 @@ class RBResource {
     }
 
     func setFrameID(_ frameID: UInt32, age: UInt32) {
-        guard self.frameID != frameID else { return }
+        // Zero denotes an unregistered resource. Retiring a recording and
+        // entering the free pool are distinct transitions even if both
+        // clear the stamp. Expiration starts at free-list insertion.
+        guard frameID == 0 || self.frameID != frameID else { return }
         self.frameID = frameID
         self.age = age
         index = 0

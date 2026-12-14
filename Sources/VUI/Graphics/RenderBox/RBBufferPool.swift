@@ -50,8 +50,10 @@ extension RBDevice.Device {
         var node = busyBuffers.first
         while let entry = node {
             let buffer = entry.owner!.resource
-            if Int32(bitPattern: buffer.frameID &- completed) > 0 { break }
             node = entry.next
+            // A discarded recording can retire out of order, even while an
+            // earlier command buffer still awaits its first submission.
+            if buffer.frameID != 0 && Int32(bitPattern: buffer.frameID &- completed) > 0 { continue }
             // Completion retires one submission, not a reusable recording or
             // a still-live Frame. Keep its storage pinned without obstructing
             // later completed recordings that have released their owners.
