@@ -22,7 +22,7 @@ struct FragmentInput
     [[vk::location(0)]] float2 position : TEXCOORD0;
     [[vk::location(1)]] float4 color : COLOR0;
 #endif
-#if defined(AFFINE_IMAGE_COORDINATES) || defined(AXIS_CENTER_COVERAGE) || defined(STROKE_COVERAGE) || defined(STROKE_TILE_COORDINATES)
+#if defined(AFFINE_IMAGE_COORDINATES) || defined(AXIS_CENTER_COVERAGE) || defined(STROKE_COVERAGE) || defined(STROKE_TILE_COORDINATES) || defined(IMAGE_TILE_COORDINATES)
     float4 rasterPosition : SV_Position;
 #endif
 };
@@ -73,6 +73,14 @@ struct Constants
     float windowY;
     float windowWidth;
     float windowHeight;
+#ifdef IMAGE_TILE_COORDINATES
+    int originU;
+    int originV;
+    int stepU;
+    int stepV;
+    int exponentU;
+    int exponentV;
+#endif
 #endif
 };
 [[vk::push_constant]] ConstantBuffer<Constants> constants;

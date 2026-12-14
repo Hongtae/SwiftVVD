@@ -65,26 +65,3 @@ struct ImageTextureMapping {
             ? 2 : repeats ? 1 : 0
     }
 }
-
-extension GraphicsContext {
-    func imagePaintTransform(_ imageToUser: CGAffineTransform) -> CGAffineTransform {
-        let clipToPixel = RBAffineTransform.clipToPixels(in: viewport)
-        let pixelTransform = transform.concatenating(viewTransform.concatenating(clipToPixel))
-        let value = imageToUser.concatenating(pixelTransform)
-        let determinant = value.a * value.d - value.b * value.c
-        let inverse: CGAffineTransform
-        if determinant != 0 {
-            let reciprocal = 1 / determinant
-            let a = value.d * reciprocal, b = value.b * reciprocal
-            let c = value.c * reciprocal, d = value.a * reciprocal
-            inverse = CGAffineTransform(a: a, b: -b, c: -c, d: d,
-                tx: (-value.tx * a).addingProduct(c, value.ty),
-                ty: (-value.ty * d).addingProduct(b, value.tx))
-        } else {
-            // A singular paint keeps its complete matrix, including translation.
-            inverse = value
-        }
-        return clipToPixel.concatenating(inverse)
-    }
-
-}

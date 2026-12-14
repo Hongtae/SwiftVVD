@@ -270,7 +270,9 @@ extension GraphicsContext {
             guard image.maskColor == nil else { return nil }
             return (image, origin, sourceRect, scale, nil)
         case let .resolved(.fillImage(paint)):
-            return (paint.image, .zero, CGRect(x: 0, y: 0, width: 1, height: 1), 1, paint)
+            let window = paint.coordinateMode == 2 ? paint.window.cgRect
+                : CGRect(x: 0, y: 0, width: 1, height: 1)
+            return (paint.image, .zero, window, 1, paint)
         default: return nil
         }
     }

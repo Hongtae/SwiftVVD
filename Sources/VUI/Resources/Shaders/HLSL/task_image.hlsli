@@ -14,6 +14,10 @@
 #define IMAGE_HARD_HALF_THRESHOLD
 #endif
 #define IMAGE_PAINT
+#if defined(RASTER_IMAGE_COORDINATES) || defined(IMAGE_PAINT_ONLY)
+#define IMAGE_TILE_COORDINATES
+#include "primitive_tile_center.hlsli"
+#endif
 #define primitive_color task_image_shape
 #include "primitive_color.rte16.p16c.frag.hlsl"
 
@@ -69,8 +73,21 @@ half4 taskImageColor(FragmentInput input)
     }
 #endif
     if (constants.imageFlags & tiledCoordinates)
+    {
+#ifdef IMAGE_TILE_COORDINATES
+        if (constants.imageFlags & (1u << 9))
+        {
+            int2 center = (int2(input.rasterPosition.xy) & 31) * 2 + 1;
+            if (constants.imageFlags & (1u << 10)) center = center.yx;
+            int2 value = int2(constants.originU, constants.originV)
+                       + int2(constants.stepU, constants.stepV) * center;
+            coordinate = float2(tileCenter(value.x, constants.exponentU),
+                                tileCenter(value.y, constants.exponentV));
+        }
+#endif
         coordinate = mad(frac(coordinate), float2(constants.windowWidth, constants.windowHeight),
             float2(constants.windowX, constants.windowY));
+    }
     half4 sampled;
     [branch] if ((constants.imageFlags & 128u) != 0)
         sampled = half4(sampleRGBA8Linear(imageTexture, coordinate));

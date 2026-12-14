@@ -104,7 +104,14 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         var rasterViewport: CGRect?
         var maskCoordinates: RBImageCoordinateMap?
         var indices = pass.device.primitiveIndexDraws(hasInnerMesh: draw.hasInnerMesh)
-        if blend.clipMode == 1, usesLinearFiltering, draw.hasHardRectangle, !draw.hasInnerMesh,
+        if fill.coordinateMode == 2, usesLinearFiltering, !coverageOnly,
+           let raster = RBPrimitiveRaster.tiledImageViewport(for: vertices, in: pass.viewport) {
+            for i in vertices.indices {
+                vertices[i].position = RBPrimitiveRaster.position(vertices[i].position,
+                    viewport: pass.viewport, rasterViewport: raster)
+            }
+            rasterViewport = raster
+        } else if blend.clipMode == 1, usesLinearFiltering, draw.hasHardRectangle, !draw.hasInnerMesh,
            let clipped = RBPrimitiveRaster.guardClippedQuad(vertices, in: pass.viewport) {
             let mask = RBImageCoordinateMap.inverseMask(clipped, in: pass.viewport)
             vertices = mask.vertices

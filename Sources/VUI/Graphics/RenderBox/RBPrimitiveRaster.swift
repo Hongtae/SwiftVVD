@@ -238,8 +238,33 @@ enum RBPrimitiveRaster {
             center + SIMD2(Double($0.position.0), Double($0.position.1)) * scale - origin
         }
         let paint = vertices.map { SIMD2(Double($0.color.0), Double($0.color.1)) }
+        return imagePaintPlanes(positions: positions, paint: paint)
+    }
+
+    // The shared index strip uses TR, TL, BR, BL. On an oblique primitive
+    // the submitted UVs were computed before the positions reached the
+    // framebuffer grid. Each triangle can cross a different repeat boundary.
+    static func obliqueImagePaintPlanes(for vertices: [_PrimitiveGradientVertex],
+                                        in viewport: CGRect, origin: SIMD2<Float>)
+        -> (first: ImagePaintPlane, second: ImagePaintPlane)? {
+        guard vertices.count == 4 else { return nil }
+        let edge = vertices[1].position - vertices[0].position
+        guard edge.x != 0, edge.y != 0 else { return nil }
+        let strip = [vertices[1], vertices[0], vertices[2], vertices[3]]
+        let positions = strip.map { vertex in
+            let point = snappedFramebufferPosition((vertex.position.x, vertex.position.y), in: viewport)
+            return SIMD2(Double(point.0), Double(point.1)) - SIMD2<Double>(origin)
+        }
+        let paint = strip.map { SIMD2<Double>($0.coordinate) }
+        guard let planes = imagePaintPlanes(positions: positions, paint: paint),
+              planes.count == 2 else { return nil }
+        return (planes[0], planes[1])
+    }
+
+    private static func imagePaintPlanes(positions: [SIMD2<Double>],
+                                         paint: [SIMD2<Double>]) -> [ImagePaintPlane]? {
         var planes: [ImagePaintPlane] = []
-        for first in 0 ..< (vertices.count - 2) {
+        for first in 0 ..< (positions.count - 2) {
             let a = positions[first + 1] - positions[first]
             let b = positions[first + 2] - positions[first]
             let area = a.x * b.y - a.y * b.x

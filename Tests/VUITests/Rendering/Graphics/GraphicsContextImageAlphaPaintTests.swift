@@ -3,9 +3,8 @@ import VVD
 import XCTest
 @testable import VUI
 
-final class GraphicsContextImageAlphaPaintTests: XCTestCase {
+final class GraphicsContextImageAlphaPaintTests: GraphicsDeviceTestCase {
     func testImageAlphaTintAndInheritedPaint() throws {
-        let device = try XCTUnwrap(makeGraphicsTestDeviceContext())
         let queue = try XCTUnwrap(device.renderQueue())
         let images: [VUI.Image] = try (0..<4).map { profile in
             let texture = try XCTUnwrap(VVD.Image(width: 4, height: 4, pixelFormat: .rgba8,

@@ -106,9 +106,10 @@ extension RBFill.Image {
         store(tint, at: 24)
         store(window.origin, at: 32)
         store(window.size, at: 40)
-        if RenderBackend.usesRGBA8LinearFiltering(texture.gpuTexture, interpolation: image.interpolation) {
-            // Carry the authored pixel-to-image map without rounding it at the
-            // plane vertices before the shader selects a repeat tile.
+        if RenderBackend.isSingleLevelRGBA8(texture.gpuTexture) {
+            // Both samplers need the same pixel-to-image map. Interpolating
+            // rounded vertex values can select the preceding texel at a
+            // nearest boundary or the opposite edge of a linear repeat.
             let rasterMatrix: [Float] = [
                 Float(inverse.x.x), Float(inverse.x.y), Float(inverse.y.x), Float(inverse.y.y),
                 Float(inverse.origin.x), Float(inverse.origin.y),

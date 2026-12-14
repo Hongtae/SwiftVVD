@@ -3,11 +3,15 @@ import VVD
 import XCTest
 @testable import VUI
 
-final class RBImagePathTaskTests: XCTestCase {
+final class RBImagePathTaskTests: GraphicsDeviceTestCase {
     private var retainedResources: RenderDeviceResources?
-    override func tearDownWithError() throws { retainedResources = nil }
     private let viewport = CGRect(x: 0, y: 0, width: 24, height: 24)
     private let affine = CGAffineTransform(a: 0.875, b: 0.125, c: -0.125, d: 1, tx: 2.5, ty: -1.25)
+
+    override func tearDown() async throws {
+        retainedResources = nil
+        try await super.tearDown()
+    }
 
     private final class BitmapProvider: AnyImageProviderBox, @unchecked Sendable {
         let image: GraphicsImage
@@ -68,7 +72,7 @@ final class RBImagePathTaskTests: XCTestCase {
     }
 
     func testPublicTiledImagePathAndReplay() throws {
-        let device = try makeGraphicsTestDeviceContext()
+        let device = try XCTUnwrap(self.device)
         let image = try bitmap(device: device)
         let lowImage = try bitmap(device: device, interpolation: .low)
         let url = try XCTUnwrap(Bundle.module.url(forResource: "image_path_task", withExtension: "zst"))
@@ -132,7 +136,7 @@ final class RBImagePathTaskTests: XCTestCase {
         }
     }
     func testPreparedOperandsOutliveSourceAndScopedPaint() throws {
-        let device = try makeGraphicsTestDeviceContext()
+        let device = try XCTUnwrap(self.device)
         let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
         let context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
             viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
@@ -202,6 +206,19 @@ final class RBImagePathTaskTests: XCTestCase {
             XCTAssertEqual(texture.texture.height, 4)
             let buffer = try XCTUnwrap(frameState.buffer(at: op.buffers[0].identifier))
             var actual = Data(bytes: buffer.contents.advanced(by: op.buffers[0].offset), count: 120)
+            if expected.scene & 4 == 0 {
+                // A pixel center on a texel boundary must have the same
+                // coordinate in the nearest and linear draws.
+                let map = stride(from: 84, to: 116, by: 4).map { index in
+                    actual.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: index, as: Float.self) }
+                }
+                XCTAssertEqual(map[0], 0.125)
+                XCTAssertEqual(map[1], 0)
+                XCTAssertEqual(map[2], 0)
+                XCTAssertEqual(map[3], 0.125)
+                XCTAssertEqual(map[6], 0)
+                XCTAssertEqual(map[7], 0)
+            }
             for index in 84..<116 { actual[index] = 0 }
             let hex = expected.globals
             let native = Data(stride(from: 0, to: hex.count, by: 2).map { offset in

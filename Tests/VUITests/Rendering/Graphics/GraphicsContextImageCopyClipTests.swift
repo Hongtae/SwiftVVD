@@ -11,6 +11,61 @@ final class GraphicsContextImageCopyClipTests: GraphicsDeviceTestCase {
         try await super.tearDown()
     }
 
+    func testPreparedTilePreservesSourceWindowAndColorAcrossReceivers() throws {
+        let queue = try XCTUnwrap(device.renderQueue())
+        var bytes: [UInt8] = []
+        for i in 0..<16 {
+            let red = UInt8(16 + (i % 4) * 64)
+            let green = UInt8(32 + (i / 4) * 48)
+            bytes.append(contentsOf: [red, green, 96, 255])
+        }
+        let texture = try XCTUnwrap(VVD.Image(width: 4, height: 4, pixelFormat: .rgba8,
+            data: Data(bytes)).makeTexture(commandQueue: queue))
+        var image = GraphicsImage(texture: texture, scale: 1)
+        image.interpolation = .low
+        let window = CGRect(x: 0.25, y: 0, width: 0.5, height: 0.75)
+        let tile = GraphicsContext.ResolvedShading.tiledImage(image, CGPoint(x: 1, y: 2), window, 2)
+        let paint = try XCTUnwrap(RBFill.Image.recording(.init(storage: .resolved(tile))))
+        let bounds = CGRect(x: 0, y: 0, width: 24, height: 16)
+
+        func render(_ shading: GraphicsContext.ResolvedShading, primitive: Bool) throws -> [UInt8] {
+            let commands = try XCTUnwrap(queue.makeCommandBuffer())
+            let context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+                viewport: bounds, contentOffset: .zero, contentScaleFactor: 1,
+                resolution: bounds.size, commandBuffer: commands))
+            retainedDeviceResources = context.deviceResources
+            do {
+                let pass = try XCTUnwrap(context.beginRenderPass(enableStencil: false, enableMSAA: false))
+                defer { pass.end() }
+                if primitive {
+                    let paint = try XCTUnwrap(context.lineStrokeImage(.init(storage: .resolved(shading))))
+                    let shape = try XCTUnwrap(FilledPrimitive(path: Path(bounds),
+                        color: Color.white.resolve(in: context.environment)))
+                    XCTAssertTrue(context.encodeRepeatedImage(renderPass: pass, image: paint.image,
+                        origin: paint.origin, sourceRect: paint.sourceRect, scale: paint.scale,
+                        stencil: .ignore, blendState: .opaque, primitive: shape, imagePaint: paint.paint).succeeded)
+                } else {
+                    XCTAssertTrue(context.encodeResolvedShadingBoxCommand(renderPass: pass, shading: shading,
+                        stencil: .ignore, blendState: .opaque, bounds: bounds, solidColorBounds: nil))
+                }
+            }
+            context.finish()
+            let done = expectation(description: "prepared tile")
+            commands.addCompletedHandler { _ in done.fulfill() }
+            XCTAssertNoThrow(try commands.commit())
+            wait(for: [done], timeout: 10)
+            return try readGraphicsRGBA8(context.sourceTexture, device: device)
+        }
+
+        for primitive in [false, true] {
+            let direct = try render(tile, primitive: primitive)
+            let prepared = try render(.fillImage(paint), primitive: primitive)
+            XCTAssertGreaterThan(Set(stride(from: 0, to: direct.count, by: 4).map { direct[$0] }).count, 1)
+            let maximum = zip(direct, prepared).map { abs(Int($0) - Int($1)) }.max()
+            XCTAssertLessThanOrEqual(try XCTUnwrap(maximum), 2, "primitive=\(primitive)")
+        }
+    }
+
     func testCopyChildCoverageBackdropAndSharedPaint() throws {
         let queue = try XCTUnwrap(device.renderQueue())
         let bytes = (0..<16).flatMap { index -> [UInt8] in

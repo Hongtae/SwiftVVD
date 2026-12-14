@@ -83,7 +83,7 @@ extension GraphicsContext {
         }
         let axisX = SIMD2(Float(frame.size.width * matrix.a), Float(frame.size.width * matrix.b))
         let axisY = SIMD2(Float(frame.size.height * matrix.c), Float(frame.size.height * matrix.d))
-        let imageMatrix = imagePaintTransform(RBFill.Image.imageTransform(image.image, in: rect))
+        let imageMatrix = drawingCoordinates.imagePaintTransform(RBFill.Image.imageTransform(image.image, in: rect))
         let unitWidth = lowering.expandedWidth * lowering.reciprocalHeight
         func vertex(_ x: Float, _ y: Float) -> _Vertex {
             let px = origin.0.addingProduct(y, axisY.x).addingProduct(x, axisX.x)

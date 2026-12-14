@@ -3,12 +3,13 @@ import VVD
 import XCTest
 @testable import VUI
 
-final class GraphicsContextTiledImageTests: XCTestCase {
-    private var device: GraphicsDeviceContext!
+final class GraphicsContextTiledImageTests: GraphicsDeviceTestCase {
     private var retainedDeviceResources: AnyObject?
 
-    override func setUpWithError() throws { device = try XCTUnwrap(makeGraphicsDeviceContext()) }
-    override func tearDownWithError() throws { retainedDeviceResources = nil; device = nil }
+    override func tearDown() async throws {
+        retainedDeviceResources = nil
+        try await super.tearDown()
+    }
 
     private final class BitmapProvider: AnyImageProviderBox, @unchecked Sendable {
         let image: GraphicsImage

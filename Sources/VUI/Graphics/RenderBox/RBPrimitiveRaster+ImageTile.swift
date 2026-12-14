@@ -83,6 +83,30 @@ extension RBPrimitiveRaster {
         tilePlanes(for: vertices, in: viewport, rounding: rounding, stroke: false)
     }
 
+    // Both indexed triangles share one set of paint constants. Keep the
+    // interpolated UVs if the strip needs two different rounded origins.
+    static func sharedImageTilePlane(for vertices: [_Vertex], in viewport: CGRect) -> ImageTilePlane? {
+        guard vertices.count == 4 else { return nil }
+        let strip = [vertices[1], vertices[0], vertices[2], vertices[3]]
+        guard let planes = imageTilePlanes(for: strip, in: viewport),
+              let first = planes.first, first == planes.last else { return nil }
+        return first
+    }
+
+    // Clip-space intersections introduce new endpoints before interpolation.
+    // Keep the original mesh and let the semantic scissor cut the image.
+    static func tiledImageViewport(for vertices: [_Vertex], in viewport: CGRect) -> CGRect? {
+        guard vertices.contains(where: { abs($0.position.0) > 1 || abs($0.position.1) > 1 })
+        else { return nil }
+        var bounds = viewport
+        for vertex in vertices {
+            let (x, y) = snappedFramebufferPosition(vertex.position, in: viewport)
+            guard x.isFinite, y.isFinite else { return nil }
+            bounds = bounds.union(CGRect(x: CGFloat(x), y: CGFloat(y), width: 0, height: 0))
+        }
+        return hardRectangleViewport(bounds: bounds, in: viewport)
+    }
+
     static func strokeTilePlane(for vertices: [_Vertex], in viewport: CGRect) -> ImageTilePlane? {
         guard vertices.count == 4 else { return nil }
         let strip = [vertices[1], vertices[0], vertices[2], vertices[3]]

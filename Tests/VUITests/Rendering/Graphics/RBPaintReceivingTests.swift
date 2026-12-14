@@ -6,8 +6,6 @@ import XCTest
 final class RBPaintReceivingTests: XCTestCase {
     private let viewport = CGRect(x: 0, y: 0, width: 24, height: 24)
     private let affine = CGAffineTransform(a: 0.875, b: 0.125, c: -0.125, d: 1, tx: 2.5, ty: -1.25)
-    private var retainedResources: RenderDeviceResources?
-    override func tearDownWithError() throws { retainedResources = nil }
 
     private final class BitmapProvider: AnyImageProviderBox, @unchecked Sendable {
         let image: GraphicsImage
@@ -170,8 +168,11 @@ final class RBPaintReceivingTests: XCTestCase {
         }
     }
 
-    func testImageCopiesRegisterTheSameResourceInEachReceivingHeap() throws {
-        let device = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testImageCopiesRegisterTheSameResourceInEachReceivingHeap() async throws {
+        let device = try await makeScopedGraphicsDevice()
+        var retainedResources: RenderDeviceResources?
+        defer { withExtendedLifetime(retainedResources) {} }
         let image = try bitmap(device: device)
         for scene in 0..<64 {
             let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
@@ -244,7 +245,8 @@ final class RBPaintReceivingTests: XCTestCase {
         }
     }
 
-    func testPreparedImageVerticesPreserveSamplingBoundaries() throws {
+    @MainActor
+    func testPreparedImageVerticesPreserveSamplingBoundaries() async throws {
         struct Operand: Decodable {
             let scene: Int
             let kind: Int
@@ -255,7 +257,9 @@ final class RBPaintReceivingTests: XCTestCase {
         let fixture = try XCTUnwrap(Bundle.module.url(forResource: "image_boundary_operands", withExtension: "json"))
         let operands = try JSONDecoder().decode([Operand].self, from: Data(contentsOf: fixture))
         XCTAssertEqual(operands.count, 64)
-        let device = try makeGraphicsTestDeviceContext()
+        let device = try await makeScopedGraphicsDevice()
+        var retainedResources: RenderDeviceResources?
+        defer { withExtendedLifetime(retainedResources) {} }
         let image = try bitmap(device: device)
         for operand in operands where operand.kind != 21 {
             let scene = operand.scene
@@ -321,8 +325,11 @@ final class RBPaintReceivingTests: XCTestCase {
         wait(for: [done], timeout: 15)
     }
 
-    func testCompleteImagesAndReplay() throws {
-        let device = try makeGraphicsTestDeviceContext()
+    @MainActor
+    func testCompleteImagesAndReplay() async throws {
+        let device = try await makeScopedGraphicsDevice()
+        var retainedResources: RenderDeviceResources?
+        defer { withExtendedLifetime(retainedResources) {} }
         let image = try bitmap(device: device)
         let url = try XCTUnwrap(Bundle.module.url(forResource: "paint_copy_boundary", withExtension: "zst"))
         let stream = OutputStream.toMemory()

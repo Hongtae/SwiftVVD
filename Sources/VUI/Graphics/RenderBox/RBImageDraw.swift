@@ -50,11 +50,27 @@ struct RBImageDraw {
         constants.append(Data(count: max(0, 40 - constants.count)))
         let tiledCoordinates: UInt32 = image.coordinateMode == 2 ? 1 << 5 : 0
         let nearestCoordinates: UInt32 = image.image.interpolation == .none ? 1 << 6 : 0
-        let imageFlags = flags | tiledCoordinates | nearestCoordinates
+        let tilePlane: RBPrimitiveRaster.ImageTilePlane?
+        if tiledCoordinates != 0, [.none, .low].contains(image.image.interpolation),
+           !coverageOnly, !geometry.hasInnerMesh {
+            tilePlane = RBPrimitiveRaster.sharedImageTilePlane(for: vertices, in: viewport)
+        } else {
+            tilePlane = nil
+        }
+        var imageFlags = flags | tiledCoordinates | nearestCoordinates
+        if let tilePlane {
+            imageFlags |= 1 << 9
+            if tilePlane.transposed { imageFlags |= 1 << 10 }
+        }
         let imageWords = (tint.x, tint.y, tint.z, tint.w, imageFlags, lowering.alpha, depth)
         withUnsafeBytes(of: imageWords) { constants.append(contentsOf: $0) }
         let window = (image.window.origin.x, image.window.origin.y, image.window.size.x, image.window.size.y)
         withUnsafeBytes(of: window) { constants.append(contentsOf: $0) }
+        if !coverageOnly {
+            let plane = (tilePlane?.origin ?? .zero, tilePlane?.step ?? .zero,
+                         tilePlane?.exponent ?? .zero)
+            withUnsafeBytes(of: plane) { constants.append(contentsOf: $0) }
+        }
         self.constants = constants
         hasInnerMesh = geometry.hasInnerMesh
         hasHardRectangle = lowering.kind == 2 && lowering.mode == 1

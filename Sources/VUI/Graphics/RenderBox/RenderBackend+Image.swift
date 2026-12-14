@@ -10,14 +10,15 @@ import Synchronization
 import VVD
 
 extension RenderBackend {
-    // This texel filter is defined for the linear, single-level RGBA8 path.
-    // Other formats and sampling policies retain their existing sampler.
-    static func usesRGBA8LinearFiltering(_ texture: Texture?,
-                                         interpolation: Image.Interpolation = .low) -> Bool {
+    static func isSingleLevelRGBA8(_ texture: Texture?) -> Bool {
         guard let texture else { return false }
         return texture.pixelFormat == .rgba8Unorm && texture.type == .type2D &&
-            texture.mipmapCount == 1 && texture.arrayLength == 1 &&
-            texture.sampleCount == 1 && interpolation != .none
+            texture.mipmapCount == 1 && texture.arrayLength == 1 && texture.sampleCount == 1
+    }
+
+    static func usesRGBA8LinearFiltering(_ texture: Texture?,
+                                         interpolation: Image.Interpolation = .low) -> Bool {
+        interpolation != .none && isSingleLevelRGBA8(texture)
     }
 
     // This image-output adapter selects only the encoded RGB targets supported

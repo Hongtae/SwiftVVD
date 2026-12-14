@@ -17,6 +17,44 @@ final class GraphicsContextImageTilePlaneTests: XCTestCase {
                 vertex(x.1, y.1, u.1, v.1), vertex(x.0, y.1, u.0, v.1)]
     }
 
+    func testSharedTileRequiresBothTrianglesToAgree() throws {
+        let strip = strip((1814, 5674), (5952, 1584),
+                          (0x3f99999b, 0xc074ccce), (0xbeccccca, 0xc0e73333))
+        let vertices = [strip[1], strip[0], strip[2], strip[3]]
+        XCTAssertNil(RBPrimitiveRaster.sharedImageTilePlane(for: vertices, in: viewport))
+        XCTAssertNil(RBPrimitiveRaster.tiledImageViewport(for: vertices, in: viewport))
+
+        var clipped = vertices
+        clipped[1].position.0 = 2
+        let raster = try XCTUnwrap(RBPrimitiveRaster.tiledImageViewport(for: clipped, in: viewport))
+        XCTAssertTrue(raster.contains(viewport))
+        XCTAssertGreaterThanOrEqual(raster.maxX, 48)
+        clipped[1].position.0 = 8192
+        XCTAssertNil(RBPrimitiveRaster.tiledImageViewport(for: clipped, in: viewport))
+    }
+
+    func testObliqueRepeatKeepsSeparatePaintPlanesAcrossTheDiagonal() throws {
+        func vertex(_ x: Float, _ y: Float, u: Float, v: Float) -> _PrimitiveGradientVertex {
+            _PrimitiveGradientVertex(position: SIMD2(x / 16 - 1, 1 - y / 16),
+                                     coordinate: SIMD2(u, v), primitivePosition: .zero)
+        }
+        let vertices = [vertex(4, 2, u: 0, v: 0), vertex(20, 6, u: 1, v: 0),
+                        vertex(16, 22, u: 1, v: 1), vertex(0, 18, u: 0.125, v: 1)]
+        let origin = SIMD2<Float>(16, 16)
+        let pair = try XCTUnwrap(RBPrimitiveRaster.obliqueImagePaintPlanes(
+            for: vertices, in: viewport, origin: origin))
+        XCTAssertNotEqual(pair.first.xSlope.x, pair.second.xSlope.x)
+        for (plane, indices) in [(pair.first, [1, 0, 2]), (pair.second, [0, 2, 3])] {
+            for i in indices {
+                let vertex = vertices[i]
+                let pixel = vertex.position * SIMD2(16, -16)
+                let uv = plane.offset + plane.xSlope * pixel.x + plane.ySlope * pixel.y
+                XCTAssertEqual(uv.x, vertex.coordinate.x, accuracy: 1e-6)
+                XCTAssertEqual(uv.y, vertex.coordinate.y, accuracy: 1e-6)
+            }
+        }
+    }
+
     func testMirroredStripKeepsBothTriangleOrigins() throws {
         let strip = strip((1814, 5674), (5952, 1584),
                           (0x3f99999b, 0xc074ccce), (0xbeccccca, 0xc0e73333))
