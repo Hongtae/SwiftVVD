@@ -176,6 +176,79 @@ extension _Shader {
     }
 }
 
+extension _Shader {
+    // Task vertices are generated directly from command buffers. A depth
+    // attachment alone does not select the projected vertex layout for them.
+    var usesTaskVertices: Bool {
+        isPathTask || isPathPaint || isStrokeTask || isGlyphTask || isPathCoverageTask ||
+            self == .primitiveGradientTask || self == .primitiveBlendGradientTask
+    }
+
+    var primitiveTopology: PrimitiveType {
+        if usesTaskVertices { return self == .pathInteriorTask ? .triangle : .triangleStrip }
+        if isPrimitiveCoverage || isPrimitiveGradient { return .triangleStrip }
+        switch self {
+        case .primitiveColor, .primitiveEllipseLayer, .primitiveColorHard, .primitiveColorHardAxis,
+             .primitiveColorStroke, .primitiveColorInverse, .primitiveInverseRect,
+             .primitiveMaskedColor, .primitiveBlendColor, .primitiveMaskedBlendColor,
+             .planeScalarColor, .primitiveScalarColor, .primitiveScalarColorHard, .primitiveMaskedScalarColor,
+             .imageClipInverse, .imagePrimitive, .imagePrimitiveBlend,
+             .imagePrimitiveQuadratic, .imagePrimitiveBlendQuadratic, .taskImage, .taskBlendImage,
+             .layerImage, .layerImageMasked, .layerImageFiltered, .layerImageFilteredMasked,
+             .taskBlur, .taskBlurResample, .imageLevel, .textureCopy, .taskColorMatrix, .taskResolveAlpha,
+             .taskThreshold, .taskThresholdNeighbors, .textureThreshold, .textureThresholdMasked,
+             .imageCoverageMask, .tiledImagePrimitive, .tiledImageCapsule, .passPlane, .passPlaneSourceOver,
+             .layerPlane, .layerThreshold, .layerSpill, .layerSpillMasked,
+             .strokeLines, .strokeJoins, .strokeLinesSmooth, .strokeJoinsSmooth, .pathExterior:
+            return .triangleStrip
+        default:
+            return .triangle
+        }
+    }
+
+    func vertexDescriptor(positionedDepth: Bool) -> VertexDescriptor {
+        if self == .stencil {
+            return VertexDescriptor(
+                attributes: [.init(format: .float2, offset: 0, bufferIndex: 0, location: 0)],
+                layouts: [.init(stepRate: .vertex, stride: MemoryLayout<Float2>.stride)])
+        }
+        if usesTaskVertices || self == .pathExterior || self == .pathResolve {
+            return VertexDescriptor()
+        }
+        if self == .strokeLines || self == .strokeJoins ||
+            self == .strokeLinesSmooth || self == .strokeJoinsSmooth {
+            let count = self == .strokeLines || self == .strokeLinesSmooth ? 4 : 3
+            return VertexDescriptor(
+                attributes: (0..<count).map {
+                    .init(format: .float4, offset: $0 * MemoryLayout<SIMD4<Float>>.stride,
+                          bufferIndex: 0, location: $0)
+                },
+                layouts: [.init(stepRate: .instance, stride: MemoryLayout<StrokeInstance>.stride)])
+        }
+        if isPrimitiveGradient || self == .tiledImagePrimitive || self == .tiledImageCapsule {
+            return VertexDescriptor(
+                attributes: (0..<3).map {
+                    .init(format: .float2, offset: $0 * MemoryLayout<SIMD2<Float>>.stride,
+                          bufferIndex: 0, location: $0)
+                },
+                layouts: [.init(stepRate: .vertex, stride: MemoryLayout<_PrimitiveGradientVertex>.stride)])
+        }
+        let projected = self == .projectiveImage || positionedDepth
+        let texcoordOffset = projected ? MemoryLayout<_ProjectiveVertex>.offset(of: \.texcoord)!
+                                       : MemoryLayout<_Vertex>.offset(of: \.texcoord)!
+        let colorOffset = projected ? MemoryLayout<_ProjectiveVertex>.offset(of: \.color)!
+                                    : MemoryLayout<_Vertex>.offset(of: \.color)!
+        let stride = projected ? MemoryLayout<_ProjectiveVertex>.stride : MemoryLayout<_Vertex>.stride
+        return VertexDescriptor(
+            attributes: [
+                .init(format: projected ? .float4 : .float2, offset: 0, bufferIndex: 0, location: 0),
+                .init(format: .float2, offset: texcoordOffset, bufferIndex: 0, location: 1),
+                .init(format: .float4, offset: colorOffset, bufferIndex: 0, location: 2)
+            ],
+            layouts: [.init(stepRate: .vertex, stride: stride)])
+    }
+}
+
 enum _Stencil: Int, CaseIterable {
     case makeFill
     case makeStroke

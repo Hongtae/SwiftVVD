@@ -558,6 +558,65 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
         XCTAssertTrue(attachments[2].blendState.writeMask.isEmpty)
     }
 
+    func testLayerOutputKeepsItsLocationWithoutCoverage() throws {
+        let device = TestDevice()
+        let vertex = TestFunction(device: device, stage: .vertex)
+        let projected = TestFunction(device: device, stage: .vertex)
+        let layer = TestFunction(device: device, stage: .fragment)
+        let stages = RenderDeviceResources.ShaderFunctions(
+            vertexFunction: vertex, fragmentFunction: TestFunction(device: device, stage: .fragment),
+            layerFragmentFunction: layer)
+        let key = RenderDeviceResources.RenderStateDescriptor(
+            shader: .taskImage, colorFormat: .rgba8Unorm, depthFormat: .depth32Float_stencil8,
+            blendState: .alphaBlend, sampleCount: 1, hasPassAttachments: true,
+            coverageFormat: .invalid, layerFormat: .rgba16Float, colorOutput: 2)
+        let pipeline = try XCTUnwrap(key.pipelineDescriptor(
+            functions: [.taskImage: stages, .projectiveImage: .init(vertexFunction: projected,
+                                                                    fragmentFunction: nil)],
+            orderedPathAccumulation: false))
+        XCTAssertTrue(pipeline.vertexFunction as? TestFunction === projected)
+        XCTAssertTrue(pipeline.fragmentFunction as? TestFunction === layer)
+        XCTAssertEqual(pipeline.vertexDescriptor.layouts.first?.stride, MemoryLayout<_ProjectiveVertex>.stride)
+        XCTAssertEqual(pipeline.vertexDescriptor.attributes.first?.format, .float4)
+        XCTAssertEqual(pipeline.colorAttachments.map(\.index), [0, 2])
+        XCTAssertEqual(pipeline.colorAttachments.map(\.pixelFormat), [.rgba8Unorm, .rgba16Float])
+        XCTAssertTrue(pipeline.colorAttachments[0].blendState.writeMask.isEmpty)
+        XCTAssertEqual(pipeline.colorAttachments[1].blendState, .alphaBlend)
+    }
+
+    func testPathTasksKeepProceduralVerticesAndAccumulatorWrites() throws {
+        let device = TestDevice()
+        let vertex = TestFunction(device: device, stage: .vertex)
+        let stages = RenderDeviceResources.ShaderFunctions(
+            vertexFunction: vertex, fragmentFunction: TestFunction(device: device, stage: .fragment))
+        for shader: _Shader in [.pathEdgesTask, .pathInteriorTask, .pathExteriorTask] {
+            for ordered in [false, true] {
+                let key = RenderDeviceResources.RenderStateDescriptor(
+                    shader: shader, colorFormat: .rgba8Unorm, depthFormat: .depth32Float_stencil8,
+                    blendState: .premultipliedAlphaBlend, sampleCount: 1, hasPassAttachments: true,
+                    layerFormat: .invalid)
+                let pipeline = try XCTUnwrap(key.pipelineDescriptor(functions: [shader: stages],
+                                                                    orderedPathAccumulation: ordered))
+                XCTAssertTrue(pipeline.vertexFunction as? TestFunction === vertex)
+                XCTAssertTrue(pipeline.vertexDescriptor.attributes.isEmpty)
+                XCTAssertTrue(pipeline.vertexDescriptor.layouts.isEmpty)
+                XCTAssertEqual(pipeline.primitiveTopology, shader == .pathInteriorTask ? .triangle : .triangleStrip)
+                XCTAssertEqual(pipeline.colorAttachments.map(\.index), [0, 1])
+                XCTAssertTrue(pipeline.colorAttachments[0].blendState.writeMask.isEmpty)
+                var expected = BlendState.opaque
+                if shader == .pathEdgesTask {
+                    expected.writeMask = []
+                } else if ordered {
+                    expected.writeMask = .green
+                } else {
+                    expected = BlendState(sourceBlendFactor: .one, destinationBlendFactor: .one,
+                                          blendOperation: .add, writeMask: .green)
+                }
+                XCTAssertEqual(pipeline.colorAttachments[1].blendState, expected)
+            }
+        }
+    }
+
     func testPathSourceOverSelectsOnlyTheActiveNormalizedAttachment() throws {
         let device = TestDevice()
         let root = TestFunction(device: device, stage: .fragment)

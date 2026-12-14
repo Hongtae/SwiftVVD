@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import Synchronization
 import VVD
 
 final class RBDevice: @unchecked Sendable {
@@ -95,7 +96,9 @@ final class RBDevice: @unchecked Sendable {
     final class Device: @unchecked Sendable {
         weak var wrapper: RBDevice?
         let graphicsDevice: GraphicsDevice?
-        // Accessed under the RenderDeviceResources cache lock during initialization.
+        // Hits need not wait for queued frame work. Only the device queue
+        // creates and publishes resources, and counts failed window attempts.
+        let drawingResources = Mutex(WeakObject<RenderDeviceResources>(nil))
         var consecutiveWindowResourceFailures = 0
         let transientAttachmentMemory: Bool
         let defaultDepth: Bool

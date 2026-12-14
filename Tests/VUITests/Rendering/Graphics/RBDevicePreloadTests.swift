@@ -6,17 +6,75 @@ import VVD
 
 final class RBDevicePreloadTests: XCTestCase {
     private final class GatedDevice: GraphicsDeviceFeatureMask, @unchecked Sendable {
+        enum Gate { case buffer, sampler, depth }
+        let gate: Gate
         let entered = DispatchSemaphore(value: 0)
         let resume = DispatchSemaphore(value: 0)
         let bufferLengths = Mutex([Int]())
 
+        init(_ base: GraphicsDevice, gate: Gate = .buffer) {
+            self.gate = gate
+            super.init(base, features: base.features)
+        }
+
+        private func wait(at point: Gate) {
+            guard gate == point else { return }
+            entered.signal()
+            resume.wait()
+            resume.signal() // Subsequent allocations may proceed after the first release.
+        }
+
         override func makeBuffer(length: Int, storageMode: StorageMode,
                                  cpuCacheMode: CPUCacheMode) -> GPUBuffer? {
             bufferLengths.withLock { $0.append(length) }
-            entered.signal()
-            resume.wait()
-            resume.signal() // Keep allocations open after the test releases the preload.
+            wait(at: .buffer)
             return super.makeBuffer(length: length, storageMode: storageMode, cpuCacheMode: cpuCacheMode)
+        }
+
+        override func makeSamplerState(descriptor: SamplerDescriptor) -> SamplerState? {
+            wait(at: .sampler)
+            return super.makeSamplerState(descriptor: descriptor)
+        }
+
+        override func makeDepthStencilState(descriptor: DepthStencilDescriptor) -> DepthStencilState? {
+            wait(at: .depth)
+            return super.makeDepthStencilState(descriptor: descriptor)
+        }
+    }
+
+    @MainActor
+    func testCreatingResourcesAndDepthStatesDoesNotBlockAnotherDevice() async throws {
+        try await withGraphicsTestDeviceContext { context in
+            let queue = try XCTUnwrap(context.renderQueue())
+            let cached = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+            defer { withExtendedLifetime(cached) {} }
+
+            for gate: GatedDevice.Gate in [.sampler, .depth] {
+                let gpu = GatedDevice(context.device, gate: gate)
+                let coldQueue = gpu.wrapping(queue)
+                let work = DispatchGroup()
+                DispatchQueue.global().async(group: work) {
+                    let cold = RenderDeviceResources.sharedInstance(commandQueue: coldQueue)
+                    XCTAssertNotNil(cold)
+                    if gate == .depth {
+                        XCTAssertNotNil(cold?.depthStencilState(depth: .write))
+                    }
+                }
+                let blocked = gpu.entered.wait(timeout: .now() + 20)
+                let otherReady = DispatchSemaphore(value: 0)
+                cached.renderDevice.queue.async(group: work) { [identity = ObjectIdentifier(cached)] in
+                    let other = RenderDeviceResources.sharedInstance(commandQueue: queue)
+                    XCTAssertEqual(other.map(ObjectIdentifier.init), identity)
+                    XCTAssertNotNil(other?.depthStencilState(.ignore))
+                    XCTAssertNotNil(other?.depthStencilState(depth: .read, stencil: .pathReset))
+                    otherReady.signal()
+                }
+                let result = otherReady.wait(timeout: .now() + 5)
+                gpu.resume.signal()
+                XCTAssertEqual(work.wait(timeout: .now() + 20), .success)
+                XCTAssertEqual(blocked, .success, "Did not reach \(gate)")
+                XCTAssertEqual(result, .success, "Unrelated device blocked by \(gate)")
+            }
         }
     }
 
@@ -26,7 +84,7 @@ final class RBDevicePreloadTests: XCTestCase {
             let queue = try XCTUnwrap(context.renderQueue())
             let cached = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
             defer { withExtendedLifetime(cached) {} }
-            let gpu = GatedDevice(context.device, features: context.device.features)
+            let gpu = GatedDevice(context.device)
             let coldQueue = gpu.wrapping(queue)
             let coldFinished = expectation(description: "cold resources created")
             DispatchQueue.global().async {
@@ -54,7 +112,7 @@ final class RBDevicePreloadTests: XCTestCase {
     @MainActor
     func testConcurrentOffscreenAcquisitionCreatesOneIndexBuffer() async throws {
         try await withGraphicsTestDeviceContext { context in
-            let gpu = GatedDevice(context.device, features: context.device.features)
+            let gpu = GatedDevice(context.device)
             let queue = gpu.wrapping(try XCTUnwrap(context.renderQueue()))
             let started = DispatchSemaphore(value: 0)
             let acquired = DispatchSemaphore(value: 0)
@@ -271,7 +329,7 @@ final class RBDevicePreloadTests: XCTestCase {
     @MainActor
     func testInitializationOwnsTheLogicalDeviceAfterTheWrapperRetires() async throws {
         try await withGraphicsTestDeviceContext { context in
-            let gpu = GatedDevice(context.device, features: context.device.features)
+            let gpu = GatedDevice(context.device)
             var owner: RBDevice? = RBDevice(device: gpu)
             weak let wrapper = owner
             weak let logical = owner?.rbDevice
