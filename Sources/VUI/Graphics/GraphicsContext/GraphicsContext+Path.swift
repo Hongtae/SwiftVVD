@@ -371,6 +371,7 @@ extension GraphicsContext {
         return property.map(Shading.init(property:)) ?? Shading(palette: [])
     }
 
+    @discardableResult
     func encodeShadingBoxCommand(renderPass: RenderCommandPass,
                                 shading: GraphicsContext.Shading,
                                 preparedImages: [Result<RBTexture.Owner, any Error>] = [],
@@ -379,10 +380,10 @@ extension GraphicsContext {
                                 bounds: CGRect = .null,
                                 solidColorBounds: CGRect? = nil,
                                 shaderGeometryBounds: CGRect? = nil,
-                                coversViewport: Bool = false) {
+                                coversViewport: Bool = false) -> Bool {
 
-        if shading.properties.isEmpty { return }
-        encodeShadingBoxCommand(
+        if shading.properties.isEmpty { return false }
+        return encodeShadingBoxCommand(
             renderPass: renderPass,
             resolvedShading: resolvedDrawingShading(shading, bounds: bounds),
             preparedImages: preparedImages,
@@ -394,6 +395,7 @@ extension GraphicsContext {
             coversViewport: coversViewport)
     }
 
+    @discardableResult
     func encodeShadingBoxCommand(renderPass: RenderCommandPass,
                                 resolvedShading: GraphicsContext.Shading,
                                 preparedImages: [Result<RBTexture.Owner, any Error>] = [],
@@ -402,7 +404,7 @@ extension GraphicsContext {
                                 bounds: CGRect = .null,
                                 solidColorBounds: CGRect? = nil,
                                 shaderGeometryBounds: CGRect? = nil,
-                                coversViewport: Bool = false) {
+                                coversViewport: Bool = false) -> Bool {
 
         var vertices: [_Vertex] = []
         var shader: _Shader = .vertexColor
@@ -417,7 +419,7 @@ extension GraphicsContext {
                 var value = gradient.resolve(in: environment)
                 if case .gradient = gradient { value.colorSpace = .device }
                 let resolved = ResolvedShading.gradient(value, geometry, options)
-                encodeShadingBoxCommand(
+                return encodeShadingBoxCommand(
                     renderPass: renderPass,
                     resolvedShading: .init(storage: .resolved(resolved)),
                     preparedImages: preparedImages,
@@ -427,9 +429,8 @@ extension GraphicsContext {
                     solidColorBounds: solidColorBounds,
                     shaderGeometryBounds: shaderGeometryBounds,
                     coversViewport: coversViewport)
-                return
             case let .resolved(value):
-                encodeResolvedShadingBoxCommand(
+                return encodeResolvedShadingBoxCommand(
                     renderPass: renderPass,
                     shading: value,
                     preparedImages: preparedImages,
@@ -439,19 +440,17 @@ extension GraphicsContext {
                     solidColorBounds: solidColorBounds,
                     shaderGeometryBounds: shaderGeometryBounds,
                     coversViewport: coversViewport)
-                return
             case .foreground:
                 break
             case let .resolvedPaint(paint, paintBounds, opacity):
                 guard let shading = paint.renderingShading(in: paintBounds ?? bounds, opacity: opacity) else {
-                    return
+                    return false
                 }
-                encodeShadingBoxCommand(renderPass: renderPass, shading: shading,
-                                        preparedImages: preparedImages,
-                                        stencil: stencil, blendState: blendState,
-                                        bounds: bounds, shaderGeometryBounds: shaderGeometryBounds,
-                                        coversViewport: coversViewport)
-                return
+                return encodeShadingBoxCommand(renderPass: renderPass, shading: shading,
+                                               preparedImages: preparedImages,
+                                               stencil: stencil, blendState: blendState,
+                                               bounds: bounds, shaderGeometryBounds: shaderGeometryBounds,
+                                               coversViewport: coversViewport)
             case let .color(c):
                 shader = .solidColor
                 let color = solidShadingColor(c)
@@ -463,39 +462,36 @@ extension GraphicsContext {
             case let .linearGradient(gradient, startPoint, endPoint, options):
                 var value = gradient.resolve(in: environment)
                 value.colorSpace = .device
-                encodeLinearGradient(renderPass: renderPass,
-                                     gradient: value,
-                                     startPoint: startPoint,
-                                     endPoint: endPoint,
-                                     options: options,
-                                     stencil: stencil,
-                                     blendState: blendState,
-                                     bounds: coversViewport ? .null : bounds)
-                return
+                return encodeLinearGradient(renderPass: renderPass,
+                                            gradient: value,
+                                            startPoint: startPoint,
+                                            endPoint: endPoint,
+                                            options: options,
+                                            stencil: stencil,
+                                            blendState: blendState,
+                                            bounds: coversViewport ? .null : bounds)
             case let .radialGradient(gradient, center, startRadius, endRadius, options):
                 var value = gradient.resolve(in: environment)
                 value.colorSpace = .device
-                encodeGradient(renderPass: renderPass,
-                               gradient: value,
-                               geometry: .radial(center, startRadius, endRadius),
-                               options: options,
-                               stencil: stencil,
-                               blendState: blendState,
-                               bounds: coversViewport ? .null : bounds)
-                return
+                return encodeGradient(renderPass: renderPass,
+                                      gradient: value,
+                                      geometry: .radial(center, startRadius, endRadius),
+                                      options: options,
+                                      stencil: stencil,
+                                      blendState: blendState,
+                                      bounds: coversViewport ? .null : bounds)
             case let .conicGradient(gradient, center, angle, options):
                 var value = gradient.resolve(in: environment)
                 value.colorSpace = .device
-                encodeGradient(renderPass: renderPass,
-                               gradient: value,
-                               geometry: .conic(center, angle),
-                               options: options,
-                               stencil: stencil,
-                               blendState: blendState,
-                               bounds: coversViewport ? .null : bounds)
-                return
+                return encodeGradient(renderPass: renderPass,
+                                      gradient: value,
+                                      geometry: .conic(center, angle),
+                                      options: options,
+                                      stencil: stencil,
+                                      blendState: blendState,
+                                      bounds: coversViewport ? .null : bounds)
             case let .shader(shader, shaderBounds):
-                _ = encodeCustomShaderShadingCommand(
+                return encodeCustomShaderShadingCommand(
                     renderPass: renderPass,
                     shader: shader.makeRBShader(in: environment, context: self),
                     preparedImages: preparedImages,
@@ -503,28 +499,27 @@ extension GraphicsContext {
                     stencil: stencil,
                     blendState: blendState,
                     geometryBounds: shaderGeometryBounds)
-                return
             case let .meshGradient(mesh):
                 vertices = meshGradientVertices(mesh, bounds: bounds)
             case let .tiledImage(image, origin, sourceRect, scale):
-                _ = encodeRepeatedImage(renderPass: renderPass,
-                                        image: resolve(image).resolved,
-                                        origin: origin,
-                                        sourceRect: sourceRect,
-                                        scale: scale,
-                                        stencil: stencil,
-                                        blendState: blendState)
-                return
+                return encodeRepeatedImage(renderPass: renderPass,
+                                           image: resolve(image).resolved,
+                                           origin: origin,
+                                           sourceRect: sourceRect,
+                                           scale: scale,
+                                           stencil: stencil,
+                                           blendState: blendState)
             }
         }
 
-        self.encodeDrawCommand(renderPass: renderPass,
-                               shader: shader,
-                               stencil: stencil,
-                               vertices: vertices,
-                               texture: nil,
-                               blendState: blendState)
+        return self.encodeDrawCommand(renderPass: renderPass,
+                                      shader: shader,
+                                      stencil: stencil,
+                                      vertices: vertices,
+                                      texture: nil,
+                                      blendState: blendState)
     }
+
     func solidShadingColor(_ color: Color) -> Float4 {
         if renderTargets.colorSpace == .linearSRGB {
             let paint = RBFill.Color(value: RecordedColor(color.resolveHDR(in: environment)))

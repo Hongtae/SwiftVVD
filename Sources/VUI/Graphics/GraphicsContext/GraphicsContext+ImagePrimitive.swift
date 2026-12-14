@@ -22,6 +22,10 @@ extension GraphicsContext {
             workingColor: RBDrawingStateGetDefaultColorSpace(storage.state))
     }
 
+    enum ImagePrimitiveResult {
+        case encoded, empty, failed
+    }
+
     // Image coordinates and rectangle distance have independent interpolants.
     // Clip composition also needs coverage outside the image's original frame.
     func encodeImagePrimitive(renderPass: RenderCommandPass,
@@ -34,10 +38,10 @@ extension GraphicsContext {
                               inverse: Bool = false,
                               hasNonrectangularClip: Bool = false,
                               usesImageAlpha: Bool? = nil,
-                              compositing: BlendMode? = nil) -> Bool {
+                              compositing: BlendMode? = nil) -> ImagePrimitiveResult {
         guard var primitive = FilledPrimitive(
             path: Path(rect), color: .init(red: 1, green: 1, blue: 1))
-        else { return false }
+        else { return .failed }
         // Image geometry retains the authored dimensions, including their signs.
         primitive.rect = rect
         primitive.isAntialiased = style.isAntialiased
@@ -56,14 +60,14 @@ extension GraphicsContext {
             // Coverage geometry uses the same integer domain as its scissor.
             clip = clip.integral
         }
-        guard !clip.isEmpty,
-              let lowering = primitive.lowering(
-                pixelTransform: pixelTransform,
-                clipBounds: clip,
-                mayDiscardAlpha: clipOpacity == nil,
-                requiresClipCoverage: clipOpacity != nil),
-              !lowering.drawBounds.isEmpty
-        else { return false }
+        guard !clip.isEmpty else { return .empty }
+        guard let lowering = primitive.lowering(
+            pixelTransform: pixelTransform,
+            clipBounds: clip,
+            mayDiscardAlpha: clipOpacity == nil,
+            requiresClipCoverage: clipOpacity != nil)
+        else { return .failed }
+        guard !lowering.drawBounds.isEmpty else { return .empty }
         let matrix = transform.concatenating(viewTransform)
         let frame = lowering.frame
         let origin: Float2
@@ -148,7 +152,7 @@ extension GraphicsContext {
                 : RBPrimitiveRaster.guardClippedPolygons(authored, triangles: [[0, 1, 2], [2, 1, 3]],
                     viewport: viewport, rasterViewport: expanded)
             vertices = RBPrimitiveRaster.triangleStrip(for: polygons)
-            if vertices.isEmpty { return true }
+            if vertices.isEmpty { return .empty }
             rasterViewport = expanded
             if guardedTile {
                 rasterPaintPlanes = RBPrimitiveRaster.imagePaintPlanes(
@@ -205,7 +209,7 @@ extension GraphicsContext {
             sampleCount: renderPass.sampleCount),
               let depth = deviceResources.depthStencilState(.ignore),
               let buffer = makeBuffer(vertices)
-        else { return false }
+        else { return .failed }
         let encoder = renderPass.encoder
         encoder.setRenderPipelineState(state)
         encoder.setDepthStencilState(depth)
@@ -310,7 +314,7 @@ extension GraphicsContext {
             encoder.draw(vertexStart: 0, vertexCount: vertices.count, instanceCount: 1, baseInstance: 0)
         }
         if rasterViewport != nil { RBPrimitiveRaster.setViewport(viewport, on: encoder) }
-        return true
+        return .encoded
     }
 
     func canCompositeImagePrimitive(blendMode: BlendMode) -> Bool {
@@ -335,17 +339,16 @@ extension GraphicsContext {
         else { return false }
         guard let source = prepareImage(image, rect: rect, paint: paint) else { return true }
         guard let pass = blendMode == .normal
-            ? beginRenderPassBackdropTarget() : beginRenderPassCompositionTarget() else { return false }
+            ? beginRenderPassBackdropTarget()
+            : drawingBackend.beginBackdropComposition(viewport: viewport, copiesBackdrop: true)
+        else { return true }
         defer { pass.end() }
-        guard blendMode == .normal || drawingBackend.encodeBlendTexturesCommand(renderPass: pass,
-                source: backdrop, backdrop: backdrop,
-                textureFrame: viewport, blendMode: .copy, color: .white),
-              encodeImagePrimitive(renderPass: pass, image: image, source: source,
+        guard encodeImagePrimitive(renderPass: pass, image: image, source: source,
                 rect: rect, style: style, color: paint.map {
                     let tint = $0.prepareTint(in: renderTargets.colorSpace)
                     return BackendColor(tint.x, tint.y, tint.z, tint.w)
                 } ?? image.premultipliedTintColor(in: environment, colorSpace: renderTargets.colorSpace),
-                usesImageAlpha: paint?.usesImageAlpha, compositing: blendMode)
+                usesImageAlpha: paint?.usesImageAlpha, compositing: blendMode) == .encoded
         else { return true }
         if blendMode != .normal { renderTargets.switchCompositedToBackdrop() }
         recordContentBounds(rect)

@@ -144,6 +144,9 @@ final class GraphicsContextDrawingContractTests: XCTestCase {
     @MainActor
     func testFilteredAndNonemptyLayerCopiesUseViewportCoverage() async throws {
         try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+            defer { withExtendedLifetime(resources) {} }
             for mode in [GraphicsContext.BlendMode.copy, .clear] {
                 for scene in 0..<4 {
                     for recorded in [false, true] {
@@ -159,9 +162,10 @@ final class GraphicsContextDrawingContractTests: XCTestCase {
                             }
                             if scene >= 2 { c.drawLayer(content: paint) } else { paint(&c) }
                         }
-                        XCTAssertEqual(sample(pixels, 28, 6), [0, 0, 0, 0])
+                        let label = "scene \(scene), mode \(mode), recorded \(recorded)"
+                        XCTAssertEqual(sample(pixels, 28, 6), [0, 0, 0, 0], label)
                         if scene == 0 || scene == 2 {
-                            XCTAssertEqual(sample(pixels, 10, 6), mode == .copy ? [128, 0, 0, 128] : [0, 0, 0, 0])
+                            XCTAssertEqual(sample(pixels, 10, 6), mode == .copy ? [128, 0, 0, 128] : [0, 0, 0, 0], label)
                         }
                     }
                 }
@@ -347,6 +351,9 @@ final class GraphicsContextDrawingContractTests: XCTestCase {
         // ImageRenderer's CPU path has different pruning. These GPU controls
         // retain transparent, exterior and empty-clip drawing commands.
         try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+            defer { withExtendedLifetime(resources) {} }
             let previous = appContext
             appContext = StyleTestAppContext(graphicsDeviceContext: device)
             defer { appContext = previous }

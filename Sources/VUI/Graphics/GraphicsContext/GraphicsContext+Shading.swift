@@ -56,7 +56,9 @@ extension GraphicsContext {
     ) -> Bool {
         guard case .rect = path.storage,
               Float16(opacity) == 1, let first = storage.state.pointee.style,
-              blendMode == .normal || blendMode == .copy && first.next == nil,
+              // A converted copy owns the clear exterior of its input layer.
+              // Only a typed identity can collapse to the primitive's coverage.
+              blendMode == .normal || blendMode == .copy && first.next == nil && first.isIdentityColorFilter,
               case let .color(color)? = shading.singleProperty else { return false }
         var paint = RBFill.Color(value: RecordedColor(color.resolve(in: environment)))
         var transparentInput = paint.value.components.w == 0
@@ -229,6 +231,7 @@ extension GraphicsContext {
             pass = drawing.beginRenderPass(enableStencil: false)
         }
         guard let pass else { return }
+        let painted: Bool
         if paint != nil, let gradient = drawing.lineStrokeGradient(resolved) {
             // A plane retains the receiving clip in local coordinates. Its
             // transformed corners also define gradient interpolation precision.
@@ -237,22 +240,24 @@ extension GraphicsContext {
             let receiving = drawing.storage.state.pointee.clipScissorRect
                 .map { $0.intersectionBounds(drawing.viewport) } ?? drawing.viewport
             let local = RBRect(receiving).applying(pixels.inverted())
-            drawing.encodeGradient(renderPass: pass,
+            painted = drawing.encodeGradient(renderPass: pass,
                 gradient: gradient.gradient, geometry: gradient.geometry,
                 options: gradient.options, stencil: .ignore, blendState: .opaque,
                 bounds: CGRect(x: CGFloat(local.origin.x), y: CGFloat(local.origin.y),
                                width: CGFloat(local.size.x), height: CGFloat(local.size.y)),
                 constantColor: gradient.constantColor, paintOpacity: Float(drawing.opacity))
         } else {
-            drawing.encodeShadingBoxCommand(renderPass: pass,
-                                        resolvedShading: prepared.shading,
-                                        preparedImages: prepared.images,
-                                        stencil: .ignore,
-                                        blendState: .opaque,
-                                        bounds: bounds,
-                                        coversViewport: true)
+            painted = drawing.encodeShadingBoxCommand(
+                renderPass: pass,
+                resolvedShading: prepared.shading,
+                preparedImages: prepared.images,
+                stencil: .ignore,
+                blendState: .opaque,
+                bounds: bounds,
+                coversViewport: true)
         }
         pass.end()
+        guard painted else { return }
         if let paint {
             // Clip coverage interpolates the completed nonlinear blend. It
             // cannot move into paint alpha before the blend's epsilon test.
@@ -270,7 +275,8 @@ extension GraphicsContext {
                         fixedNormalized ? 1 : 0, hasPixelCoverage ? 1 : 0),
                 coverage: coverage)
             composite.end()
-            if encoded { drawing.renderTargets.switchCompositedToBackdrop() }
+            guard encoded else { return }
+            drawing.renderTargets.switchCompositedToBackdrop()
             recordContentBounds(bounds)
             return
         }
@@ -572,39 +578,39 @@ extension GraphicsContext {
         bounds: CGRect,
         solidColorBounds: CGRect?,
         shaderGeometryBounds: CGRect? = nil,
-        coversViewport: Bool = false) {
+        coversViewport: Bool = false) -> Bool {
         switch shading {
         case let .fillColor(paint):
             let color = SIMD4<Float>(paint.prepare(in: renderTargets.colorSpace))
-            _ = encodeDrawCommand(renderPass: renderPass, shader: .solidColor,
+            return encodeDrawCommand(renderPass: renderPass, shader: .solidColor,
                 stencil: stencil,
                 vertices: solidColorVertices((color.x, color.y, color.z, color.w),
                                              bounds: solidColorBounds),
                 texture: nil, blendState: blendState)
         case let .tiledImage(image, origin, sourceRect, scale):
-            _ = encodeRepeatedImage(renderPass: renderPass, image: image, origin: origin,
+            return encodeRepeatedImage(renderPass: renderPass, image: image, origin: origin,
                 sourceRect: sourceRect, scale: scale, stencil: stencil, blendState: blendState)
         case let .fillImage(image):
-            _ = encodeImagePaint(renderPass: renderPass, image: image,
-                                 stencil: stencil, blendState: blendState)
+            return encodeImagePaint(renderPass: renderPass, image: image,
+                                    stencil: stencil, blendState: blendState)
         case let .meshGradient(paint, meshBounds):
             let vertices = meshGradientVertices(paint.meshGradient, bounds: meshBounds)
-            _ = encodeDrawCommand(renderPass: renderPass, shader: .vertexColor, stencil: stencil,
+            return encodeDrawCommand(renderPass: renderPass, shader: .vertexColor, stencil: stencil,
                 vertices: vertices, texture: nil, blendState: blendState)
         case let .shader(shader, shaderBounds):
-            guard let shader = shader.rbShader else { return }
-            _ = encodeCustomShaderShadingCommand(renderPass: renderPass, shader: shader,
+            guard let shader = shader.rbShader else { return false }
+            return encodeCustomShaderShadingCommand(renderPass: renderPass, shader: shader,
                 preparedImages: preparedImages,
                 boundingRect: shaderBounds.isNull ? bounds : shaderBounds, stencil: stencil,
                 blendState: blendState, geometryBounds: shaderGeometryBounds)
         case let .fillGradient(gradient, geometry, options):
-            encodeGradient(renderPass: renderPass,
-                           gradient: gradient, geometry: geometry, options: options,
-                           stencil: stencil, blendState: blendState,
-                           bounds: coversViewport ? .null : bounds)
+            return encodeGradient(renderPass: renderPass,
+                                  gradient: gradient, geometry: geometry, options: options,
+                                  stencil: stencil, blendState: blendState,
+                                  bounds: coversViewport ? .null : bounds)
         case let .gradient(gradient, geometry, options):
             if let color = gradient.constantColor {
-                encodeResolvedShadingBoxCommand(
+                return encodeResolvedShadingBoxCommand(
                     renderPass: renderPass,
                     shading: .color(color),
                     preparedImages: preparedImages,
@@ -614,15 +620,14 @@ extension GraphicsContext {
                     solidColorBounds: solidColorBounds,
                     shaderGeometryBounds: shaderGeometryBounds,
                     coversViewport: coversViewport)
-                return
             }
-            encodeGradient(renderPass: renderPass,
-                           gradient: gradient,
-                           geometry: geometry,
-                           options: options,
-                           stencil: stencil,
-                           blendState: blendState,
-                           bounds: coversViewport ? .null : bounds)
+            return encodeGradient(renderPass: renderPass,
+                                  gradient: gradient,
+                                  geometry: geometry,
+                                  options: options,
+                                  stencil: stencil,
+                                  blendState: blendState,
+                                  bounds: coversViewport ? .null : bounds)
         case let .style(style):
             let value: Shading?
             switch style.fill {
@@ -632,21 +637,21 @@ extension GraphicsContext {
             case let .paint(paint):
                 value = paint.renderingShading(in: bounds, opacity: style.opacity)
             }
-            guard let value else { return }
-            encodeShadingBoxCommand(renderPass: renderPass,
-                                   shading: value,
-                                   preparedImages: preparedImages,
-                                   stencil: stencil,
-                                   blendState: blendState,
-                                   bounds: bounds,
-                                   solidColorBounds: solidColorBounds,
-                                   shaderGeometryBounds: shaderGeometryBounds,
-                                   coversViewport: coversViewport)
+            guard let value else { return false }
+            return encodeShadingBoxCommand(renderPass: renderPass,
+                                           shading: value,
+                                           preparedImages: preparedImages,
+                                           stencil: stencil,
+                                           blendState: blendState,
+                                           bounds: bounds,
+                                           solidColorBounds: solidColorBounds,
+                                           shaderGeometryBounds: shaderGeometryBounds,
+                                           coversViewport: coversViewport)
         case .backdrop:
             preconditionFailure("Backdrop shading requires a clipped destination layer.")
         case let .levels(levels):
             precondition(!levels.isEmpty, "A resolved palette requires at least one level.")
-            encodeResolvedShadingBoxCommand(
+            return encodeResolvedShadingBoxCommand(
                 renderPass: renderPass,
                 shading: levels[0],
                 preparedImages: preparedImages,
@@ -657,7 +662,7 @@ extension GraphicsContext {
                 shaderGeometryBounds: shaderGeometryBounds,
                 coversViewport: coversViewport)
         case .color, .sRGBColor:
-            encodeShadingBoxCommand(
+            return encodeShadingBoxCommand(
                 renderPass: renderPass,
                 resolvedShading: .init(storage: .resolved(shading)),
                 preparedImages: preparedImages,
@@ -707,11 +712,9 @@ extension GraphicsContext {
             pass.end()
             return false
         }
-        if color.opacity != 0 {
-            source.encodeShadingBoxCommand(renderPass: pass, shading: .color(Color(color)),
-                stencil: .ignore, blendState: .alphaBlend)
-        }
+        let painted = color.opacity == 0 || source.encodeShadingBoxCommand(
+            renderPass: pass, shading: .color(Color(color)), stencil: .ignore, blendState: .alphaBlend)
         pass.end()
-        return drawSource(extendedColor: destination.pixelFormat == .rgba16Float)
+        return painted && drawSource(extendedColor: destination.pixelFormat == .rgba16Float)
     }
 }

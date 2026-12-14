@@ -43,6 +43,13 @@ extension GraphicsContext {
             .intersectionBounds(CGRect(x: 0, y: 0, width: target.width, height: target.height))
         guard !receiving.isEmpty, !receiving.isNull,
               target.width <= Int(Int32.max), target.height <= Int(Int32.max) else { return .rejected }
+        // Keep the integer target placement out of the layer transform.
+        // A reduced child must sample on the same grid as an unpadded root.
+        // The root task applies the placement once when writing its target.
+        let x = viewport.minX.rounded(.towardZero)
+        let y = viewport.minY.rounded(.towardZero)
+        let localViewport = viewport.offsetBy(dx: -x, dy: -y)
+        let localBounds = receiving.offsetBy(dx: -x, dy: -y)
         let logicalSize = viewport.size / contentScaleFactor
         let clipSpace = CGAffineTransform(scaleX: 2, y: -2)
             .concatenating(CGAffineTransform(translationX: -1, y: 1))
@@ -54,20 +61,21 @@ extension GraphicsContext {
             // Keep the exact offset/density basis for the ordinary receiver.
             pixels = CGAffineTransform(translationX: contentOffset.x, y: contentOffset.y)
                 .concatenating(CGAffineTransform(scaleX: contentScaleFactor, y: contentScaleFactor))
-                .concatenating(CGAffineTransform(translationX: viewport.minX, y: viewport.minY))
+                .concatenating(CGAffineTransform(translationX: localViewport.minX, y: localViewport.minY))
         } else {
-            pixels = viewTransform.concatenating(RBAffineTransform.clipToPixels(in: viewport))
+            pixels = viewTransform.concatenating(RBAffineTransform.clipToPixels(in: localViewport))
         }
         let options = RBDisplayList.RenderingOptions(transform: transform, pixels: pixels,
-            opacity: opacity, viewport: receiving, receiverClip: receiverClip)
-        let bounds = RBBounds(RBRect(receiving))
+            opacity: opacity, viewport: localBounds, receiverClip: receiverClip)
+        let bounds = RBBounds(RBRect(localBounds))
+        let targetOrigin = RBBounds(RBRect(receiving)).origin
         finish()
         let backend = drawingBackend
         let params = RBRenderParams(frame: backend.renderFrame, commandBuffer: backend.commandBuffer,
             deviceResources: backend.deviceResources, uploadBufferArena: backend.uploadBufferArena,
             format: target.pixelFormat, size: SIMD2(Int32(target.width), Int32(target.height)),
             colorSpace: renderTargets.colorSpace, workingColorSpace: renderTargets.colorSpace)
-        let renderable = RBDisplayList.Renderable(layer: layer, options: options, bounds: bounds, origin: bounds.origin)
+        let renderable = RBDisplayList.Renderable(layer: layer, options: options, bounds: bounds, origin: targetOrigin)
         var receivingInfo: RBColorInfo?
         var receivingFormat = target.pixelFormat
         let result = RBDisplayList.render(renderable, params: params,
@@ -92,14 +100,16 @@ extension GraphicsContext {
         switch result {
         case .rejected: return result
         case .failed:
+            contentBoundsState.hasFailedPaint = true
             Log.error("Failed to render prepared root layer.")
             return result
         case let .incomplete(encodedBounds):
+            contentBoundsState.hasFailedPaint = true
             guard !encodedBounds.isNull else { return result }
             // A later queue can still write the root after a chunk is lost.
             // Limit command geometry to the surviving destination writes.
             metadata.deviceClipBoundingRect = deviceClipBoundingRect.intersectionBounds(
-                encodedBounds.applying(pixels.inverted()))
+                encodedBounds.offsetBy(dx: -x, dy: -y).applying(pixels.inverted()))
         case .rendered: break
         }
         if let receivingInfo { backend.colorInfo.include(receivingInfo) }
@@ -399,7 +409,8 @@ extension GraphicsContext {
         case .incomplete, .failed: return true
         case .rendered: break
         case .rejected:
-            guard drawSimplifiedImage(item, path: path, style: style) else { return false }
+            // The compensated fill owns publication, including partial failure.
+            return drawSimplifiedImage(item, path: path, style: style)
         }
         recordContentBounds(path.boundingBoxOfPath, transparent: paint.paintAlpha * Float16(opacity) == 0)
         return true

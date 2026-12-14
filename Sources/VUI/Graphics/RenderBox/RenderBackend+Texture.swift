@@ -77,9 +77,12 @@ extension RenderBackend {
 
     func publishBackdrop(_ texture: Texture, viewport: CGRect, frame: CGRect,
                          transform: CGAffineTransform, textureFrame: CGRect) -> Bool {
-        guard copyTexture(texture, to: renderTargets.composited, viewport: viewport,
-                          frame: frame, transform: transform, textureFrame: textureFrame,
-                          loadAction: .dontCare) else { return false }
+        guard let pass = beginBackdropComposition(viewport: viewport) else { return false }
+        let copied = encodeTexture(renderPass: pass, texture: texture, frame: frame,
+                                   transform: transform, textureFrame: textureFrame,
+                                   blendState: .opaque, color: .white)
+        pass.end()
+        guard copied else { return false }
         renderTargets.switchCompositedToBackdrop()
         return true
     }
@@ -110,9 +113,15 @@ extension RenderBackend {
                        quadraticSamplingBounds: CGRect? = nil) -> Bool {
         let color = color.float4
         let makeVertex = { (x: Scalar, y: Scalar, u: Scalar, v: Scalar) in
-            _Vertex(position: Vector2(x, y).applying(transform).float2,
-                    texcoord: Vector2(u, v).applying(textureTransform).float2,
-                    color: color)
+            let position = Vector2(x, y).applying(transform).float2
+            // Reconstruct reduced filter inputs from the rasterized quad.
+            // Keep its original UVs while placing the corners on the same
+            // subpixel grid used for coverage.
+            let raster = quadraticSamplingBounds == nil ? position :
+                RBPrimitiveRaster.position(position, viewport: renderPass.viewport)
+            return _Vertex(position: raster,
+                           texcoord: Vector2(u, v).applying(textureTransform).float2,
+                           color: color)
         }
 
         let invW = 1.0 / CGFloat(texture.width)

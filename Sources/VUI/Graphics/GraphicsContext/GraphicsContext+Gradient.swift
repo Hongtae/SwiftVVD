@@ -52,7 +52,7 @@ extension GraphicsContext {
         stencil: _Stencil,
         blendState: BlendState,
         bounds: CGRect
-    ) {
+    ) -> Bool {
         encodeGradient(
             renderPass: renderPass,
             gradient: gradient,
@@ -106,13 +106,12 @@ extension GraphicsContext {
                                        transform: transform, blendState: blendState,
                                        mayDiscardAlpha: false)
             }
-            encodeShadingBoxCommand(
+            return encodeShadingBoxCommand(
                 renderPass: renderPass,
                 shading: .color(Color(color)),
                 stencil: stencil,
                 blendState: blendState,
                 bounds: bounds)
-            return true
         case let .gradient(paint):
             return drawingBackend.encodeGradient(renderPass: renderPass, paint: paint,
                 geometry: geometry, stencil: stencil, blendState: blendState,

@@ -66,6 +66,28 @@ public struct GraphicsContext {
         // Bounds include transparent commands for layout metadata. Layer
         // composition separately tracks whether a command can contribute pixels.
         var hasCompositableContent = false
+
+        // A transparent draw still supplies valid pixels to destructive
+        // blends and alpha-inverting filters. A cleared target alone doesn't.
+        var hasFilterInput: Bool { hasCompositableContent || !bounds.isNull }
+        // A layer can contain valid commands that select no visible pixels.
+        // Only an explicit paint failure invalidates an otherwise empty input.
+        var hasFailedPaint = false
+
+        func rejectPaint() -> Bool {
+            hasFailedPaint = true
+            return false
+        }
+
+        func include(_ visible: CGRect, contributes: Bool, retainsOutsideInk: Bool) {
+            if contributes && retainsOutsideInk { hasCompositableContent = true }
+            guard !visible.isNull, !visible.isEmpty else { return }
+            if contributes {
+                hasCompositableContent = true
+                compositableBounds = compositableBounds.union(visible)
+            }
+            bounds = bounds.isNull ? visible : bounds.union(visible)
+        }
     }
 
     init?(sceneResources: SceneResources,
@@ -88,8 +110,13 @@ public struct GraphicsContext {
             contentScaleFactor: contentScaleFactor,
             resourceCommandQueue: backend.commandBuffer.commandQueue)
         let colorSpace = source.map { RBDrawingStateGetDefaultColorSpace($0.state) } ?? .sRGB
-        self.init(displayList: RBDisplayList(viewport: viewport, colorSpace: colorSpace), inputs: inputs,
-                  backend: backend, environment: environment, sharingResourcesFrom: source)
+        // The drawing state clips in points. The view transform applies the
+        // offset and scale, and the GPU viewport supplies the pixel origin.
+        let bounds = CGRect(origin: CGPoint(x: -contentOffset.x, y: -contentOffset.y),
+                            size: viewport.size / contentScaleFactor)
+        let list = RBDisplayList(viewport: bounds, colorSpace: colorSpace)
+        self.init(displayList: list, inputs: inputs, backend: backend,
+                  environment: environment, sharingResourcesFrom: source)
         storage.destinationList.builder.setProfile(.init(rawValue: 2))
         storage.destinationList.builder.preservesExecutionCommands = true
         self.contentOffset = contentOffset
@@ -223,7 +250,8 @@ public struct GraphicsContext {
         return destination
     }
 
-    func recordContentBounds(_ bounds: CGRect, transparent: Bool = false) {
+    func recordContentBounds(_ bounds: CGRect, transparent: Bool = false,
+                             after pass: RBRenderPass? = nil) {
         guard self.opacity > 0,
               !bounds.isNull,
               !bounds.isEmpty,
@@ -243,20 +271,27 @@ public struct GraphicsContext {
         })
         // Layer children can retain real ink outside their public bounds.
         // Contribution is separate from the clipped bounds accumulator.
-        if contributes && (storage.state.pointee.style != nil ||
+        let retainsOutsideInk = contributes && (storage.state.pointee.style != nil ||
             (recording == nil && drawingBackend.copiesLayerContents &&
-             !isSourceBoundsOutsideDestination(bounds))) {
-            contentBoundsState.hasCompositableContent = true
+             !isSourceBoundsOutsideDestination(bounds)))
+        let destination = contentBoundsState
+        guard let pass else {
+            destination.include(visibleBounds, contributes: contributes, retainsOutsideInk: retainsOutsideInk)
+            return
         }
-        guard !visibleBounds.isNull, !visibleBounds.isEmpty else { return }
-        if contributes {
-            contentBoundsState.hasCompositableContent = true
-            contentBoundsState.compositableBounds = contentBoundsState.compositableBounds.union(visibleBounds)
-        }
-        if self.contentBoundsState.bounds.isNull {
-            self.contentBoundsState.bounds = visibleBounds
-        } else {
-            self.contentBoundsState.bounds = self.contentBoundsState.bounds.union(visibleBounds)
+
+        // Capture the value operands only. A queued pass can outlive its
+        // context and must not keep the drawing backend alive through it.
+        let pixels = viewTransform.concatenating(RBAffineTransform.clipToPixels(in: viewport))
+        drawingBackend.afterEncoding(pass) { restriction in
+            if let restriction {
+                destination.hasFailedPaint = true
+                guard !restriction.isNull else { return }
+                let written = visibleBounds.intersectionBounds(restriction.applying(pixels.inverted()))
+                destination.include(written, contributes: contributes, retainsOutsideInk: false)
+            } else {
+                destination.include(visibleBounds, contributes: contributes, retainsOutsideInk: retainsOutsideInk)
+            }
         }
     }
 

@@ -78,6 +78,26 @@ final class GraphicsTestDeviceServiceScope {
     }
 }
 
+// Synchronous drawing helpers can use an asynchronously managed device.
+// Drain only the services registered by this test before XCTest exits.
+class GraphicsDeviceTestCase: XCTestCase {
+    private(set) var device: GraphicsDeviceContext!
+    private var services: GraphicsTestDeviceServiceScope?
+
+    override func setUp() async throws {
+        let scope = await GraphicsTestDeviceServiceScope()
+        services = scope
+        device = try makeGraphicsTestDeviceContext()
+        try await scope.register(device)
+    }
+
+    override func tearDown() async throws {
+        device = nil
+        try await services?.finish()
+        services = nil
+    }
+}
+
 @MainActor
 func withGraphicsTestDeviceContext(
     makeDevice: () throws -> GraphicsDeviceContext = makeGraphicsTestDeviceContext,

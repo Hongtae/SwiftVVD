@@ -44,7 +44,10 @@ extension GraphicsContext {
                 .allSatisfy(\.isFinite),
             let primitive = FilledPrimitive(path: path, color: resolved)
         else { return false }
-        if resolved.opacity <= 0 { return true }
+        if resolved.opacity <= 0 {
+            recordContentBounds(path.boundingBoxOfPath, transparent: true)
+            return true
+        }
         let pixels =
             transform
             .concatenating(CGAffineTransform(translationX: contentOffset.x,
@@ -64,7 +67,10 @@ extension GraphicsContext {
         else { return false }
         let effect = style.effect
         let outputBounds = effect.bounds(inputBounds).intersectionBounds(viewport)
-        if outputBounds.isNull || outputBounds.isEmpty { return true }
+        if outputBounds.isNull || outputBounds.isEmpty {
+            recordContentBounds(path.boundingBoxOfPath, transparent: true)
+            return true
+        }
         guard let frame = drawingBackend.queuedRenderPass(viewport: viewport,
                                                           extraAttachments: .layer) else {
             return false
@@ -80,6 +86,7 @@ extension GraphicsContext {
             finish()
             return false
         }
+        recordContentBounds(path.boundingBoxOfPath, after: frame)
         return true
     }
 }

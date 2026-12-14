@@ -616,7 +616,10 @@ extension GraphicsContext {
                 let mask = item.state.clips.isEmpty ? imageMask :
                     clipped._resolveR8MaskTexture(clipped.maskTexture, imageMask),
                 let combined = _resolveR8MaskTexture(self.maskTexture, mask)
-            else { return }
+            else {
+                rejectClip()
+                return
+            }
             installLayerMask(combined, contents: contents, bounds: bounds,
                              opacity: opacity, options: options, effect: effect)
             return
@@ -895,7 +898,7 @@ extension GraphicsContext {
         else { return nil }
         defer { pass.end() }
         let alpha = Float(Float16(opacity))
-        return drawing.encodeImagePrimitive(
+        let result = drawing.encodeImagePrimitive(
             renderPass: pass,
             image: image,
             source: source,
@@ -904,7 +907,10 @@ extension GraphicsContext {
             color: .white,
             clipOpacity: alpha,
             inverse: inverse,
-            hasNonrectangularClip: hasNonrectangularClip) ? texture : nil
+            hasNonrectangularClip: hasNonrectangularClip)
+        // Empty geometry leaves the clear value as the complete mask, zero
+        // for a regular clip and one for an inverse clip.
+        return result == .failed ? nil : texture
     }
 
     func resolvingClips(_ clip: RBDisplayList.ClipNode?,

@@ -35,9 +35,10 @@ extension GraphicsContext {
     }
 
     func beginRenderPassCompositionTarget(clear: Bool = false) -> RenderCommandPass? {
+        if !clear { return drawingBackend.beginBackdropComposition(viewport: viewport) }
         return beginRenderPass(viewport: self.viewport,
                                renderTarget: self.renderTargets.composited,
-                               loadAction: clear ? .clear : .dontCare,
+                               loadAction: .clear,
                                clearColor: .clear,
                                useStencil: false,
                                useMSAA: false)
@@ -76,7 +77,8 @@ extension GraphicsContext {
                                        sampleCount: sampleCount)
     }
 
-    func clear(with color: BackendColor) {
+    @discardableResult
+    func clear(with color: BackendColor) -> Bool {
         drawingBackend.clear(color: color)
     }
 

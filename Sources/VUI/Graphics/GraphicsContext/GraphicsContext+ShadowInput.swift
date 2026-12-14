@@ -62,8 +62,12 @@ extension GraphicsContext {
         let scale = layerScale * filterScale
         guard scale.isFinite, scale > 0, scale <= 1 else { return false }
         let worldToPixels = viewTransform.concatenating(RBAffineTransform.clipToPixels(in: viewport))
-        let worldToInput = scale == 1 ? worldToPixels : worldToPixels.concatenating(
-            CGAffineTransform(scaleX: CGFloat(scale), y: CGFloat(scale)))
+        // A reduced layer has its own texel grid. Including destination
+        // padding in the reduction changes the phase of every Gaussian tap.
+        let inputViewport = scale == 1 ? viewport : CGRect(origin: .zero, size: viewport.size)
+        let worldToInput = scale == 1 ? worldToPixels : viewTransform
+            .concatenating(RBAffineTransform.clipToPixels(in: inputViewport))
+            .concatenating(CGAffineTransform(scaleX: CGFloat(scale), y: CGFloat(scale)))
         let offset = CGPoint(
             x: shadow.transform.a * shadow.offset.x + shadow.transform.c * shadow.offset.y,
             y: shadow.transform.b * shadow.offset.x + shadow.transform.d * shadow.offset.y)
@@ -78,7 +82,7 @@ extension GraphicsContext {
         // A directly consumed alpha task has a transparent outer border.
         // Its requested output remains inside that allocation.
         let receiving = inverted && shadowOnly && drawingBackend.discardsColor
-            ? viewport.insetBy(dx: 1, dy: 1) : viewport
+            ? inputViewport.insetBy(dx: 1, dy: 1) : inputViewport
         let clip = shadow.clipBoundingRect.applying(worldToInput).intersectionBounds(
             receiving.applying(CGAffineTransform(scaleX: CGFloat(scale), y: CGFloat(scale))))
         let finiteOutput = outputBounds.integral.intersectionBounds(clip.integral)
@@ -157,9 +161,11 @@ extension GraphicsContext {
             matrix.b5 = Float(color.b)
             matrix.a4 = Float(color.a)
             shifted.addFilter(.colorMatrix(matrix), options: [], usesDefaultColorSpace: true)
+            // Isolate this paint from earlier foreground and sibling metadata.
+            shifted.storage.state.pointee.contentBoundsState = ContentBoundsState()
             content(shifted)
             if !shadowOnly, !shadowAbove { drawUngroupedForeground() }
-            recordContentBounds(bounds)
+            if shifted.contentBoundsState.hasFilterInput { recordContentBounds(bounds) }
             return true
         }
         // Independent destructive paint remains in the receiving pass's
@@ -168,10 +174,18 @@ extension GraphicsContext {
         let groupExtent = croppedInverseGroup ||
             (grouped && !shadowAbove && shadow.radius == 0 && !drawingBackend.discardsColor &&
                 shadow.blendMode.requiresSourceCoverage) ? groupOutput : viewport
-        guard var group = makeLayerContext(pixelExtent: groupExtent,
+        // Nonlinear independent paint must reach the blend in the same
+        // coordinate system as the backdrop, without an intermediate UNorm
+        // store. Keep the receiving viewport even on a padded target.
+        let independentBlend = !grouped && shadow.blendMode != .normal
+        let usesReceivingTarget = independentBlend && groupExtent == viewport &&
+            shadow.clips.isEmpty && maskTexture === deviceResources.defaultMaskTexture &&
+            storage.state.pointee.clipScissorRect == nil
+        guard var group = makeLayerContext(pixelExtent: usesReceivingTarget ? nil : groupExtent,
             discardsColor: drawingBackend.discardsColor,
-            colorFormat: !grouped && shadow.blendMode != .normal && scale != 1 ? .rgba16Float : nil)
+            colorFormat: independentBlend && scale != 1 ? .rgba16Float : nil)
         else { return true }
+        if usesReceivingTarget { group.viewTransform = viewTransform }
         group.transform = transform
         group.opacity = 1
         group.receiveClip(storage.state.pointee.clip)
@@ -222,12 +236,17 @@ extension GraphicsContext {
             shifted.viewTransform = CGAffineTransform(translationX: offset.x, y: offset.y)
                 .concatenating(shadowReceiver.viewTransform)
             shifted.addFilter(.colorMatrix(matrix), options: [], usesDefaultColorSpace: true)
+            shifted.storage.state.pointee.contentBoundsState = ContentBoundsState()
             content(shifted)
+            guard shifted.contentBoundsState.hasFilterInput else { return true }
         } else {
             // Shifting the raster basis samples the source at its final shadow
             // position. Translating a finished texture resamples its edge alpha.
-            guard var input = makeLayerContext(pixelExtent:
-                extent.offsetBy(dx: -pixelOffset.x, dy: -pixelOffset.y),
+            let inputOrigin = CGPoint(x: (viewport.minX - inputViewport.minX) * CGFloat(scale),
+                                      y: (viewport.minY - inputViewport.minY) * CGFloat(scale))
+            let inputExtent = extent.offsetBy(dx: inputOrigin.x - pixelOffset.x,
+                                              dy: inputOrigin.y - pixelOffset.y)
+            guard var input = makeLayerContext(pixelExtent: inputExtent,
                 pixelScale: CGFloat(scale),
                 discardsColor: drawingBackend.discardsColor)
             else { return true }
@@ -236,6 +255,10 @@ extension GraphicsContext {
             input.receiveClip(storage.state.pointee.clip)
             input.drawingBackend.hasExtendedFilterInput = true
             content(input)
+            // Fully offscreen geometry can still leave the entire inverted
+            // receiving domain visible without rasterizing a source quad.
+            guard input.contentBoundsState.hasFilterInput || (inverted && finiteOutput.isEmpty)
+            else { return true }
             input.drawingBackend.prepareSampledShadowInput()
             // Reduced receiving samples neighboring texels outside its ROI.
             // Keep the complete filtered input until that resampling finishes.
@@ -305,7 +328,11 @@ extension GraphicsContext {
             primitiveBounds: groupOutput.applying(worldToPixels.inverted()), solidFillCoverage: true)
         else { return true }
         let itemOpacity = Float(Float16(Float(opacity)))
-        if !grouped, shadow.blendMode != .normal, receiver.maskTexture === receiver.deviceResources.defaultMaskTexture,
+        // Direct composition samples both textures in the same pixel space.
+        // A cropped group needs the placement and scissor of the copy below.
+        if independentBlend, groupExtent == receiver.viewport, group.viewport == receiver.viewport,
+           group.renderTargets.dimensions == receiver.renderTargets.dimensions,
+           receiver.maskTexture === receiver.deviceResources.defaultMaskTexture,
            receiver.storage.state.pointee.clipScissorRect == nil {
             // Nonlinear blending consumes the prepared paint before normalized
             // storage. Keep its fractional channels through that composition.
@@ -409,21 +436,8 @@ extension GraphicsContext {
         // A shadow already written to the destination survives a failed foreground.
         let bounds = path.boundingBoxOfPath
         if groupOpacity == 1 {
-            switch encodeShadowPair(source, bounds: bounds, shadow: shadow, in: self) {
-            case .complete:
-                recordContentBounds(bounds)
-            case .shadowOnly:
-                let local = bounds.applying(transform).intersectionBounds(deviceClipBoundingRect)
-                    .applying(shadow.transform.inverted())
-                let ink = RBDisplayList.Style.outset(local, by: shadow.radius * 2.8, offset: shadow.offset)
-                var metadata = self
-                metadata.copyOnWrite()
-                metadata.storage.state.pointee.style = nil
-                metadata.transform = shadow.transform
-                metadata.recordContentBounds(ink)
-            case .failed:
-                break
-            }
+            let result = encodeShadowPair(source, bounds: bounds, shadow: shadow, in: self)
+            recordShadowPair(result, bounds: bounds, shadow: shadow)
             return true
         }
         guard var group = makeLayerContext(pixelExtent: viewport) else { return true }
@@ -445,7 +459,25 @@ extension GraphicsContext {
         return true
     }
 
-    private enum ShadowPairResult {
+    func recordShadowPair(_ result: ShadowPairResult, bounds: CGRect, shadow: RBDisplayList.ShadowStyle) {
+        switch result {
+        case .complete:
+            recordContentBounds(bounds)
+        case .shadowOnly:
+            let local = bounds.applying(transform).intersectionBounds(deviceClipBoundingRect)
+                .applying(shadow.transform.inverted())
+            let ink = RBDisplayList.Style.outset(local, by: shadow.radius * 2.8, offset: shadow.offset)
+            var metadata = self
+            metadata.copyOnWrite()
+            metadata.storage.state.pointee.style = nil
+            metadata.transform = shadow.transform
+            metadata.recordContentBounds(ink)
+        case .failed:
+            break
+        }
+    }
+
+    enum ShadowPairResult {
         case failed
         case shadowOnly
         case complete
@@ -470,13 +502,13 @@ extension GraphicsContext {
             filter: RBFilter.GaussianBlur(radius: shadow.radius, options: []),
             transform: shadow.transform, hasClip: false, filterOptions: shadow.filterOptions)
         input.storage.state.pointee.installPreparedStyle(inputStyle)
-        var sourceEncoded = false
         func drawInput(_ context: GraphicsContext) {
             guard let pass = context.beginRenderPass(enableStencil: false) else { return }
-            sourceEncoded = context.encodePrimitive(renderPass: pass, primitive: source,
+            let encoded = context.encodePrimitive(renderPass: pass, primitive: source,
                 transform: transform, blendState: .opaque, mayDiscardAlpha: false)
             pass.end()
-            if sourceEncoded { sourceEncoded = context.drawSource(coverage: .primitive(source)) }
+            guard encoded, context.drawSource(coverage: .primitive(source)) else { return }
+            context.recordContentBounds(bounds)
         }
         if !input.drawWithExtendedFilterInput(bounds: bounds,
             // This closure encodes an already resolved Primitive and
@@ -484,8 +516,8 @@ extension GraphicsContext {
             minimumScale: 0, preparesStyle: false, content: drawInput) {
             drawInput(input)
         }
-        guard sourceEncoded else { return .failed }
         input.finish()
+        guard input.contentBoundsState.hasFilterInput else { return .failed }
         let color = Color(shadow.color.resolved).backendColor(in: environment)
         var matrix = ColorMatrix.zero
         matrix.r5 = Float(color.r)

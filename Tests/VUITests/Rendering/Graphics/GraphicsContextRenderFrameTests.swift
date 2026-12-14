@@ -1814,7 +1814,7 @@ final class GraphicsContextRenderFrameTests: XCTestCase {
     }
 
     @MainActor
-    func testApplicationDrawingSharesTheCompileOwnerAndPreservesExplicitOwners() throws {
+    func testApplicationDrawingSharesTheCompileOwnerAndPreservesExplicitOwners() async throws {
         // A preexisting standalone resource adapter must not select the
         // application's logical owner by the physical GPU alone.
         let standalone = try context()
@@ -1953,6 +1953,10 @@ final class GraphicsContextRenderFrameTests: XCTestCase {
                 XCTAssertTrue(commands.encoders.allSatisfy(\.isCompleted))
                 complete(commands)
                 let pixels = try readGraphicsRGBA8(root.backdrop, device: device)
+                // Both routes must actually receive the queued paint.
+                let sample = (4 * Int(size.width) + 3) * 4
+                XCTAssertEqual(Array(pixels[sample..<(sample + 4)]),
+                               blur ? [0, 255, 0, 255] : [255, 0, 0, 255])
                 if let expected {
                     XCTAssertEqual(pixels, expected, "Deferred source work, blur: \(blur)")
                 } else {

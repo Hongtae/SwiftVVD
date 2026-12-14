@@ -35,7 +35,7 @@ struct RenderCommandPass {
     }
 
     let encoder: RenderCommandEncoder
-    let viewport: CGRect
+    private(set) var viewport: CGRect
     let colorFormat: PixelFormat
     let coverageFormat: PixelFormat
     let layerFormat: PixelFormat
@@ -52,17 +52,18 @@ struct RenderCommandPass {
             return nil
         }
         let viewport = viewport.standardized
-        encoder.setViewport(Viewport(x: viewport.origin.x,
-                                     y: viewport.origin.y,
-                                     width: viewport.width,
-                                     height: viewport.height,
-                                     nearZ: .zero, farZ: 1))
+        self.init(encoder: encoder, descriptor: descriptor, viewport: viewport,
+                  sampleCount: sampleCount)
+        setViewport(viewport)
+    }
+
+    mutating func setViewport(_ viewport: CGRect) {
+        self.viewport = viewport
+        RBPrimitiveRaster.setViewport(viewport, on: encoder)
         encoder.setScissorRect(ScissorRect(x: Int(viewport.origin.x),
                                            y: Int(viewport.origin.y),
                                            width: Int(viewport.width),
                                            height: Int(viewport.height)))
-        self.init(encoder: encoder, descriptor: descriptor, viewport: viewport,
-                  sampleCount: sampleCount)
     }
 
     init(encoder: RenderCommandEncoder,

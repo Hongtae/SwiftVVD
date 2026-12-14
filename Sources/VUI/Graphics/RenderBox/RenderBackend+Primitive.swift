@@ -9,7 +9,6 @@ import Foundation
 import VVD
 
 extension RenderBackend {
-    @discardableResult
     func encodePrimitiveGroup(renderPass: RenderCommandPass, opacity: Float) -> Bool {
         let color: Float4 = (opacity, opacity, opacity, opacity)
         let tl = _Vertex(position: (-1, 1), texcoord: (0, 0), color: color)

@@ -262,7 +262,7 @@ extension GraphicsContext {
                         return BackendColor(tint.x, tint.y, tint.z, tint.w)
                     } ?? image.premultipliedTintColor(in: environment,
                         colorSpace: drawing.renderTargets.colorSpace),
-                    usesImageAlpha: preparedPaint?.usesImageAlpha)
+                    usesImageAlpha: preparedPaint?.usesImageAlpha) == .encoded
                 else {
                     renderPass.end()
                     return
@@ -689,7 +689,7 @@ extension GraphicsContext {
                 blendState: blendState, imagePaint: image)
         }
         guard case let .texture(resource) = image.image.contents,
-              let prepared = drawingBackend.prepareImageTexture(resource) else { return false }
+              let prepared = drawingBackend.prepareImageTexture(resource) else { return contentBoundsState.rejectPaint() }
         let texture = prepared.gpuTexture
         let mapping = image.destinationRect.map {
             ImageTextureMapping(image: image.image,
@@ -735,14 +735,14 @@ extension GraphicsContext {
                 context.draw(ResolvedImage(resolved: image, baseline: 0),
                              in: CGRect(origin: .zero, size: image.size))
             }
-            guard let bitmap else { return false }
+            guard let bitmap else { return contentBoundsState.rejectPaint() }
             prepared = drawingBackend.prepareImageTexture(bitmap)
         } else {
-            return false
+            return contentBoundsState.rejectPaint()
         }
-        guard let prepared else { return false }
+        guard let prepared else { return contentBoundsState.rejectPaint() }
         let texture = prepared.gpuTexture
-        guard texture != nil || deviceResources.device.features.contains(.nullResourceBindings) else { return false }
+        guard texture != nil || deviceResources.device.features.contains(.nullResourceBindings) else { return contentBoundsState.rejectPaint() }
 
         // Keep the source rectangle in image coordinates. Its origin also
         // changes the image-to-user translation before periodic sampling.
@@ -795,14 +795,14 @@ extension GraphicsContext {
         var primitiveConstants: Data?
         var capsulePlane: RBCapsuleCoveragePlane?
         if let primitive {
-            guard valid else { return false }
+            guard valid else { return contentBoundsState.rejectPaint() }
             let pixels = CGAffineTransform(scaleX: CGFloat(primitive.aspect), y: 1)
                 .concatenating(transform)
                 .concatenating(CGAffineTransform(translationX: contentOffset.x, y: contentOffset.y))
                 .concatenating(CGAffineTransform(scaleX: contentScaleFactor, y: contentScaleFactor))
                 .concatenating(CGAffineTransform(translationX: viewport.minX, y: viewport.minY))
             guard let lowering = primitive.lowering(pixelTransform: pixels, clipBounds: viewport),
-                  (1...11).contains(lowering.kind), lowering.mode <= 1 else { return false }
+                  (1...11).contains(lowering.kind), lowering.mode <= 1 else { return contentBoundsState.rejectPaint() }
             if lowering.drawBounds.isEmpty { return true }
             let matrix = lowering.pixelTransform ?? pixels
             let sx = Float(2 / viewport.width), sy = Float(-2 / viewport.height)
@@ -878,7 +878,7 @@ extension GraphicsContext {
                   colorFormat: renderPass.colorFormat, depthFormat: renderPass.depthFormat,
                   blendState: blendState, sampleCount: renderPass.sampleCount),
               let depth = deviceResources.depthStencilState(stencil),
-              let vertexBuffer = primitive == nil ? makeBuffer(vertices) : makeBuffer(primitiveVertices) else { return false }
+              let vertexBuffer = primitive == nil ? makeBuffer(vertices) : makeBuffer(primitiveVertices) else { return contentBoundsState.rejectPaint() }
         for draw in primitiveIndexDraws {
             _ = drawingBackend.renderFrame.bufferID(draw.region.resource)
         }
@@ -912,7 +912,7 @@ extension GraphicsContext {
                 uploadBufferArena.copyTransport($0, alignment: 256)
             }), let binding = deviceResources.device.makeShaderBindingSet(layout: .init(bindings: [
                 .init(binding: 0, type: .storageBuffer, arrayLength: 1)
-            ])) else { return false }
+            ])) else { return contentBoundsState.rejectPaint() }
             binding.setBuffer(slice.buffer, offset: slice.offset,
                               length: samples.count * MemoryLayout<UInt32>.stride, binding: 0)
             encoder.setResource(binding, index: 1)

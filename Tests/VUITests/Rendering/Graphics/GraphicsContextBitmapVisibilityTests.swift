@@ -2,7 +2,7 @@ import XCTest
 import VVD
 @testable import VUI
 
-final class GraphicsContextBitmapVisibilityTests: XCTestCase {
+final class GraphicsContextBitmapVisibilityTests: GraphicsDeviceTestCase {
     private func context(_ buffer: any CommandBuffer, scale: CGFloat = 1,
                          offset: CGPoint = .zero, msaa: Bool = true) throws -> GraphicsContext {
         var environment = EnvironmentValues()
@@ -35,7 +35,6 @@ final class GraphicsContextBitmapVisibilityTests: XCTestCase {
     }
 
     func testOffscreenBitmapQuadsSkipPassesButRetainRecordingAndFrameBounds() throws {
-        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
         let queue = try XCTUnwrap(device.renderQueue())
         let atlas = try texture(queue)
         for opacity in [1.0, 0.5] {
@@ -67,7 +66,6 @@ final class GraphicsContextBitmapVisibilityTests: XCTestCase {
     }
 
     func testBitmapVisibilityRequiresKnownFinitePaintAndDestination() throws {
-        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
         let queue = try XCTUnwrap(device.renderQueue())
         let atlas = try texture(queue)
         let drawing = GraphicsContext.TextDrawing(
@@ -183,8 +181,9 @@ final class GraphicsContextBitmapVisibilityTests: XCTestCase {
     }
 
     private func checkPixels(scenes: Range<Int>) throws {
-        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
         let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         let atlas = try texture(queue)
         func render(scene: Int, scale: CGFloat, msaa: Bool, opacity: Double, mode: Int) throws -> ([UInt8], CGRect) {
             let buffer = try XCTUnwrap(queue.makeCommandBuffer())

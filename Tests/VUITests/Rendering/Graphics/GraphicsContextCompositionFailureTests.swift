@@ -42,6 +42,159 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testFailedPlaneAndShadowPassesDoNotPublishBounds() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+            defer { withExtendedLifetime(resources) {} }
+            let path = Path(CGRect(x: 6, y: 6, width: 12, height: 10))
+            enum Stage: CaseIterable {
+                case plane, shadow, groupInput, groupOutput, success
+            }
+            for stage in Stage.allCases {
+                let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
+                let parent = try context(commands)
+                var drawing = stage == .plane ? try XCTUnwrap(parent.makeLayerContext()) : parent
+                try clearWithoutUpload(drawing, color: .blue)
+                if stage != .plane {
+                    drawing.opacity = stage == .shadow ? 1 : 0.5
+                    drawing.addFilter(.shadow(color: .black, radius: 2, x: 2, y: 1))
+                    let primitive = try XCTUnwrap(drawing.analyticShadowPrimitive(
+                        path, shading: .color(.white), style: FillStyle()))
+                    XCTAssertNotNil(GraphicsContext.PrimitiveShadowGroup(source: primitive, context: drawing))
+                }
+                var rejected = false
+                if stage == .groupOutput {
+                    let source = drawing.sourceTexture
+                    commands.onDidEndRenderEncoding = { [weak commands] _, descriptor in
+                        if !rejected, descriptor.colorAttachments.first?.renderTarget === source {
+                            rejected = true
+                            commands?.rejectNextRenderEncoder = true
+                        }
+                    }
+                } else {
+                    commands.rejectNextRenderEncoder = stage != .success
+                }
+                drawing.fill(path, with: .color(.white))
+                drawing.finish()
+                commands.onDidEndRenderEncoding = nil
+                XCTAssertEqual(rejected, stage == .groupOutput)
+                XCTAssertFalse(commands.rejectNextRenderEncoder)
+                XCTAssertEqual(drawing.contentBoundsState.hasCompositableContent, stage == .success, "\(stage)")
+                XCTAssertEqual(drawing.contentBoundsState.compositableBounds.isNull, stage != .success, "\(stage)")
+                XCTAssertTrue(commands.encoders.allSatisfy { $0.isCompleted })
+                finish(commands)
+                let pixels = try readGraphicsRGBA8(drawing.backdrop, device: device)
+                let untouched = stride(from: 0, to: pixels.count, by: 4).allSatisfy {
+                    pixels[$0] == 0 && pixels[$0 + 1] == 0 && pixels[$0 + 2] == 255 && pixels[$0 + 3] == 255
+                }
+                XCTAssertEqual(untouched, stage != .success, "\(stage)")
+            }
+        }
+    }
+
+    @MainActor
+    func testPrimitiveShadowPublishesOnlyDirectWritesAfterForegroundFailure() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            let rect = CGRect(x: 4, y: 8, width: 10, height: 6)
+            for opacity in [1.0, 0.5] {
+                let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
+                var drawing = try failingUploadContext(commands, size: size, allowedAllocations: 1)
+                let gpu = try XCTUnwrap(drawing.deviceResources.device as? RejectingUploadDevice)
+                try clearWithoutUpload(drawing, color: .clear)
+                // Leave room for one quad in the first upload chunk.
+                _ = try XCTUnwrap(drawing.makeBuffer([UInt64(0)]))
+                drawing.opacity = opacity
+                drawing.addFilter(.shadow(color: .black, radius: 2, x: 14))
+                drawing.fill(Path(rect), with: .color(.white))
+                drawing.finish()
+                XCTAssertGreaterThan(gpu.rejectedUploads, 0)
+                let bounds = drawing.contentBoundsState.compositableBounds
+                XCTAssertFalse(bounds.contains(CGPoint(x: 9, y: 11)))
+                XCTAssertEqual(bounds.contains(CGPoint(x: 23, y: 11)), opacity == 1)
+                XCTAssertEqual(drawing.contentBoundsState.hasCompositableContent, opacity == 1)
+                XCTAssertTrue(commands.encoders.allSatisfy { $0.isCompleted })
+                finish(commands)
+                let target = GraphicsDeviceFeatureMask.unwrappedTexture(drawing.backdrop)
+                let pixels = try readGraphicsRGBA8(target, device: device)
+                XCTAssertEqual(pixels[(11 * Int(size.width) + 9) * 4 + 3], 0)
+                XCTAssertEqual(pixels[(11 * Int(size.width) + 23) * 4 + 3] > 0, opacity == 1)
+                if opacity != 1 {
+                    let source = GraphicsDeviceFeatureMask.unwrappedTexture(drawing.sourceTexture)
+                    let scratch = try readGraphicsRGBA8(source, device: device)
+                    XCTAssertTrue(scratch.allSatisfy { $0 == 0 })
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testFailedPaintUploadStopsBeforeMaskAndShadowComposition() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            enum Stage: CaseIterable {
+                case shadow, constantGradient, gradient
+            }
+            for stage in Stage.allCases {
+                let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
+                let drawing = try failingUploadContext(commands, size: size)
+                let rejecting = try XCTUnwrap(drawing.commandBuffer.device as? RejectingUploadDevice)
+                let backend = drawing.drawingBackend
+                try clearWithoutUpload(drawing, color: .blue)
+                let start = commands.descriptors.count
+                if stage == .shadow {
+                    let scissor = ScissorRect(x: 0, y: 0, width: Int(size.width), height: Int(size.height))
+                    XCTAssertFalse(backend.drawShadowGroup(viewport: drawing.viewport, scissor: scissor, opacity: 1))
+                } else {
+                    let mask = try XCTUnwrap(drawing.commandBuffer.device.makeTexture(descriptor: TextureDescriptor(
+                        textureType: .type2D, pixelFormat: .r16Float, width: Int(size.width), height: Int(size.height),
+                        usage: [.renderTarget, .sampled])))
+                    let paint: RenderBackend.SmoothStrokePaint
+                    if stage == .constantGradient {
+                        paint = .constantGradient(drawing.solidColorVertices((1, 0, 0, 1), bounds: nil))
+                    } else {
+                        var gradient = Gradient(colors: [.red, .blue]).resolve(in: drawing.environment)
+                        gradient.colorSpace = .device
+                        guard case let .gradient(value) = drawing.resolvedGradientPaint(gradient, options: [])
+                        else { return XCTFail("Expected nonconstant gradient") }
+                        paint = .gradient(value, .axial(.zero, CGPoint(x: 16, y: 0)))
+                    }
+                    // Only the paint upload fails. A later mask pass could otherwise succeed.
+                    commands.onDidEndRenderEncoding = { _, _ in rejecting.rejectsUploads = false }
+                    XCTAssertFalse(backend.paintSmoothStroke(mask: mask, paint: paint,
+                        coordinates: drawing.drawingCoordinates, scissor: nil))
+                    commands.onDidEndRenderEncoding = nil
+                }
+                XCTAssertGreaterThan(rejecting.rejectedUploads, 0)
+                XCTAssertEqual(commands.descriptors.count - start, 1)
+                XCTAssertTrue(commands.encoders.allSatisfy { $0.isCompleted })
+                finish(commands)
+            }
+        }
+    }
+
+    @MainActor
+    func testTransparentThresholdDoesNotPublishInk() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            let commands = try XCTUnwrap(queue.makeCommandBuffer())
+            var drawing = try context(commands)
+            try clearWithoutUpload(drawing, color: .blue)
+            drawing.addFilter(.alphaThreshold(min: 0.5, color: .green))
+            drawing.fill(Path(CGRect(x: 6, y: 4, width: 12, height: 10)),
+                         with: .color(.clear), style: .init(antialiased: false))
+            drawing.finish()
+            XCTAssertFalse(drawing.contentBoundsState.hasCompositableContent)
+            XCTAssertTrue(drawing.contentBoundsState.compositableBounds.isNull)
+            finish(commands)
+            let pixels = try readGraphicsRGBA8(drawing.backdrop, device: device)
+            let index = (8 * Int(size.width) + 10) * 4
+            XCTAssertEqual(Array(pixels[index..<(index + 4)]), [0, 0, 255, 255])
+        }
+    }
+
     func testSmoothStrokeUploadFailureEndsPassesWithoutPublishingDestination() throws {
         let device = try XCTUnwrap(makeGraphicsDeviceContext())
         let queue = try XCTUnwrap(device.renderQueue())
@@ -606,13 +759,24 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
     func testInverseImageClipUploadFailureRetainsPriorTextureAndClosesCoverage() throws {
         let device = try XCTUnwrap(makeGraphicsDeviceContext())
         let queue = try XCTUnwrap(device.renderQueue())
+        // Prepare the image before injecting failures into the mask draw.
+        let texture = try XCTUnwrap(VVD.Image(width: 2, height: 2, pixelFormat: .rgba8,
+            data: Data(repeating: 255, count: 16)).makeTexture(commandQueue: queue))
         for allowed in [0, 1] {
             let commands = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
             var context = try context(commands, rejectUploads: true, allowedAllocations: allowed)
-            let image = context.resolve(Image(size: CGSize(width: 2, height: 2)) {
-                $0.fill(Path(CGRect(x: 0, y: 0, width: 2, height: 2)), with: .color(.white))
-            })
-            let mask = context.maskTexture
+            let gpu = try XCTUnwrap(context.deviceResources.device as? RejectingUploadDevice)
+            let image = context.resolve(Image(decorative: gpu.wrapping(texture), scale: 1, orientation: .up))
+            // A nondefault mask requires a second upload to combine both textures.
+            let mask = try XCTUnwrap(gpu.makeTexture(descriptor: TextureDescriptor(
+                textureType: .type2D, pixelFormat: .r16Float,
+                width: Int(size.width), height: Int(size.height), usage: [.renderTarget, .sampled])))
+            let initial = try XCTUnwrap(context.beginRenderPass(viewport: context.viewport,
+                renderTarget: mask, loadAction: .clear, clearColor: .white,
+                useStencil: false, useMSAA: false))
+            initial.end()
+            context.maskTexture = mask
+            let start = commands.encoders.count
             let sibling = context
             let count = context.recordedClips.count
             context.clipToLayer(options: .inverse) {
@@ -625,7 +789,8 @@ final class GraphicsContextCompositionFailureTests: XCTestCase {
             XCTAssertTrue(context.drawingBackend.renderFrame.hasInvalidResults)
             XCTAssertFalse(sibling.clipBoundingRect.isNull)
             XCTAssertEqual(sibling.recordedClips.count, count)
-            XCTAssertFalse(commands.encoders.isEmpty)
+            XCTAssertGreaterThan(gpu.rejectedUploads, 0)
+            XCTAssertEqual(commands.encoders.count - start, allowed + 1)
             XCTAssertTrue(commands.encoders.allSatisfy(\.isCompleted))
             XCTAssertTrue(commands.status == .ready)
             context.clear(with: .green)

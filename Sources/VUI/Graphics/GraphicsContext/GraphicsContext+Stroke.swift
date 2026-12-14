@@ -44,7 +44,7 @@ extension GraphicsContext {
             case let .gradient(value):
                 paint = .gradient(value, .axial(start, end))
             case nil:
-                paint = .constantGradient([])
+                return false
             }
         } else { return false }
         return drawingBackend.paintSmoothStroke(mask: mask, paint: paint,
@@ -295,16 +295,14 @@ extension GraphicsContext {
         let resolved = resolvedDrawingShading(shading, bounds: path.boundingBoxOfPath)
         let prepared = prepareShadingForDrawing(resolved, bounds: path.boundingBoxOfPath)
         if let renderPass = self.beginRenderPass(enableStencil: true, enableMSAA: isAntialiased) {
-            if self.encodeStencilPathStrokeCommand(renderPass: renderPass,
-                                                   path: path,
-                                                   style: style) {
-                self.encodeShadingBoxCommand(renderPass: renderPass,
-                                             resolvedShading: prepared.shading,
-                                             preparedImages: prepared.images,
-                                             stencil: .testNonZero,
-                                             blendState: .opaque,
-                                             bounds: path.boundingBoxOfPath,
-                                             coversViewport: true)
+            if encodeStencilPathStrokeCommand(renderPass: renderPass, path: path, style: style),
+               encodeShadingBoxCommand(renderPass: renderPass,
+                                       resolvedShading: prepared.shading,
+                                       preparedImages: prepared.images,
+                                       stencil: .testNonZero,
+                                       blendState: .opaque,
+                                       bounds: path.boundingBoxOfPath,
+                                       coversViewport: true) {
                 guard drawingBackend.endSourcePass(renderPass, scissor: sourceScissorRect,
                                                    target: sourceTexture) else { return }
                 guard self.drawSource(coverage: .stroke(path, style, antialiased: isAntialiased),

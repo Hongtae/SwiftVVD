@@ -9,6 +9,28 @@ import Foundation
 import VVD
 
 extension RenderBackend {
+    func beginBackdropComposition(viewport: CGRect, copiesBackdrop: Bool = false) -> RenderCommandPass? {
+        let backdrop = renderTargets.backdrop
+        let full = CGRect(x: 0, y: 0, width: backdrop.width, height: backdrop.height)
+        // A target exchange publishes the whole attachment. Pixels outside a
+        // partial viewport must survive even when its blend replaces alpha.
+        let preserve = copiesBackdrop || viewport != full
+        guard var pass = beginRenderPass(viewport: preserve ? full : viewport,
+                                         renderTarget: renderTargets.composited,
+                                         loadAction: .dontCare, clearColor: .clear,
+                                         useStencil: false, useMSAA: false) else { return nil }
+        if preserve {
+            guard encodeBlendTexturesCommand(renderPass: pass, source: backdrop,
+                                             backdrop: backdrop, textureFrame: full,
+                                             blendMode: .copy, color: .white) else {
+                pass.end()
+                return nil
+            }
+            if viewport != full { pass.setViewport(viewport) }
+        }
+        return pass
+    }
+
     // Mask/coverage admission is complete before this receiver encodes the
     // composition. Publish the destination only after the output pass ends.
     func compose(viewport: CGRect, source: Texture? = nil, blendMode: GraphicsContext.BlendMode,
@@ -17,10 +39,7 @@ extension RenderBackend {
         let source = source ?? renderTargets.source
         let backdrop = renderTargets.backdrop
         let color = BackendColor(white: opacity, opacity: opacity)
-        guard let pass = beginRenderPass(viewport: viewport,
-                                         renderTarget: renderTargets.composited,
-                                         loadAction: .dontCare, clearColor: .clear,
-                                         useStencil: false, useMSAA: false) else {
+        guard let pass = beginBackdropComposition(viewport: viewport) else {
             Log.error("RenderBackend composition pass creation failed.")
             return false
         }

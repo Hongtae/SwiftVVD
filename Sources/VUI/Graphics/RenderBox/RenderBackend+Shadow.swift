@@ -178,9 +178,8 @@ extension RenderBackend {
             renderTarget: renderTargets.backdrop, loadAction: .load,
             clearColor: .clear, useStencil: false, useMSAA: false) else { return false }
         pass.encoder.setScissorRect(scissor)
-        encodePrimitiveGroup(renderPass: pass, opacity: opacity)
-        pass.end()
-        return true
+        defer { pass.end() }
+        return encodePrimitiveGroup(renderPass: pass, opacity: opacity)
     }
 
     func resetShadowSource(viewport: CGRect, scissor: ScissorRect?) {

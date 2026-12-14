@@ -15,6 +15,8 @@ final class RenderBackend {
     let device: RBDevice.Device
     let renderFrame: RBRenderFrame
     private(set) var renderPass: RBRenderPass?
+    private var queuedPublications: [(CGRect?) -> Void] = []
+    private(set) var hasQueuedFilterInput = false
     var hasExtendedFilterInput = false
     // Draw-local coordinate operands. Keep their composition order at each
     // consumer; precomposing a shared matrix changes floating-point rounding.
@@ -98,7 +100,8 @@ final class RenderBackend {
     }
 
     func queuedRenderPass(viewport: CGRect,
-                          extraAttachments: RBRenderPass.ExtraAttachments = []) -> RBRenderPass? {
+                          extraAttachments: RBRenderPass.ExtraAttachments = [],
+                          recordsBackdropBounds: Bool = true) -> RBRenderPass? {
         if let renderPass { return renderPass }
         let pass = RBRenderPass(frame: renderFrame,
                                 commandBuffer: commandBuffer,
@@ -106,33 +109,53 @@ final class RenderBackend {
                                 viewport: viewport,
                                 deviceResources: deviceResources,
                                 uploadBufferArena: uploadBufferArena,
-                                extraAttachments: extraAttachments)
+                                extraAttachments: extraAttachments,
+                                encodingStatus: .init(),
+                                recordsBackdropBounds: recordsBackdropBounds)
         renderPass = pass
         return pass
     }
 
-    func finish() {
-        if let pass = renderPass {
-            renderPass = nil
-            pass.finish()
-        }
-        renderFrame.endEncoding()
+    // A nil restriction means every command reached its destination. After
+    // an encoder failure only completed backdrop writes can contribute.
+    func afterEncoding(_ pass: RBRenderPass, publish: @escaping (CGRect?) -> Void) {
+        precondition(pass === renderPass && pass.recordsBackdropBounds)
+        queuedPublications.append(publish)
     }
 
-    func clear(color: BackendColor) {
+    func finish() {
+        let pass = renderPass
+        renderPass = nil
+        pass?.finish()
+        renderFrame.endEncoding()
+        guard let pass, pass.recordsBackdropBounds, let status = pass.encodingStatus else { return }
+        let written = status.encodedBounds
+        if hasExtendedFilterInput && !written.isNull { hasQueuedFilterInput = true }
+        let restriction = status.droppedCommands ? written : nil
+        for publish in queuedPublications { publish(restriction) }
+        queuedPublications.removeAll(keepingCapacity: true)
+    }
+
+    @discardableResult
+    func clear(color: BackendColor) -> Bool {
         finish()
         // This adapter owns a complete target set, including pixels outside
         // the logical viewport that filters may sample. Task-local clearing
         // instead submits its explicit Bounds directly to the receiving pass.
         let target = renderTargets.backdrop
         let fullViewport = CGRect(x: 0, y: 0, width: target.width, height: target.height)
-        guard let pass = queuedRenderPass(viewport: fullViewport) else { return }
+        guard let pass = queuedRenderPass(viewport: fullViewport, recordsBackdropBounds: false) else { return false }
         let color = color.float4
-        if !pass.fill(SIMD4(color.0, color.1, color.2, color.3),
-                      bounds: RBBounds(RBRect(fullViewport))) {
-            Log.error("Failed to clear drawing region.")
-        }
+        let filled = pass.fill(SIMD4(color.0, color.1, color.2, color.3),
+                               bounds: RBBounds(RBRect(fullViewport)))
         finish()
+        hasQueuedFilterInput = false
+        // A queued clear must reach the encoder before the target can be sampled.
+        guard filled, pass.encodingStatus?.droppedCommands == false else {
+            Log.error("Failed to clear drawing region.")
+            return false
+        }
+        return true
     }
 
     func beginRenderPass(viewport: CGRect,

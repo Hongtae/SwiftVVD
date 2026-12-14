@@ -2,7 +2,7 @@ import XCTest
 import VVD
 @testable import VUI
 
-final class GraphicsContextVectorVisibilityTests: XCTestCase {
+final class GraphicsContextVectorVisibilityTests: GraphicsDeviceTestCase {
     private func context(_ buffer: any CommandBuffer, scale: CGFloat = 1,
                          offset: CGPoint = .zero, msaa: Bool = true) throws -> GraphicsContext {
         var environment = EnvironmentValues()
@@ -13,7 +13,6 @@ final class GraphicsContextVectorVisibilityTests: XCTestCase {
     }
 
     func testOffscreenVectorGeometrySkipsPassesButRetainsRecordingAndFrameBounds() throws {
-        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
         let queue = try XCTUnwrap(device.renderQueue())
         let buffer = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
         var context = try context(buffer)
@@ -43,14 +42,13 @@ final class GraphicsContextVectorVisibilityTests: XCTestCase {
     }
 
     func testFailedVectorCompositionDoesNotPublishGlyphBounds() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
         let queue = try XCTUnwrap(device.renderQueue())
         let buffer = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
         let context = try context(buffer, msaa: false)
         let source = context.sourceTexture
-        buffer.onDidEndRenderEncoding = { _, descriptor in
+        buffer.onDidEndRenderEncoding = { [weak buffer] _, descriptor in
             if descriptor.colorAttachments.first?.renderTarget === source {
-                buffer.rejectNextRenderEncoder = true
+                buffer?.rejectNextRenderEncoder = true
             }
         }
         let rect = CGRect(x: 0, y: 0, width: 16, height: 12)
@@ -65,7 +63,6 @@ final class GraphicsContextVectorVisibilityTests: XCTestCase {
     }
 
     func testVectorRejectionKeepsOpaqueOrderAndTranslucentGroups() throws {
-        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
         let queue = try XCTUnwrap(device.renderQueue())
         let inside = Path(ellipseIn: CGRect(x: 4.25, y: 5.5, width: 8.5, height: 12.5))
         let outside = Path(CGRect(x: 80, y: 5, width: 5, height: 8))
@@ -81,7 +78,6 @@ final class GraphicsContextVectorVisibilityTests: XCTestCase {
     }
 
     func testGeometryRejectionUsesFiniteUploadedExtremaAndKnownCoverage() throws {
-        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
         let queue = try XCTUnwrap(device.renderQueue())
         var context = try context(try XCTUnwrap(queue.makeCommandBuffer()))
         XCTAssertTrue(context.isSourceGeometryOutsideDestination([(2, 0), (3, 0.5), (2, -0.5)]))
@@ -103,8 +99,11 @@ final class GraphicsContextVectorVisibilityTests: XCTestCase {
     // Frozen source/composition reference: it never rejects a vector command
     // based on source coverage, and generates geometry inside the source pass.
     private func drawUnculled(_ drawing: GraphicsContext.TextDrawing,
-                              shading: GraphicsContext.Shading, in context: GraphicsContext) throws {
-        guard case let .vectorGlyphs(paths) = drawing.contents else { XCTFail(); return }
+                              shading: GraphicsContext.Shading, in context: GraphicsContext) throws -> ScissorRect? {
+        guard case let .vectorGlyphs(paths) = drawing.contents else {
+            XCTFail("Expected vector glyphs")
+            return nil
+        }
         var rect = drawing.frame
         var scissor: ScissorRect?
         let pixelTransform = context.transform
@@ -120,7 +119,7 @@ final class GraphicsContextVectorVisibilityTests: XCTestCase {
         }
         if drawing.clipBounds {
             let pixels = rect.applying(pixelTransform).intersection(context.viewport)
-            guard !pixels.isNull, !pixels.isEmpty else { return }
+            guard !pixels.isNull, !pixels.isEmpty else { return nil }
             let x = Int(floor(pixels.minX)), y = Int(floor(pixels.minY))
             scissor = ScissorRect(x: x, y: y,
                 width: Int(ceil(pixels.maxX)) - x, height: Int(ceil(pixels.maxY)) - y)
@@ -163,11 +162,13 @@ final class GraphicsContextVectorVisibilityTests: XCTestCase {
             }
         }
         context.recordContentBounds(rect)
+        return scissor
     }
 
     private func checkPixels(scenes: Range<Int>) throws {
-        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
         let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         func render(scene: Int, scale: CGFloat, msaa: Bool, opacity: Double, mode: Int) throws -> ([UInt8], CGRect) {
             let buffer = try XCTUnwrap(queue.makeCommandBuffer())
             var context = try context(buffer, scale: scale,
@@ -229,9 +230,10 @@ final class GraphicsContextVectorVisibilityTests: XCTestCase {
                 scale: glyphScale, frame: frame, snapOrigin: scene % 2 == 0,
                 snappingOrigin: snappingOrigin, clipBounds: scene == 6)
             let shading = GraphicsContext.Shading.color(.red.opacity(opacity))
+            var referenceClip: ScissorRect?
             switch mode {
             case 0:
-                try drawUnculled(drawing, shading: shading, in: context)
+                referenceClip = try drawUnculled(drawing, shading: shading, in: context)
             case 1:
                 context.draw(drawing, shading: shading)
             default:
@@ -244,7 +246,22 @@ final class GraphicsContextVectorVisibilityTests: XCTestCase {
             buffer.addCompletedHandler { _ in completed.fulfill() }
             XCTAssertNoThrow(try buffer.commit())
             wait(for: [completed], timeout: 10)
-            let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
+            var pixels = try readGraphicsRGBA8(context.backdrop, device: device)
+            if let clip = referenceClip {
+                // A hard text clip keeps complete pixels after MSAA resolve.
+                // The reference has a uniform backdrop and an untouched corner.
+                // Enforce that boundary independently of GPU sample positions.
+                let background = Array(pixels.prefix(4))
+                let width = context.backdrop.width
+                for y in 0..<context.backdrop.height {
+                    for x in 0..<width {
+                        if x >= clip.x && x < clip.x + clip.width &&
+                           y >= clip.y && y < clip.y + clip.height { continue }
+                        let index = (y * width + x) * 4
+                        pixels[index..<(index + 4)] = background[...]
+                    }
+                }
+            }
             return (pixels, context.contentBoundingRect)
         }
         for scene in scenes {

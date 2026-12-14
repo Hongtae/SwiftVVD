@@ -2,7 +2,7 @@ import XCTest
 import VVD
 @testable import VUI
 
-final class GraphicsContextBitmapShadingTests: XCTestCase {
+final class GraphicsContextBitmapShadingTests: GraphicsDeviceTestCase {
     private enum Route: CaseIterable { case reference, direct, recorded, moved }
 
     private func upload(_ bytes: [UInt8], width: Int, height: Int, format: PixelFormat,
@@ -178,13 +178,32 @@ final class GraphicsContextBitmapShadingTests: XCTestCase {
             return Array(UnsafeRawBufferPointer(start: try XCTUnwrap(buffer.contents()),
                 count: texture.width * texture.height * 4))
         }
-        return Result(pixels: try read(context.backdrop), source: try read(context.sourceTexture),
+        let pixels = try read(context.backdrop)
+        if scene == 9 {
+            // Neither the optimized path nor its full-quad reference may
+            // replace pixels outside the receiving scissor.
+            let viewport = context.viewport
+            let left = Int(viewport.minX), top = Int(viewport.minY)
+            let width = Int(size.width)
+            let first = (0..<(width * Int(size.height))).first { index in
+                let x = index % width, y = index / width
+                if x >= left && x < left + Int(viewport.width) &&
+                   y >= top && y < top + Int(viewport.height) { return false }
+                let start = index * 4
+                let channels = start..<(start + 4)
+                return !pixels[channels].elementsEqual(backdrop[channels])
+            }
+            XCTAssertNil(first, "Changed a pixel outside the receiving viewport")
+        }
+        return Result(pixels: pixels, source: try read(context.sourceTexture),
             bounds: context.contentBoundingRect, scissors: commands.encoders.map(\.drawScissors),
             passCount: commands.descriptors.count, vertices: commands.encoders.first?.vertexDraws ?? [])
     }
 
     private func check(scenes: Range<Int>, opacities: [Float], scales: [CGFloat]) throws {
-        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         for scene in scenes {
             for scale in scales {
                 for opacity in opacities {
@@ -236,7 +255,6 @@ final class GraphicsContextBitmapShadingTests: XCTestCase {
     }
 
     func testBitmapShadingBoundsRequireCompleteFiniteNormalizedCoverage() throws {
-        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
         let queue = try XCTUnwrap(device.renderQueue())
         let commands = try XCTUnwrap(queue.makeCommandBuffer())
         let context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: EnvironmentValues(),

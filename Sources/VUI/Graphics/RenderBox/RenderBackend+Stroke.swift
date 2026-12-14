@@ -61,18 +61,19 @@ extension RenderBackend {
             let input = beginRenderPass(viewport: viewport, renderTarget: texture,
                 loadAction: .clear, clearColor: .clear, useStencil: false, useMSAA: false)
         else { return false }
+        let painted: Bool
         switch paint {
         case let .gradient(value, geometry):
-            encodeGradient(renderPass: input, paint: value, geometry: geometry,
+            painted = encodeGradient(renderPass: input, paint: value, geometry: geometry,
                 stencil: .ignore, blendState: .opaque, bounds: .null, coordinates: coordinates)
         case let .constantGradient(vertices):
-            encodeDrawCommand(renderPass: input, shader: .solidColor, stencil: .ignore,
+            painted = encodeDrawCommand(renderPass: input, shader: .solidColor, stencil: .ignore,
                 vertices: vertices, texture: nil, blendState: .opaque)
         case .color:
             preconditionFailure("Solid stroke paint uses its direct coverage pass.")
         }
         input.end()
-        guard let pass = beginRenderPass(viewport: viewport,
+        guard painted, let pass = beginRenderPass(viewport: viewport,
             renderTarget: renderTargets.source, loadAction: .clear,
             clearColor: .clear, useStencil: false, useMSAA: false) else { return false }
         if let scissor { pass.encoder.setScissorRect(scissor) }

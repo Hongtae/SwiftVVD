@@ -123,9 +123,13 @@ final class RenderPassCommandRecorder: RenderCommandEncoder {
     var commandBuffer: any CommandBuffer { base.commandBuffer }
     var isCompleted: Bool { base.isCompleted }
     func endEncoding() {
+        // The command buffer retains its encoders for inspection. Release
+        // one-shot callbacks that may capture the buffer or its resources.
         onEndEncoding?()
+        onEndEncoding = nil
         base.endEncoding()
         onDidEndEncoding?()
+        onDidEndEncoding = nil
     }
     func waitEvent(_ event: any GPUEvent) { base.waitEvent(event) }
     func signalEvent(_ event: any GPUEvent) { base.signalEvent(event) }

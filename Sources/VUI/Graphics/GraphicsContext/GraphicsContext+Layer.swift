@@ -55,7 +55,7 @@ extension GraphicsContext {
         // The child has its own pass owner but shares the submission frame.
         // Finish the parent's queued draws before the child starts encoding.
         finish()
-        context.clear(with: .clear)
+        guard context.clear(with: .clear) else { return nil }
         return context
     }
 
@@ -76,7 +76,7 @@ extension GraphicsContext {
             backend: backend) else { return nil }
         context.symbols = self.symbols
         finish()
-        context.clear(with: .clear)
+        guard context.clear(with: .clear) else { return nil }
         return context
     }
 
@@ -98,6 +98,19 @@ extension GraphicsContext {
         }
     }
 
+    // Do not submit a layer's initialization clear as the result of a
+    // rejected paint. A completed sibling or a valid transparent command
+    // still supplies the layer. Read bounds only after pending draws finish.
+    private func layerOutput(_ layer: GraphicsContext) -> Texture? {
+        let texture = layer.backdrop
+        let state = layer.contentBoundsState
+        if state.hasFailedPaint && !state.hasFilterInput {
+            contentBoundsState.hasFailedPaint = true
+            return nil
+        }
+        return texture
+    }
+
     // Execution-only input for the sized compositor. Drawing callbacks enter
     // through drawLayer, which records them before replay into this receiver.
     func rasterizeLayer(in frame: CGRect, content: (inout GraphicsContext, CGSize) throws -> Void) rethrows {
@@ -117,7 +130,7 @@ extension GraphicsContext {
         if var context = self.makeLayerContext(frame.size) {
             let size = context.resolution / context.contentScaleFactor
             try content(&context, size)
-            let texture = context.backdrop
+            guard let texture = layerOutput(context) else { return }
             if texture.pixelFormat == .rgba16Float && !preserveExtendedColor() { return }
 
             if drawingBackend.copyTexture(texture, to: renderTargets.source,
@@ -384,6 +397,7 @@ extension GraphicsContext {
 
     private func compositeRasterizedLayer(_ context: GraphicsContext, hasContents: Bool,
                                           effect: RBDisplayList.Layer.Effect, projectionInput: CGRect?) {
+        guard let texture = layerOutput(context) else { return }
         if storage.state.pointee.style == nil,
            !drawingBackend.copiesLayerContents, blendMode.mayDiscardAlpha,
            context.contentBoundsState.bounds.isNull || context.contentBoundsState.bounds.isEmpty {
@@ -392,7 +406,6 @@ extension GraphicsContext {
         if needsSourceCoverage && !hasContents { return }
         let offset = -context.contentOffset
         let scale = context.viewport.size / context.contentScaleFactor
-        let texture = context.backdrop
         if texture.pixelFormat == .rgba16Float && !preserveExtendedColor() { return }
 
         // A retained group receives analytic clips over its integer drawing
@@ -474,7 +487,7 @@ extension GraphicsContext {
 
         layer.translateBy(x: -sourceBounds.minX, y: -sourceBounds.minY)
         content(layer)
-        let texture = layer.backdrop
+        guard let texture = layerOutput(layer) else { return }
         if layer.colorFormat == .rgba16Float && !preserveExtendedColor() { return }
 
         guard drawingBackend.copyProjectiveTexture(texture,

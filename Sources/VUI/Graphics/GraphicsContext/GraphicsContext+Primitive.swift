@@ -300,10 +300,10 @@ extension GraphicsContext {
             self.primitive = primitive
         }
 
-        func draw(in context: GraphicsContext) {
+        func draw(in context: GraphicsContext) -> Bool {
             guard let pass = context.beginRenderPassBackdropTarget() else {
                 Log.error("GraphicsContext solid color pass creation failed.")
-                return
+                return false
             }
             let matrix = context.transform.concatenating(context.viewTransform)
             let rect = primitive.rect
@@ -318,10 +318,10 @@ extension GraphicsContext {
                                    origin.1.addingProduct(y, axisY.1).addingProduct(x, axisX.1)),
                         texcoord: (0, 0), color: (color.x, color.y, color.z, color.w))
             }
-            context.encodeDrawCommand(renderPass: pass, shader: .planeColor, stencil: .ignore,
+            defer { pass.end() }
+            return context.encodeDrawCommand(renderPass: pass, shader: .planeColor, stencil: .ignore,
                 vertices: [vertex(0, 1), vertex(0, 0), vertex(1, 1), vertex(1, 1), vertex(0, 0), vertex(1, 0)],
                 texture: nil, blendState: color.w == 1 ? .opaque : .premultipliedAlphaBlend)
-            pass.end()
         }
     }
 
@@ -376,41 +376,36 @@ extension GraphicsContext {
             }
         }
 
-        func draw(in context: GraphicsContext) {
-            if let scissor, scissor.width == 0 || scissor.height == 0 { return }
+        @discardableResult
+        func draw(in context: GraphicsContext) -> ShadowPairResult {
+            if let scissor, scissor.width == 0 || scissor.height == 0 { return .failed }
             let grouped = scissor != nil
             guard let pass = context.beginRenderPass(viewport: context.viewport,
                 renderTarget: grouped ? context.sourceTexture : context.backdrop,
                 loadAction: grouped ? .clear : .load, clearColor: .clear,
                 useStencil: false, useMSAA: false) else {
                 Log.error("GraphicsContext primitive group pass creation failed.")
-                return
+                return .failed
             }
             if let scissor { pass.encoder.setScissorRect(scissor) }
-            let encoded = context.encodePrimitive(renderPass: pass, primitive: shadow,
-                transform: shadowTransform, blendState: .premultipliedAlphaBlend) &&
-                context.encodePrimitive(renderPass: pass, primitive: source,
-                    transform: sourceTransform, blendState: .premultipliedAlphaBlend)
+            let wroteShadow = context.encodePrimitive(renderPass: pass, primitive: shadow,
+                transform: shadowTransform, blendState: .premultipliedAlphaBlend)
+            let encoded = wroteShadow && context.encodePrimitive(renderPass: pass, primitive: source,
+                transform: sourceTransform, blendState: .premultipliedAlphaBlend)
             pass.end()
-            guard encoded else {
-                Log.error("GraphicsContext primitive group encoding failed.")
-                return
+
+            // A direct shadow survives a failed foreground. Scratch pixels
+            // remain private until the whole group reaches the backdrop.
+            guard let scissor else {
+                if encoded { return .complete }
+                return wroteShadow ? .shadowOnly : .failed
             }
-            guard let scissor else { return }
-            if let output = context.beginRenderPassBackdropTarget() {
-                output.encoder.setScissorRect(scissor)
-                context.drawingBackend.encodePrimitiveGroup(renderPass: output, opacity: opacity)
-                output.end()
-            } else {
-                Log.error("GraphicsContext primitive group output pass creation failed.")
-            }
-            // The sampled target cannot also be an output of the composite pass.
-            // End its lifetime with a clear before another draw can reuse it.
-            if let reset = context.beginRenderPass(enableStencil: false) {
-                reset.end()
-            } else {
-                Log.error("GraphicsContext primitive group reset failed.")
-            }
+            defer { context.drawingBackend.resetShadowSource(viewport: context.viewport, scissor: nil) }
+            guard encoded, let output = context.beginRenderPassBackdropTarget() else { return .failed }
+            output.encoder.setScissorRect(scissor)
+            defer { output.end() }
+            return context.drawingBackend.encodePrimitiveGroup(renderPass: output, opacity: opacity)
+                ? .complete : .failed
         }
     }
 

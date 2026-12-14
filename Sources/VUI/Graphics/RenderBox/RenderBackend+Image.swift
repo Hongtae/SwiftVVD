@@ -169,7 +169,7 @@ extension RenderBackend {
                                              contentScaleFactor: inputs.contentScaleFactor,
                                              backend: backend) else { return nil }
         return backend.renderFrame.withQueueContext {
-            receiver.clear(with: .clear)
+            guard receiver.clear(with: .clear) else { return nil }
             var result = RBDisplayList.RenderResult.rejected
             // Linear targets use the receiver that checks each paint and blend
             // against the destination format before preparing a root task.

@@ -106,7 +106,7 @@ extension GraphicsContext {
             input.drawingBackend.fragmentOutputOffset = drawingBackend.fragmentOutputOffset +
                 CGPoint(x: extent.minX - viewport.minX, y: extent.minY - viewport.minY)
         }
-        input.clear(with: .clear)
+        guard input.clear(with: .clear) else { return true }
         if !recordedClips.isEmpty {
             guard let clipped = input.resolvingClips(recordedClipValues) else {
                 return true
@@ -115,6 +115,8 @@ extension GraphicsContext {
         }
         content(input)
         let texture = input.backdrop
+        guard input.contentBoundsState.hasFilterInput || input.drawingBackend.hasQueuedFilterInput
+        else { return true }
         if input.colorFormat == .rgba16Float && !preserveExtendedColor() {
             return true
         }
@@ -133,8 +135,7 @@ extension GraphicsContext {
             quadraticSamplingBounds: scale == 1 ? nil :
                 output.offsetBy(dx: -extent.minX, dy: -extent.minY)
                     .insetBy(dx: -0.5, dy: -0.5))
-        if encoded {
-            destination.applyBlendMode(applyMask: true)
+        if encoded && destination.applyBlendMode(applyMask: true) {
             recordContentBounds(bounds)
         }
         return true

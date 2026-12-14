@@ -40,10 +40,7 @@ extension GraphicsContext {
         if let paint = RBFill.Image.recording(shading),
            drawImageRoot(path, paint: paint, style: style) { return }
         if drawClippedCustomFill(path, shading: shading, style: style) { return }
-        if drawThresholdLayer(path, shading: shading, fillStyle: style) {
-            recordContentBounds(path.boundingBoxOfPath)
-            return
-        }
+        if drawThresholdLayer(path, shading: shading, fillStyle: style) { return }
         finish()
         if isSourceBoundsOutsideDestination(path.boundingBoxOfPath) {
             recordContentBounds(path.boundingBoxOfPath)
@@ -57,11 +54,11 @@ extension GraphicsContext {
         }) { return }
         if drawSampledPrimitiveShadow(path, shading: shading, style: style) { return }
         let shadowPrimitive = analyticShadowPrimitive(path, shading: shading, style: style)
-        if let shadowPrimitive, let group = PrimitiveShadowGroup(source: shadowPrimitive, context: self) {
+        if let shadowPrimitive, let shadow = storage.state.pointee.style as? RBDisplayList.ShadowStyle,
+           let group = PrimitiveShadowGroup(source: shadowPrimitive, context: self) {
             // Both paints have analytic coverage. Their vertices and opacity
             // composite belong to the receiving viewport.
-            group.draw(in: self)
-            recordContentBounds(path.boundingBoxOfPath)
+            recordShadowPair(group.draw(in: self), bounds: path.boundingBoxOfPath, shadow: shadow)
             return
         }
         if storage.state.pointee.style != nil,
@@ -77,7 +74,7 @@ extension GraphicsContext {
         if drawPrimitiveRoot(path, shading: shading, style: style) { return }
 
         if let plane = SolidColorPlane(path: path, shading: shading, style: style, context: self) {
-            plane.draw(in: self)
+            guard plane.draw(in: self) else { return }
             recordContentBounds(path.boundingBoxOfPath,
                                 transparent: plane.primitive.color.w == 0)
             return
@@ -424,23 +421,25 @@ extension GraphicsContext {
                         masked.maskTexture = mask
                         let prepared = masked.prepareShadingForDrawing(resolved, bounds: path.boundingBoxOfPath)
                         guard let pass = (receiving ?? self).beginRenderPass(enableStencil: false) else { return }
+                        let painted: Bool
                         if let plane = gradientPlaneBounds,
                            let gradient = lineStrokeGradient(resolved) {
-                            masked.encodeGradient(renderPass: pass, gradient: gradient.gradient,
+                            painted = masked.encodeGradient(renderPass: pass, gradient: gradient.gradient,
                                 geometry: gradient.geometry, options: gradient.options,
                                 stencil: .ignore, blendState: .opaque, bounds: .null,
                                 planeBounds: plane, constantColor: gradient.constantColor)
                         } else {
-                            masked.encodeShadingBoxCommand(renderPass: pass,
-                                                           resolvedShading: prepared.shading,
-                                                           preparedImages: prepared.images,
-                                                           stencil: .ignore,
-                                                           blendState: .opaque,
-                                                           bounds: path.boundingBoxOfPath,
-                                                           coversViewport: true)
+                            painted = masked.encodeShadingBoxCommand(
+                                renderPass: pass,
+                                resolvedShading: prepared.shading,
+                                preparedImages: prepared.images,
+                                stencil: .ignore,
+                                blendState: .opaque,
+                                bounds: path.boundingBoxOfPath,
+                                coversViewport: true)
                         }
                         pass.end()
-                        guard masked.applyMaskToSource() else { return }
+                        guard painted, masked.applyMaskToSource() else { return }
                         guard (receiving ?? self).drawSource(coverage: .fill(path, style, mask: mask),
                                                              colorOperations: resolved.supportsColorOperations,
                                                              colorInput: resolved.resolvedColorInput) else { return }
@@ -511,20 +510,26 @@ extension GraphicsContext {
                 } else {
                     shaderGeometryBounds = nil
                 }
+                let painted: Bool
                 if let plane = gradientPlaneBounds,
                    let gradient = lineStrokeGradient(resolved) {
-                    encodeGradient(renderPass: renderPass, gradient: gradient.gradient,
+                    painted = encodeGradient(renderPass: renderPass, gradient: gradient.gradient,
                         geometry: gradient.geometry, options: gradient.options,
                         stencil: stencil, blendState: .opaque, bounds: .null,
                         planeBounds: plane, constantColor: gradient.constantColor)
                 } else {
-                    encodeShadingBoxCommand(renderPass: renderPass,
-                                            resolvedShading: prepared.shading,
-                                            preparedImages: prepared.images,
-                                            stencil: stencil,
-                                            blendState: .opaque,
-                                            bounds: path.boundingBoxOfPath,
-                                            shaderGeometryBounds: shaderGeometryBounds)
+                    painted = encodeShadingBoxCommand(
+                        renderPass: renderPass,
+                        resolvedShading: prepared.shading,
+                        preparedImages: prepared.images,
+                        stencil: stencil,
+                        blendState: .opaque,
+                        bounds: path.boundingBoxOfPath,
+                        shaderGeometryBounds: shaderGeometryBounds)
+                }
+                guard painted else {
+                    renderPass.end()
+                    return
                 }
                 guard drawingBackend.endSourcePass(renderPass, scissor: sourceScissorRect,
                                                    target: sourceTexture) else { return }
