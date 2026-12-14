@@ -311,7 +311,7 @@ extension GraphicsContext {
     }
 
     func drawPathRoot(_ path: Path, shading: Shading, style: FillStyle) -> Bool {
-        guard case .path = path.storage else { return false }
+        guard RBShape.usesPathCoverage(path) else { return false }
         switch shading.storage {
         case .resolved(.fillGradient), .resolved(.fillColor), .resolved(.fillImage), .resolved(.tiledImage): break
         default:

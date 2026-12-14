@@ -58,6 +58,15 @@ struct RBPath {
         var command: Path.PathData.Command { get }
     }
 
+    struct RectArgs: SingleElementArguments {
+        let rect: CGRect
+        var command: Path.PathData.Command {
+            .primitive(kind: 5,
+                       arguments: [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height],
+                       matrix: nil)
+        }
+    }
+
     struct EllipseArgs: SingleElementArguments {
         let rect: CGRect
         var command: Path.PathData.Command {
@@ -105,6 +114,12 @@ struct RBPath {
     }
 
     private static let singleElementCallbacks = Mutex<[ObjectIdentifier: Callbacks]>([:])
+
+    static func rect(_ rect: CGRect) -> Self {
+        if rect.isNull { return Self(context: nil, callbacks: emptyCallbacks) }
+        let context = SingleElementPath<RectArgs>.Info(RectArgs(rect: rect))
+        return Self(context: context, callbacks: SingleElementPath<RectArgs>.callbacks)
+    }
 
     static func ellipse(_ rect: CGRect) -> Self {
         if rect.isNull { return Self(context: nil, callbacks: emptyCallbacks) }

@@ -17,9 +17,7 @@ final class GraphicsContextFilterROIIdentityClipTests: GraphicsDeviceTestCase {
     }
 
     func testStrokeAndProjectionFilterAllocationIsBounded() throws {
-        // Stroke precision and projection/blur edges remain separate open
-        // boundaries. Check allocation safety and exact replay only here.
-        try checkScenes([17, 20, 27], comparePixels: false)
+        try checkScenes([17, 20, 27])
     }
 
     func testMixedFilterChainUsesBoundedInput() throws {
@@ -30,7 +28,7 @@ final class GraphicsContextFilterROIIdentityClipTests: GraphicsDeviceTestCase {
         try checkScenes([18])
     }
 
-    private func checkScenes(_ scenes: [Int], comparePixels: Bool = true) throws {
+    private func checkScenes(_ scenes: [Int]) throws {
         let physical = try XCTUnwrap(self.device)
         let limited = TextureLimitDevice(physical.device)
         let device = GraphicsDeviceContext(device: limited)
@@ -54,6 +52,7 @@ final class GraphicsContextFilterROIIdentityClipTests: GraphicsDeviceTestCase {
                 output.property(forKey: .dataWrittenToMemoryStreamKey) as? Data))
             XCTAssertEqual(reference.count, 4096)
             var immediate: [UInt8] = []
+            var immediateFormat: PixelFormat?
             for recorded in [false, true] {
                 let commands = RenderPassCountingCommandBuffer(
                     try XCTUnwrap(device.renderQueue()?.makeCommandBuffer()))
@@ -85,6 +84,11 @@ final class GraphicsContextFilterROIIdentityClipTests: GraphicsDeviceTestCase {
                     XCTAssertTrue(limited.requests.allSatisfy { $0 == size },
                         "scene \(scene), recorded \(recorded), requests \(limited.requests)")
                 }
+                if scene == 28 || scene == 30 {
+                    // Only brightness extends this white paint. Scaling alpha
+                    // alone keeps the normalized target before the blur.
+                    XCTAssertEqual(context.colorFormat, scene == 28 ? .rgba16Float : .rgba8Unorm)
+                }
                 let actual = try readGraphicsRGBA8(context.backdrop, device: device)
                 if let directory = ProcessInfo.processInfo.environment["VUI_FILTER_ROI_CAPTURE_DIRECTORY"] {
                     let folder = URL(fileURLWithPath: directory)
@@ -92,12 +96,15 @@ final class GraphicsContextFilterROIIdentityClipTests: GraphicsDeviceTestCase {
                     try Data(actual).write(to: folder.appendingPathComponent("vui-\(scene)-\(recorded).rgba"))
                 }
                 let maximum = zip(actual, reference).map { abs(Int($0) - Int($1)) }.max()!
-                if comparePixels {
-                    XCTAssertLessThanOrEqual(maximum, 2,
-                        "scene \(scene), recorded \(recorded), maximum \(maximum)")
+                XCTAssertLessThanOrEqual(maximum, 2,
+                    "scene \(scene), recorded \(recorded), maximum \(maximum)")
+                if recorded {
+                    XCTAssertEqual(context.colorFormat, immediateFormat, "scene \(scene)")
+                    XCTAssertTrue(actual == immediate, "scene \(scene), replay differs")
+                } else {
+                    immediateFormat = context.colorFormat
+                    immediate = actual
                 }
-                if recorded { XCTAssertEqual(actual, immediate) }
-                else { immediate = actual }
             }
         }
         withExtendedLifetime(retainedDeviceResources) {}

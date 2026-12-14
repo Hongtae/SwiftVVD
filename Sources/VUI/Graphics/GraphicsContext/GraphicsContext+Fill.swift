@@ -49,8 +49,12 @@ extension GraphicsContext {
         if drawWithGradientColorFunctions(shading: shading, content: {
             $0.fill(path, with: $1, style: style)
         }) { return }
-        if drawWithSolidColorFunctions(path: path, shading: shading, content: {
-            $0.fill(path, with: $1, style: style)
+        if drawWithSolidColorFunctions(path: path, shading: shading, content: { output, paint, coverage in
+            if let coverage {
+                output.drawStencilFill(path, shading: paint, style: style, sourceCoverage: coverage)
+            } else {
+                output.fill(path, with: paint, style: style)
+            }
         }) { return }
         if drawSampledPrimitiveShadow(path, shading: shading, style: style) { return }
         let shadowPrimitive = analyticShadowPrimitive(path, shading: shading, style: style)
@@ -71,6 +75,30 @@ extension GraphicsContext {
         }
         guard prepareColorFilterInput() else { return }
 
+        // Keep the retained rectangle's original edges through Gaussian
+        // input preparation. Rebuilding it as a Float plane here would
+        // discard the coverage selected before the filter was installed.
+        if drawingBackend.hasExtendedFilterInput,
+           case .rect = path.storage, RBShape.usesPathCoverage(path),
+           storage.state.pointee.style is RBDisplayList.FilterStyle<RBFilter.GaussianBlur>,
+           case let .color(color)? = shading.singleProperty {
+            let source = RenderBackend.PathSource(coverage: .init(path: path, style: style),
+                color: RecordedColor(color.resolveHDR(in: environment)))
+            switch drawingBackend.renderPathSource(source.coverage, color: source.color,
+                                                   coordinates: drawingCoordinates) {
+            case .failed:
+                contentBoundsState.hasFailedPaint = true
+                return
+            case .encoded:
+                guard drawSource(coverage: .fill(path, style), pathSource: source,
+                                 colorOperations: shading.supportsColorOperations,
+                                 colorInput: shading.resolvedColorInput) else { return }
+                recordContentBounds(path.boundingBoxOfPath, transparent: isTransparentNormalSource(shading))
+                return
+            case .empty: return
+            case .unsupported: break
+            }
+        }
         if drawPrimitiveRoot(path, shading: shading, style: style) { return }
 
         if let plane = SolidColorPlane(path: path, shading: shading, style: style, context: self) {
@@ -475,11 +503,12 @@ extension GraphicsContext {
                 }
             }
         }
-        drawStencilFill(path, shading: shading, style: style, gradientPlaneBounds: gradientPlaneBounds)
+        drawStencilFill(path, shading: shading, style: style, sourceCoverage: .fill(path, style),
+                        gradientPlaneBounds: gradientPlaneBounds)
     }
 
     private func drawStencilFill(_ path: Path, shading: Shading, style: FillStyle,
-                                 gradientPlaneBounds: CGRect?) {
+                                 sourceCoverage: SourceCoverage, gradientPlaneBounds: CGRect? = nil) {
         var geometry: StencilPathFillGeometry?
         var resolvedShading: Shading?
         // Prepare geometry before resolving paint so empty fills keep their
@@ -577,7 +606,7 @@ extension GraphicsContext {
                     guard let clipped = resolvingClips(clip, primitiveBounds: bounds) else { return }
                     destination = clipped
                 }
-                guard destination.drawSource(coverage: .fill(path, style),
+                guard destination.drawSource(coverage: sourceCoverage,
                                              colorOperations: resolved.supportsColorOperations,
                                              colorInput: resolved.resolvedColorInput) else { return }
                 self.recordContentBounds(path.boundingBoxOfPath,

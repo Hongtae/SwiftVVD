@@ -21,10 +21,11 @@ enum RBCoverage {
         var mode: UInt8
 
         init(path: VUI.Path, style: FillStyle) {
-            guard case .path(let box) = path.storage else {
-                preconditionFailure("Path coverage requires retained command storage.")
+            switch path.storage {
+            case let .path(box): self.path = RBPath(box)
+            case let .rect(rect): self.path = RBPath.rect(rect)
+            default: preconditionFailure("Path coverage requires retained command storage.")
             }
-            self.path = RBPath(box)
             transform = nil
             scalar = 0
             rule = style.isEOFilled ? 1 : 0

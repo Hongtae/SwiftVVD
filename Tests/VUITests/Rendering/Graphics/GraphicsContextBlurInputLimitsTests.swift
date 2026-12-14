@@ -3,7 +3,7 @@ import VVD
 import XCTest
 @testable import VUI
 
-final class GraphicsContextBlurInputLimitsTests: XCTestCase {
+final class GraphicsContextBlurInputLimitsTests: GraphicsDeviceTestCase {
     func testOpacityIsAppliedOnceAfterBlur() throws {
         try checkScenes(Array(0..<20))
     }
@@ -13,17 +13,15 @@ final class GraphicsContextBlurInputLimitsTests: XCTestCase {
     }
 
     func testExtremeSourceDoesNotTrap() throws {
-        // This is an allocation/trap guard. Extreme-coordinate geometry
-        // selection is distinct from the retained complete-image controls.
-        try checkScenes(Array(24..<28), comparePixels: false)
+        try checkScenes(Array(24..<28))
     }
 
     func testOutsideSourceDoesNotAllocateInput() throws {
         try checkScenes(Array(28..<32))
     }
 
-    private func checkScenes(_ scenes: [Int], comparePixels: Bool = true) throws {
-        let physical = try makeGraphicsTestDeviceContext()
+    private func checkScenes(_ scenes: [Int]) throws {
+        let physical = try XCTUnwrap(self.device)
         let limited = TextureLimitDevice(physical.device)
         let device = GraphicsDeviceContext(device: limited)
         let owner = RBDevice(device: limited)
@@ -92,10 +90,8 @@ final class GraphicsContextBlurInputLimitsTests: XCTestCase {
                         "vui-\(scene)-\(recorded).rgba"))
                 }
                 let maximum = zip(actual, reference).map { abs(Int($0) - Int($1)) }.max()!
-                if comparePixels {
-                    XCTAssertLessThanOrEqual(maximum, 2,
-                        "scene \(scene), recorded \(recorded), maximum \(maximum)")
-                }
+                XCTAssertLessThanOrEqual(maximum, 2,
+                    "scene \(scene), recorded \(recorded), maximum \(maximum)")
                 if recorded { XCTAssertEqual(actual, immediate) }
                 else { immediate = actual }
             }

@@ -5,6 +5,36 @@ import XCTest
 final class RBShapePreparationTests: XCTestCase {
     private let rect = CGRect(x: 4, y: 5, width: 16, height: 14)
 
+    func testRectanglePathRetainsComponentsBeyondPrimitiveRange() {
+        let source = RBShape()
+        let limit = CGFloat(32767)
+        let finite = CGRect(x: -limit, y: 0, width: limit, height: 24)
+        XCTAssertTrue(source.setPath(Path(finite), style: .init(), shapeDistance: .nan))
+        guard case .primitive = source.data else { return XCTFail("Expected an inclusive limit") }
+
+        for rect in [
+            CGRect(x: -limit.nextUp, y: 0, width: 1, height: 2),
+            CGRect(x: 0, y: limit.nextUp, width: 1, height: 2),
+            CGRect(x: 0, y: 0, width: limit.nextUp, height: 24),
+            CGRect(x: 0, y: 0, width: 32, height: limit.nextUp),
+            CGRect(x: -5e24, y: 0, width: 1e25, height: 32)
+        ] {
+            let style = FillStyle(eoFill: true, antialiased: false)
+            XCTAssertTrue(source.setPath(Path(rect), style: style, shapeDistance: .nan))
+            guard case let .path(coverage) = source.data else { return XCTFail("Expected a retained path") }
+            XCTAssertTrue(source.eoFill)
+            XCTAssertEqual(coverage.rule, 1)
+            XCTAssertEqual(coverage.mode, 1)
+            XCTAssertTrue(source.setPath(Path(finite), style: .init(), shapeDistance: .nan))
+            guard case let .primitive(kind, values, matrix) = coverage.path.singleCommand else {
+                return XCTFail("Expected the original rectangle after replacing the source")
+            }
+            XCTAssertEqual(kind, 5)
+            XCTAssertEqual(values, [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height])
+            XCTAssertNil(matrix)
+        }
+    }
+
     func testOriginalRoundedGeometryAndEmptyModeAcrossSharedModes() throws {
         for antialiased in [false, true] {
             let source = RBShape()

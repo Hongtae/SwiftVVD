@@ -36,18 +36,19 @@ final class RBShape {
                 prepared = .primitive(Self.emptyPrimitive())
             } else if case let .roundedRect(rounded) = path.storage, case .uneven = rounded.radii {
                 prepared = nil
-            } else if var primitive = RBCoverage.Primitive(path: path) {
-                primitive.mode = UInt8(truncatingIfNeeded: renderingMode)
-                primitive.blurDistance = Float(renderingModeArgument)
-                prepared = .primitive(primitive)
-            } else if case let .path(box) = path.storage {
-                if case .pushStroke = RBPath(box).singleCommand {
+            } else if Self.usesPathCoverage(path) {
+                if case let .path(box) = path.storage,
+                   case .pushStroke = RBPath(box).singleCommand {
                     prepared = nil
                 } else {
                     var value = RBCoverage.Path(path: path, style: style)
                     value.mode = UInt8(truncatingIfNeeded: renderingMode)
                     prepared = .path(value)
                 }
+            } else if var primitive = RBCoverage.Primitive(path: path) {
+                primitive.mode = UInt8(truncatingIfNeeded: renderingMode)
+                primitive.blurDistance = Float(renderingModeArgument)
+                prepared = .primitive(primitive)
             } else {
                 prepared = nil
             }
@@ -165,9 +166,24 @@ final class RBShape {
         }
     }
 
+    // Large rectangle components need a retained path. Keep the original
+    // coordinates until mapping the path into the receiving pixel space.
+    static func usesPathCoverage(_ path: Path) -> Bool {
+        switch path.storage {
+        case .path:
+            return true
+        case let .rect(rect):
+            return !representable(rect) && !rect.isEmpty && !rect.isInfinite &&
+                rect.origin.x.isFinite && rect.origin.y.isFinite &&
+                rect.size.width.isFinite && rect.size.height.isFinite
+        default:
+            return false
+        }
+    }
+
     private static func representable(_ rect: CGRect) -> Bool {
-        [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height]
-            .allSatisfy { $0.isFinite && abs($0) <= 32767 }
+        abs(rect.origin.x) <= 32767 && abs(rect.origin.y) <= 32767 &&
+            abs(rect.size.width) <= 32767 && abs(rect.size.height) <= 32767
     }
 
     private static func emptyPrimitive() -> RBCoverage.Primitive {

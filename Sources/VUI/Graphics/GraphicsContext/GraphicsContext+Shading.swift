@@ -52,23 +52,30 @@ extension GraphicsContext {
     }
 
     func drawWithSolidColorFunctions(
-        path: Path, shading: Shading, content: (GraphicsContext, Shading) -> Void
+        path: Path, shading: Shading, content: (GraphicsContext, Shading, SourceCoverage?) -> Void
     ) -> Bool {
         guard case .rect = path.storage,
               Float16(opacity) == 1, let first = storage.state.pointee.style,
-              // A converted copy owns the clear exterior of its input layer.
-              // Only a typed identity can collapse to the primitive's coverage.
-              blendMode == .normal || blendMode == .copy && first.next == nil && first.isIdentityColorFilter,
+              blendMode == .normal || blendMode == .copy && first.next == nil,
               case let .color(color)? = shading.singleProperty else { return false }
         var paint = RBFill.Color(value: RecordedColor(color.resolve(in: environment)))
         var transparentInput = paint.value.components.w == 0
         var remaining: RBDisplayList.Style? = first
         var bounds = deviceClipBoundingRect
         let paintBounds = path.boundingBoxOfPath.applying(transform)
+        func coversInput(_ style: RBDisplayList.Style) -> Bool {
+            if style.clipBoundingRect.contains(paintBounds) { return true }
+            // A blur requests only its input region. A clip-free color
+            // operation can cover that whole region even when the original
+            // rectangle extends beyond it. Keep the blur on the source.
+            return style.next is RBDisplayList.FilterStyle<RBFilter.GaussianBlur> &&
+                !bounds.isEmpty && !paintBounds.isInfinite &&
+                style.clipBoundingRect.contains(bounds)
+        }
         while let style = remaining, let function = style.colorMatrixFunction,
               RBDisplayList.Style.isFiniteInvertible(style.transform),
               !style.hasClip, style.clips.isEmpty,
-              style.clipBoundingRect.contains(paintBounds),
+              coversInput(style),
               Float16(function.colorMatrix(options: style.filterOptions).a5) == 0 {
             if !style.isIdentityColorFilter {
                 paint.appendColorFunction(function, options: style.filterOptions,
@@ -94,7 +101,11 @@ extension GraphicsContext {
         output.deviceClipBoundingRect = bounds
         // Each folded style is clip-free. Keep the drawing state's clip
         // attached to the geometry until the resolved paint is consumed.
-        content(output, Shading(storage: .resolved(.fillColor(paint))))
+        // The color function belongs to the paint. A converted copy still
+        // replaces the transparent exterior of its input layer, whereas
+        // an identity operation keeps only the primitive's coverage.
+        let replacesLayer = blendMode == .copy && !first.isIdentityColorFilter
+        content(output, Shading(storage: .resolved(.fillColor(paint))), replacesLayer ? .viewport : nil)
         return true
     }
 

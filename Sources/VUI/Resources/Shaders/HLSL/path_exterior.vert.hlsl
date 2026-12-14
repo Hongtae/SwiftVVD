@@ -88,9 +88,18 @@ ExteriorVertex path_exterior(uint vertex_id : SV_VertexID, uint instance_id : SV
     float intercept = fused_multiply_add(p0.y, -slope, p0.x);
     bool positive = delta.y > 0;
     float2 bounds = positive ? float2(p0.y, p1.y) : float2(p1.y, p0.y);
-    float x = corner == 0 || corner == 3 ? min(p0.x, p1.x) - 0.5 : globals.right_edge + 0.5;
+    float2 sides = float2(min(p0.x, p1.x) - 0.5, globals.right_edge + 0.5);
+    float2 clip_x = mad(sides, globals.pixel_scale.x, -1);
+    // A strip crossing both clip planes can lose the entire visible span
+    // in float interpolation. Reject only when neither endpoint distinguishes
+    // the two planes, before the rasterizer clips each triangle separately.
+    if (clip_x.x < -1 && clip_x.y > 1) {
+        uint2 to_left = asuint(-1 - clip_x);
+        uint2 to_right = asuint(1 - clip_x);
+        if (all(to_left == to_right)) return output;
+    }
     float y = corner < 2 ? bounds.x - 0.5 : bounds.y + 0.5;
-    output.position = float4(mad(x, globals.pixel_scale.x, -1),
+    output.position = float4(corner == 0 || corner == 3 ? clip_x.x : clip_x.y,
                              mad(y, -globals.pixel_scale.y, 1),
                              globals.depth * 2.3283064365386963e-10, 1);
     output.bounds = bounds;

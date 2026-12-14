@@ -137,10 +137,23 @@ extension GraphicsContext {
         let imageLine = hasLine ? lineStrokeImage(shading) : nil
         let shaderLine = hasLine ? lineStrokeShader(shading) : nil
         let needsLineInput = imageLine != nil || shaderLine != nil
-        if storage.state.pointee.style != nil, drawWithExtendedFilterInput(bounds: strokeBounds,
-            minimumScale: needsLineInput ? 1 : nil, requiresInputLayer: needsLineInput,
-            content: { $0.stroke(path, with: shading, style: style, isAntialiased: isAntialiased,
-                                  primitiveIsAntialiased: primitiveIsAntialiased) }) { return }
+        if storage.state.pointee.style != nil {
+            // The direct rectangle adapter also receives strokes outside the
+            // prepared primitive's coordinate range. A hard color stroke keeps
+            // its minimum scale even there, so consecutive blurs share input.
+            var minimumScale: Float? = needsLineInput ? 1 : nil
+            if !isAntialiased, FilledPrimitive.supportsRectangularStroke(path, style: style) {
+                switch shading.singleProperty {
+                case .color?, .resolved(.fillColor)?: minimumScale = 1
+                default: break
+                }
+            }
+            if drawWithExtendedFilterInput(bounds: strokeBounds, minimumScale: minimumScale,
+                                           requiresInputLayer: needsLineInput, content: {
+                $0.stroke(path, with: shading, style: style, isAntialiased: isAntialiased,
+                          primitiveIsAntialiased: primitiveIsAntialiased)
+            }) { return }
+        }
         guard prepareColorFilterInput() else { return }
 
         if !isAntialiased, let gradient = lineStrokeGradient(shading),
