@@ -38,12 +38,12 @@ extension GraphicsContext {
         }
 
         func apply(to context: inout GraphicsContext, receivingBounds: CGRect? = nil,
-                   hasNonrectangularPaintClip: Bool = false) {
+                   hasNonrectangularPaintClip: Bool = false) -> Bool {
             switch contents {
             case let .path(path, style, options):
                 context.storage.shared.shape.setPath(path, style: style, shapeDistance: context.storage.shapeDistance)
-                context.clip(to: path, style: style, options: options, primitiveBounds: nil, opacity: alpha,
-                             source: context.storage.shared.shape.data)
+                return context.clip(to: path, style: style, options: options, primitiveBounds: nil,
+                                    opacity: alpha, source: context.storage.shared.shape.data)
             case let .item(clip):
                 guard let item = clip.item else { preconditionFailure("ItemClip has retired") }
                 let size = CGSize(width: context.viewport.width / context.contentScaleFactor,
@@ -52,9 +52,9 @@ extension GraphicsContext {
                 layer.transform = context.transform
                 layer.deviceClipBoundingRect = context.deviceClipBoundingRect
                 layer.replay(item)
-                context.clip(toLayer: layer.recording!.moveContents(), opacity: 1,
-                             options: clip.mode == 1 ? .inverse : [], receivingBounds: receivingBounds,
-                             hasNonrectangularPaintClip: hasNonrectangularPaintClip)
+                return context.clip(toLayer: layer.recording!.moveContents(), opacity: 1,
+                                    options: clip.mode == 1 ? .inverse : [], receivingBounds: receivingBounds,
+                                    hasNonrectangularPaintClip: hasNonrectangularPaintClip)
             case let .layer(contents, opacity, options):
                 let size = CGSize(width: context.viewport.width / context.contentScaleFactor,
                                   height: context.viewport.height / context.contentScaleFactor)
@@ -65,15 +65,16 @@ extension GraphicsContext {
                 var effect = effect.copy(using: context.storage.destinationList.builder)
                 effect.applyTransform(RBDisplayList.CachedTransform(
                     builder: context.storage.destinationList.builder, transform: context.transform))
-                context.clip(toLayer: layer.recording!.moveContents(), opacity: opacity,
-                             options: options, receivingBounds: receivingBounds, effect: effect,
-                             hasNonrectangularPaintClip: hasNonrectangularPaintClip)
+                return context.clip(toLayer: layer.recording!.moveContents(), opacity: opacity,
+                                    options: options, receivingBounds: receivingBounds, effect: effect,
+                                    hasNonrectangularPaintClip: hasNonrectangularPaintClip)
             case let .glyphs(clip):
-                if context.applyGlyphClip(clip, layerBounds: clip.bounds.cgRect) { return }
+                let result = context.applyGlyphClip(clip, layerBounds: clip.bounds.cgRect)
+                if result != .unsupported { return result.succeeded }
                 guard let mask = clip.recordedGlyphMask else {
                     preconditionFailure("A Glyph Clip requires its active batch executor.")
                 }
-                mask.apply(to: &context, mode: clip.mode, receivingBounds: receivingBounds)
+                return mask.apply(to: &context, mode: clip.mode, receivingBounds: receivingBounds)
             }
         }
     }
@@ -130,7 +131,7 @@ extension GraphicsContext {
             }
             for clip in clips {
                 context.transform = clip.transform.concatenating(baseTransform)
-                clip.apply(to: &context)
+                guard clip.apply(to: &context) else { break }
             }
             context.transform = transform.concatenating(baseTransform)
             context.opacity *= opacity
@@ -416,13 +417,8 @@ extension RBDisplayList.Item {
         case let .shaderLayer(contents, shader, frame):
             // Re-record the layer as a typed group when the receiver is another list.
             if context.record(bounds: frame, .shaderLayer(contents, shader, frame)) { return }
-            guard let layer = context.makeLayerContext() else {
-                contents.draw(in: context)
-                return
-            }
-            contents.draw(in: layer)
-            if !context.drawCustomShaderLayer(shader, sourceTexture: layer.backdrop, frame: frame) {
-                contents.draw(in: context)
+            context.drawCustomShaderLayer(shader, frame: frame) { layer in
+                contents.draw(in: layer)
             }
         }
     }

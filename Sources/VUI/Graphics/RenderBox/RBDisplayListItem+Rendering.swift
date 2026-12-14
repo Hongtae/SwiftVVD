@@ -293,14 +293,14 @@ extension RBDisplayList.LayerItem {
                   clip == nil || clip!.isRectangular else { return false }
             if let filter = layer.firstFilter {
                 guard filter is RBDisplayList.GenericFilter<RBAlphaThresholdEffect>,
-                      filter.next == nil, layer.items.count > 1,
-                      layer.items.allSatisfy({
+                      filter.next == nil, layer.hasMultipleItems,
+                      layer.linkedItems.allSatisfy({
                           $0 is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color> && $0.clip == nil
                       }) else { return false }
             } else {
                 // Flat paints use the same attachment-two and ending-Spill
                 // consumers as a normal child. Keep nested scopes separate.
-                guard !layer.isEmpty, layer.items.allSatisfy({
+                guard !layer.isEmpty, layer.linkedItems.allSatisfy({
                     !($0 is RBDisplayList.LayerItem) && $0.style == nil &&
                         $0.clip == nil && $0.blendMode == .normal
                 }) else { return false }
@@ -335,7 +335,7 @@ extension RBDisplayList.LayerItem {
                let primitive = clip.clip as? RBDisplayList.GenericClip<RBCoverage.Primitive> {
                 let matrix = blur.next as? RBDisplayList.GenericFilter<RBFilter.ColorMatrix>
                 let following = matrix?.next as? RBDisplayList.GenericFilter<RBFilter.GaussianBlur>
-                let followingGaussian = layer.flags == 0x400 && layer.items.count > 1 &&
+                let followingGaussian = layer.flags == 0x400 && layer.hasMultipleItems &&
                     matrix?.filter.function.hasAlphaOffset == false &&
                     following?.next == nil && following?.canRenderPrepared == true
                 let filteredShadow = layer.scale == 1 && matrix != nil &&
@@ -346,7 +346,7 @@ extension RBDisplayList.LayerItem {
                     primitive.coverage.mode == 1 && primitive.coverage.flags == 0 &&
                     primitive.coverage.aspect == 1 && primitive.coverage.cornerRadii == .zero &&
                     primitive.coverage.strokeWidth == 0 && primitive.coverage.blurDistance == 0 &&
-                    layer.items.allSatisfy { source in
+                    layer.linkedItems.allSatisfy { source in
                         guard let paint = source as?
                             RBDisplayList.GenericItem<RBCoverage.Primitive, RBFill.Color> else { return false }
                         let coverage = paint.coverage
@@ -421,7 +421,7 @@ extension RBDisplayList.LayerItem {
                 } else {
                     singleCustomColorFilter = false
                 }
-                guard layer.flags & 0x2803 == 0, layer.items.count > 1 || singleThreshold || singleCustomColorFilter
+                guard layer.flags & 0x2803 == 0, layer.hasMultipleItems || singleThreshold || singleCustomColorFilter
                 else { return false }
                 if let filter = layer.firstFilter {
                     // Threshold consumes the unmasked child attachment. The
@@ -429,7 +429,7 @@ extension RBDisplayList.LayerItem {
                     guard layer.scale == 0,
                           singleCustomColorFilter || filter is RBDisplayList.GenericFilter<RBAlphaThresholdEffect>,
                           filter.next == nil,
-                          singleCustomColorFilter || layer.items.allSatisfy({
+                          singleCustomColorFilter || layer.linkedItems.allSatisfy({
                               $0 is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color>
                           }) else { return false }
                 }
@@ -438,14 +438,14 @@ extension RBDisplayList.LayerItem {
                     if let group = source as? RBDisplayList.LayerItem, let child = group.layer {
                         guard group.style == nil, group.effect.isEmpty, child.scale == 0,
                               child.firstFilter == nil else { return false }
-                        return child.items.allSatisfy(hasConnectedPaint)
+                        return child.linkedItems.allSatisfy(hasConnectedPaint)
                     }
                     return source is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color> ||
                         source is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Image> ||
                         source is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Custom> ||
                         source is RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Custom>
                 }
-                guard layer.items.allSatisfy(hasConnectedPaint) else { return false }
+                guard layer.linkedItems.allSatisfy(hasConnectedPaint) else { return false }
             } else if !effect.isEmpty {
                 // The scalar Effect consumes a retained alpha-only input. Its
                 // inner filtered child stays separate from the receiving mask.
@@ -471,7 +471,7 @@ extension RBDisplayList.LayerItem {
             permitsExtendedPrimitiveColor: options.permitsExtendedPrimitiveColor)
         if layer.scale == 0 {
             guard layer.flags & 1 == 0 else { return false }
-            return layer.items.allSatisfy { source in
+            return layer.linkedItems.allSatisfy { source in
                 guard source is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color> ||
                       source is RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Color> ||
                       source is RBDisplayList.GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color> ||
@@ -485,7 +485,7 @@ extension RBDisplayList.LayerItem {
                 return source.canRenderPrepared(options: childOptions)
             }
         }
-        return layer.items.allSatisfy { $0.canRenderPrepared(options: childOptions) }
+        return layer.linkedItems.allSatisfy { $0.canRenderPrepared(options: childOptions) }
     }
 }
 

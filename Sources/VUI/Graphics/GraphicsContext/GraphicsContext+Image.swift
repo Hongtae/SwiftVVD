@@ -209,12 +209,16 @@ extension GraphicsContext {
                 return
             }
         }
-        if let result = drawCompositedImage(image, rect: rect, style: style, paint: preparedPaint) {
-            switch result {
-            case .encoded: recordContentBounds(rect)
-            case .failed: contentBoundsState.hasFailedPaint = true
-            case .empty: break
-            }
+        switch drawCompositedImage(image, rect: rect, style: style, paint: preparedPaint) {
+        case .unsupported:
+            break
+        case .encoded:
+            recordContentBounds(rect)
+            return
+        case .failed:
+            contentBoundsState.hasFailedPaint = true
+            return
+        case .empty:
             return
         }
         if storage.state.pointee.style != nil, drawWithExtendedFilterInput(

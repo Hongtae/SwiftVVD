@@ -71,9 +71,12 @@ extension GraphicsContext {
             recordContentBounds(path.boundingBoxOfPath, transparent: true)
             return true
         }
+        // The layer has been selected. An allocation or encoding failure
+        // must not retry the draw through a different coverage path.
         guard let frame = drawingBackend.queuedRenderPass(viewport: viewport,
                                                           extraAttachments: .layer) else {
-            return false
+            contentBoundsState.hasFailedPaint = true
+            return true
         }
         guard frame.renderThresholdLayer(
             rect: primitive.rect,
@@ -84,7 +87,8 @@ extension GraphicsContext {
             effect: effect,
             opacity: Float16(opacity)) else {
             finish()
-            return false
+            contentBoundsState.hasFailedPaint = true
+            return true
         }
         recordContentBounds(path.boundingBoxOfPath, after: frame)
         return true

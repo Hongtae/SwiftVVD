@@ -524,7 +524,7 @@ extension GraphicsContext {
         func drawInput(_ context: GraphicsContext) {
             guard let pass = context.beginRenderPass(enableStencil: false) else { return }
             let encoded = context.encodePrimitive(renderPass: pass, primitive: source,
-                transform: transform, blendState: .opaque, mayDiscardAlpha: false)
+                transform: transform, blendState: .opaque, mayDiscardAlpha: false).succeeded
             pass.end()
             guard encoded, context.drawSource(coverage: .primitive(source)) else { return }
             context.recordContentBounds(bounds)
@@ -563,7 +563,7 @@ extension GraphicsContext {
             return .shadowOnly
         }
         let encoded = destination.encodePrimitive(renderPass: pass, primitive: source,
-            transform: transform, blendState: .premultipliedAlphaBlend)
+            transform: transform, blendState: .premultipliedAlphaBlend).succeeded
         pass.end()
         return encoded ? .complete : .shadowOnly
     }

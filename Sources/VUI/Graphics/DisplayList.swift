@@ -3722,18 +3722,8 @@ struct DisplayList: Equatable, CustomStringConvertible {
                     context.record(bounds: frame, .shaderLayer(recording, shader, frame))
                     return
                 }
-                guard shader.rbShader != nil,
-                      let layer = context.makeLayerContext() else {
-                    renderItems(in: contents, context: context, includeDebug: includeDebug)
-                    return
-                }
-                renderItems(in: contents, context: layer, includeDebug: includeDebug)
-                if !context.drawCustomShaderLayer(
-                    shader,
-                    sourceTexture: layer.backdrop,
-                    frame: frame
-                ) {
-                    renderItems(in: contents, context: context, includeDebug: includeDebug)
+                context.drawCustomShaderLayer(shader, frame: frame) { layer in
+                    self.renderItems(in: contents, context: layer, includeDebug: includeDebug)
                 }
 
             case let .mask(mask, options):

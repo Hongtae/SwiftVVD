@@ -36,7 +36,7 @@ extension GraphicsContext {
             [.bgra8Unorm, .rgba8Unorm].contains(target.pixelFormat) &&
             (layer.singleItem as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Gradient>)?.coverage.kind == 1
         guard singleColorSource || fixedGradientPlane ||
-              !layer.items.contains(where: { $0.recording?.preservesColorFunctionRange == true })
+              !layer.linkedItems.contains(where: { $0.recording?.preservesColorFunctionRange == true })
         else { return .rejected }
         let receiving = CGRect(x: Int(viewport.minX), y: Int(viewport.minY),
                                width: Int(viewport.width), height: Int(viewport.height))
@@ -115,7 +115,7 @@ extension GraphicsContext {
         if let receivingInfo { backend.colorInfo.include(receivingInfo) }
         if result == .rendered && !recordsContentBounds { return result }
         metadata.copyOnWrite()
-        for item in layer.items {
+        for item in layer.linkedItems {
             if sourceProfile?.rawValue == 0, item.hasNoEffect() { continue }
             let bounds: CGRect
             if let recording = item.recording {
@@ -183,7 +183,7 @@ extension GraphicsContext {
         let color = SIMD4<Float>(item.fill.prepare(in: context.renderTargets.colorSpace))
         let primitive = FilledPrimitive(coverage: item.coverage, color: color)
         let encoded = context.encodePrimitive(renderPass: pass, primitive: primitive,
-                                               transform: context.transform)
+                                              transform: context.transform).succeeded
         pass.end()
         guard encoded else { return }
         let input = color.w == 0 ? SIMD4<Float>.zero : SIMD4(
@@ -439,10 +439,9 @@ extension GraphicsContext {
             geometryBounds: path.boundingBoxOfPath)
         item.simplify(using: builder)
         guard item.coverage != coverage || item.transform != transform else { return false }
-        guard case let .fill(path, shading, style) = item.contents,
-              var receiving = resolvingClips(item.clip,
-                  primitiveBounds: item.coverage.bounds(transform: item.transform).cgRect)
-        else { return false }
+        guard case let .fill(path, shading, style) = item.contents else { return false }
+        let bounds = item.coverage.bounds(transform: item.transform).cgRect
+        guard var receiving = resolvingClips(item.clip, primitiveBounds: bounds) else { return true }
         // Reuse the compensated command when a destructive blend cannot use
         // the prepared root. The consumed coverage must not be masked again.
         receiving.transform = item.transform

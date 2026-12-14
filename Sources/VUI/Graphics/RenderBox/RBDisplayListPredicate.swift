@@ -47,7 +47,7 @@ final class RBDisplayListPredicate: NSObject, NSCopying {
 
     private func matches(_ item: RBDisplayList.Item) -> Bool {
         if case let .layer(contents, _) = item.contents {
-            return contents.items.contains { matches($0) || matchesStyle($0.state.style, inverted: false) }
+            return contents.linkedItems.contains { matches($0) || matchesStyle($0.state.style, inverted: false) }
         }
         return matches(item.color)
     }
@@ -236,7 +236,7 @@ extension RBDisplayList.Item {
     private var hasRecordedEffects: Bool {
         if state.style != nil { return true }
         if case let .layer(contents, _) = contents {
-            return contents.items.contains { $0.hasRecordedEffects }
+            return contents.linkedItems.contains { $0.hasRecordedEffects }
         }
         return false
     }

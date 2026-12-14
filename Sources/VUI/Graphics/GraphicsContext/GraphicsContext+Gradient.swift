@@ -102,7 +102,7 @@ extension GraphicsContext {
                 primitive.color = SIMD4(half(half(color.red) * alpha),
                                        half(half(color.green) * alpha),
                                        half(half(color.blue) * alpha), alpha)
-                return encodePrimitivePaint(renderPass: renderPass, primitive: primitive,
+                return encodePrimitive(renderPass: renderPass, primitive: primitive,
                                        transform: transform, blendState: blendState,
                                        mayDiscardAlpha: false)
             }

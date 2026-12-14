@@ -83,7 +83,7 @@ extension RBDisplayList.Layer {
         guard task.withTaskContext(state, {
             var itemCount: Int32 = 0
             var tail: RBListNode<RBDisplayList.ItemReference>?
-            for item in self.items {
+            for item in self.linkedItems {
                 guard let context = state.context else {
                     preconditionFailure("Item preparation requires its receiving task context.")
                 }
@@ -348,11 +348,11 @@ extension RBDisplayList.LayerClip {
         let options = RBDisplayList.RenderingOptions(transform: .identity, pixels: .identity,
             opacity: 1, viewport: options.viewport)
         if effect.isEmpty, layer.canPrepareImageGaussianMaskGroup {
-            return layer.items.allSatisfy {
+            return layer.linkedItems.allSatisfy {
                 ($0 as? RBDisplayList.LayerItem)?.canPrepareChild(options: options) == true
             }
         }
-        return layer.items.allSatisfy { source in
+        return layer.linkedItems.allSatisfy { source in
             if let item = source as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color> {
                 return item.canRenderPrimitive(options: options)
             }

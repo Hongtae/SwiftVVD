@@ -585,7 +585,7 @@ extension RBDisplayList {
             -> GenericItem<RBCoverage.Primitive, RBFill.Color>? {
             guard let child = wrapper.layer, child.scale == 0, wrapper.effect.isEmpty,
                   child.flags == 0 || child.flags == 0x400, !child.isEmpty,
-                  child.items.allSatisfy({ item in
+                  child.linkedItems.allSatisfy({ item in
                       guard let paint = item as? GenericItem<RBCoverage.Primitive, RBFill.Color>
                       else { return false }
                       return paint.style == nil && canPreparePrimitive(paint)
@@ -742,7 +742,7 @@ extension RBDisplayList {
             let layerShadow: Bool
             if normalShadow, let child = (item as? LayerItem)?.layer,
                child.scale == 0, child.firstFilter == nil, child.firstItem != nil,
-               child.items.allSatisfy({ item in
+               child.linkedItems.allSatisfy({ item in
                    guard let paint = item as? GenericItem1<RBCoverage.Primitive, RBFill.Color> else { return false }
                    return paint.style == nil && paint.clip == nil && paint.alpha == 1 && paint.blendMode == .normal
                }) {
@@ -766,7 +766,7 @@ extension RBDisplayList {
                           !matrix.filter.function.hasAlphaOffset {
                     sourceFilters = true
                 } else { sourceFilters = false }
-                groupedColor = sourceFilters && child.items.allSatisfy { source in
+                groupedColor = sourceFilters && child.linkedItems.allSatisfy { source in
                     guard let paint = source as? GenericItem<RBCoverage.Primitive, RBFill.Color>
                     else { return false }
                     let coverage = paint.coverage

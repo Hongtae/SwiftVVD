@@ -215,8 +215,7 @@ extension RBDisplayList {
                 format: target.format, workingColorSpace: target.workingColorSpace,
                 colorSpace: target.colorSpace, receiverClip: options.receiverClip,
                 scalarRoot: renderable.layer.flags & 2 != 0,
-                preparesLayers: layer.items.contains { $0 is LayerItem },
-                preparesUnstyledLayers: layer.items.contains { $0 is LayerItem && $0.style == nil },
+                childLayers: .init(in: layer),
                 singleColorSource: singleColorSource, preparesExtendedTarget: preparesExtendedTarget,
                 preparedLayerContents: preparedLayerContents)
             return receiving.accepts(layer, copying: copying)
@@ -244,14 +243,14 @@ extension RBDisplayList {
         func discardCommands(_ item: Item) {
             item.recording = nil
             if let child = (item as? LayerItem)?.layer {
-                for item in child.items { discardCommands(item) }
+                for item in child.linkedItems { discardCommands(item) }
             }
         }
         let logicalLayer = Layer(flags: layer.flags)
         if let sourceProfile {
             // Complete Contents first enter one recording receiver. Its copy
             // prepares children before the outer transform and Style draw.
-            for source in renderable.layer.items {
+            for source in renderable.layer.linkedItems {
                 if sourceProfile.rawValue == 0, source.hasNoEffect() { continue }
                 // A spatial filter receives the selected original group. Preparing
                 // a disjoint descendant first can create ink from transparent input.
@@ -267,8 +266,8 @@ extension RBDisplayList {
                 return .rejected
             }
         }
-        let sources = sourceProfile == nil ? renderable.layer.items : logicalLayer.items
-        for source in sources {
+        let sourceLayer = sourceProfile == nil ? renderable.layer : logicalLayer
+        for source in sourceLayer.linkedItems {
             let replay: Item
             if sourceProfile == nil {
                 replay = source.copy(using: logicalBuilder)
@@ -295,7 +294,7 @@ extension RBDisplayList {
         // Copying, clip simplification and style lowering may still inspect
         // replay metadata. Once those stages finish, every admitted receiver
         // owns its coverage, paint and header without the source command.
-        for item in layer.items { discardCommands(item) }
+        for item in layer.linkedItems { discardCommands(item) }
         if let prepareTarget {
             guard let receiving = prepareTarget(layer.colorInfo),
                   receiving.frame === params.frame,

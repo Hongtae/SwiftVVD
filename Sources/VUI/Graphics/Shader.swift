@@ -587,11 +587,22 @@ extension GraphicsContext {
 
     func drawCustomShaderLayer(
         _ resolvedShader: Shader.ResolvedShader,
-        sourceTexture: Texture,
-        frame: CGRect
-    ) -> Bool {
-        if sourceTexture.pixelFormat == .rgba16Float && !preserveExtendedColor() { return false }
-        guard let shader = resolvedShader.rbShader else { return false }
+        frame: CGRect,
+        content: (GraphicsContext) -> Void
+    ) {
+        // A disabled effect is an identity. Once selected, its input belongs
+        // to this layer and must never be replayed into the destination.
+        guard let shader = resolvedShader.rbShader else {
+            content(self)
+            return
+        }
+        guard let layer = makeLayerContext() else { return }
+        content(layer)
+        guard let sourceTexture = layerOutput(layer) else { return }
+        if sourceTexture.pixelFormat == .rgba16Float && !preserveExtendedColor() {
+            contentBoundsState.hasFailedPaint = true
+            return
+        }
         let usage: Shader.UsageType
         if resolvedShader.options.contains(.colorFilter) {
             usage = .colorEffect
@@ -613,7 +624,7 @@ extension GraphicsContext {
             dx: -abs(resolvedShader.maxSampleOffset.width),
             dy: -abs(resolvedShader.maxSampleOffset.height)
         ).intersectionBounds(sourceBounds)
-        guard !outputBounds.isNull, !outputBounds.isEmpty else { return true }
+        guard !outputBounds.isNull, !outputBounds.isEmpty else { return }
 
         let transform = self.transform.concatenating(viewTransform)
         let makeVertex = { (point: CGPoint) -> _Vertex in
@@ -636,7 +647,8 @@ extension GraphicsContext {
 
         let preparedImages = drawingBackend.prepareCustomImages(shader.closure)
         guard let renderPass = beginRenderPass(enableStencil: false) else {
-            return false
+            contentBoundsState.hasFailedPaint = true
+            return
         }
         let result = drawingBackend.encodeCustomShaderCommand(
             renderPass: renderPass,
@@ -651,11 +663,12 @@ extension GraphicsContext {
             blendState: .opaque
         )
         renderPass.end()
-        let encoded = result.handled
-        if encoded && drawSource(extendedColor: sourceTexture.pixelFormat == .rgba16Float) {
-            recordContentBounds(outputBounds)
+        guard result.handled,
+              drawSource(extendedColor: sourceTexture.pixelFormat == .rgba16Float) else {
+            contentBoundsState.hasFailedPaint = true
+            return
         }
-        return encoded
+        recordContentBounds(outputBounds)
     }
 
     func encodeCustomShaderShadingCommand(

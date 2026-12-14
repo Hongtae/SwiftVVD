@@ -431,14 +431,14 @@ extension RBDisplayList {
                opacity.isFinite, opacity > 0, opacity <= 1,
                let source = contents.rootLayer, source.firstFilter == nil,
                let wrapper = source.singleItem as? LayerItem, wrapper.effect.isEmpty,
-               let child = wrapper.layer, child.firstFilter == nil, child.items.count > 1,
-               child.items.allSatisfy({ $0 is GenericItem1<RBCoverage.Primitive, RBFill.Color> }),
+               let child = wrapper.layer, child.firstFilter == nil, child.hasMultipleItems,
+               child.linkedItems.allSatisfy({ $0 is GenericItem1<RBCoverage.Primitive, RBFill.Color> }),
                Style.isFiniteInvertible(command.transform), Style.isFiniteInvertible(transform.clipTransform) {
                 let layer = source.copy(using: builder)
                 // Preparation may flatten a recorded group. Only the resulting
                 // color primitives can enter this alpha-only mask task.
                 if layer.firstFilter == nil, !layer.isEmpty,
-                   layer.items.allSatisfy({ $0 is GenericItem1<RBCoverage.Primitive, RBFill.Color> && $0.style == nil }) {
+                   layer.linkedItems.allSatisfy({ $0 is GenericItem1<RBCoverage.Primitive, RBFill.Color> && $0.style == nil }) {
                     layer.applyTransform(layerTransform(using: transform))
                     layer.discardColor()
                     let contents = RBLayerExecutionView(layer: layer, profile: builder.profile)
@@ -573,7 +573,7 @@ extension RBDisplayList {
                 layer.discardColor()
                 // A previously scalar root can acquire new filtered children
                 // when source Styles are consumed by the receiving copy.
-                for item in layer.items { (item as? LayerItem)?.layer?.discardColor() }
+                for item in layer.linkedItems { (item as? LayerItem)?.layer?.discardColor() }
                 let contents = RBLayerExecutionView(layer: layer, profile: builder.profile)
                 let command = GraphicsContext.DrawingClip(transform: .identity,
                     contents: .layer(contents, Double(opacity), mode == 1 ? .inverse : []))
@@ -953,9 +953,9 @@ extension RBDisplayList {
                Style.isFiniteInvertible(command.transform),
                Style.isFiniteInvertible(transform.clipTransform),
                let source = contents.rootLayer,
-               source.items.count > 1 || (builder.profile.rawValue == 0 && source.firstFilter == nil &&
+               source.hasMultipleItems || (builder.profile.rawValue == 0 && source.firstFilter == nil &&
                    source.singleItem.map { canCopyRecordingStyle($0) } == true),
-               source.items.allSatisfy({ item in
+               source.linkedItems.allSatisfy({ item in
                    let primitive = item is GenericItem1<RBCoverage.Primitive, RBFill.Color> ||
                        item is GenericItem1<RBCoverage.Primitive, RBFill.Image>
                    guard item.recording != nil, item.blendMode == .normal else { return false }

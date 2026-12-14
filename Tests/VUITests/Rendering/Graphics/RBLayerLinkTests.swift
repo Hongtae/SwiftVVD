@@ -16,6 +16,93 @@ final class RBLayerLinkTests: XCTestCase {
         return list.moveContents()
     }
 
+    func testReplayIntoSourceAppendsOnlyTheOriginalSnapshot() {
+        let viewport = CGRect(x: 0, y: 0, width: 24, height: 24)
+        let list = RBDisplayList(viewport: viewport)
+        let context = GraphicsContext(recording: list, environment: .init(),
+            inputs: .init(sceneResources: SceneResources(), viewport: viewport,
+                          contentScaleFactor: 1, resourceCommandQueue: nil))
+        for origin in [2, 8] {
+            context.fill(Path(CGRect(x: origin, y: 3, width: 3, height: 5)), with: .color(.white))
+        }
+        let original = list.items
+        XCTAssertEqual(original.count, 2)
+        let bounds = original.map { $0.bounds(flags: []).cgRect }
+        for copies in [2, 4] {
+            list.draw(in: context)
+            let items = list.items
+            XCTAssertEqual(items.count, original.count * copies)
+            XCTAssertEqual(Set(items.map(ObjectIdentifier.init)).count, items.count)
+            XCTAssertEqual(items.map { $0.bounds(flags: []).cgRect },
+                           Array(repeating: bounds, count: copies).flatMap { $0 })
+            XCTAssertTrue(items.first === original.first)
+            XCTAssertNil(items.last?.next)
+        }
+    }
+
+    func testTraversalRetainsMovedContentsUntilTheirLinksAreReleased() {
+        var source: RBMovedDisplayListContents? = record(count: 4)
+        weak let owner = source?.contents
+        var traversal = source?.linkedItems
+        source = nil
+        XCTAssertNotNil(owner)
+        XCTAssertEqual(traversal.map { Array($0).count }, 4)
+        traversal = nil
+        XCTAssertNil(owner)
+    }
+
+    func testLinkedReadsHoldTheOwnerAndSnapshotsKeepOriginalMembership() {
+        var source: RBDisplayList.Layer? = .init()
+        weak let owner = source
+        let first = RBDisplayList.Item()
+        let second = RBDisplayList.Item()
+        XCTAssertFalse(source!.hasMultipleItems)
+        source!.appendItem(first)
+        XCTAssertFalse(source!.hasMultipleItems)
+        let snapshot = source!.items
+        source!.appendItem(second)
+        XCTAssertTrue(source!.hasMultipleItems)
+        XCTAssertEqual(snapshot.count, 1)
+        XCTAssertTrue(snapshot.first === first)
+        var traversal = source?.linkedItems
+        source = nil
+        XCTAssertNotNil(owner)
+        XCTAssertTrue(traversal?.next() === first)
+        XCTAssertTrue(traversal?.next() === second)
+        XCTAssertNil(traversal?.next())
+        traversal = nil
+        XCTAssertNil(owner)
+        XCTAssertNil(first.next)
+    }
+
+    func testLayerAdmissionIncludesLaterUnstyledChildren() {
+        typealias Children = RBDisplayList.Receiving.ChildLayers
+        let builder = RBDisplayList.Builder()
+        defer { withExtendedLifetime(builder) {} }
+        let layer = RBDisplayList.Layer()
+        layer.appendItem(RBDisplayList.Item())
+        XCTAssertEqual(Children(in: layer), .none)
+        let styled = RBDisplayList.LayerItem(layer: .init(), profile: builder.profile)
+        let style = RBDisplayList.FilterStyle(builder: builder,
+            filter: RBFilter.GaussianBlur(radius: 1, options: []),
+            transform: .identity, hasClip: false, filterOptions: [])
+        builder.heap.ownObject(style)
+        styled.style = style
+        layer.appendItem(styled)
+        XCTAssertEqual(Children(in: layer), .styledOnly)
+        let last = RBDisplayList.LayerItem(layer: .init(), profile: builder.profile)
+        layer.appendItem(last)
+        XCTAssertEqual(Children(in: layer), .includesUnstyled)
+        last.style = style
+        XCTAssertEqual(Children(in: layer), .styledOnly)
+        var visited = 0
+        XCTAssertTrue(layer.linkedItems.contains { item in
+            visited += 1
+            return item === styled
+        })
+        XCTAssertEqual(visited, 2)
+    }
+
     func testCopiesRebuildLinksAndSingletonExtractionTransfersTheHead() throws {
         let builder = RBDisplayList.Builder()
         for count in 1...3 {
@@ -68,7 +155,7 @@ final class RBLayerLinkTests: XCTestCase {
 
     func testFilteredCopiesPreserveTypedBoundsAfterSourceRetirement() throws {
         var source: RBMovedDisplayListContents? = record(count: 3)
-        weak var sourceLayer = source?.contents?.rootLayer
+        weak let sourceLayer = source?.contents?.rootLayer
         let snapshot = try XCTUnwrap(source).items
         let builder = RBDisplayList.Builder()
         defer { withExtendedLifetime(builder) {} }

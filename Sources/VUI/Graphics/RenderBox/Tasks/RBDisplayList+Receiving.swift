@@ -18,8 +18,24 @@ extension RBDisplayList {
         let colorSpace: RBColorSpace
         let receiverClip: ClipNode?
         let scalarRoot: Bool
-        let preparesLayers: Bool
-        let preparesUnstyledLayers: Bool
+        // Admission depends on the whole receiving root, including a
+        // later unstyled group. Reclassify after each preparation stage.
+        enum ChildLayers {
+            case none, styledOnly, includesUnstyled
+
+            init(in layer: Layer) {
+                self = .none
+                for item in layer.linkedItems where item is LayerItem {
+                    guard item.style != nil else {
+                        self = .includesUnstyled
+                        return
+                    }
+                    self = .styledOnly
+                }
+            }
+        }
+
+        let childLayers: ChildLayers
         let singleColorSource: Bool
         let preparesExtendedTarget: Bool
         let preparedLayerContents: Bool
@@ -29,8 +45,8 @@ extension RBDisplayList {
         private var ordinaryTarget: Bool { workingColorSpace == .sRGB && unorm8 }
 
         func accepts(_ layer: Layer, copying: Bool = false) -> Bool {
-            if copying { return layer.items.allSatisfy(canCopy) }
-            return layer.items.allSatisfy { canReceive($0) }
+            if copying { return layer.linkedItems.allSatisfy(canCopy) }
+            return layer.linkedItems.allSatisfy { canReceive($0) }
         }
 
         private func canCopy(_ item: Item) -> Bool {
@@ -40,7 +56,7 @@ extension RBDisplayList {
                   }) != false,
                   item.recording != nil || item is LayerItem || canReceive(item)
             else { return false }
-            return (item as? LayerItem)?.layer?.items.allSatisfy(canCopy) ?? true
+            return (item as? LayerItem)?.layer?.linkedItems.allSatisfy(canCopy) ?? true
         }
 
         private func canReceive(_ source: Item, inChild: Bool = false, allowsChildPaint: Bool = true,
@@ -160,7 +176,7 @@ extension RBDisplayList {
                 (source as? GenericItem1<RBCoverage.Primitive, RBFill.Image>)?.fill.image
             if let image, ![.none, .low].contains(image.interpolation) { return false }
             if let style = source.style {
-                guard preparesLayers, inChild || source is LayerItem,
+                guard childLayers != .none, inChild || source is LayerItem,
                       Style.isFiniteInvertible(style.transform) else { return false }
                 if let shadow = style as? ShadowStyle {
                     guard source is LayerItem, shadow.canPrepareLayer,
@@ -258,11 +274,11 @@ extension RBDisplayList {
             if !inChild, group.style == nil, group.blendMode != .copy,
                !containsPreparedPaint(child), !hasThreshold, !wrapsPreparedThreshold,
                customEffect == nil {
-                let primitiveColors = child.items.allSatisfy {
+                let primitiveColors = child.linkedItems.allSatisfy {
                     $0 is GenericItem<RBCoverage.Primitive, RBFill.Color>
                 }
                 guard hasPrimitiveBlur || hasColorFilter && primitiveColors ||
-                      child.firstFilter == nil && child.items.count > 1 else { return false }
+                      child.firstFilter == nil && child.hasMultipleItems else { return false }
             }
             // The receiving copy prepares children before applying an
             // outer color function. Alpha-producing matrices stay on
@@ -283,7 +299,7 @@ extension RBDisplayList {
             let hasCustomBlur = group.style == nil && child.canPrepareCustomGaussian
             let hasCustomColorFilter = group.style == nil && supportsCustomColorFilter(child)
             let hasThresholdBlur = group.style == nil && supportsThresholdBlur(child)
-            if preparesUnstyledLayers {
+            if childLayers == .includesUnstyled {
                 var filter = child.firstFilter
                 while let current = filter {
                     guard current is GenericFilter<RBFilter.ColorMatrix> ||
@@ -313,8 +329,8 @@ extension RBDisplayList {
             let allowsPaint = allowsChildPaint && group.style == nil &&
                 (child.firstFilter == nil || hasImageBlur || hasPrimitiveBlur ||
                  hasCustomBlur || hasCustomColorFilter || innerMatrix)
-            let allowsInnerFilter = allowsPaint && child.firstFilter == nil && child.items.count > 1
-            return child.items.allSatisfy {
+            let allowsInnerFilter = allowsPaint && child.firstFilter == nil && child.hasMultipleItems
+            return child.linkedItems.allSatisfy {
                 canReceive($0, inChild: true, allowsChildPaint: allowsPaint,
                            allowsInnerPaintFilter: allowsInnerFilter, floatingCustomFilter: floatingCustomFilter)
             }
@@ -333,7 +349,7 @@ extension RBDisplayList {
             guard let blur = child.firstFilter as? GenericFilter<RBFilter.GaussianBlur>,
                   blur.canRenderPrepared, child.scale.isFinite,
                   child.scale >= 0, child.scale <= 1,
-                  child.firstItem != nil, child.items.allSatisfy({ item in
+                  child.firstItem != nil, child.linkedItems.allSatisfy({ item in
                       guard let paint = item as? GenericItem1<RBCoverage.Primitive, RBFill.Color> else { return false }
                       return paint.style == nil && paint.clip == nil && paint.alpha == 1 && paint.blendMode == .normal
                   }) else { return false }
@@ -369,7 +385,7 @@ extension RBDisplayList {
         }
 
         private func containsPreparedPaint(_ layer: Layer) -> Bool {
-            layer.items.contains { item in
+            layer.linkedItems.contains { item in
                 if item is GenericItem<RBCoverage.Path, RBFill.Color> ||
                    item is GenericItem<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color> ||
                    item is GenericItem<RBCoverage.Path, RBFill.Image> ||

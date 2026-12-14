@@ -142,23 +142,31 @@ extension RenderBackend {
         return true
     }
 
+    // A mask may be replayed only when the prepared renderer declined its
+    // input. Failed allocation or encoding must not expose unclipped content.
+    enum PreparedMask {
+        case unsupported
+        case texture(Texture)
+        case failed
+    }
+
     // The command executor consumes the same coverage and paint payload as a
     // prepared bitmap ItemClip. Its single-channel attachment is an adapter
     // for callers whose color operation still uses command replay.
     func preparedImageClipMask(_ contents: any RBLayerExecutionContents,
                                builder: RBDisplayList.Builder, pixels: CGAffineTransform,
-                               viewport: CGRect, opacity: Double, inverse: Bool) -> Texture? {
+                               viewport: CGRect, opacity: Double, inverse: Bool) -> PreparedMask {
         guard let input = contents.singleItem as? RBDisplayList.GenericItem<RBCoverage.Primitive, RBFill.Image>,
               contents.rootLayer?.firstFilter == nil, input.style == nil,
               input.blendMode == .normal, input.clip?.next == nil,
               input.clip == nil || input.clip?.clip is RBDisplayList.GenericClip<RBCoverage.Primitive>,
               (0...1).contains(opacity), opacity.isFinite,
               input.canRenderImage(options: .init(transform: .identity, pixels: .identity,
-                opacity: 1, viewport: viewport)) else { return nil }
+                opacity: 1, viewport: viewport)) else { return .unsupported }
         let reduced: Bool
         if case .fill = input.contents { reduced = true }
         else { reduced = false }
-        guard input.clip != nil || reduced else { return nil }
+        guard input.clip != nil || reduced else { return .unsupported }
         let item = input.copy(using: builder) as! RBDisplayList.GenericItem<RBCoverage.Primitive, RBFill.Image>
         item.applyTransform(RBDisplayList.CachedTransform(builder: builder), applyingOuterState: false)
         item.simplify(using: builder)
@@ -169,44 +177,53 @@ extension RenderBackend {
         }
         let alpha = Float16(Float(item.alpha) * Float(opacity))
         let tint = item.fill.prepareTint(in: .sRGB, alpha: alpha)
+        let scissor = inverse ? viewport : item.bounds(flags: []).cgRect.applying(pixels)
+            .integral.intersectionBounds(viewport)
+        let draw: RBImageDraw?
+        if scissor.isEmpty || scissor.isNull {
+            draw = nil
+        } else {
+            guard let prepared = RBImageDraw(coverage: item.coverage, image: item.fill,
+                itemTransform: item.transform.concatenating(pixels), tint: tint,
+                viewport: viewport, scissor: scissor,
+                flags: inverse ? 16 : 0, depth: 0, coverageOnly: true) else { return .unsupported }
+            draw = prepared
+        }
         guard let texture = commandBuffer.device.makeTexture(descriptor: TextureDescriptor(
             textureType: .type2D, pixelFormat: .r16Float,
             width: renderTargets.width, height: renderTargets.height,
             usage: [.renderTarget, .sampled])),
               let pass = beginRenderPass(viewport: viewport, renderTarget: texture,
                 loadAction: .clear, clearColor: inverse ? .white : .clear,
-                useStencil: false, useMSAA: false) else { return nil }
-        let scissor = inverse ? viewport : item.bounds(flags: []).cgRect.applying(pixels)
-            .integral.intersectionBounds(viewport)
-        guard !scissor.isEmpty, !scissor.isNull else { pass.end(); return texture }
+                useStencil: false, useMSAA: false) else { return .failed }
+        guard let draw else {
+            pass.end()
+            return .texture(texture)
+        }
         pass.encoder.setScissorRect(ScissorRect(x: Int(scissor.minX), y: Int(scissor.minY),
             width: Int(scissor.width), height: Int(scissor.height)))
-        let draw = RBImageDraw(coverage: item.coverage, image: item.fill,
-            itemTransform: item.transform.concatenating(pixels), tint: tint,
-            viewport: viewport, scissor: scissor,
-            flags: inverse ? 16 : 0, depth: 0,
-            coverageOnly: true)
-        let encoded = draw?.encodeCoverage(in: pass, backend: self, image: item.fill) == true
+        let encoded = draw.encodeCoverage(in: pass, backend: self, image: item.fill)
         pass.end()
-        guard encoded else { return nil }
+        guard encoded else { return .failed }
         var mask: Texture = texture
         if let node = item.clip {
             guard let clip = node.clip as? RBDisplayList.GenericClip<RBCoverage.Primitive>,
                   let child = preparedPrimitiveClipMask(clip, pixels: pixels, viewport: viewport,
                     preservesOutside: clip.mode == 1),
-                  let combined = resolveMaskTexture(mask, child, sourceShader: .rcImage, opacity: 1, inverse: false) else { return nil }
+                  let combined = resolveMaskTexture(mask, child, sourceShader: .rcImage, opacity: 1, inverse: false)
+            else { return .failed }
             mask = combined
         }
-        return mask
+        return .texture(mask)
     }
 
     private func retainedImageClipMask(
         _ item: RBDisplayList.GenericItem<RBCoverage.Primitive, RBFill.Image>,
-        pixels: CGAffineTransform, viewport: CGRect, opacity: Double) -> Texture? {
+        pixels: CGAffineTransform, viewport: CGRect, opacity: Double) -> PreparedMask {
         var region = RBBounds(item.bounds(flags: []).applying(pixels))
         if let clip = item.clip { region.intersect(RBBounds(clip.bounds.applying(pixels))) }
         region.intersect(RBBounds(RBRect(viewport)))
-        guard !region.isEmpty else { return deviceResources.defaultMaskTexture }
+        guard !region.isEmpty else { return .texture(deviceResources.defaultMaskTexture) }
         region.origin &-= SIMD2(repeating: 1)
         region.size &+= SIMD2(repeating: 2)
         let frame = CGRect(x: Int(region.origin.x), y: Int(region.origin.y),
@@ -218,20 +235,26 @@ extension RenderBackend {
             format: .r16Float, size: region.size, colorSpace: .sRGB, workingColorSpace: .sRGB)
         guard let texture = commandBuffer.device.makeTexture(descriptor: TextureDescriptor(
             textureType: .type2D, pixelFormat: .r16Float,
-            width: Int(region.size.x), height: Int(region.size.y), usage: [.renderTarget, .sampled])) else { return nil }
+            width: Int(region.size.x), height: Int(region.size.y), usage: [.renderTarget, .sampled]))
+        else { return .failed }
         let input = RBDisplayList.Renderable(layer: layer,
             options: .init(transform: .identity, pixels: pixels, opacity: 1, viewport: viewport),
             bounds: region, origin: .zero, initialState: .clear)
-        guard RBDisplayList.render(input, params: params, textureFactory: { texture }) == .rendered else { return nil }
-        return resolveMaskTexture(deviceResources.defaultMaskTexture, texture, sourceShader: .rcImage,
-            opacity: opacity, inverse: true, sourceFrame: frame)
+        switch RBDisplayList.render(input, params: params, textureFactory: { texture }) {
+        case .rejected: return .unsupported
+        case .incomplete, .failed: return .failed
+        case .rendered: break
+        }
+        guard let mask = resolveMaskTexture(deviceResources.defaultMaskTexture, texture,
+            sourceShader: .rcImage, opacity: opacity, inverse: true, sourceFrame: frame) else { return .failed }
+        return .texture(mask)
     }
 
     // Command paint consumers still take a sampled scalar mask. Prepare that
     // transport with the typed Glyph Clip renderer, keeping raw font coverage
     // and Frame bitmap ownership out of the legacy text-batch executor.
     func preparedGlyphClipMask(_ clip: RBDisplayList.GenericClip<RBCoverage.Glyphs>,
-                               pixels: CGAffineTransform, viewport: CGRect) -> Texture? {
+                               pixels: CGAffineTransform, viewport: CGRect) -> PreparedMask {
         let builder = RBDisplayList.Builder()
         builder.setProfile(.init(rawValue: 2))
         let transform = RBDisplayList.CachedTransform(builder: builder, transform: pixels)
@@ -239,11 +262,11 @@ extension RenderBackend {
               node.next == nil,
               let glyphs = node.clip as? RBDisplayList.GenericClip<RBCoverage.Glyphs>,
               glyphs.canRenderCoverage(),
-              let texture = commandBuffer.device.makeTexture(descriptor: TextureDescriptor(
+              var coverage = RBCoverage.Primitive(path: Path(viewport)) else { return .unsupported }
+        guard let texture = commandBuffer.device.makeTexture(descriptor: TextureDescriptor(
                 textureType: .type2D, pixelFormat: .r16Float,
                 width: renderTargets.width, height: renderTargets.height,
-                usage: [.renderTarget, .sampled])) else { return nil }
-        var coverage = RBCoverage.Primitive(path: Path(viewport))!
+                usage: [.renderTarget, .sampled])) else { return .failed }
         coverage.mode = 1
         let item = RBDisplayList.GenericItem(coverage: coverage,
             fill: RBFill.Color(value: RecordedColor(SIMD4(repeating: 1), colorSpace: .sRGB)),
@@ -258,8 +281,12 @@ extension RenderBackend {
             options: .init(transform: .identity, pixels: .identity, opacity: 1, viewport: viewport),
             bounds: RBBounds(RBRect(viewport)), origin: .zero, initialState: .clear)
         defer { withExtendedLifetime(builder) {} }
-        guard RBDisplayList.render(input, params: params, textureFactory: { texture }) == .rendered else { return nil }
-        return texture
+        switch RBDisplayList.render(input, params: params, textureFactory: { texture }) {
+        case .rejected: return .unsupported
+        case .incomplete, .failed: return .failed
+        case .rendered: break
+        }
+        return .texture(texture)
     }
 
     func preparedPrimitiveClipMask(_ clip: RBDisplayList.GenericClip<RBCoverage.Primitive>,

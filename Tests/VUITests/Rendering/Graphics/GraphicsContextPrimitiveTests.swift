@@ -612,7 +612,7 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
                                     } else {
                                         let pass = try XCTUnwrap(context.beginRenderPass(enableStencil: false, enableMSAA: false))
                                         XCTAssertTrue(context.encodePrimitive(renderPass: pass, primitive: primitive,
-                                                                              transform: context.transform))
+                                                                              transform: context.transform).succeeded)
                                         pass.end()
                                         context.drawSource(primitive: primitive)
                                     }
@@ -667,7 +667,8 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
                     Path(CGRect(x: 80 + offset, y: 40, width: 144, height: 120)), color: color))
                 let pixels = try render(device, scale: density) { context in
                     let pass = try XCTUnwrap(context.beginRenderPass(enableStencil: false, enableMSAA: false))
-                    XCTAssertTrue(context.encodePrimitive(renderPass: pass, primitive: primitive, transform: .identity))
+                    XCTAssertTrue(context.encodePrimitive(renderPass: pass, primitive: primitive,
+                                                          transform: .identity).succeeded)
                     pass.end()
                     context.drawSource(primitive: primitive)
                 }
@@ -884,11 +885,11 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
                             pass.encoder.setScissorRect(try XCTUnwrap(group.scissor))
                             if role != "source" {
                                 XCTAssertTrue(context.encodePrimitive(renderPass: pass, primitive: group.shadow,
-                                    transform: group.shadowTransform, blendState: .premultipliedAlphaBlend))
+                                    transform: group.shadowTransform, blendState: .premultipliedAlphaBlend).succeeded)
                             }
                             if role != "shadow" {
                                 XCTAssertTrue(context.encodePrimitive(renderPass: pass, primitive: group.source,
-                                    transform: group.sourceTransform, blendState: .premultipliedAlphaBlend))
+                                    transform: group.sourceTransform, blendState: .premultipliedAlphaBlend).succeeded)
                             }
                             pass.end()
                         }

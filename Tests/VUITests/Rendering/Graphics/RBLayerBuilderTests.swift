@@ -110,13 +110,15 @@ final class RBLayerBuilderTests: XCTestCase {
             if variant != 0 { builder.setProfile(.init(rawValue: 2)) }
             let destination = RBDisplayList.Layer(flags: 0x100)
             let child = try primitive()
+            // Admission collects the child's blend flags when it is appended.
+            if variant == 6 { child.blendMode = .multiply }
             let layer = RBDisplayList.Layer(taking: [child], flags: variant == 3 ? 2 : variant == 4 ? 0x1000 : 0)
             let wrapper = RBDisplayList.LayerItem(layer: layer, profile: builder.profile)
             switch variant {
             case 1: layer.appendItem(try primitive())
             case 2: layer.scale = 0.5
             case 5: wrapper.blendMode = .copy
-            case 6: child.blendMode = .multiply
+            case 6: XCTAssertEqual(layer.flags & 0x4000, 0x4000)
             case 7:
                 layer.appendFilter(RBDisplayList.GenericFilter(RBAlphaThresholdEffect(
                     minimum: 0.25, maximum: 0.75,
@@ -397,8 +399,15 @@ final class RBLayerBuilderTests: XCTestCase {
         XCTAssertTrue(same === output)
         XCTAssertTrue(layer.firstFilter === gaussian)
         XCTAssertTrue(gaussian.next === color)
-        XCTAssertEqual(layer.boundingRect, CGRect(x: -4.9921875, y: -8.6015625,
-                                                 width: 58.21875, height: 55.265625))
+        let internalBounds = CGRect(x: -4.9921875, y: -8.6015625,
+                                    width: 58.21875, height: 55.265625)
+        XCTAssertEqual(layer.computeBounds().cgRect, internalBounds)
+        var parent = RBRect(internalBounds)
+        let reciprocal = RBFloatMath.reciprocal(0.65625)
+        parent.origin *= reciprocal
+        parent.size *= reciprocal
+        XCTAssertEqual(layer.boundingRect, parent.cgRect)
+        XCTAssertEqual(layer.computeBounds().cgRect, internalBounds)
         var input = RBBounds(origin: .zero, size: SIMD2(62,58))
         var bounds = RBBounds(origin: .zero, size: .zero)
         var flags: RBDisplayList.Layer.TaskFlag = []

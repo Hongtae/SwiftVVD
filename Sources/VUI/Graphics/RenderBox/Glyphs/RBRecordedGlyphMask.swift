@@ -31,7 +31,7 @@ final class RBRecordedGlyphMask {
         return Self(recording: recording, layerAlpha: layerAlpha)
     }
 
-    func apply(to context: inout GraphicsContext, mode: UInt8, receivingBounds: CGRect?) {
+    func apply(to context: inout GraphicsContext, mode: UInt8, receivingBounds: CGRect?) -> Bool {
         guard case let .text(drawing, shading) = recording.contents else {
             preconditionFailure("A Glyph mask lost its recorded text batches.")
         }
@@ -44,7 +44,7 @@ final class RBRecordedGlyphMask {
         // The raw descriptor has already moved into the typed Clip's Heap.
         // The transient recording uses only the current texture-batch executor.
         layer.draw(drawing, shading: shading)
-        context.clip(toLayer: layer.recording!.moveContents(), opacity: Double(layerAlpha),
-                     options: mode == 1 ? .inverse : [], receivingBounds: receivingBounds)
+        return context.clip(toLayer: layer.recording!.moveContents(), opacity: Double(layerAlpha),
+                            options: mode == 1 ? .inverse : [], receivingBounds: receivingBounds)
     }
 }

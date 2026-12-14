@@ -3,12 +3,15 @@ import VVD
 import XCTest
 @testable import VUI
 
-final class GraphicsContextImageCopyClipTests: XCTestCase {
+final class GraphicsContextImageCopyClipTests: GraphicsDeviceTestCase {
     private var retainedDeviceResources: AnyObject?
-    override func tearDownWithError() throws { retainedDeviceResources = nil }
+
+    override func tearDown() async throws {
+        retainedDeviceResources = nil
+        try await super.tearDown()
+    }
 
     func testCopyChildCoverageBackdropAndSharedPaint() throws {
-        let device = try XCTUnwrap(makeGraphicsTestDeviceContext())
         let queue = try XCTUnwrap(device.renderQueue())
         let bytes = (0..<16).flatMap { index -> [UInt8] in
             let alpha = UInt8(64 + index % 4 * 48)

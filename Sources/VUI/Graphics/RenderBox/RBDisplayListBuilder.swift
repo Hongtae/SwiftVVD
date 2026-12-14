@@ -216,7 +216,7 @@ extension RBDisplayList {
             if profile.rawValue != 0, let wrapper = simplified as? LayerItem,
                wrapper.blendMode == .normal || wrapper.blendMode == .copy,
                let child = wrapper.layer, !child.isEmpty,
-               child.items.allSatisfy({ $0.style == nil }) {
+               child.linkedItems.allSatisfy({ $0.style == nil }) {
                 let factor = lowerColorFilters(in: child, extractingAlpha: true)
                 if factor != 1 {
                     wrapper.alpha = Float16(Float(wrapper.alpha) * factor)
@@ -578,7 +578,7 @@ extension RBDisplayList {
                 if item.recording != nil, item is GenericItem1<RBCoverage.Path, RBFill.Color> { return true }
                 guard let item = item as? LayerItem, let layer = item.layer,
                       layer.firstFilter == nil else { return false }
-                return layer.items.contains { $0.style != nil || hasPendingChildStyles($0) }
+                return layer.linkedItems.contains { $0.style != nil || hasPendingChildStyles($0) }
             }
             // A partially prepared command tree can still contain a Style
             // owned by its raster adapter. Do not move an outer function ahead
@@ -695,7 +695,7 @@ extension RBDisplayList {
                blur.next == nil, blur.canRenderPrepared,
                child.singleItem is GenericItem1<RBCoverage.Primitive, RBFill.Image> ||
                 child.singleItem is GenericItem1<RBCoverage.Path, RBFill.Image> ||
-                !child.isEmpty && child.items.allSatisfy({ $0 is GenericItem1<RBCoverage.Primitive, RBFill.Color> }) {
+                !child.isEmpty && child.linkedItems.allSatisfy({ $0 is GenericItem1<RBCoverage.Primitive, RBFill.Color> }) {
                 permitsRecordedLayer = true
             } else {
                 permitsRecordedLayer = item.recording == nil || !preservesExecutionCommands
@@ -1207,7 +1207,7 @@ extension RBDisplayList {
         var canPrepareImageGaussianMaskGroup: Bool {
             guard firstFilter == nil, scale == 0, flags & ~UInt32(2) == 0,
                   firstItem?.next != nil else { return false }
-            return items.allSatisfy { source in
+            return linkedItems.allSatisfy { source in
                 guard source.blendMode == .normal, source.alpha.isFinite,
                       (0...1).contains(source.alpha) else { return false }
                 if let paint = (source as? GenericItem1<RBCoverage.Primitive, RBFill.Image>)?.fill ??
@@ -1252,17 +1252,39 @@ extension RBDisplayList {
             }
         }
 
+        // Read the links without allocating an array. The layer detaches
+        // those links on retirement, so the iterator retains their owner.
+        // Callers must not splice or append to this chain while iterating.
+        struct LinkedItems: Sequence, IteratorProtocol {
+            private let owner: AnyObject
+            private var current: Item?
+
+            init(_ layer: Layer) {
+                owner = layer
+                current = layer.firstItem
+            }
+
+            init(_ contents: any RBLayerExecutionContents) {
+                // Transferred contents detach the chain even if a reader
+                // still holds the root layer itself.
+                owner = contents
+                current = contents.rootLayer?.firstItem
+            }
+
+            mutating func next() -> Item? {
+                defer { withExtendedLifetime(owner) {} }
+                let item = current
+                current = item?.next
+                return item
+            }
+        }
+
+        var linkedItems: LinkedItems { LinkedItems(self) }
+        var hasMultipleItems: Bool { firstItem?.next != nil }
+
         // A snapshot permits replay into a destination that appends to this
         // same layer. The links themselves belong to the layer, not the view.
-        var items: [Item] {
-            var result: [Item] = []
-            var current = firstItem
-            while let item = current {
-                result.append(item)
-                current = item.next
-            }
-            return result
-        }
+        var items: [Item] { Array(linkedItems) }
 
         init(taking items: [Item] = [], boundingRect: CGRect? = nil,
              identifier: UInt32 = 0, flags: UInt32 = 0, scale: Float = 0) {
@@ -1321,7 +1343,7 @@ extension RBDisplayList {
         }
 
         var hasArenaGradientPaint: Bool {
-            items.contains { item in
+            linkedItems.contains { item in
                 if item is GenericItem1<RBCoverage.Primitive, RBFill.Gradient> { return true }
                 if (item as? LayerItem)?.layer?.hasArenaGradientPaint == true { return true }
                 var clip = item.clip
@@ -1407,7 +1429,7 @@ extension RBDisplayList {
             }
             guard canDiscard else { return }
             flags |= 2
-            for item in items {
+            for item in linkedItems {
                 if let item = item as? LayerItem {
                     item.layer?.discardColor(item.effect)
                 }

@@ -708,7 +708,8 @@ extension GraphicsContext {
         default:
             preconditionFailure("A backdrop layer requires path coverage.")
         }
-        guard clipped.drawClippedBackdrop(color, destination: destination) else { return }
+        guard !clipped.deviceClipBoundingRect.isNull,
+              clipped.drawClippedBackdrop(color, destination: destination) else { return }
         recordContentBounds(bounds)
     }
 

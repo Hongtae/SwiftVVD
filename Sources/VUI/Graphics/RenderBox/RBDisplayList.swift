@@ -184,7 +184,8 @@ protocol RBLayerExecutionContents: RBDisplayListContents {
 }
 
 extension RBLayerExecutionContents {
-    var items: [RBDisplayList.Item] { rootLayer?.items ?? [] }
+    var linkedItems: RBDisplayList.Layer.LinkedItems { .init(self) }
+    var items: [RBDisplayList.Item] { Array(linkedItems) }
     var singleItem: RBDisplayList.Item? { rootLayer?.singleItem }
     var boundingRect: CGRect { rootLayer?.boundingRect ?? .null }
     var clipBounds: RBRect {
@@ -202,13 +203,13 @@ extension RBLayerExecutionContents {
     var hasCompositableContent: Bool {
         if let filter = rootLayer?.singleOperationColorMatrixFilter,
            filter.filter.function.colorMatrix(options: filter.filter.options).a5 > 0 { return true }
-        return items.contains { $0.hasCompositableContent }
+        return linkedItems.contains { $0.hasCompositableContent }
     }
 
     // Public groups can erase the destination even when all their paint is
     // transparent. Keep command presence separate from pixel contribution.
     var hasLayerContents: Bool {
-        items.contains { item in
+        linkedItems.contains { item in
             if item.recording == nil, item is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color> {
                 guard item.alpha != 0 ||
                     [.copy, .sourceOut, .destinationAtop].contains(item.blendMode) else { return false }
@@ -228,7 +229,7 @@ extension RBLayerExecutionContents {
     // coverage owners stay on the existing full-resolution layer path.
     var blurInputMinimumScale: Float? {
         var minimum: Float = 0
-        for item in items {
+        for item in linkedItems {
             guard let value = item.blurInputMinimumScale else { return nil }
             minimum = max(minimum, value)
         }

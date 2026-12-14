@@ -22,10 +22,6 @@ extension GraphicsContext {
             workingColor: RBDrawingStateGetDefaultColorSpace(storage.state))
     }
 
-    enum ImagePrimitiveResult {
-        case encoded, empty, failed
-    }
-
     // Image coordinates and rectangle distance have independent interpolants.
     // Clip composition also needs coverage outside the image's original frame.
     func encodeImagePrimitive(renderPass: RenderCommandPass,
@@ -38,7 +34,7 @@ extension GraphicsContext {
                               inverse: Bool = false,
                               hasNonrectangularClip: Bool = false,
                               usesImageAlpha: Bool? = nil,
-                              compositing: BlendMode? = nil) -> ImagePrimitiveResult {
+                              compositing: BlendMode? = nil) -> RenderBackend.PaintResult {
         guard var primitive = FilledPrimitive(
             path: Path(rect), color: .init(red: 1, green: 1, blue: 1))
         else { return .failed }
@@ -323,7 +319,7 @@ extension GraphicsContext {
     }
 
     func drawCompositedImage(_ image: ImageDrawing, rect: CGRect,
-                             style: FillStyle, paint: RBFill.Image?) -> ImagePrimitiveResult? {
+                             style: FillStyle, paint: RBFill.Image?) -> RenderBackend.PaintResult {
         guard recording == nil, storage.state.pointee.style == nil,
               (blendMode == .normal && !drawingBackend.discardsColor)
                 || canCompositeImagePrimitive(blendMode: blendMode),
@@ -333,7 +329,7 @@ extension GraphicsContext {
               RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
               (0...1).contains(opacity), rect.width > 0, rect.height > 0,
               case .texture = image.image.contents
-        else { return nil }
+        else { return .unsupported }
         guard let source = prepareImage(image, rect: rect, paint: paint) else { return .failed }
         guard let pass = blendMode == .normal
             ? beginRenderPassBackdropTarget()

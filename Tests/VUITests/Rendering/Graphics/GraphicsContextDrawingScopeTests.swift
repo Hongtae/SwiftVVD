@@ -415,6 +415,73 @@ final class GraphicsContextDrawingScopeTests: XCTestCase {
     }
 
     @MainActor
+    func testPreparedMaskAllocationFailureDoesNotSelectASecondRenderer() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let previous = appContext
+            defer { appContext = previous }
+            appContext = StyleTestAppContext(graphicsDeviceContext: device)
+            let wrapper = RejectingMaskDevice(device.device, features: device.device.features)
+            let imageQueue = try XCTUnwrap(device.renderQueue())
+            let queue = wrapper.wrapping(imageQueue)
+            let rect = CGRect(x: 0, y: 0, width: 32, height: 32)
+            let texture = try XCTUnwrap(VVD.Image(width: 2, height: 2, pixelFormat: .rgba8,
+                data: Data(repeating: 255, count: 16)).makeTexture(commandQueue: imageQueue))
+            let image = VUI.Image(decorative: wrapper.wrapping(texture), scale: 1, orientation: .up)
+            enum Paint: CaseIterable {
+                case image, glyph, rebuiltLayer, paired
+            }
+            for paint in Paint.allCases {
+                for inverse in [false, true] {
+                    let bytes = try pixels(on: device, queue: queue, size: rect.size) { root in
+                        root.fill(Path(rect), with: .color(blue))
+                        var source = root
+                        if paint == .rebuiltLayer || paint == .paired {
+                            if paint == .paired {
+                                source.clip(to: Path(ellipseIn: rect.insetBy(dx: 8, dy: 8)), options: .inverse)
+                            }
+                            source.clipToLayer(options: inverse ? .inverse : []) { mask in
+                                if paint == .paired {
+                                    mask.fill(Path(rect.insetBy(dx: 2, dy: 2)), with: .tiledImage(image))
+                                } else {
+                                    for x in [6, 14] {
+                                        let bounds = CGRect(x: x, y: x, width: 4, height: 4)
+                                        mask.fill(Path(bounds), with: .color(.white))
+                                    }
+                                }
+                            }
+                            wrapper.rejectedFormat = paint == .paired ? .r16Float : root.colorFormat
+                            wrapper.rejectNextMask = true
+                            let receiver = source.resolvingClips(source.recordedClipValues,
+                                primitiveBounds: rect, solidFillCoverage: true)
+                            XCTAssertNil(receiver, "\(paint) inverse=\(inverse)")
+                            XCTAssertTrue(source.contentBoundsState.hasFailedPaint, "\(paint) inverse=\(inverse)")
+                            if let receiver { receiver.fill(Path(rect), with: .color(red)) }
+                        } else {
+                            wrapper.rejectedFormat = .r16Float
+                            wrapper.rejectNextMask = true
+                            source.clipToLayer(options: inverse ? .inverse : []) { mask in
+                                if paint == .glyph {
+                                    var text = mask.resolve(Text(verbatim: "M").font(.system(size: 20)))
+                                    text.shading = .color(.white)
+                                    mask.draw(text, in: rect)
+                                } else {
+                                    mask.fill(Path(rect.insetBy(dx: 2, dy: 2)), with: .tiledImage(image))
+                                }
+                            }
+                            XCTAssertTrue(source.clipBoundingRect.isNull, "\(paint) inverse=\(inverse)")
+                            source.fill(Path(rect), with: .color(red))
+                        }
+                        XCTAssertFalse(wrapper.rejectNextMask, "\(paint) inverse=\(inverse)")
+                        XCTAssertTrue(root.drawingBackend.renderFrame.hasInvalidResults, "\(paint) inverse=\(inverse)")
+                        root.fill(Path(CGRect(x: 0, y: 0, width: 1, height: 32)), with: .color(green))
+                    }
+                    checkPixels(bytes, width: 32) { x, _ in x == 0 ? [0, 255, 0, 255] : [0, 0, 255, 255] }
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testPathMaskAllocationFailurePreservesDestinationAndSibling() async throws {
         try await withGraphicsTestDeviceContext { device in
             let wrapper = RejectingMaskDevice(device.device, features: device.device.features)

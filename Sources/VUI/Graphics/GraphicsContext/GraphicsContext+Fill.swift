@@ -110,7 +110,7 @@ extension GraphicsContext {
 
         if let primitive = shadowPrimitive {
             guard let renderPass = beginRenderPass(enableStencil: false, enableMSAA: false) else { return }
-            let result = encodePrimitivePaint(renderPass: renderPass, primitive: primitive, transform: transform)
+            let result = encodePrimitive(renderPass: renderPass, primitive: primitive, transform: transform)
             renderPass.end()
             if result == .failed { return }
             if result.succeeded {
@@ -148,25 +148,24 @@ extension GraphicsContext {
             item.simplify(using: storage.destinationList.builder)
             let bounds = item.coverage.bounds(transform: item.transform).cgRect
             if bounds.isEmpty { return true }
-            if var receiver = resolvingClips(item.clip, primitiveBounds: bounds) {
-                receiver.transform = item.transform
-                primitive.coverage = item.coverage
-                let images = receiver.drawingBackend.prepareCustomImages(item.fill.closure)
-                guard let pass = receiver.beginRenderPass(enableStencil: false, enableMSAA: false) else {
-                    return true
-                }
-                let result = receiver.encodeCustomShaderShadingCommand(
-                    renderPass: pass, shader: shader, preparedImages: images,
-                    boundingRect: paintBounds, stencil: .ignore, blendState: .opaque,
-                    primitive: primitive, customFill: item.fill)
-                pass.end()
-                if result == .failed { return true }
-                if result.succeeded {
-                    let coverage = SourceCoverage.primitive(primitive, coversMesh: !style.isAntialiased)
-                    guard receiver.drawSource(coverage: coverage) else { return true }
-                    recordContentBounds(path.boundingBoxOfPath)
-                    return true
-                }
+            guard var receiver = resolvingClips(item.clip, primitiveBounds: bounds) else { return true }
+            receiver.transform = item.transform
+            primitive.coverage = item.coverage
+            let images = receiver.drawingBackend.prepareCustomImages(item.fill.closure)
+            guard let pass = receiver.beginRenderPass(enableStencil: false, enableMSAA: false) else {
+                return true
+            }
+            let result = receiver.encodeCustomShaderShadingCommand(
+                renderPass: pass, shader: shader, preparedImages: images,
+                boundingRect: paintBounds, stencil: .ignore, blendState: .opaque,
+                primitive: primitive, customFill: item.fill)
+            pass.end()
+            if result == .failed { return true }
+            if result.succeeded {
+                let coverage = SourceCoverage.primitive(primitive, coversMesh: !style.isAntialiased)
+                guard receiver.drawSource(coverage: coverage) else { return true }
+                recordContentBounds(path.boundingBoxOfPath)
+                return true
             }
         }
         // Custom paint and filters retain hard rectangular
@@ -184,11 +183,14 @@ extension GraphicsContext {
                 RBDisplayList.FilterStyle<RBFilter.Custom>
             let usesCustomEffect = storage.state.pointee.style is
                 RBDisplayList.CustomEffectStyle
-            if usesCustomPaint || usesCustomColor || usesCustomEffect,
-               let context = resolvingClips(recordedClipValues, roundingRectangles: true),
-               context.storage.state.pointee.maskTexture == nil {
-                context.fill(path, with: shading, style: style)
-                return true
+            if usesCustomPaint || usesCustomColor || usesCustomEffect {
+                guard let context = resolvingClips(recordedClipValues, roundingRectangles: true) else {
+                    return true
+                }
+                if context.storage.state.pointee.maskTexture == nil {
+                    context.fill(path, with: shading, style: style)
+                    return true
+                }
             }
         }
         return false
@@ -230,7 +232,7 @@ extension GraphicsContext {
             contentBoundsState.hasFailedPaint = true
             return true
         }
-        let result = input.encodePrimitivePaint(renderPass: pass, primitive: primitive, transform: transform)
+        let result = input.encodePrimitive(renderPass: pass, primitive: primitive, transform: transform)
         pass.end()
         if result == .failed {
             contentBoundsState.hasFailedPaint = true
@@ -293,7 +295,11 @@ extension GraphicsContext {
             } else {
                 output = resolvingClips(clips, primitiveBounds: bounds, solidFillCoverage: true)
             }
-            if let primitiveItem { output?.transform = primitiveItem.transform }
+            // An absent receiver after clip preparation is not an
+            // unclipped draw. Neither the primitive nor the stencil fallback
+            // may submit this command against the original state.
+            guard var output else { return }
+            if let primitiveItem { output.transform = primitiveItem.transform }
             receiving = output
         } else { receiving = nil }
         let hasFiniteFillState = opacity.isFinite && (0...1).contains(opacity) &&
@@ -331,7 +337,7 @@ extension GraphicsContext {
                 primitive.isAntialiased = style.isAntialiased
                 if let primitiveItem { primitive.coverage = primitiveItem.coverage }
                 guard let pass = (receiving ?? self).beginRenderPass(enableStencil: false, enableMSAA: false) else { return }
-                let result = encodePrimitivePaint(
+                let result = encodePrimitive(
                     renderPass: pass, primitive: primitive,
                     transform: primitiveItem?.transform ?? transform,
                     blendState: .opaque, mayDiscardAlpha: false)

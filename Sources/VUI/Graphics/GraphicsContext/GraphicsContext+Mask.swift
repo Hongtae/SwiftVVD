@@ -208,7 +208,7 @@ extension GraphicsContext {
                         transform: transform,
                         blendState: invertsSolidCoverage ? Self._maskIntersectionBlendState(inverse: true) : .opaque,
                         clipBounds: primitiveBounds, mayDiscardAlpha: false,
-                        requiresClipCoverage: true)
+                        requiresClipCoverage: true).succeeded
                 }
                 if !didDrawMask {
                     let geometry = pathGeometryScratch.makeGeometry(
@@ -409,16 +409,17 @@ extension GraphicsContext {
         try content(&layer)
     }
 
+    @discardableResult
     mutating func clip(toLayer contents: any RBLayerExecutionContents,
                        opacity: Double, options: ClipOptions,
                        receivingBounds: CGRect? = nil,
                        effect: RBDisplayList.Layer.Effect = .init(), rasterizeMask: Bool = true,
-                       hasNonrectangularPaintClip: Bool = false) {
+                       hasNonrectangularPaintClip: Bool = false) -> Bool {
         let contents: any RBLayerExecutionContents = {
             let builder = storage.destinationList.builder
             guard recording == nil, let source = contents.rootLayer,
                   contents.profile.rawValue == 0,
-                  source.items.contains(where: { item in
+                  source.linkedItems.contains(where: { item in
                       guard let style = item.style as? RBDisplayList.ColorMatrixStyle else { return false }
                       return builder.canLowerColorMatrix(item, style: style)
                   }) else { return contents }
@@ -433,7 +434,7 @@ extension GraphicsContext {
                     item is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Gradient> ||
                     item is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Image>,
                   item.style == nil, item.clip == nil, item.blendMode == .normal
-            else { return }
+            else { return true }
         }
         let layerBounds = contents.clipBounds.cgRect
         let bounds = contents.hasCompositableContent ? (effect.projection.map {
@@ -447,7 +448,7 @@ extension GraphicsContext {
                 deviceClipBoundingRect, layerBounds: bounds,
                 opacity: opacity, options: options
             )
-            return
+            return true
         }
         let preparesFilteredMask: Bool = {
             guard let source = contents.rootLayer else { return false }
@@ -504,7 +505,7 @@ extension GraphicsContext {
                 storage.state.pointee.append(copied, inverse: false)
                 deviceClipBoundingRect = Self.resolvedLayerClipBoundingRect(
                     deviceClipBoundingRect, layerBounds: bounds, opacity: opacity, options: options)
-                return
+                return true
             }
         }
         let glyphSource = contents.rootLayer?.singleItem is RBDisplayList.GenericItem1<RBCoverage.Glyphs, RBFill.Color> ||
@@ -519,23 +520,26 @@ extension GraphicsContext {
             let receiving = RBDisplayList.CachedTransform(builder: builder)
                 .transformClip(RBDisplayList.ClipNode(clip: clip, next: nil))
             if let receiving, receiving.next == nil,
-               let glyphs = receiving.clip as? RBDisplayList.GenericClip<RBCoverage.Glyphs>,
-               applyGlyphClip(glyphs, layerBounds: bounds) {
+               let glyphs = receiving.clip as? RBDisplayList.GenericClip<RBCoverage.Glyphs> {
+                let result = applyGlyphClip(glyphs, layerBounds: bounds)
                 withExtendedLifetime(builder) {}
-                return
+                if result != .unsupported { return result.succeeded }
             }
         }
-        if effect.projection == nil, options.subtracting(.inverse).isEmpty,
-           let imageMask = drawingBackend.preparedImageClipMask(contents, builder: storage.destinationList.builder,
-               pixels: CGAffineTransform(translationX: contentOffset.x, y: contentOffset.y)
-                   .concatenating(CGAffineTransform(scaleX: contentScaleFactor, y: contentScaleFactor))
-                   .concatenating(CGAffineTransform(translationX: viewport.minX, y: viewport.minY)),
-               viewport: viewport, opacity: opacity,
-               inverse: options.contains(.inverse)),
-           let combined = _resolveR8MaskTexture(maskTexture, imageMask) {
-            installLayerMask(combined, contents: contents, bounds: bounds,
-                             opacity: opacity, options: options, effect: effect)
-            return
+        if effect.projection == nil, options.subtracting(.inverse).isEmpty {
+            let pixels = CGAffineTransform(translationX: contentOffset.x, y: contentOffset.y)
+                .concatenating(CGAffineTransform(scaleX: contentScaleFactor, y: contentScaleFactor))
+                .concatenating(CGAffineTransform(translationX: viewport.minX, y: viewport.minY))
+            switch drawingBackend.preparedImageClipMask(contents, builder: storage.destinationList.builder,
+                pixels: pixels, viewport: viewport, opacity: opacity, inverse: options.contains(.inverse)) {
+            case .unsupported: break
+            case .failed: return rejectClip()
+            case let .texture(imageMask):
+                guard let combined = _resolveR8MaskTexture(maskTexture, imageMask) else { return rejectClip() }
+                installLayerMask(combined, contents: contents, bounds: bounds,
+                                 opacity: opacity, options: options, effect: effect)
+                return true
+            }
         }
         let commandInput = contents.singleItem.flatMap { item in
             item.recording == nil ? nil : item
@@ -618,21 +622,19 @@ extension GraphicsContext {
                     clipped._resolveR8MaskTexture(clipped.maskTexture, imageMask),
                 let combined = _resolveR8MaskTexture(self.maskTexture, mask)
             else {
-                rejectClip()
-                return
+                return rejectClip()
             }
             installLayerMask(combined, contents: contents, bounds: bounds,
                              opacity: opacity, options: options, effect: effect)
-            return
+            return true
         }
         let (pixelExtent, discardsColor) = layerMaskInput(contents, commandInput: commandInput,
             bounds: bounds, receivingBounds: receivingBounds, options: options,
             effect: effect, removedShadow: removedShadow)
         guard var context = makeLayerContext(copiesLayerContents: false, pixelExtent: pixelExtent,
                                              discardsColor: discardsColor) else {
-            rejectClip()
             Log.error("GraphicsContext error: failed to create new context.")
-            return
+            return rejectClip()
         }
         context.deviceClipBoundingRect = deviceClipBoundingRect
         if effect.projection != nil {
@@ -640,17 +642,20 @@ extension GraphicsContext {
         } else {
             contents.draw(in: context)
         }
-        guard let resolved = _resolveMaskTexture(maskTexture, context.backdrop,
-                                                opacity: opacity, inverse: options.contains(.inverse),
-                                                sourceFrame: pixelExtent) else {
-            rejectClip()
+        // A rejected draw cannot supply alpha. Inverting the untouched
+        // initialization clear here would expose the entire destination.
+        guard let texture = layerOutput(context),
+              let resolved = _resolveMaskTexture(maskTexture, texture,
+                                                  opacity: opacity, inverse: options.contains(.inverse),
+                                                  sourceFrame: pixelExtent) else {
             Log.err("GraphicsContext error: unable to resolve mask image.")
-            return
+            return rejectClip()
         }
         // Child content bounds already use the fixed drawing space.
         let ink = context.contentBoundsState
         installLayerMask(resolved, contents: contents, bounds: ink.hasCompositableContent ? ink.bounds : .null,
                          opacity: opacity, options: options, effect: effect)
+        return true
     }
 
     private mutating func installLayerMask(_ texture: Texture, contents: any RBLayerExecutionContents,
@@ -856,8 +861,8 @@ extension GraphicsContext {
     // The mask pass belongs to the Frame. State owns an independent copy of
     // the typed clip for prepared drawing and command replay.
     mutating func applyGlyphClip(_ clip: RBDisplayList.GenericClip<RBCoverage.Glyphs>,
-                                layerBounds: CGRect) -> Bool {
-        guard recording == nil else { return false }
+                                layerBounds: CGRect) -> RenderBackend.PaintResult {
+        guard recording == nil else { return .unsupported }
         let pixels = CGAffineTransform(translationX: contentOffset.x, y: contentOffset.y)
             .concatenating(CGAffineTransform(scaleX: contentScaleFactor, y: contentScaleFactor))
             .concatenating(CGAffineTransform(translationX: viewport.minX, y: viewport.minY))
@@ -866,10 +871,20 @@ extension GraphicsContext {
             .concatenating(CGAffineTransform(scaleX: 1 / logicalSize.width, y: 1 / logicalSize.height))
             .concatenating(CGAffineTransform(scaleX: 2, y: -2))
             .concatenating(CGAffineTransform(translationX: -1, y: 1))
-        guard viewTransform == canonicalView else { return false }
+        guard viewTransform == canonicalView else { return .unsupported }
         finish()
-        guard let mask = drawingBackend.preparedGlyphClipMask(clip, pixels: pixels, viewport: viewport),
-              let combined = _resolveR8MaskTexture(maskTexture, mask) else { return false }
+        let mask: Texture
+        switch drawingBackend.preparedGlyphClipMask(clip, pixels: pixels, viewport: viewport) {
+        case .unsupported: return .unsupported
+        case .failed:
+            rejectClip()
+            return .failed
+        case let .texture(texture): mask = texture
+        }
+        guard let combined = _resolveR8MaskTexture(maskTexture, mask) else {
+            rejectClip()
+            return .failed
+        }
         let coverage = storage.state.pointee.maskCoverageRect
         let scissor = storage.state.pointee.clipScissorRect
         maskTexture = combined
@@ -879,7 +894,7 @@ extension GraphicsContext {
             layerBounds: layerBounds, opacity: Double(clip.alpha), options: clip.mode == 1 ? .inverse : [])
         storage.state.pointee.clip = RBDisplayList.CachedTransform(builder: storage.destinationList.builder)
             .transformClip(clip, tail: storage.state.pointee.clip)
-        return true
+        return .encoded
     }
 
     // A single image contributes sampled alpha directly to coverage. Avoid
@@ -911,7 +926,7 @@ extension GraphicsContext {
             hasNonrectangularClip: hasNonrectangularClip)
         // Empty geometry leaves the clear value as the complete mask, zero
         // for a regular clip and one for an inverse clip.
-        return result == .failed ? nil : texture
+        return result.succeeded ? texture : nil
     }
 
     func resolvingClips(_ clip: RBDisplayList.ClipNode?,
@@ -1010,9 +1025,12 @@ extension GraphicsContext {
                 let pixels = CGAffineTransform(translationX: contentOffset.x, y: contentOffset.y)
                     .concatenating(CGAffineTransform(scaleX: contentScaleFactor, y: contentScaleFactor))
                     .concatenating(CGAffineTransform(translationX: viewport.minX, y: viewport.minY))
-                guard let mask = context.drawingBackend.preparedPrimitiveClipMask(primitive, pixels: pixels, viewport: context.viewport,
-                        preservesOutside: true),
-                      let combined = context._resolveR8MaskTexture(context.maskTexture, mask) else { return nil }
+                guard let mask = context.drawingBackend.preparedPrimitiveClipMask(primitive, pixels: pixels,
+                        viewport: context.viewport, preservesOutside: true),
+                      let combined = context._resolveR8MaskTexture(context.maskTexture, mask) else {
+                    context.rejectClip()
+                    return nil
+                }
                 context.maskTexture = combined
                 context.pushClip(clip)
             } else if roundingRectangles, clip.alpha == 1,
@@ -1045,8 +1063,8 @@ extension GraphicsContext {
                     context.storage.state.pointee.replaceLastClip(with: source)
                 }
             } else {
-                clip.apply(to: &context, receivingBounds: solidFillCoverage ? primitiveBounds : nil,
-                           hasNonrectangularPaintClip: hasNonrectangularPaintClip)
+                guard clip.apply(to: &context, receivingBounds: solidFillCoverage ? primitiveBounds : nil,
+                                 hasNonrectangularPaintClip: hasNonrectangularPaintClip) else { return nil }
             }
             if context.recordedClips.count == count {
                 if case let .path(path, _, options) = clip.contents,

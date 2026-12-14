@@ -88,7 +88,7 @@ extension GraphicsContext {
 
         let receiver = layerReplayReceiver()
         if receiver.drawPreparedRoot(prepared) != .rejected { return true }
-        if prepared.items.contains(where: containsPreparedGaussian) { return false }
+        if prepared.linkedItems.contains(where: containsPreparedGaussian) { return false }
         let receiving = RBDisplayList.CachedTransform(builder: builder)
         for item in prepared.items { item.draw(in: receiver, copyingStylesWith: receiving) }
         return true
@@ -251,9 +251,9 @@ extension GraphicsContext {
         func containsCustomEffect(_ item: RBDisplayList.Item) -> Bool {
             guard let group = item as? RBDisplayList.LayerItem else { return false }
             return group.effect.layerEffect is RBDisplayList.GenericEffect<RBCustomEffect> ||
-                group.layer?.items.contains(where: containsCustomEffect) == true
+                group.layer?.linkedItems.contains(where: containsCustomEffect) == true
         }
-        if prepared.items.contains(where: { containsCustomEffect($0) || containsPreparedGaussian($0) }) {
+        if prepared.linkedItems.contains(where: { containsCustomEffect($0) || containsPreparedGaussian($0) }) {
             // An unadmitted prepared tree has consumed its Styles. Replay
             // the original commands, whose Style owners are still intact.
             for item in items { item.draw(in: context, copyingStylesWith: transform) }
@@ -270,6 +270,6 @@ extension GraphicsContext {
     private func containsPreparedGaussian(_ item: RBDisplayList.Item) -> Bool {
         guard let child = (item as? RBDisplayList.LayerItem)?.layer else { return false }
         return child.firstFilter is RBDisplayList.GenericFilter<RBFilter.GaussianBlur> ||
-            child.items.contains(where: containsPreparedGaussian)
+            child.linkedItems.contains(where: containsPreparedGaussian)
     }
 }

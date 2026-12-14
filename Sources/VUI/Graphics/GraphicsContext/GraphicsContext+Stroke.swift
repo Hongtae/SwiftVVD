@@ -215,33 +215,34 @@ extension GraphicsContext {
         if !isAntialiased, let image = imageLine,
            var primitive = FilledPrimitive(stroke: path, style: style,
                                            color: Color.white.resolve(in: environment)),
-           let line = primitive.strokeLine, line.length > 0.00001,
-           let output = recordedClips.isEmpty ? self
+           let line = primitive.strokeLine, line.length > 0.00001 {
+            guard let output = recordedClips.isEmpty ? self
                 : resolvingClips(recordedClipValues, roundingRectangles: true,
-                                 primitiveBounds: strokeBounds.applying(transform)),
-           output.storage.state.pointee.maskTexture == nil {
-            guard let pass = output.beginRenderPass(enableStencil: false, enableMSAA: false) else { return }
-            primitive.isAntialiased = primitiveIsAntialiased
-            let result = output.encodeRepeatedImage(renderPass: pass, image: image.image,
-                origin: image.origin, sourceRect: image.sourceRect, scale: image.scale,
-                stencil: .ignore, blendState: .opaque, primitive: primitive, imagePaint: image.paint)
-            pass.end()
-            if result == .failed { return }
-            if result.succeeded {
-                guard output.drawSource(coverage: .primitive(primitive, coversMesh: !primitive.isAntialiased),
-                                        sourceBounds: strokeBounds.applying(transform)) else { return }
-                recordContentBounds(strokeBounds, transparent: false)
-                return
+                                 primitiveBounds: strokeBounds.applying(transform)) else { return }
+            if output.storage.state.pointee.maskTexture == nil {
+                guard let pass = output.beginRenderPass(enableStencil: false, enableMSAA: false) else { return }
+                primitive.isAntialiased = primitiveIsAntialiased
+                let result = output.encodeRepeatedImage(renderPass: pass, image: image.image,
+                    origin: image.origin, sourceRect: image.sourceRect, scale: image.scale,
+                    stencil: .ignore, blendState: .opaque, primitive: primitive, imagePaint: image.paint)
+                pass.end()
+                if result == .failed { return }
+                if result.succeeded {
+                    guard output.drawSource(coverage: .primitive(primitive, coversMesh: !primitive.isAntialiased),
+                                            sourceBounds: strokeBounds.applying(transform)) else { return }
+                    recordContentBounds(strokeBounds, transparent: false)
+                    return
+                }
             }
         }
 
         if !isAntialiased, let shader = shaderLine,
            var primitive = FilledPrimitive(stroke: path, style: style,
-                                           color: Color.white.resolve(in: environment)),
-           var output = recordedClips.isEmpty ? self
+                                           color: Color.white.resolve(in: environment)) {
+            guard var output = recordedClips.isEmpty ? self
                 : resolvingClips(recordedClipValues, roundingRectangles: true,
                                  primitiveBounds: strokeBounds.applying(transform),
-                                 customLineCoverage: true) {
+                                 customLineCoverage: true) else { return }
             let hasMask = output.storage.state.pointee.maskTexture != nil
             if hasMask {
                 guard applyLineScissor(strokeBounds, to: &output) else { return }
@@ -300,8 +301,8 @@ extension GraphicsContext {
                     pass.encoder.setScissorRect(clippedSourceScissor(scissor))
                 }
             }
-            let result = encodePrimitivePaint(renderPass: pass, primitive: primitive,
-                                          transform: transform, blendState: .opaque)
+            let result = encodePrimitive(renderPass: pass, primitive: primitive,
+                                         transform: transform, blendState: .opaque)
             pass.end()
             if result == .failed { return }
             if result.succeeded {

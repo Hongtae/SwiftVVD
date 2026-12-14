@@ -389,9 +389,9 @@ extension GraphicsContext {
             }
             if let scissor { pass.encoder.setScissorRect(scissor) }
             let wroteShadow = context.encodePrimitive(renderPass: pass, primitive: shadow,
-                transform: shadowTransform, blendState: .premultipliedAlphaBlend)
+                transform: shadowTransform, blendState: .premultipliedAlphaBlend).succeeded
             let encoded = wroteShadow && context.encodePrimitive(renderPass: pass, primitive: source,
-                transform: sourceTransform, blendState: .premultipliedAlphaBlend)
+                transform: sourceTransform, blendState: .premultipliedAlphaBlend).succeeded
             pass.end()
 
             // A direct shadow survives a failed foreground. Scratch pixels
@@ -446,16 +446,7 @@ extension GraphicsContext {
     func encodePrimitive(renderPass: RenderCommandPass, primitive: FilledPrimitive,
                          transform: CGAffineTransform, blendState: BlendState? = nil,
                          clipBounds: CGRect? = nil, mayDiscardAlpha: Bool = true,
-                         coversMesh: Bool = false, requiresClipCoverage: Bool = false) -> Bool {
-        encodePrimitivePaint(renderPass: renderPass, primitive: primitive, transform: transform,
-            blendState: blendState, clipBounds: clipBounds, mayDiscardAlpha: mayDiscardAlpha,
-            coversMesh: coversMesh, requiresClipCoverage: requiresClipCoverage).succeeded
-    }
-
-    func encodePrimitivePaint(renderPass: RenderCommandPass, primitive: FilledPrimitive,
-                              transform: CGAffineTransform, blendState: BlendState? = nil,
-                              clipBounds: CGRect? = nil, mayDiscardAlpha: Bool = true,
-                              coversMesh: Bool = false, requiresClipCoverage: Bool = false)
+                         coversMesh: Bool = false, requiresClipCoverage: Bool = false)
         -> RenderBackend.PaintResult {
         drawingBackend.encodePrimitive(renderPass: renderPass, primitive: primitive,
             transform: transform, blendState: blendState, clipBounds: clipBounds,
