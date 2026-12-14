@@ -758,6 +758,51 @@ final class GraphicsContextBitmapPreparationTests: XCTestCase {
     }
 
     @MainActor
+    func testBitmapSamplingIsIndependentOfEarlierPaints() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let target = try DrawingOrderTarget(device)
+            let url = try XCTUnwrap(Bundle.module.url(forResource: "bitmap_source.frag", withExtension: "spv"))
+            let function = ShaderFunction(library: ShaderLibrary(url: url), name: "bitmap_source")
+            try withBundle(bits: 8) { bundle in
+                for route in DrawingOrderTarget.Route.allCases {
+                    for format in [PixelFormat.rgba8Unorm, .rgba16Float] {
+                        for space in [RBColorSpace.sRGB, .linearSRGB] {
+                            for custom in [false, true] {
+                                func capture(_ prime: Bool) throws -> [UInt8] {
+                                    let image = VUI.Image("source.png", bundle: bundle)
+                                    let shader = Shader(function: function, arguments: [.image(image)])
+                                    let output = try target.render(route, format: format, space: space) { context in
+                                        func paint(_ shaderPaint: Bool, x: CGFloat) {
+                                            if shaderPaint {
+                                                let rect = CGRect(x: x, y: 0, width: 16, height: 16)
+                                                context.fill(Path(rect), with: .shader(shader),
+                                                             style: .init(antialiased: false))
+                                            } else {
+                                                context.draw(image, in: CGRect(x: x, y: 0, width: 128, height: 128))
+                                            }
+                                        }
+                                        if prime { paint(!custom, x: 16) }
+                                        paint(custom, x: 0)
+                                    }
+                                    return (0..<16).flatMap { row in
+                                        let start = row * 32 * 4
+                                        return Array(output[start..<(start + 16 * 4)])
+                                    }
+                                }
+                                let single = try capture(false)
+                                let shared = try capture(true)
+                                XCTAssertTrue(single.contains { $0 != 0 })
+                                let maximum = zip(single, shared).map { abs(Int($0) - Int($1)) }.max()!
+                                XCTAssertLessThanOrEqual(maximum, 2, "\(route) \(format) \(space) custom=\(custom)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testPublicDrawAndShaderBitmapOutputsAcrossDirectAndRecording() async throws {
         try await withGraphicsTestDeviceContext { device in
             let queue = try XCTUnwrap(device.renderQueue())

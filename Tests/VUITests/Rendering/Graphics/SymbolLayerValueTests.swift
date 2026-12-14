@@ -343,6 +343,7 @@ final class SymbolLayerValueTests: XCTestCase {
                 if size == CGSize(width: 23, height: 23) {
                     XCTAssertTrue(resource === resolved.render(at: size, prefersMask: false, in: context))
                 }
+                RBDevice.sharedDevice(queue.device).rbDevice.withQueueContext {}
                 let commands = try XCTUnwrap(queue.makeCommandBuffer())
                 let completed = expectation(description: "variable raster production")
                 commands.addCompletedHandler { _ in completed.fulfill() }

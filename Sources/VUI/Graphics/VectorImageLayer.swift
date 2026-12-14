@@ -56,13 +56,12 @@ class CachedVectorImageContents: VectorImageContents {
                 self.draw(in: &drawing)
             }
         }
+        guard let queue = context.storage.inputs.resourceCommandQueue else { return nil }
         guard size == self.size else { return render() }
         return imageCache.withLock { cache in
             let key = CacheKey(hasColor: !prefersMask)
-            // GPU resources are device-local. A purged resource or a different
-            // device needs a new raster, even when the document is unchanged.
-            if let cached = cache[key], let texture = cached.texture,
-               texture.device as AnyObject === context.resourceCommandQueue.device as AnyObject {
+            // A pending raster already has a device and a usable image header.
+            if let cached = cache[key], cached.isReusable(with: queue) {
                 return cached
             }
             let image = render()

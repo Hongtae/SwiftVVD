@@ -18,8 +18,7 @@ extension RBTextureCache {
         let eight = source.pixelFormat == .rgb8 || source.pixelFormat == .rgba8
         let alpha = source.colorInformation?.alpha == .straight
         let channels = alpha ? 4 : 3
-        let encodedOrdinary = eight && request.flags & 8 == 0 && alpha
-        let color: RBColorSpace = encodedOrdinary ? .sRGB : request.color
+        let color = request.color
         let format: PixelFormat = eight
             ? (color == .linearSRGB ? .bgra8Unorm_srgb : .bgra8Unorm)
             : .rgba16Float
@@ -100,7 +99,7 @@ extension RBTextureCache {
         let eight = source.pixelFormat == .r8 || source.pixelFormat == .rg8
         let alpha = source.colorInformation?.alpha == .straight
         let channels = alpha ? 2 : 1
-        let color: RBColorSpace = eight && request.flags & 8 == 0 ? .sRGB : request.color
+        let color = request.color
         let format: PixelFormat
         let swizzle: UInt8
         let texelBytes: Int

@@ -28,6 +28,7 @@ final class RBTextureCache {
     private(set) weak var source: AnyObject?
     private weak var device: RBDevice.Device?
     private let colorSpace: RBColorSpace
+    private let usesEncodedBitmapColor: Bool
     var sourceColorSpace: RBColorSpace { colorSpace }
     let size: SIMD2<Int32>
     private var entries = RBVector<1, Entry>()
@@ -44,6 +45,7 @@ final class RBTextureCache {
         self.source = source
         self.device = device
         self.size = SIMD2(Int32(source.width), Int32(source.height))
+        self.usesEncodedBitmapColor = false
         self.colorSpace = colorSpace ?? RBRenderParams.defaultColorSpace(for: source.pixelFormat)
     }
 
@@ -53,6 +55,15 @@ final class RBTextureCache {
         self.device = device
         self.size = SIMD2(Int32(source.pixelSize.width), Int32(source.pixelSize.height))
         self.colorSpace = source.colorSpace
+        if let bitmap = source.bitmapSource {
+            switch bitmap.pixelFormat {
+            case .rgb8, .rgba8: usesEncodedBitmapColor = bitmap.colorInformation?.alpha == .straight
+            case .r8, .rg8: usesEncodedBitmapColor = bitmap.colorInformation?.model == .monochrome
+            default: usesEncodedBitmapColor = false
+            }
+        } else {
+            usesEncodedBitmapColor = false
+        }
     }
 
     deinit {
@@ -104,6 +115,15 @@ final class RBTextureCache {
         return result
     }
 
+    // Ordinary bitmap paints can sample encoded texels in a linear working
+    // space. Use the sampling space for both cache lookup and allocation.
+    private func bitmapRequest(_ request: Params) -> Params {
+        guard usesEncodedBitmapColor, request.flags & 8 == 0 else { return request }
+        var result = request
+        result.color = .sRGB
+        return result
+    }
+
     func findEntry(_ request: Params, on commands: CommandBuffer? = nil) -> Int? {
         for index in 0..<entries.count {
             let entry = entries[index]
@@ -111,6 +131,7 @@ final class RBTextureCache {
             let texture = entry.owner.resource
             guard value.level == request.level, (value.flags ^ request.flags) & 0x14 == 0,
                   request.flags & 2 == 0 || value.flags & 2 != 0 else { continue }
+            if usesEncodedBitmapColor && texture.colorSpace != request.color { continue }
             if request.flags & 8 != 0 && value.component == 1 && request.component != 0 &&
                 value.color != request.color { continue }
             if request.flags & 1 != 0 && (value.flags & 1 == 0 || texture.colorSpace != .linearSRGB) { continue }
@@ -180,6 +201,7 @@ final class RBTextureCache {
     }
 
     func prepare(_ request: Params, params: RBRenderParams) -> RBTexture? {
+        let request = bitmapRequest(request)
         var dependencyFailed = false
         if let selected = prepareFromCache(request, params: params, dependencyFailed: &dependencyFailed) {
             return selected.prepareForSampling(on: params.commandBuffer) ? selected : nil
@@ -189,7 +211,7 @@ final class RBTextureCache {
     }
 
     func prepareBitmap(in frame: RBRenderFrame, commands: CommandBuffer) -> RBTexture? {
-        let request = Params(color: colorSpace)
+        let request = bitmapRequest(Params(color: colorSpace))
         if let index = findEntry(request, on: commands), let selected = useEntry(at: index, request: request) {
             return selected.prepareForSampling(on: commands) ? selected : nil
         }

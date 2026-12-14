@@ -29,10 +29,10 @@ final class SymbolImageCacheTests: XCTestCase {
 
         let otherDevice = try XCTUnwrap(image.render(at: image.size, prefersMask: false, in: secondContext))
         XCTAssertFalse(otherDevice === regenerated)
-        XCTAssertTrue(otherDevice.texture?.device as AnyObject? === secondDevice.device as AnyObject)
         XCTAssertTrue(regenerated === image.render(at: image.size, prefersMask: false, in: firstContext))
         try waitForQueue(firstQueue)
         try waitForQueue(secondQueue)
+        XCTAssertTrue(otherDevice.texture?.device as AnyObject? === secondDevice.device as AnyObject)
 
         for (graphics, raster) in [(firstDevice, regenerated), (secondDevice, otherDevice)] {
             let texture = try XCTUnwrap(raster.texture)
@@ -54,6 +54,7 @@ final class SymbolImageCacheTests: XCTestCase {
     }
 
     private func waitForQueue(_ queue: CommandQueue) throws {
+        RBDevice.sharedDevice(queue.device).rbDevice.withQueueContext {}
         let complete = DispatchSemaphore(value: 0)
         let commands = try XCTUnwrap(queue.makeCommandBuffer())
         commands.addCompletedHandler { _ in complete.signal() }

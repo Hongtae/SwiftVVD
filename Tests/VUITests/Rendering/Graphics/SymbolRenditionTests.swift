@@ -158,6 +158,7 @@ final class SymbolRenditionTests: XCTestCase {
                     drawing.scaleBy(x: point/13, y: point/13)
                     drawing.fill(path, with: .color(.black))
                 })
+            RBDevice.sharedDevice(queue.device).rbDevice.withQueueContext {}
             let commands = try XCTUnwrap(queue.makeCommandBuffer())
             let done = expectation(description: "catalog raster readback")
             commands.addCompletedHandler { _ in done.fulfill() }

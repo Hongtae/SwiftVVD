@@ -157,16 +157,15 @@ final class SymbolGlyph: @unchecked Sendable {
 
     func image(at size: CGSize?, imageScale: CGFloat, variableValue: Double?,
                in context: GraphicsContext) -> ImageTexture? {
+        guard let queue = context.storage.inputs.resourceCommandQueue else { return nil }
         if let size {
             return rasterize(size: size, imageScale: imageScale, variableValue: variableValue, in: context)
         }
         let resolve = { self.catalog?.image(for: self, variableValue: variableValue, in: context) }
         if variableValue != nil { return resolve() }
         return cachedImage.withLock { cached in
-            // The glyph slot holds a natural raster. Purged or device-local
-            // resources must be resolved again through the catalog cache.
-            if let cached, let texture = cached.texture,
-               texture.device as AnyObject === context.resourceCommandQueue.device as AnyObject {
+            // Looking up a pending header must not wait for GPU submission.
+            if let cached, cached.isReusable(with: queue) {
                 return cached
             }
             let image = resolve()
@@ -252,13 +251,16 @@ final class SymbolAssetCatalog: @unchecked Sendable {
                in context: GraphicsContext) -> ImageTexture? {
         // Configured glyphs keep appearance and direction in their lookup key.
         // The same monochrome artwork can still share its raw raster here.
+        guard let queue = context.storage.inputs.resourceCommandQueue else { return nil }
         let key = Key(RasterKey(name: glyph.symbol.identity.name, resource: glyph.symbol.identity.resource,
             pointSize: glyph.pointSize, scale: glyph.scale, weight: glyph.weight,
             glyphSize: glyph.glyphSize,
             variableValue: variableValue,
-            device: ObjectIdentifier(context.resourceCommandQueue.device as AnyObject)))
+            device: ObjectIdentifier(queue.device as AnyObject)))
         return rasterLock.withLock {
-            if let image = localObjectCache.object(forKey: key), image.texture != nil { return image }
+            if let image = localObjectCache.object(forKey: key), image.isReusable(with: queue) {
+                return image
+            }
             let size = glyph.renditionMetrics?.alignmentRect(pointSize: glyph.pointSize,
                 scale: glyph.scale, rounded: true).size ??
                 (glyph.symbol.viewport.size * glyph.symbol.intrinsicScale)

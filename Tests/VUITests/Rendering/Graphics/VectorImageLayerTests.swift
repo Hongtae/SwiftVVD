@@ -17,6 +17,52 @@ final class VectorImageLayerTests: XCTestCase {
         XCTAssertFalse(layer.displayList.isEmpty)
     }
 
+    @MainActor
+    func testPendingNaturalRastersKeepTheirHeadersUntilTheProducerRuns() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            let frame = CGRect(x: 0, y: 0, width: 8, height: 4)
+            var environment = EnvironmentValues()
+            environment.font = .system(size: 12)
+            let context = GraphicsContext(recording: RBDisplayList(viewport: frame), environment: environment,
+                inputs: .init(sceneResources: SceneResources(), viewport: frame,
+                              contentScaleFactor: 1, resourceCommandQueue: queue))
+            let layer = VectorImageLayer(SVGImageContents(try makeDocument()))
+            let images = [nil, 0.5].map {
+                context.resolve(Image(systemName: "heart.fill", variableValue: $0)).resolved
+            }
+
+            // Queue the gate ahead of every producer. Reusing the same header
+            // must not require any of these jobs to submit their backing.
+            let producer = RBDevice.sharedDevice(queue.device).rbDevice
+            let release = DispatchSemaphore(value: 0)
+            producer.queue.async {
+                XCTAssertEqual(release.wait(timeout: .now() + 15), .success)
+            }
+            var headers: [ImageTexture] = []
+            defer {
+                release.signal()
+                producer.withQueueContext {}
+                // Catalog entries can outlive the device created by this test.
+                for header in headers { header.purgeResources(reason: .appTermination) }
+            }
+
+            for mask in [false, true] {
+                let first = try XCTUnwrap(layer.image(size: frame.size, imageScale: 1,
+                                                     prefersMask: mask, in: context))
+                XCTAssertTrue(first === layer.image(size: frame.size, imageScale: 2,
+                                                    prefersMask: mask, in: context))
+            }
+            for image in images {
+                let first = try XCTUnwrap(image.render(at: image.size, prefersMask: false, in: context))
+                headers.append(first)
+                let next = try XCTUnwrap(image.render(at: image.size, prefersMask: false, in: context))
+                headers.append(next)
+                XCTAssertTrue(first === next)
+            }
+        }
+    }
+
     func testOnlyNaturalSizeRastersAreCachedSeparatelyForColorAndMask() throws {
         guard let device = makeGraphicsDeviceContext(api: .metal) else {
             throw XCTSkip("Metal graphics device unavailable")
@@ -33,6 +79,7 @@ final class VectorImageLayerTests: XCTestCase {
         let mask = try XCTUnwrap(layer.image(size: frame.size, imageScale: 1, prefersMask: true, in: context))
         XCTAssertTrue(mask === layer.image(size: frame.size, imageScale: 2, prefersMask: true, in: context))
         XCTAssertFalse(mask === color)
+        RBDevice.sharedDevice(queue.device).rbDevice.withQueueContext {}
         XCTAssertEqual(mask.texture?.pixelFormat, .r8Unorm)
         XCTAssertEqual(color.texture?.pixelFormat, .rgba8Unorm)
 
@@ -44,6 +91,7 @@ final class VectorImageLayerTests: XCTestCase {
         XCTAssertTrue(color === layer.image(size: frame.size, imageScale: 1, prefersMask: false, in: context))
 
         // Finish the producer queue before CPU readback on a separate queue.
+        RBDevice.sharedDevice(queue.device).rbDevice.withQueueContext {}
         let complete = DispatchSemaphore(value: 0)
         let commands = try XCTUnwrap(queue.makeCommandBuffer())
         commands.addCompletedHandler { _ in complete.signal() }

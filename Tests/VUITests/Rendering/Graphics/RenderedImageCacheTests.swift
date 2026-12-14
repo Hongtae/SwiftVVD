@@ -101,6 +101,9 @@ final class RenderedImageCacheTests: XCTestCase {
     func testRepeatedResolutionUsesReadDependenciesAndOneCachedImage() throws {
         let device = try device()
         let queue = try XCTUnwrap(device.renderQueue())
+        // Standalone recordings select a different logical device from the
+        // destination. Finish its library preload before testing consumption.
+        RBDevice.sharedDevice(queue.device).rbDevice.withQueueContext {}
         let resources = SceneResources()
         for recorded in [false, true] {
             var calls = 0
@@ -136,6 +139,9 @@ final class RenderedImageCacheTests: XCTestCase {
     func testNestedImagesPropagateDependenciesOnMissAndCacheHit() throws {
         let device = try device()
         let queue = try XCTUnwrap(device.renderQueue())
+        // Standalone recordings select a different logical device from the
+        // destination. Finish its library preload before testing consumption.
+        RBDevice.sharedDevice(queue.device).rbDevice.withQueueContext {}
         let resources = SceneResources()
         for prewarm in [false, true] {
             for recorded in [false, true] {
