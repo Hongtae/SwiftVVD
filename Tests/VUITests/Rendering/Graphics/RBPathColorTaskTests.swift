@@ -7,6 +7,94 @@ final class RBPathColorTaskTests: XCTestCase {
     private var retainedResources: RenderDeviceResources?
     override func tearDownWithError() throws { retainedResources = nil }
 
+    func testPlaneHeadersKeepOperandOffsetsAndSeparateOriginRounding() {
+        let origin: CGFloat = 0x1p24
+        let viewport = CGRect(x: origin, y: origin, width: 8, height: 4)
+        let bounds = CGRect(x: origin + 1, y: origin + 1, width: 3, height: 2)
+        let paint = RBRenderPass.PlaneGlobals(paint: bounds, viewport: viewport, depth: 0.125)
+        let coverage = RBRenderPass.PlaneGlobals(coverage: bounds, viewport: viewport, depth: 0.125)
+
+        func words(_ data: Data) -> [UInt32] {
+            XCTAssertEqual(data.count, 36)
+            return data.withUnsafeBytes { bytes in
+                stride(from: 0, to: bytes.count, by: 4).map {
+                    bytes.loadUnaligned(fromByteOffset: $0, as: UInt32.self)
+                }
+            }
+        }
+
+        let axes: [Float] = [0.75, -0.0, 0, -1]
+        let paintWords = (axes + [-0.75, 0.5, 0.125]).map(\.bitPattern)
+        let coverageWords = (axes + [-1, 1, 0.125]).map(\.bitPattern)
+        XCTAssertEqual(words(paint.data()), paintWords + [0, 0])
+        XCTAssertEqual(words(coverage.data()), coverageWords + [0, 0])
+        XCTAssertEqual(words(coverage.data(coverage: SIMD2(0x7fff_ffff, 4))),
+                       coverageWords + [0x7fff_ffff, 4])
+    }
+
+    @MainActor
+    func testMaskedPathAndStrokeKeepTheirCoverageAndLayerStoreFlags() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let queue = try XCTUnwrap(device.renderQueue())
+            let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+            defer { withExtendedLifetime(resources) {} }
+            for format: PixelFormat in [.rgba8Unorm, .rgba16Float] {
+                let commands = try XCTUnwrap(queue.makeCommandBuffer())
+                let size = CGSize(width: 64, height: 64)
+                let context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+                    viewport: CGRect(origin: .zero, size: size), contentOffset: .zero, contentScaleFactor: 1,
+                    resolution: size, commandBuffer: commands, colorFormat: format))
+                let frame = context.drawingBackend.renderFrame
+                let pass = try XCTUnwrap(RBRenderPass(frame: frame, commandBuffer: commands,
+                    backdrop: context.backdrop, viewport: context.viewport, deviceResources: resources,
+                    uploadBufferArena: context.uploadBufferArena, initialState: .clear,
+                    extraAttachments: [.coverage, .stencil, .layer]))
+                let params = RBRenderParams(frame: frame, commandBuffer: commands,
+                    deviceResources: resources, uploadBufferArena: context.uploadBufferArena,
+                    format: format, size: SIMD2(64, 64))
+                let paint = RBFill.Color(value: RecordedColor(SIMD4(1, 0.25, 0.5, 0.5), colorSpace: .sRGB))
+                let transform = CGAffineTransform(scaleX: 4, y: 4)
+                let path = try XCTUnwrap(RBPathImmediateRenderer(
+                    coverage: RBCoverage.Path(path: Self.path(), style: FillStyle(eoFill: true)),
+                    transform: transform, pass: pass, arena: context.uploadBufferArena))
+                let heap = RBHeap.Storage.make(inlineCapacity: 1024)
+                let stroke = try XCTUnwrap(RBCoverage.Stroke<RBCoverage.StrokeablePath>(
+                    path: Self.path(), style: StrokeStyle(lineWidth: 1), mode: 1, heap: heap))
+                defer { withExtendedLifetime(heap) {} }
+
+                func check(_ state: UInt32, _ blend: RBBlendFunction, flags: UInt32) throws {
+                    let op = try XCTUnwrap(pass.queue?.operations.last)
+                    XCTAssertEqual(op.state.x, state)
+                    XCTAssertNotEqual(op.state.y & 0x4000, 0)
+                    XCTAssertEqual(op.read, op.write | 0x10)
+                    XCTAssertEqual(op.write & 0x0e, pass.outputAttachment == 2 ? 0x0c : 0x0a)
+                    let operand = try XCTUnwrap(op.buffers.first)
+                    guard operand.length == 52 else { return XCTFail("Expected extended paint globals") }
+                    let buffer = try XCTUnwrap(frame.bufferSnapshot[Int(operand.identifier)]?.takeUnretainedValue())
+                    let data = UnsafeRawBufferPointer(start: buffer.contents.advanced(by: operand.offset),
+                                                      count: operand.length)
+                    XCTAssertEqual(data.loadUnaligned(fromByteOffset: 44, as: UInt32.self), blend.function)
+                    XCTAssertEqual(data.loadUnaligned(fromByteOffset: 48, as: UInt32.self), flags)
+                }
+
+                for layer in [false, true] {
+                    if layer { pass.pushLayer() }
+                    let store: UInt32 = layer && format == .rgba8Unorm ? 16 : 0
+                    XCTAssertTrue(path.render(paint, masked: true, params: params))
+                    try check(1106, .normal, flags: 3 | store)
+                    XCTAssertTrue(path.render(paint, masked: true, blend: .multiply, params: params))
+                    try check(1106, .multiply, flags: 7)
+                    XCTAssertTrue(RBStroke.render(coverage: stroke, transform: transform, color: paint,
+                                                  masked: true, in: pass, params: params))
+                    try check(18, .normal, flags: 9)
+                    if layer { pass.popLayer() }
+                }
+                pass.finish()
+                complete(commands)
+            }
+        }
+    }
+
     @MainActor
     func testPathColorOpacityAndFillRulesReachTheGPU() async throws {
         try await withGraphicsTestDeviceContext { device in
@@ -69,6 +157,76 @@ final class RBPathColorTaskTests: XCTestCase {
             }
         }
         XCTAssertEqual(offset, reference.count)
+    }
+
+    @MainActor
+    func testPathCoverageBlendsBeforeNormalizedStorage() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            defer { retainedResources = nil }
+            let queue = try XCTUnwrap(device.renderQueue())
+            let extent = CGRect(x: 0, y: 0, width: 16, height: 12)
+            var path = Path()
+            path.move(to: CGPoint(x: 2, y: 3.875))
+            path.addLine(to: CGPoint(x: 14, y: 3.875))
+            path.addLine(to: CGPoint(x: 14, y: 9))
+            path.addLine(to: CGPoint(x: 2, y: 9))
+            path.closeSubpath()
+            let color = RecordedColor(SIMD4(1, 0.21875, 0.5, 0.375), colorSpace: .sRGB)
+            for evenOdd in [false, true] {
+                let coverage = RBCoverage.Path(path: path, style: FillStyle(eoFill: evenOdd))
+                for layer in [false, true] {
+                    let commands = try XCTUnwrap(queue.makeCommandBuffer())
+                    let context = try XCTUnwrap(GraphicsContext(
+                        sceneResources: SceneResources(), environment: .init(),
+                        viewport: extent, contentOffset: .zero, contentScaleFactor: 1,
+                        resolution: extent.size, commandBuffer: commands))
+                    retainedResources = context.deviceResources
+                    let output = context.backdrop
+                    let clear = try XCTUnwrap(context.beginRenderPass(
+                        viewport: extent, renderTarget: output, loadAction: .clear,
+                        clearColor: .init(r: 17.0 / 255, g: 4.0 / 255, b: 4.0 / 255, a: 17.0 / 255),
+                        useStencil: false, useMSAA: false))
+                    clear.end()
+                    let geometry = try XCTUnwrap(RBPathImmediateRenderer.Geometry(
+                        coverage: coverage, transform: .identity, viewport: extent))
+                    let backend = context.drawingBackend
+                    if layer {
+                        XCTAssertTrue(backend.renderPathLayerPaint(geometry, color: color,
+                            viewport: extent, target: output))
+                    } else {
+                        let frame = backend.renderFrame
+                        let pass = try XCTUnwrap(RBRenderPass(
+                            frame: frame, commandBuffer: commands, backdrop: output, viewport: extent,
+                            deviceResources: context.deviceResources, uploadBufferArena: context.uploadBufferArena,
+                            initialState: .preserve, extraAttachments: [.coverage, .stencil]))
+                        let params = RBRenderParams(frame: frame, commandBuffer: commands,
+                            deviceResources: context.deviceResources, uploadBufferArena: context.uploadBufferArena,
+                            format: output.pixelFormat, size: SIMD2(16, 12))
+                        let renderer = try XCTUnwrap(RBPathImmediateRenderer(
+                            geometry: geometry, pass: pass, arena: context.uploadBufferArena))
+                        XCTAssertTrue(renderer.render(RBFill.Color(value: color), params: params))
+                        pass.finish()
+                    }
+                    backend.finish()
+                    complete(commands)
+                    let pixels = try readGraphicsRGBA8(output, device: device, clampsRGBToAlpha: false)
+                    let key = "layer=\(layer), evenOdd=\(evenOdd)"
+                    // The first covered row has exactly 1/8 coverage. Neither
+                    // term in the premultiplied sum is already a stored byte.
+                    for (row, fraction) in [(2, 0.0), (3, 0.125), (4, 1.0)] {
+                        let alpha = Double(color.components.w) * fraction
+                        let expected = [17, 4, 4, 17].enumerated().map { channel, byte in
+                            let source = channel == 3 ? alpha : Double(color.components[channel]) * alpha
+                            let destination = Double(Float16(Double(byte) / 255))
+                            let composite = Float16(source + destination * (1 - alpha))
+                            return UInt8((Double(composite) * 255).rounded(.toNearestOrEven))
+                        }
+                        let start = (row * 16 + 8) * 4
+                        XCTAssertEqual(Array(pixels[start..<(start + 4)]), expected, "\(key) row=\(row)")
+                    }
+                }
+            }
+        }
     }
 
     @MainActor

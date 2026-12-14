@@ -111,10 +111,17 @@ class RenderDeviceResources {
             ? shaderFunctions[.projectiveImage]?.vertexFunction : shader.vertexFunction
         precondition(rs.colorOutput == 0 || rs.colorOutput == 2 && rs.shader.supportsLayerOutput)
         let isSingleSampleSourceOver = rs.sampleCount == 1 && rs.blendState == .premultipliedAlphaBlend
-        let normalizedSourceOver =
-            isSingleSampleSourceOver && rs.colorOutput == 0 && rs.colorFormat == .rgba8Unorm
-            ? shader.normalizedSourceOverFragmentFunction : nil
+        let normalizedSourceOver: VVD.ShaderFunction?
         if rs.colorOutput == 2 {
+            normalizedSourceOver = isSingleSampleSourceOver && rs.layerFormat == .rgba8Unorm
+                ? shader.layerNormalizedSourceOverFragmentFunction : nil
+        } else {
+            normalizedSourceOver = isSingleSampleSourceOver && rs.colorFormat == .rgba8Unorm
+                ? shader.normalizedSourceOverFragmentFunction : nil
+        }
+        if let normalizedSourceOver {
+            pipelineDescriptor.fragmentFunction = normalizedSourceOver
+        } else if rs.colorOutput == 2 {
             let clearStore = isSingleSampleSourceOver && rs.layerFormat == .rgba8Unorm
                 ? shader.layerClearStoreFragmentFunction : nil
             let unorm8Store = rs.sampleCount == 1 && rs.layerFormat == .rgba8Unorm &&
@@ -127,8 +134,6 @@ class RenderDeviceResources {
                   rs.sampleCount == 1, rs.blendState == .opaque,
                   rs.colorFormat == .rgba8Unorm || rs.colorFormat == .bgra8Unorm {
             pipelineDescriptor.fragmentFunction = fragment
-        } else if let normalizedSourceOver {
-            pipelineDescriptor.fragmentFunction = normalizedSourceOver
         } else if let fragment = shader.clearStoreFragmentFunction,
                   isSingleSampleSourceOver,
                   (rs.shader == .layerPlane ? rs.layerFormat : rs.colorFormat) == .rgba8Unorm {
@@ -309,15 +314,17 @@ class RenderDeviceResources {
         pipelineDescriptor.triangleFillMode = .fill
         pipelineDescriptor.rasterSampleCount = rs.sampleCount
 
+        if normalizedSourceOver != nil {
+            // The fragment reads its own color attachment before the store.
+            // The accumulator still uses its separate reset blend state.
+            pipelineDescriptor.colorAttachments[rs.colorOutput].blendState = .opaque
+        }
         if rs.coverageFormat == .invalid {
             pipelineDescriptor.colorAttachments.removeAll { $0.index == 1 }
         }
         if rs.layerFormat == .invalid {
             // An absent target has no pipeline format. Unused outputs drop.
             pipelineDescriptor.colorAttachments.removeAll { $0.index == 2 }
-        }
-        if normalizedSourceOver != nil {
-            pipelineDescriptor.colorAttachments[0].blendState = .opaque
         }
         var reflection = PipelineReflection()
         if let state = device.makeRenderPipelineState(descriptor: pipelineDescriptor,

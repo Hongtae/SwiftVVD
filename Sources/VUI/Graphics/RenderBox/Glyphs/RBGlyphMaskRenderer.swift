@@ -31,15 +31,11 @@ struct RBGlyphMaskRenderer {
 
     private func publish(bounds: CGRect, alpha: Float, inverse: Bool, first: Bool,
                          scissor: SIMD4<UInt32>, resetsStencil: Bool) -> Bool {
-        let sx = 2 / Float(pass.viewport.width), sy = -2 / Float(pass.viewport.height)
-        let x = Float(bounds.origin.x) - Float(pass.viewport.minX)
-        let y = Float(bounds.origin.y) - Float(pass.viewport.minY)
-        let globals: [Float] = [Float(bounds.width) * sx, -0.0, 0, Float(bounds.height) * sy,
-            Float(-1).addingProduct(x, sx), Float(1).addingProduct(y, sy), pass.depth]
-        var bytes = globals.withUnsafeBytes { Data($0) }
-        let tail: [UInt32] = [0x7fff_ffff, 4, UInt32(Float16(alpha).bitPattern),
-                             (inverse ? 1 : 0) | (first ? 0 : 2)]
-        bytes.append(tail.withUnsafeBytes { Data($0) })
+        let plane = RBRenderPass.PlaneGlobals(coverage: bounds, viewport: pass.viewport, depth: pass.depth)
+        var bytes = plane.data(coverage: SIMD2(0x7fff_ffff, 4))
+        let flags: UInt32 = (inverse ? 1 : 0) | (first ? 0 : 2)
+        let tail = SIMD2(UInt32(Float16(alpha).bitPattern), flags)
+        withUnsafeBytes(of: tail) { bytes.append(contentsOf: $0) }
         let writesDepth = pass.clipDepthState == .write && pass.depthFormat.isDepthFormat
         guard let region = bytes.withUnsafeBytes({ params.uploadBufferArena.copy($0, alignment: 4) }),
               let pipeline = params.deviceResources.renderState(frame: pass.frame,

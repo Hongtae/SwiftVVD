@@ -20,6 +20,7 @@ final class RBDefaultLibrary: Sendable {
         var unorm8FragmentFunction: VVD.ShaderFunction? = nil
         var layerUnorm8FragmentFunction: VVD.ShaderFunction? = nil
         var normalizedSourceOverFragmentFunction: VVD.ShaderFunction? = nil
+        var layerNormalizedSourceOverFragmentFunction: VVD.ShaderFunction? = nil
     }
 
     let shaderFunctions: [_Shader: ShaderFunctions]
@@ -168,6 +169,15 @@ final class RBDefaultLibrary: Sendable {
             // Keep the Half output when the device supports it.
             shaderFunctions[.passPlane]?.clearStoreFragmentFunction = try loadShader("pass_plane_clear_store.frag")
             shaderFunctions[.passPlaneSourceOver] = try loadFragmentFunction("pass_plane_source_over.frag")
+            for (shader, name): (_Shader, String) in [
+                (.pathColorTask, "path_color_task"),
+                (.pathEvenOddColorTask, "path_even_odd_color_task")
+            ] {
+                shaderFunctions[shader]?.normalizedSourceOverFragmentFunction =
+                    try loadShader("\(name)_source_over.frag")
+                shaderFunctions[shader]?.layerNormalizedSourceOverFragmentFunction =
+                    try loadShader("\(name)_layer_source_over.frag")
+            }
         }
         shaderFunctions[.vertexColorLinear] = try loadFragmentFunction("vertex_color_linear.frag")
         shaderFunctions[.solidColor] = ShaderFunctions(
@@ -291,6 +301,8 @@ final class RBDefaultLibrary: Sendable {
         shaderFunctions[.imagePrimitive]?.unorm8FragmentFunction =
             try loadShader("primitive_image_unorm8.rte16.frag")
         if supportsProgrammableSourceOver {
+            shaderFunctions[.primitiveMaskedColor]?.normalizedSourceOverFragmentFunction =
+                try loadShader("primitive_masked_color_source_over.rte16.p16c.frag")
             shaderFunctions[.taskImage]?.layerClearStoreFragmentFunction =
                 try loadShader("task_image_layer_clear_store.rte16.frag")
             shaderFunctions[.taskImage]?.normalizedSourceOverFragmentFunction =

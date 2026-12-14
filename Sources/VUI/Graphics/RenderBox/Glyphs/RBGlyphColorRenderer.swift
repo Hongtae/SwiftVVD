@@ -31,21 +31,19 @@ struct RBGlyphColorRenderer {
     private func draw(instances: [RBGlyphRenderer.Instance]?, bitmap: RBBuffer?,
                       bounds: CGRect, scissor: SIMD4<UInt32>, resetsStencil: Bool) -> Bool {
         let plane = instances == nil
-        let sx = 2 / Float(pass.viewport.width), sy = -2 / Float(pass.viewport.height)
-        let globals: [Float]
+        var bytes: Data
         if plane {
-            let x = Float(bounds.origin.x) - Float(pass.viewport.minX)
-            let y = Float(bounds.origin.y) - Float(pass.viewport.minY)
-            globals = [Float(bounds.width) * sx, -0.0, 0, Float(bounds.height) * sy,
-                       Float(-1).addingProduct(x, sx), Float(1).addingProduct(y, sy), pass.depth]
+            let globals = RBRenderPass.PlaneGlobals(coverage: bounds, viewport: pass.viewport, depth: pass.depth)
+            bytes = globals.data()
         } else {
-            globals = [sx, 0, 0, sy,
-                       -1 - 2 * Float(pass.viewport.minX / pass.viewport.width),
-                       1 + 2 * Float(pass.viewport.minY / pass.viewport.height), pass.depth]
+            let sx = 2 / Float(pass.viewport.width)
+            let sy = -2 / Float(pass.viewport.height)
+            let tx = -1 - 2 * Float(pass.viewport.minX / pass.viewport.width)
+            let ty = 1 + 2 * Float(pass.viewport.minY / pass.viewport.height)
+            let globals = (sx, Float.zero, Float.zero, sy, tx, ty, pass.depth)
+            bytes = withUnsafeBytes(of: globals) { Data($0) }
         }
-        var bytes = globals.withUnsafeBytes { Data($0) }
-        if plane { bytes.append(Data(count: 8)) }
-        bytes.append(withUnsafeBytes(of: color) { Data($0) })
+        withUnsafeBytes(of: color) { bytes.append(contentsOf: $0) }
         // These flags are portable shader transport following the Color payload.
         let flags: UInt32 = (masked ? 1 : 0) | (pass.usesScalarColor ? 2 : 0)
         withUnsafeBytes(of: flags) { bytes.append(contentsOf: $0) }

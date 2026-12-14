@@ -9,6 +9,41 @@ import Foundation
 import VVD
 
 extension RBRenderPass {
+    // Paint positions are translated before narrowing to Float. Coverage and
+    // glyph callers independently round both framebuffer origins first.
+    struct PlaneGlobals {
+        private let width, height, tx, ty, depth: Float
+
+        init(paint bounds: CGRect, viewport: CGRect, depth: Float) {
+            self.init(bounds: bounds, viewport: viewport, depth: depth,
+                      x: Float(bounds.minX - viewport.minX),
+                      y: Float(bounds.minY - viewport.minY))
+        }
+
+        init(coverage bounds: CGRect, viewport: CGRect, depth: Float) {
+            self.init(bounds: bounds, viewport: viewport, depth: depth,
+                      x: Float(bounds.origin.x) - Float(viewport.minX),
+                      y: Float(bounds.origin.y) - Float(viewport.minY))
+        }
+
+        private init(bounds: CGRect, viewport: CGRect, depth: Float, x: Float, y: Float) {
+            let sx = 2 / Float(viewport.width)
+            let sy = -2 / Float(viewport.height)
+            self.width = Float(bounds.width) * sx
+            self.height = Float(bounds.height) * sy
+            self.tx = Float(-1).addingProduct(x, sx)
+            self.ty = Float(1).addingProduct(y, sy)
+            self.depth = depth
+        }
+
+        // The two trailing words belong to the coverage operand. Keep the
+        // next command-specific payload at byte 36, including for solid paints.
+        func data(coverage: SIMD2<UInt32> = .zero) -> Data {
+            let values = (width, -Float.zero, Float.zero, height, tx, ty, depth, coverage.x, coverage.y)
+            return withUnsafeBytes(of: values) { Data($0) }
+        }
+    }
+
     func resolveSRGBAlpha() -> Bool {
         precondition(outputAttachment == 0)
         guard let bindings = deviceResources.alphaTransferBindings else { return false }

@@ -442,13 +442,20 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
         ]
     }
 
-    private func makeRenderDeviceResources(_ device: TestDevice) -> RenderDeviceResources {
+    private func makeRenderDeviceResources(
+        _ device: TestDevice,
+        pathFunctions: RenderDeviceResources.ShaderFunctions? = nil
+    ) -> RenderDeviceResources {
         let functions = RenderDeviceResources.ShaderFunctions(
             vertexFunction: TestFunction(device: device, stage: .vertex),
             fragmentFunction: TestFunction(device: device, stage: .fragment))
+        var table: [_Shader: RenderDeviceResources.ShaderFunctions] = [
+            .vertexColor: functions, .stencil: functions, .projectiveImage: functions
+        ]
+        table[.pathColorTask] = pathFunctions
+        table[.pathEvenOddColorTask] = pathFunctions
         return RenderDeviceResources(
-            device: device, renderDevice: RBDevice(device: nil).rbDevice,
-            shaderFunctions: [.vertexColor: functions, .stencil: functions, .projectiveImage: functions],
+            device: device, renderDevice: RBDevice(device: nil).rbDevice, shaderFunctions: table,
             bindingLayout1: .init(bindings: []), bindingLayout2: .init(bindings: []),
             defaultSampler: TestSampler(device: device), pixelSampler: TestSampler(device: device),
             nearestSampler: TestSampler(device: device),
@@ -549,6 +556,52 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
         XCTAssertEqual(attachments[0].blendState, .premultipliedAlphaBlend)
         XCTAssertTrue(attachments[1].blendState.writeMask.isEmpty)
         XCTAssertTrue(attachments[2].blendState.writeMask.isEmpty)
+    }
+
+    func testPathSourceOverSelectsOnlyTheActiveNormalizedAttachment() throws {
+        let device = TestDevice()
+        let root = TestFunction(device: device, stage: .fragment)
+        let layer = TestFunction(device: device, stage: .fragment)
+        let rootOver = TestFunction(device: device, stage: .fragment)
+        let layerOver = TestFunction(device: device, stage: .fragment)
+        for programmable in [false, true] {
+            let functions = RenderDeviceResources.ShaderFunctions(
+                vertexFunction: TestFunction(device: device, stage: .vertex),
+                fragmentFunction: root, layerFragmentFunction: layer,
+                normalizedSourceOverFragmentFunction: programmable ? rootOver : nil,
+                layerNormalizedSourceOverFragmentFunction: programmable ? layerOver : nil)
+            let resources = makeRenderDeviceResources(device, pathFunctions: functions)
+            for shader: _Shader in [.pathColorTask, .pathEvenOddColorTask] {
+                for output in [0, 2] {
+                    for (format, samples, blend): (PixelFormat, Int, BlendState) in [
+                        (.rgba8Unorm, 1, .premultipliedAlphaBlend),
+                        (.rgba16Float, 1, .premultipliedAlphaBlend),
+                        (.bgra8Unorm, 1, .premultipliedAlphaBlend),
+                        (.rgba8Unorm, 4, .premultipliedAlphaBlend),
+                        (.rgba8Unorm, 1, .opaque),
+                        (.rgba8Unorm, 1, .alphaBlend)
+                    ] {
+                        let other: PixelFormat = format == .rgba8Unorm ? .rgba16Float : .rgba8Unorm
+                        let state = resources.renderState(
+                            shader: shader, colorFormat: output == 0 ? format : other,
+                            depthFormat: .invalid, blendState: blend, sampleCount: samples,
+                            hasPassAttachments: true, layerFormat: output == 2 ? format : other,
+                            colorOutput: output)
+                        XCTAssertNotNil(state)
+                        let request = try XCTUnwrap(device.renderRequests.last)
+                        let selected = programmable && format == .rgba8Unorm && samples == 1 &&
+                            blend == .premultipliedAlphaBlend
+                        let function = output == 0 ? (selected ? rootOver : root) : (selected ? layerOver : layer)
+                        XCTAssertTrue(request.fragmentFunction as? TestFunction === function)
+                        let targets = request.colorAttachments
+                        XCTAssertEqual(targets[output].blendState, selected ? .opaque : blend)
+                        XCTAssertEqual(targets[output].pixelFormat, format)
+                        XCTAssertTrue(targets[2 - output].blendState.writeMask.isEmpty)
+                        XCTAssertEqual(targets[1].blendState.writeMask, .green)
+                    }
+                }
+            }
+        }
     }
 
     func testConcurrentRenderAndStencilLookupsPreserveCreationAndRetry() {

@@ -224,15 +224,10 @@ struct RBPathRenderer {
 
         func fill(in pass: RBRenderPass, bounds: CGRect, stencil: RBStencilState,
                   params: RBRenderParams) -> Bool {
-            let sx = 2 / Float(pass.viewport.width), sy = -2 / Float(pass.viewport.height)
-            let x = Float(bounds.origin.x) - Float(pass.viewport.minX)
-            let y = Float(bounds.origin.y) - Float(pass.viewport.minY)
-            let globals: [Float] = [Float(bounds.width) * sx, -0.0, 0, Float(bounds.height) * sy,
-                Float(-1).addingProduct(x, sx), Float(1).addingProduct(y, sy), pass.depth, 0, 0]
-            var bytes = globals.withUnsafeBytes { Data($0) }
+            var bytes = RBRenderPass.PlaneGlobals(coverage: bounds, viewport: pass.viewport, depth: pass.depth).data()
             let flags: UInt32 = (inverse ? 1 : 0) | (first ? 0 : 2) | (coverage == .evenOdd ? 4 : 0)
-            let tail: [UInt32] = [UInt32(Float16(alpha).bitPattern), flags]
-            bytes.append(tail.withUnsafeBytes { Data($0) })
+            let tail = SIMD2(UInt32(Float16(alpha).bitPattern), flags)
+            withUnsafeBytes(of: tail) { bytes.append(contentsOf: $0) }
             let writesDepth = pass.clipDepthState == .write && pass.depthFormat.isDepthFormat
             guard let region = bytes.withUnsafeBytes({ params.uploadBufferArena.copy($0, alignment: 4) }),
                   let pipeline = params.deviceResources.renderState(frame: pass.frame,
@@ -283,71 +278,11 @@ struct RBPathRenderer {
 
         func fill(in pass: RBRenderPass, bounds plane: CGRect, stencil: RBStencilState,
                   params: RBRenderParams) -> Bool {
-            let sx = 2 / Float(pass.viewport.width), sy = -2 / Float(pass.viewport.height)
-            let x = Float(plane.minX - pass.viewport.minX), y = Float(plane.minY - pass.viewport.minY)
-            let globals: [Float] = [Float(plane.width) * sx, -0.0, 0, Float(plane.height) * sy,
-                Float(-1).addingProduct(x, sx), Float(1).addingProduct(y, sy), pass.depth, 0, 0]
-            var bytes = globals.withUnsafeBytes { Data($0) }
-            let prepared = color.pointee.prepare(in: pass.colorSpace)
-            bytes.append(withUnsafeBytes(of: prepared) { Data($0) })
-            let extended = masked || blend != .normal
-            let factors = blend == .normal ? pass.colorBlend : blend.colorBlendState(partialCoverage: true)
-            let roundsClearLayerStore = masked && blend == .normal &&
-                pass.outputAttachment == 2 && pass.layerFormat == .rgba8Unorm
-            if extended {
-                var function = blend.function
-                var flags: UInt32 = (masked ? 1 : 0) | (coverage == .evenOdd ? 2 : 0) |
-                    (factors == nil ? 4 : 0) | (roundsClearLayerStore ? 16 : 0)
-                withUnsafeBytes(of: &function) { bytes.append(contentsOf: $0) }
-                withUnsafeBytes(of: &flags) { bytes.append(contentsOf: $0) }
-            } else if coverage == .evenOdd && pass.outputAttachment == 2 &&
-                        !params.deviceResources.primitiveOutputUsesFloat16 {
-                var roundsClearStore: UInt32 = pass.layerFormat == .rgba8Unorm ? 1 : 0
-                withUnsafeBytes(of: &roundsClearStore) { bytes.append(contentsOf: $0) }
-            }
-            guard let region = bytes.withUnsafeBytes({ params.uploadBufferArena.copy($0, alignment: 4) }),
-                  let pipeline = params.deviceResources.renderState(frame: pass.frame,
-                    shader: extended ? .pathBlendColorTask : coverage == .evenOdd ? .pathEvenOddColorTask : .pathColorTask,
-                    colorFormat: pass.colorFormat, depthFormat: pass.depthFormat,
-                    blendState: factors ?? .opaque, sampleCount: 1, hasPassAttachments: true,
-                    coverageFormat: pass.coverageFormat,
-                    layerFormat: pass.layerFormat, colorOutput: pass.outputAttachment),
-                  let depth = params.deviceResources.depthStencilState(
-                    depth: pass.depthFormat.isDepthFormat ? .read : .none, stencil: stencil),
-                  let scissor = pass.scissor else { return false }
-            let identifier = pass.frame.bufferID(region.resource)
-            let offset = region.offset, length = region.size
-            pass.bufferBindings[0] = .init(identifier: identifier, offset: offset, length: length)
-            let index = pass.device.indexRegions[2]
-            let indexID = pass.frame.bufferID(index.resource), indexOffset = index.offset
-            let buffers = pass.commandBuffers, textures = pass.commandTextures
-            let attachments: UInt8 = (pass.outputAttachment == 2 ? 4 : 2) | 8 | (stencil == .none ? 0 : 1)
-
-            let blendBits = blend == .normal ? pass.blendStateBits(opaque: false) :
-                (blend == .plusLighter ? 11 : blend.function) << 16
-            pass.draw(.init(bounds: plane,
-                state: SIMD2(18 | (coverage.rawValue << 6), blendBits | (masked ? 16384 : 0)),
-                scissor: pass.commandScissor(scissor), indexBufferID: indexID,
-                buffers: buffers, read: attachments | (masked ? 0x10 : 0), write: attachments,
-                flags: 0x40, stencil: stencil, stencilReference: 0, textures: textures,
-                encode: { state in
-                    guard let encoder = state.renderPass?.encoder else {
-                        preconditionFailure("A Path paint requires its active pass.")
-                    }
-                    let globals = state.buffer(at: identifier)!
-                    encoder.setRenderPipelineState(pipeline)
-                    encoder.setDepthStencilState(depth)
-                    encoder.setStencilReferenceValue(0)
-                    encoder.setCullMode(.none)
-                    encoder.setFrontFacing(.clockwise)
-                    encoder.setScissorRect(ScissorRect(x: Int(scissor.x), y: Int(scissor.y),
-                        width: Int(scissor.z), height: Int(scissor.w)))
-                    encoder.pushConstant(stages: [.vertex, .fragment], offset: 0,
-                        data: UnsafeRawBufferPointer(start: globals.contents.advanced(by: offset), count: length))
-                    encoder.drawIndexed(indexCount: 4, indexType: .uint16,
-                        indexBuffer: state.buffer(at: indexID)!.buffer, indexBufferOffset: indexOffset,
-                        instanceCount: 1, baseVertex: 0, baseInstance: 0)
-                }))
+            let paint = RBRenderPass.PathColor(coverage: coverage, masked: masked, blend: blend)
+            guard let operation = pass.makePathColorOperation(
+                bounds: plane, color: color.pointee, paint: paint, stencil: stencil, params: params)
+            else { return false }
+            pass.draw(operation)
             return true
         }
     }
@@ -389,16 +324,13 @@ struct RBPathRenderer {
 
         func fill(in pass: RBRenderPass, bounds plane: CGRect, stencil: RBStencilState,
                   params: RBRenderParams) -> Bool {
-            let sx = 2 / Float(pass.viewport.width), sy = -2 / Float(pass.viewport.height)
-            let x = Float(plane.minX - pass.viewport.minX), y = Float(plane.minY - pass.viewport.minY)
-            let planeGlobals: [Float] = [Float(plane.width) * sx, -0.0, 0, Float(plane.height) * sy,
-                Float(-1).addingProduct(x, sx), Float(1).addingProduct(y, sy), pass.depth, 0, 0]
+            let planeGlobals = RBRenderPass.PlaneGlobals(paint: plane, viewport: pass.viewport, depth: pass.depth)
             var prepared = RBShader.ImageGlobals()
             guard image.pointee.setImage(&prepared, transform: transform.pointee,
                 alpha: alpha, texture: texture, in: pass) else { return false }
             defer { image.pointee.resetImage(in: pass) }
             let logicalState = 21 | (coverage.rawValue << 6) | (prepared.flags << 16)
-            var bytes = planeGlobals.withUnsafeBytes { Data($0) }
+            var bytes = planeGlobals.data()
             bytes.append(prepared.data)
             let extended = masked || blend != .normal
             let factors = blend == .normal ? pass.colorBlend : blend.colorBlendState(partialCoverage: true)

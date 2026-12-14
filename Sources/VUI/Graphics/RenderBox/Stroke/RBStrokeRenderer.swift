@@ -203,70 +203,12 @@ extension RBStroke {
 
         func prepare(in pass: RBRenderPass, bounds plane: CGRect,
                      params: RBRenderParams) -> RBStroke.PreparedPaint? {
-            let sx = 2 / Float(pass.viewport.width), sy = -2 / Float(pass.viewport.height)
-            let x = Float(plane.minX - pass.viewport.minX), y = Float(plane.minY - pass.viewport.minY)
-            let globals: [Float] = [Float(plane.width) * sx, -0.0, 0, Float(plane.height) * sy,
-                Float(-1).addingProduct(x, sx), Float(1).addingProduct(y, sy), pass.depth, 0, 0]
-            var bytes = globals.withUnsafeBytes { Data($0) }
-            let prepared = color.pointee.prepare(in: pass.colorSpace)
-            bytes.append(withUnsafeBytes(of: prepared) { Data($0) })
-            let extended = masked || blend != .normal
-            let factors = blend == .normal ? pass.colorBlend : blend.colorBlendState(partialCoverage: true)
-            if extended {
-                var function = blend.function
-                // Stroke consumes the accumulated coverage directly; it does
-                // not interpret the channel as a Path winding count.
-                var flags: UInt32 = 8 | (masked ? 1 : 0) | (factors == nil ? 4 : 0)
-                withUnsafeBytes(of: &function) { bytes.append(contentsOf: $0) }
-                withUnsafeBytes(of: &flags) { bytes.append(contentsOf: $0) }
-            }
-            guard let region = bytes.withUnsafeBytes({ params.uploadBufferArena.copy($0, alignment: 4) })
+            let paint = RBRenderPass.PathColor(coverage: .stroke, masked: masked, blend: blend)
+            let stencil: RBStencilState = pass.depthFormat.isStencilFormat ? .pathReset : .none
+            guard let operation = pass.makePathColorOperation(
+                bounds: plane, color: color.pointee, paint: paint, stencil: stencil, params: params)
             else { return nil }
-            let identifier = pass.frame.bufferID(region.resource)
-            pass.bufferBindings[0] = .init(identifier: identifier, offset: region.offset, length: region.size)
-            let blendBits = blend == .normal ? pass.blendStateBits(opaque: false) :
-                (blend == .plusLighter ? 11 : blend.function) << 16
-            let paintState = SIMD2<UInt32>(18, blendBits | (masked ? 16384 : 0))
-            guard let scissor = pass.scissor else { return nil }
-            let paintStencil: RBStencilState = pass.depthFormat.isStencilFormat ? .pathReset : .none
-            let resources = params.deviceResources
-            let index = pass.device.indexRegions[2]
-            let indexID = pass.frame.bufferID(index.resource), indexOffset = index.offset
-            guard let pipeline = resources.renderState(frame: pass.frame, shader: extended ? .pathBlendColorTask : .pathColorTask,
-                    colorFormat: pass.colorFormat, depthFormat: pass.depthFormat,
-                    blendState: factors ?? .opaque, sampleCount: 1, hasPassAttachments: true,
-                    coverageFormat: pass.coverageFormat,
-                    layerFormat: pass.layerFormat, colorOutput: pass.outputAttachment),
-                  let depth = resources.depthStencilState(
-                    depth: pass.depthFormat.isDepthFormat ? .read : .none, stencil: paintStencil) else { return nil }
-            let binding = pass.bufferBindings[0]
-            let offset = binding.offset, length = binding.length
-            let buffers = pass.commandBuffers, textures = pass.commandTextures
-            let attachments: UInt8 = (pass.outputAttachment == 2 ? 4 : 2) | 8 | (paintStencil == .none ? 0 : 1)
-            let operation = RBRenderQueue.Operation(bounds: plane,
-                state: paintState,
-                scissor: pass.commandScissor(scissor), indexBufferID: indexID,
-                buffers: buffers, read: attachments | (masked ? 0x10 : 0), write: attachments,
-                flags: 0x40, stencil: paintStencil, stencilReference: 0, textures: textures,
-                encode: { state in
-                    guard let encoder = state.renderPass?.encoder else {
-                        preconditionFailure("A Stroke paint requires its active pass.")
-                    }
-                    let globals = state.buffer(at: identifier)!
-                    encoder.setRenderPipelineState(pipeline)
-                    encoder.setDepthStencilState(depth)
-                    encoder.setStencilReferenceValue(0)
-                    encoder.setCullMode(.none)
-                    encoder.setFrontFacing(.clockwise)
-                    encoder.setScissorRect(ScissorRect(x: Int(scissor.x), y: Int(scissor.y),
-                        width: Int(scissor.z), height: Int(scissor.w)))
-                    encoder.pushConstant(stages: [.vertex, .fragment], offset: 0,
-                        data: UnsafeRawBufferPointer(start: globals.contents.advanced(by: offset), count: length))
-                    encoder.drawIndexed(indexCount: 4, indexType: .uint16,
-                        indexBuffer: state.buffer(at: indexID)!.buffer, indexBufferOffset: indexOffset,
-                        instanceCount: 1, baseVertex: 0, baseInstance: 0)
-                })
-            return PreparedPaint(state: paintState, operations: [operation])
+            return PreparedPaint(state: operation.state, operations: [operation])
         }
     }
 

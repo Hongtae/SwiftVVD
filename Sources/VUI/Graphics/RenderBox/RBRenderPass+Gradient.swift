@@ -12,11 +12,7 @@ extension RBRenderPass {
     func makePathGradientOperation(bounds plane: CGRect, globals: RBShader.GradientGlobals, state: SIMD2<UInt32>,
                                    stencil: RBStencilState, masked: Bool, blend: RBBlendFunction,
                                    params: RBRenderParams) -> RBRenderQueue.Operation? {
-        let sx = 2 / Float(viewport.width), sy = -2 / Float(viewport.height)
-        let x = Float(plane.minX - viewport.minX), y = Float(plane.minY - viewport.minY)
-        let planeGlobals: [Float] = [Float(plane.width) * sx, -0.0, 0, Float(plane.height) * sy,
-            Float(-1).addingProduct(x, sx), Float(1).addingProduct(y, sy), self.depth, 0, 0]
-        var bytes = planeGlobals.withUnsafeBytes { Data($0) }
+        var bytes = PlaneGlobals(paint: plane, viewport: viewport, depth: depth).data()
         bytes.append(globals.data)
         let extended = masked || blend != .normal
         let factors = blend == .normal ? colorBlend : blend.colorBlendState(partialCoverage: true)

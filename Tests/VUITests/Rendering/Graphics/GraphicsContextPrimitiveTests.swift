@@ -148,9 +148,11 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
                 fixedFloatShaders.append("pass_plane_clear_store.frag")
                 fixedFloatShaders.append("plane_color_clear_store.frag")
                 fixedFloatShaders.append("primitive_image_source_over.rte16.frag")
+                fixedFloatShaders.append("primitive_masked_color_source_over.rte16.p16c.frag")
                 fixedFloatShaders.append("primitive_ellipse_layer.frag")
             } else {
                 XCTAssertNil(outputs["pass_plane_clear_store.frag"])
+                XCTAssertNil(outputs["primitive_masked_color_source_over.rte16.p16c.frag"])
             }
             // Framebuffer fetch requires matching Float input/output types,
             // independently of the blend's intermediate arithmetic precision.
