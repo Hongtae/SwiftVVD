@@ -62,8 +62,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
 
     func renderImage(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
                      offset: SIMD2<Int32>, masked: Bool, blend: RBBlendFunction) -> Bool {
-        precondition(blend == .normal || blend.clipMode != nil || blend.isPublicColorBlend &&
-                     pass.outputAttachment == 0 && [.rgba8Unorm, .bgra8Unorm].contains(pass.colorFormat))
+        precondition(blend.clipMode != nil || pass.supportsItemColorBlend(blend))
         guard let context = state.context else {
             preconditionFailure("A prepared item requires its active task context.")
         }
@@ -155,25 +154,18 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == 
               fill.window.size.x > 0, fill.window.size.y > 0,
               RBDisplayList.Style.isFiniteInvertible(fill.transform) else { return false }
         let pixels = options.pixelTransform(for: transform)
-        let basis = coverage.transform.map { $0.concatenating(pixels) } ?? pixels
         guard RBDisplayList.Style.isFiniteInvertible(pixels) else { return false }
-        return RBPathAccumulator.canAccumulate(coverage.path, transform: basis, clip: options.viewport)
+        return canAccumulatePath(transform: pixels, viewport: options.viewport)
     }
 
     func renderImage(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
                      offset: SIMD2<Int32>, masked: Bool, blend: RBBlendFunction) -> Bool {
-        precondition(blend == .normal || blend.isPublicColorBlend && pass.outputAttachment == 0 &&
-                     [.rgba8Unorm, .bgra8Unorm].contains(pass.colorFormat))
-        guard let context = state.context, let params = state.params else {
-            preconditionFailure("A Path item requires its active task and rendering parameters.")
+        precondition(pass.supportsItemColorBlend(blend))
+        return withPathRenderer(state, in: pass, offset: offset) { renderer, pixels, opacity, params in
+            guard let texture = state.preparedImage(for: self) else { return false }
+            return renderer.render(fill, transform: RBAffineTransform(pixels),
+                                   masked: masked, alpha: Float(opacity), blend: blend,
+                                   texture: texture, params: params)
         }
-        let options = context.pointee.task.options
-        let pixels = options.pixelTransform(for: transform, offset: offset)
-        guard let immediate = RBPathImmediateRenderer(coverage: coverage, transform: pixels,
-            pass: pass, arena: params.uploadBufferArena) else { return false }
-        guard let texture = state.preparedImage(for: self) else { return false }
-        return immediate.render(fill, transform: RBAffineTransform(pixels),
-            masked: masked, alpha: Float(alpha * Float16(options.opacity)), blend: blend,
-            texture: texture, params: params)
     }
 }

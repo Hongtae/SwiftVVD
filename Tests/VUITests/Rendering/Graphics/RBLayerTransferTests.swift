@@ -35,6 +35,83 @@ final class RBLayerTransferTests: XCTestCase {
         return result
     }
 
+    func testClippedCustomChildRequiresOneSupportedMatrixAndUnclippedPaint() throws {
+        let rect = CGRect(x: 2, y: 4, width: 16, height: 14)
+        let options = RBDisplayList.RenderingOptions(
+            transform: .identity, pixels: .identity, opacity: 1, viewport: viewport)
+        let coverage = try XCTUnwrap(RBCoverage.Primitive(path: Path(rect)))
+        let fill = RBFill.Custom(closure: .init(library: ShaderLibrary.default.rbLibrary.library, name: "shape"),
+                                 bounds: RBRect(rect))
+        let mask = clip(rect)
+        XCTAssertFalse(mask.isRectangular)
+
+        func accepts(_ function: RBColorMatrixFn,
+                     options filterOptions: GraphicsContext.FilterOptions = [],
+                     premultiplied: Bool = false,
+                     clippedPaint: Bool = false) -> Bool {
+            let paint = RBDisplayList.GenericItem1(coverage: coverage, fill: fill,
+                                                   transform: .identity, clip: clippedPaint ? mask : nil)
+            let layer = RBDisplayList.Layer(taking: [paint])
+            let matrix = RBFilter.ColorMatrix(options: filterOptions, function: function,
+                                              isPremultiplied: premultiplied)
+            layer.appendFilter(RBDisplayList.GenericFilter(matrix))
+            let group = RBDisplayList.LayerItem(layer: layer, profile: .init(rawValue: 0))
+            group.clip = mask
+            return group.canPrepareChild(options: options)
+        }
+
+        let color = RecordedColor(.init(red: 1, green: 0.75, blue: 0.5, opacity: 0.25))
+        let matrix = RBColorStyle.MatrixFn(RBColorStyle.Matrix(matrix: .identity))
+        let brightness = RBColorStyle.MatrixFn(RBColorStyle.Brightness(amount: 0.2))
+        let contrast = RBColorStyle.MatrixFn(RBColorStyle.Contrast(amount: 0.7))
+        let functions: [RBColorMatrixFn] = [
+            matrix, brightness, contrast,
+            RBColorStyle.MatrixFn(RBColorStyle.Saturation(amount: 0.6)),
+            RBColorStyle.MatrixFn(RBColorStyle.HueRotation(radians: 0.4)),
+            RBColorStyle.MatrixFn(RBColorStyle.AlphaMultiply(color: color)),
+            RBColorStyle.MatrixFn(RBColorStyle.ColorMultiply(color: color))
+        ]
+        for function in functions {
+            XCTAssertTrue(accepts(function), "\(type(of: function))")
+            XCTAssertTrue(accepts(function, options: .linearColor))
+        }
+        XCTAssertTrue(accepts(matrix, premultiplied: true))
+        XCTAssertFalse(accepts(brightness, premultiplied: true))
+        XCTAssertFalse(accepts(matrix, options: .init(rawValue: 2)))
+        XCTAssertFalse(accepts(matrix, clippedPaint: true))
+        brightness.next = contrast
+        XCTAssertFalse(accepts(brightness))
+    }
+
+    func testCopyChildKeepsItsOwnClipAndThresholdRestrictions() throws {
+        let rect = CGRect(x: 2, y: 4, width: 16, height: 14)
+        let options = RBDisplayList.RenderingOptions(
+            transform: .identity, pixels: .identity, opacity: 1, viewport: viewport)
+        let first = try item(rect, color: SIMD4(1, 0, 0, 1))
+        let second = try item(rect, color: SIMD4(0, 0, 1, 1))
+        let child = RBDisplayList.Layer(taking: [first, second])
+        let group = RBDisplayList.LayerItem(layer: child, profile: .init(rawValue: 0))
+        group.blendMode = .copy
+        XCTAssertTrue(group.canPrepareChild(options: options))
+        group.clip = clip(rect)
+        XCTAssertFalse(group.canPrepareChild(options: options))
+        group.blendMode = .normal
+        XCTAssertTrue(group.canPrepareChild(options: options))
+
+        child.appendFilter(RBDisplayList.GenericFilter(RBAlphaThresholdEffect(
+            minimum: 0.25, maximum: 0.75, color: RecordedColor(.init(red: 1, green: 0, blue: 0)))))
+        XCTAssertTrue(group.canPrepareChild(options: options))
+        group.blendMode = .copy
+        XCTAssertFalse(group.canPrepareChild(options: options))
+        group.clip = nil
+        XCTAssertTrue(group.canPrepareChild(options: options))
+        first.clip = clip(rect)
+        XCTAssertFalse(group.canPrepareChild(options: options))
+        first.clip = nil
+        child.scale = 1
+        XCTAssertFalse(group.canPrepareChild(options: options))
+    }
+
     private func clip(_ rectangle: CGRect) -> RBDisplayList.ClipNode {
         RBDisplayList.ClipNode(clip: RBDisplayList.Clip.make(.init(transform: .identity,
             contents: .path(Path(ellipseIn: rectangle), .init(), []))), next: nil)

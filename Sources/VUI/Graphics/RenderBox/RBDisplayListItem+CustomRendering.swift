@@ -192,28 +192,21 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == 
               coverage.rule <= 1, coverage.mode <= 1,
               alpha.isFinite, (0...1).contains(alpha), canRenderClips(options: options) else { return false }
         let pixels = options.pixelTransform(for: transform)
-        let basis = coverage.transform.map { $0.concatenating(pixels) } ?? pixels
-        return RBPathAccumulator.canAccumulate(coverage.path, transform: basis, clip: options.viewport)
+        return canAccumulatePath(transform: pixels, viewport: options.viewport)
     }
 
     func renderCustom(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
                       offset: SIMD2<Int32>, masked: Bool, blend: RBBlendFunction) -> Bool {
         precondition(blend == .normal || blend == .multiply)
-        guard let context = state.context, let params = state.params else {
-            preconditionFailure("A Custom Path requires its active task and parameters.")
+        return withPathRenderer(state, in: pass, offset: offset) { renderer, pixels, opacity, params in
+            guard let width = Int32(exactly: pass.viewport.width),
+                  let height = Int32(exactly: pass.viewport.height) else { return false }
+            let receiving = RBAffineTransform(pixels) * RBAffineTransform(
+                CGAffineTransform(translationX: -pass.viewport.minX, y: -pass.viewport.minY))
+            let coordinates = fill.setCustom(passSize: SIMD2(width, height), transform: receiving)
+            return renderer.render(fill, coordinates: coordinates, alpha: opacity, masked: masked,
+                                   blend: blend, images: state.preparedCustomImages(for: self), params: params)
         }
-        let options = context.pointee.task.options
-        let pixels = options.pixelTransform(for: transform, offset: offset)
-        guard let immediate = RBPathImmediateRenderer(coverage: coverage, transform: pixels,
-                pass: pass, arena: params.uploadBufferArena),
-              let width = Int32(exactly: pass.viewport.width), let height = Int32(exactly: pass.viewport.height)
-        else { return false }
-        let receiving = RBAffineTransform(pixels) * RBAffineTransform(
-            CGAffineTransform(translationX: -pass.viewport.minX, y: -pass.viewport.minY))
-        let coordinates = fill.setCustom(passSize: SIMD2(width, height), transform: receiving)
-        return immediate.render(fill, coordinates: coordinates,
-            alpha: alpha * Float16(options.opacity), masked: masked,
-            blend: blend, images: state.preparedCustomImages(for: self), params: params)
     }
 }
 

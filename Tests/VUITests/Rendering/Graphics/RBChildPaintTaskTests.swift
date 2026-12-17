@@ -134,6 +134,83 @@ final class RBChildPaintTaskTests: XCTestCase {
     }
 
     @MainActor
+    func testAdmittedLeafPaintsRenderWithoutCommandReplay() async throws {
+        try await withChildPaintDevice { device in
+            let image = try bitmap(device: device)
+            let shader = Shader(function: ShaderFunction(library: try library(), name: "custom_filter_dither"),
+                                arguments: [.float4(0.25, 0.5, 0.75, 0.75)])
+            let color = GraphicsContext.Shading.color(.red)
+            let gradient = GraphicsContext.Shading.linearGradient(
+                Gradient(colors: [.red, .blue]), startPoint: .zero, endPoint: CGPoint(x: 20, y: 0))
+            let tile = GraphicsContext.Shading.tiledImage(image)
+            let custom = GraphicsContext.Shading.shader(shader)
+            let rect = Path(CGRect(x: 3, y: 4, width: 16, height: 14))
+            var path = Path()
+            path.move(to: CGPoint(x: 3, y: 4))
+            path.addLine(to: CGPoint(x: 20, y: 12))
+            path.addLine(to: CGPoint(x: 5, y: 18))
+            path.closeSubpath()
+
+            func check<C, F>(_ type: RBDisplayList.GenericItem1<C, F>.Type,
+                             draw: (inout GraphicsContext) throws -> Void) throws {
+                let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+                let target = try XCTUnwrap(GraphicsContext(
+                    sceneResources: SceneResources(), environment: .init(),
+                    viewport: viewport, contentOffset: .zero, contentScaleFactor: 1,
+                    resolution: viewport.size, commandBuffer: commands))
+                retainedResources = target.deviceResources
+                target.clear(with: .clear)
+                var recording = target.recordingContext(size: viewport.size)
+                try draw(&recording)
+                let contents = try XCTUnwrap(recording.recording).moveContents()
+                defer { withExtendedLifetime(contents) {} }
+                let layer = try XCTUnwrap(contents.rootLayer)
+                let item = try XCTUnwrap(layer.singleItem as? RBDisplayList.GenericItem1<C, F>, "\(type)")
+                // No frontend command may hide an omitted specialization.
+                item.recording = nil
+                let options = RBDisplayList.RenderingOptions(
+                    transform: .identity, pixels: .identity, opacity: 1, viewport: viewport)
+                XCTAssertTrue(item.canRenderPrepared(options: options), "\(type)")
+                XCTAssertEqual(target.drawPreparedRoot(layer, recordsContentBounds: false), .rendered, "\(type)")
+                target.finish()
+                complete(commands)
+                let bytes = try readGraphicsRGBA8(target.backdrop, device: device, clampsRGBToAlpha: false)
+                XCTAssertTrue(stride(from: 3, to: bytes.count, by: 4).contains { bytes[$0] > 0 }, "\(type)")
+            }
+
+            typealias Leaf<C: RBCoverageValue, F: RBFillTransform> = RBDisplayList.GenericItem1<C, F>
+            typealias Stroke = RBCoverage.Stroke<RBCoverage.StrokeablePath>
+            try check(Leaf<RBCoverage.Primitive, RBFill.Color>.self) { $0.fill(rect, with: color) }
+            try check(Leaf<RBCoverage.Primitive, RBFill.Gradient>.self) { $0.fill(rect, with: gradient) }
+            try check(Leaf<RBCoverage.Primitive, RBFill.Image>.self) { $0.fill(rect, with: tile) }
+            try check(Leaf<RBCoverage.Primitive, RBFill.Custom>.self) { $0.fill(rect, with: custom) }
+            try check(Leaf<RBCoverage.Path, RBFill.Color>.self) { $0.fill(path, with: color) }
+            try check(Leaf<RBCoverage.Path, RBFill.Gradient>.self) { $0.fill(path, with: gradient) }
+            try check(Leaf<RBCoverage.Path, RBFill.Image>.self) { $0.fill(path, with: tile) }
+            try check(Leaf<RBCoverage.Path, RBFill.Custom>.self) { $0.fill(path, with: custom) }
+            try check(Leaf<Stroke, RBFill.Color>.self) { $0.stroke(path, with: color, lineWidth: 2) }
+            try check(Leaf<Stroke, RBFill.Gradient>.self) { $0.stroke(path, with: gradient, lineWidth: 2) }
+            try check(Leaf<Stroke, RBFill.Custom>.self) { $0.stroke(path, with: custom, lineWidth: 2) }
+            try check(Leaf<RBCoverage.Glyphs, RBFill.Color>.self) { context in
+                var root = URL(fileURLWithPath: #filePath)
+                for _ in 0..<5 { root.deleteLastPathComponent() }
+                let url = root.appendingPathComponent("Sources/VUI/Resources/Fonts/NotoSans/NotoSans-VariableFont_wdth,wght.ttf")
+                let font = try XCTUnwrap(VVD.Font(path: url.path))
+                font.pointSize = 12
+                let input = try XCTUnwrap(RBGlyphFont.snapshot(font: font, scale: 1))
+                let source = RBGlyphSource(font: input.font, glyphs: [36], positions: [.zero],
+                    transform: CGAffineTransform(a: 12, b: 0, c: 0, d: -12, tx: 4, ty: 18),
+                    dilationVector: .zero, shouldDrawBitmapRuns: true)
+                var drawing = GraphicsContext.TextDrawing(contents: .glyphs([]), origin: .zero,
+                    scale: 1, frame: viewport, snapOrigin: false, snappingOrigin: nil, clipBounds: false)
+                drawing.glyphSource = source
+                drawing.glyphBasis = source.transform
+                context.draw(drawing, shading: color)
+            }
+        }
+    }
+
+    @MainActor
     func testPublicChildrenAndReplay() async throws {
         try await withChildPaintDevice { device in
             try checkImages(device: device, transports: [0, 1, 2])

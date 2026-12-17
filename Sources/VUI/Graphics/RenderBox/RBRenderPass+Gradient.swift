@@ -254,8 +254,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
 
     func renderGradient(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
                         offset: SIMD2<Int32>, masked: Bool, blend: RBBlendFunction) -> Bool {
-        precondition(blend == .normal || blend.isPublicColorBlend && pass.outputAttachment == 0 &&
-                     [.rgba8Unorm, .bgra8Unorm].contains(pass.colorFormat))
+        precondition(pass.supportsItemColorBlend(blend))
         guard let context = state.context, let params = state.params else {
             preconditionFailure("A Primitive item requires its active task and rendering parameters.")
         }
