@@ -40,12 +40,12 @@ final class RBDisplayListTransform: NSObject, NSCopying {
                        copyingStylesWith transform: RBDisplayList.CachedTransform) {
         item.copyRecordedState(using: transform)
         if let item = item as? RBDisplayList.LayerItem, let layer = item.layer {
-            for child in layer.items {
+            for child in layer.linkedItems {
                 apply(to: child, using: builder, copyingStylesWith: transform)
             }
             layer.invalidateBounds()
         } else if case let .layer(contents, frame) = item.contents {
-            item.contents = .layer(RBLayerExecutionView(taking: contents.items.map {
+            item.contents = .layer(RBLayerExecutionView(taking: contents.linkedItems.map {
                 applying(to: $0, using: builder, copyingStylesWith: transform)
             }, profile: contents.profile), frame: frame)
         } else if var color = item.color {

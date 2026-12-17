@@ -224,7 +224,7 @@ extension RBDisplayList {
                   Style.isFiniteInvertible(options.transform),
                   Style.isFiniteInvertible(options.pixels) else { return nil }
             let space = colorSpace ?? RBRenderParams.defaultColorSpace(for: format)
-            for source in layer.items {
+            for source in layer.linkedItems {
                 guard source.canRenderPrepared(options: options) else { return nil }
                 if let child = source as? LayerItem, child.layer?.scale == 0 {
                     guard [.rgba8Unorm, .bgra8Unorm, .rgba16Float].contains(format) ||

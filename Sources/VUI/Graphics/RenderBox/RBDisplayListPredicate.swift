@@ -74,13 +74,13 @@ final class RBDisplayListPredicate: NSObject, NSCopying {
                              with transform: RBDisplayList.CachedTransform, styleOnly: Bool) {
         item.copyRecordedState(using: transform, styleOnly: styleOnly)
         if let item = item as? RBDisplayList.LayerItem, let layer = item.layer {
-            for child in layer.items {
+            for child in layer.linkedItems {
                 applyStyles(to: child, using: builder, with: transform, styleOnly: styleOnly)
             }
             layer.invalidateBounds()
             item.geometryBounds = layer.boundingRect
         } else if case let .layer(contents, frame) = item.contents {
-            let children = RBLayerExecutionView(taking: contents.items.map {
+            let children = RBLayerExecutionView(taking: contents.linkedItems.map {
                 copy($0, using: builder, with: transform, styleOnly: styleOnly)
             }, profile: contents.profile)
             item.contents = .layer(children, frame: frame)
@@ -206,7 +206,9 @@ extension RBDisplayList.Item {
         }
         switch contents {
         case let .layer(contents, _):
-            for item in contents.items { item.requireColorOperations(receivingTransform: effectiveTransform) }
+            for item in contents.linkedItems {
+                item.requireColorOperations(receivingTransform: effectiveTransform)
+            }
         case let .image(image, _, _):
             precondition(image.hasRasterSource && image.shading == nil && image.image.maskColor == nil,
                 "Color operations require an unshaded texture image.")

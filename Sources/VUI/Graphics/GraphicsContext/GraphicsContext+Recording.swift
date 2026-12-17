@@ -289,7 +289,7 @@ extension RBDisplayList.Item {
             }
         }
         if let item = self as? RBDisplayList.LayerItem, let layer = item.layer {
-            for child in layer.items {
+            for child in layer.linkedItems {
                 if !child.prepareRecordedColor(in: context) { return false }
             }
         }
