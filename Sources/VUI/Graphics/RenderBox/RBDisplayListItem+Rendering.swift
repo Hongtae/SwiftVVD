@@ -395,17 +395,27 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == 
     }
 }
 
+extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Stroke<RBCoverage.StrokeablePath> {
+    var hasValidStrokeInputs: Bool {
+        coverage.kind == 0 && coverage.flags == 15 && coverage.mode <= 1 &&
+            alpha.isFinite && (0...1).contains(alpha)
+    }
+
+    func canGenerateStroke(options: RBDisplayList.RenderingOptions) -> Bool {
+        let pixels = options.pixelTransform(for: transform)
+        guard RBDisplayList.Style.isFiniteInvertible(pixels) else { return false }
+        return coverage.canGenerateLines(transform: pixels, clip: RBRect(options.viewport))
+    }
+}
+
 extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Stroke<RBCoverage.StrokeablePath>, Fill == RBFill.Color {
     func canRenderStroke(options: RBDisplayList.RenderingOptions) -> Bool {
         guard style == nil,
               blendMode == .normal || RBBlendFunction(blendMode: blendMode) != nil && options.receiverClip == nil,
-              coverage.kind == 0, coverage.flags == 15,
-              coverage.mode <= 1, alpha.isFinite, (0...1).contains(alpha),
-              fill.value.colorSpace == .sRGB,
-              fill.canRenderComponents(allowingExtended: options.permitsExtendedPrimitiveColor), canRenderClips(options: options) else { return false }
-        let pixels = options.pixelTransform(for: transform)
-        guard RBDisplayList.Style.isFiniteInvertible(pixels) else { return false }
-        return coverage.lines(transform: pixels, clip: RBRect(options.viewport)) != nil
+              hasValidStrokeInputs, fill.value.colorSpace == .sRGB,
+              fill.canRenderComponents(allowingExtended: options.permitsExtendedPrimitiveColor),
+              canRenderClips(options: options) else { return false }
+        return canGenerateStroke(options: options)
     }
 
     func renderStroke(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
@@ -427,14 +437,11 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Stroke<RBCover
     func canRenderStroke(options: RBDisplayList.RenderingOptions) -> Bool {
         guard style == nil,
               blendMode == .normal || RBBlendFunction(blendMode: blendMode) != nil && options.receiverClip == nil,
-              coverage.kind == 0, coverage.flags == 15, coverage.mode <= 1,
-              alpha.isFinite, (0...1).contains(alpha), fill.transform == nil,
+              hasValidStrokeInputs, fill.transform == nil,
               fill.colorSpace == .sRGB, fill.stopStorage.count >= 2,
               fill.canPrepareGeometry,
               options.viewport.origin == .zero, canRenderClips(options: options) else { return false }
-        let pixels = options.pixelTransform(for: transform)
-        guard RBDisplayList.Style.isFiniteInvertible(pixels) else { return false }
-        return coverage.lines(transform: pixels, clip: RBRect(options.viewport)) != nil
+        return canGenerateStroke(options: options)
     }
 
     func renderStroke(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,

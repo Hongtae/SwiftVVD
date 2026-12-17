@@ -309,6 +309,29 @@ final class RBStrokeTaskTests: XCTestCase {
         }
     }
 
+    func testStrokeAdmissionAgreesWithFullPointGeneration() throws {
+        let heap = RBHeap.Storage.make(inlineCapacity: 512)
+        defer { withExtendedLifetime(heap) {} }
+        let clips = [
+            RBRect(CGRect(x: 0, y: 0, width: 64, height: 64)),
+            RBRect(CGRect(x: 12, y: 9, width: 3, height: 7)),
+            RBRect(CGRect(x: 200, y: 200, width: 10, height: 10))
+        ]
+        for index in 0..<80 {
+            let (path, style, transform) = Self.scene(index)
+            let coverage = try XCTUnwrap(RBCoverage.Stroke<RBCoverage.StrokeablePath>(
+                path: path, style: style, mode: UInt8(index % 40 / 20), heap: heap))
+            for clip in clips {
+                let expected = coverage.lines(transform: transform, clip: clip) != nil
+                XCTAssertTrue(expected, "scene \(index)")
+                XCTAssertEqual(coverage.canGenerateLines(transform: transform, clip: clip), expected)
+            }
+            let singular = CGAffineTransform(scaleX: 0, y: 1)
+            XCTAssertNil(coverage.lines(transform: singular, clip: clips[0]))
+            XCTAssertFalse(coverage.canGenerateLines(transform: singular, clip: clips[0]))
+        }
+    }
+
     func testClosedContourFinishPreservesFrozenPointsAndEnablesJoinDraw() throws {
         var path = Path()
         for (index, vertices) in [[CGPoint(x: 8, y: 16), CGPoint(x: 24, y: 8), CGPoint(x: 40, y: 16), CGPoint(x: 52, y: 28)],
@@ -345,5 +368,17 @@ final class RBStrokeTaskTests: XCTestCase {
             lineCap: [.butt, .round, .square, .round][index], lineJoin: [.miter, .bevel, .round, .miter][index],
             miterLimit: index == 3 ? 2.5 : 10, dash: index >= 2 ? [3.25, 1.75, 2.5] : [], dashPhase: index >= 2 ? -1.25 : 0)
         return (path, style, transform)
+    }
+}
+
+// Keep the complete point consumer as an independent admission control.
+private extension RBCoverage.Stroke where Path == RBCoverage.StrokeablePath {
+    func lines(transform: CGAffineTransform, clip: RBRect) -> RBStrokeLines? {
+        let basis = RBAffineTransform(x: SIMD2(Double(transform.a), Double(transform.b)),
+                                     y: SIMD2(Double(transform.c), Double(transform.d)), origin: .zero)
+        let consumer = RBStrokeLines(lineCap: cap, pixelScale: basis.scale(), transform: basis, miterLimit: miterLimit)
+        guard generate(to: consumer, transform: transform, clip: clip) else { return nil }
+        consumer.finishSubpath()
+        return consumer
     }
 }

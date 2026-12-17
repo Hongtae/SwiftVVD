@@ -172,12 +172,17 @@ extension RBCoverage.Stroke: RBStrokeGenerator where Path == RBCoverage.Strokeab
                         cap: cap, join: join, miterLimit: miterLimit)
     }
 
-    func lines(transform: CGAffineTransform, clip: RBRect) -> RBStrokeLines? {
-        let basis = RBAffineTransform(x: SIMD2(Double(transform.a), Double(transform.b)),
-                                     y: SIMD2(Double(transform.c), Double(transform.d)), origin: .zero)
-        let consumer = RBStrokeLines(lineCap: cap, pixelScale: basis.scale(), transform: basis, miterLimit: miterLimit)
-        guard generate(to: consumer, transform: transform, clip: clip) else { return nil }
-        consumer.finishSubpath()
-        return consumer
+    // Dash and curve validation belong to the generator. Only the draw has
+    // the final scissor and offset needed to retain its line points.
+    func canGenerateLines(transform: CGAffineTransform, clip: RBRect) -> Bool {
+        generate(to: DiscardingStrokeConsumer(), transform: transform, clip: clip)
     }
+}
+
+private final class DiscardingStrokeConsumer: RBStrokeLineConsumer {
+    func closepath(_ join: Int16) {}
+    func moveto(_ position: SIMD2<Float>, _ attribute: RBStroke.Point) {}
+    func lineto(_ position: SIMD2<Float>, _ attribute: RBStroke.Point, _ join: Int16) {}
+    func skipto(_ position: SIMD2<Float>, _ attribute: RBStroke.Point) {}
+    func tangent(_ direction: SIMD2<Float>, _ kind: Int) {}
 }

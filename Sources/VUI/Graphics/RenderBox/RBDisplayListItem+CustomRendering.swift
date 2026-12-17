@@ -197,12 +197,9 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == 
 
 extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Stroke<RBCoverage.StrokeablePath>, Fill == RBFill.Custom {
     func canRenderCustom(options: RBDisplayList.RenderingOptions) -> Bool {
-        guard style == nil, blendMode == .normal, coverage.kind == 0, coverage.flags == 15,
-              coverage.mode <= 1, alpha.isFinite, (0...1).contains(alpha),
-              canRenderClips(options: options), clip == nil || clip!.isRectangular else { return false }
-        let pixels = options.pixelTransform(for: transform)
-        guard RBDisplayList.Style.isFiniteInvertible(pixels) else { return false }
-        return coverage.lines(transform: pixels, clip: RBRect(options.viewport)) != nil
+        guard style == nil, blendMode == .normal, hasValidStrokeInputs,
+              canRenderClips(options: options), clip?.isRectangular != false else { return false }
+        return canGenerateStroke(options: options)
     }
 
     func renderCustom(_ state: RBDisplayList.RenderState, in pass: RBRenderPass,
