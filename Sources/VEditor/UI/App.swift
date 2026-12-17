@@ -15,6 +15,12 @@ struct GameEditorApp: App {
         }
         .defaultSize(width: 1280, height: 800)
         .defaultPosition(.zero)
+        .updateFrameRate(
+            forActiveState: 60,
+            forInactiveState: 30,
+            renderingMode: .onDemand
+        )
+        .drawDebugInfo(.frameInfo, alignment: .bottomTrailing)
         .commands {
             VEditorCommands()
         }
