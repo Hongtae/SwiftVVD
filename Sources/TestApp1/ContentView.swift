@@ -37,6 +37,8 @@ private struct SampleLocalizedError: LocalizedError {
 
 struct ContentView: View {
     @State private var contentScaleFactorOverride: CGFloat?
+    @State private var renderingMode = TestApp1.initialRenderingMode
+    @Environment(\.setFrameRenderingMode) private var setFrameRenderingMode
     @State private var usesVectorFontRendering = false
     @State private var usesDarkMode = false
     @Environment(\.displayScale) private var displayScale
@@ -226,6 +228,9 @@ struct ContentView: View {
             usesVectorFontRendering ? .vector() : .bitmap()
         )
         .preferredColorScheme(usesDarkMode ? .dark : .light)
+        .onChange(of: renderingMode) { _, mode in
+            setFrameRenderingMode(mode)
+        }
     }
 
     private func settingsContent() -> some View {
@@ -241,6 +246,14 @@ struct ContentView: View {
                 contentScaleButton("2x", value: 2)
                 contentScaleButton("3x", value: 3)
             }
+
+            Divider()
+
+            Picker("Frame Rendering", selection: $renderingMode) {
+                Text("Continuous").tag(FrameRenderingMode.continuousWithDisplaySync)
+                Text("On Demand").tag(FrameRenderingMode.onDemand)
+            }
+            .pickerStyle(.segmented)
 
             Divider()
 
@@ -272,7 +285,7 @@ struct ContentView: View {
             }
         }
         .padding(24)
-        .frame(width: 440, height: 380)
+        .frame(width: 440, height: 448)
     }
 
     private func contentScaleButton(

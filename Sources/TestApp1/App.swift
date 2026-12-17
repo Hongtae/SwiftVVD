@@ -29,6 +29,7 @@ private struct TestAppSettingsCommands: Commands {
 @main
 struct TestApp1: App {
     static let appID: String? = "org.swiftvvd.TestApp1"
+    static let initialRenderingMode = FrameRenderingMode.continuousWithDisplaySync
 
     var body: some Scene {
         WindowGroup("TestApp1") {
@@ -62,7 +63,7 @@ struct TestApp1: App {
         .updateFrameRate(
             forActiveState: 60,
             forInactiveState: 30,
-            renderingMode: .continuousWithDisplaySync
+            renderingMode: Self.initialRenderingMode
         )
         .commandMenuPresentationStyle(.window)
         .commands {
