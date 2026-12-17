@@ -28,7 +28,7 @@ class AnyCustomTextAttachment: Equatable {
     func nsAttributedString(with attributes: [NSAttributedString.Key: Any]) -> NSAttributedString {
         var attributes = attributes
         attributes[.customTextAttachment] = self
-        return NSAttributedString(string: "\u{fffc}", attributes: attributes)
+        return AttributedTextRun(string: "\u{fffc}", attributes: attributes)
     }
 
     static func == (lhs: AnyCustomTextAttachment, rhs: AnyCustomTextAttachment) -> Bool { lhs === rhs }

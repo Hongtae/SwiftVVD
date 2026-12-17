@@ -322,7 +322,7 @@ struct ResolvedTextSource {
     }
 
     var attributedStorage: NSAttributedString {
-        let result = NSMutableAttributedString(string: "")
+        let result = AttributedTextStorage(string: "")
         for run in runs {
             switch run {
             case let .text(_, text),
@@ -332,7 +332,7 @@ struct ResolvedTextSource {
                 if let attachment = style.customAttachment {
                     result.append(attachment.nsAttributedString(with: style.nsAttributes))
                 } else {
-                    result.append(NSAttributedString(string: text, attributes: style.nsAttributes))
+                    result.append(AttributedTextRun(string: text, attributes: style.nsAttributes))
                 }
             case .attachment, .attributedAttachment:
                 result.append(NSAttributedString(
@@ -342,7 +342,7 @@ struct ResolvedTextSource {
             case let .styledAttachment(_, _, _, style):
                 var attributes = style.nsAttributes
                 attributes[.resolvedTextAttachment] = true
-                result.append(NSAttributedString(string: "\u{fffc}", attributes: attributes))
+                result.append(AttributedTextRun(string: "\u{fffc}", attributes: attributes))
             }
         }
         return result

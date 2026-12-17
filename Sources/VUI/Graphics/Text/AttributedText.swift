@@ -10,6 +10,24 @@ import Foundation
 import CoreText
 #endif
 
+#if canImport(ObjectiveC)
+typealias AttributedTextRun = NSAttributedString
+typealias AttributedTextStorage = NSMutableAttributedString
+#else
+typealias AttributedTextRun = AttributedTextStorage
+
+// The corelibs run array can retain attribute values after its string
+// is released. Clear only storage we create, when its final reader is
+// gone. Temporary runs also own values independently of the destination.
+final class AttributedTextStorage: NSMutableAttributedString {
+    deinit {
+        if length > 0 {
+            setAttributes([:], range: NSRange(location: 0, length: length))
+        }
+    }
+}
+#endif
+
 extension AttributeScopes {
     public var core: CoreAttributes.Type { CoreAttributes.self }
 

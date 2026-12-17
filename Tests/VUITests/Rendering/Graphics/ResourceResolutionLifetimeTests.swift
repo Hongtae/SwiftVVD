@@ -496,6 +496,8 @@ final class ResourceResolutionLifetimeTests: XCTestCase {
 
     func testSuffixAttachmentReleasesItsLineFontAndDeviceWithTheLastOwner() throws {
         var owner: ResolvedStyledText.TextLayoutManager?
+        var retainedStorage: NSAttributedString?
+        weak var attachmentReference: AnyCustomTextAttachment?
         weak var artwork: TextureFont?
         weak var deviceContext: GraphicsDeviceContext?
         func populate() throws {
@@ -510,6 +512,7 @@ final class ResourceResolutionLifetimeTests: XCTestCase {
             let line = try XCTUnwrap(source.makeLayout(in: CGSize(width: 100, height: 100),
                 layoutDirection: .leftToRight).first)
             let attachment = ConcreteCustomTextAttachment(LineAttachment(line: line, bounds: line.typographicBounds))
+            attachmentReference = attachment
             owner = ResolvedStyledText.TextLayoutManager(storage: attachment.nsAttributedString(with: [:]),
                 suffix: .alwaysVisible(line, []), attachments: .init(characterIndices: [0]))
         }
@@ -522,7 +525,17 @@ final class ResourceResolutionLifetimeTests: XCTestCase {
             XCTAssertNotNil(artwork)
             XCTAssertNotNil(deviceContext)
         }
+        // A published run still owns its attachment after the manager
+        // retires. Releasing that run must retire the last font reference.
+        retainedStorage = owner?.storage
         owner = nil
+        withExtendedLifetime(retainedStorage) {
+            XCTAssertNotNil(attachmentReference)
+            XCTAssertNotNil(artwork)
+            XCTAssertNotNil(deviceContext)
+        }
+        retainedStorage = nil
+        XCTAssertNil(attachmentReference)
         XCTAssertNil(artwork)
         XCTAssertNil(deviceContext)
     }

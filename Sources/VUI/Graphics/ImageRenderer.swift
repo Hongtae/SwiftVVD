@@ -140,15 +140,11 @@ public final class ImageRenderer<Content> where Content: View {
         rasterizationScale: CGFloat = 1,
         renderer: (CGSize, (CGContext) -> Void) -> Void
     ) {
-#if canImport(CoreGraphics)
+        // Layout is available even when the host cannot draw into a context.
         let size = resolvedRenderSize()
         renderer(size) { context in
             self.render(rasterizationScale: rasterizationScale, in: context)
         }
-#else
-        _ = rasterizationScale
-        _ = renderer
-#endif
     }
 
     public final func render(
