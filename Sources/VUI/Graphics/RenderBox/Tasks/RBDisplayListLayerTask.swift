@@ -20,7 +20,11 @@ extension RBDisplayList {
             var pendingFilter: Unmanaged<LayerFilter>? = nil
             var thresholdPredecessor: RBThresholdNeighborCoverage.Plane? = nil
             let suppliesThresholdColor: Bool
+            // The mask and its filter inputs must all finish encoding before
+            // the receiver can use their coverage, especially when inverted.
+            let maskStatus: RBRenderPass.EncodingStatus?
             var flags: UInt8 = 0
+            var requiresPrimaryOutput = false
             var firstItem: RBListNode<ItemReference>?
             var clipInfos: [ClipInfo] = []
             var itemClips: [ItemClipIndex] = []
@@ -33,11 +37,14 @@ extension RBDisplayList {
         var options: RenderingOptions { payload.pointee.options }
         var scale: Float { payload.pointee.scale }
         var outputBounds: RBBounds { payload.pointee.outputBounds }
+        var maskStatus: RBRenderPass.EncodingStatus? { payload.pointee.maskStatus }
         var suppliesThresholdColor: Bool { payload.pointee.suppliesThresholdColor }
         // The retained Layer owns the chain; this cursor does not acquire a
         // second filter owner. Its source remains alive with the scoped task.
         var pendingFilter: LayerFilter? { payload.pointee.pendingFilter?.takeUnretainedValue() }
         var thresholdPredecessor: RBThresholdNeighborCoverage.Plane? { payload.pointee.thresholdPredecessor }
+
+        var requiresPrimaryOutput: Bool { payload.pointee.requiresPrimaryOutput }
 
         var flags: UInt8 {
             get { payload.pointee.flags }
@@ -62,6 +69,11 @@ extension RBDisplayList {
         }
 
         func appendItem(_ item: ItemReference, tail: inout RBListNode<ItemReference>?) {
+            // Blending a sampled paint reads the active destination. The
+            // secondary attachment of a spliced layer cannot supply it.
+            if let source = item.recordedItem, source.blendMode != .normal, source.hasTiledImagePaint {
+                payload.pointee.requiresPrimaryOutput = true
+            }
             let node = RBListNode(value: item, next: nil, heap: heap)
             if let tail { tail.next = node }
             else {
@@ -206,23 +218,28 @@ extension RBDisplayList {
 
         init?(heap: RBHeap.Storage, layer: Layer, options: RenderingOptions, bounds: RBBounds,
               format: PixelFormat = .rgba8Unorm, outputBounds: RBBounds? = nil,
-              scale: Float = 1, colorSpace: RBColorSpace? = nil, suppliesThresholdColor: Bool = false) {
+              scale: Float = 1, colorSpace: RBColorSpace? = nil, suppliesThresholdColor: Bool = false,
+              maskStatus: RBRenderPass.EncodingStatus? = nil) {
             guard options.opacity.isFinite, (0...1).contains(options.opacity),
                   Style.isFiniteInvertible(options.transform),
                   Style.isFiniteInvertible(options.pixels) else { return nil }
+            let space = colorSpace ?? RBRenderParams.defaultColorSpace(for: format)
             for source in layer.items {
                 guard source.canRenderPrepared(options: options) else { return nil }
                 if let child = source as? LayerItem, child.layer?.scale == 0 {
                     guard [.rgba8Unorm, .bgra8Unorm, .rgba16Float].contains(format) ||
                             format == .r16Float && child.effect.layerEffect is GenericEffect<RBCustomEffect>,
-                          (colorSpace ?? RBRenderParams.defaultColorSpace(for: format)) == .sRGB else { return nil }
+                          space == .sRGB ||
+                            space == .linearSRGB && format == .rgba16Float && child.canReceiveLinearColorMatrix
+                    else { return nil }
                 }
             }
             let base = RBRenderTask.Storage(size: bounds.size, format: format,
-                colorSpace: colorSpace ?? RBRenderParams.defaultColorSpace(for: format), mipLevels: 1)
+                colorSpace: space, mipLevels: 1)
             payload = heap.emplace(Payload(base: base, layer: layer,
                 inputOrigin: bounds.origin, options: options, scale: scale,
-                outputBounds: outputBounds ?? bounds, suppliesThresholdColor: suppliesThresholdColor))
+                outputBounds: outputBounds ?? bounds, suppliesThresholdColor: suppliesThresholdColor,
+                maskStatus: maskStatus))
             let offset = MemoryLayout<Payload>.offset(of: \.base)!
             super.init(heap: heap, storage: UnsafeMutableRawPointer(payload)
                 .advanced(by: offset).assumingMemoryBound(to: RBRenderTask.Storage.self))
@@ -387,6 +404,22 @@ extension RBDisplayList {
             return Int(itemClips[start].index)
         }
 
+        private func hasIncompleteMask(_ info: ClipInfo) -> Bool {
+            var bit: UInt64 = 1
+            var node: ClipNode? = info.head
+            while let current = node {
+                if info.mask & bit == 0, let clip = current.clip as? LayerClip,
+                   let layer = clip.contents.rootLayer,
+                   let task = findTask(key: Layer.taskKey(layer), serial: UInt64(info.serial)),
+                   task.maskStatus?.droppedCommands == true {
+                    return true
+                }
+                bit &<<= 1
+                node = current.next
+            }
+            return false
+        }
+
         private func renderClip(_ index: Int, in pass: RBRenderPass, state: RenderState,
                                 offset: SIMD2<Int32>) -> Bool {
             let info = clipInfos[index]
@@ -494,6 +527,9 @@ extension RBDisplayList {
                             if bounds.isEmpty { continue }
                             if let index = findClipIndex(item) {
                                 if !clipInfos[index].prepared {
+                                    // Check before writing any part of a compound clip.
+                                    if state.encodingStatus.droppedCommands,
+                                       hasIncompleteMask(clipInfos[index]) { continue }
                                     guard renderClip(index, in: pass, state: state, offset: offset) else { return false }
                                     if clipInfos[index].continuous && pass.depthFormat.isDepthFormat {
                                         countdown += clipInfos[index].last - clipInfos[index].first

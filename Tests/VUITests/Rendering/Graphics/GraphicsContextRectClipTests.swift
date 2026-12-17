@@ -53,12 +53,41 @@ final class GraphicsContextRectClipTests: XCTestCase {
         XCTAssertFalse(buffer.descriptors.contains { $0.colorAttachments.first?.renderTarget?.pixelFormat == .r8Unorm })
     }
 
+    func testIntegralViewportClipOffsetsTheScissorOnce() throws {
+        let device = try makeGraphicsTestDeviceContext()
+        let queue = try XCTUnwrap(device.renderQueue())
+        let buffer = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
+        let viewport = CGRect(x: 2, y: 2, width: 28, height: 28)
+        var context = try context(buffer, viewport: viewport)
+        context.clear(with: .white)
+        let count = buffer.descriptors.count
+        let rect = CGRect(x: 4, y: 4, width: 16, height: 16)
+        context.clip(to: Path(rect))
+        XCTAssertEqual(context.clipBoundingRect, rect)
+        XCTAssertEqual(context.storage.state.pointee.clipScissorRect,
+                       CGRect(x: 6, y: 6, width: 16, height: 16))
+        XCTAssertTrue(context.maskTexture === context.deviceResources.defaultMaskTexture)
+        XCTAssertEqual(buffer.descriptors.count, count)
+
+        context.fill(Path(CGRect(origin: .zero, size: viewport.size)), with: .color(.black))
+        let rgba = try pixels(context, device: device, buffer: buffer)
+        for y in 2..<30 {
+            for x in 2..<30 {
+                let start = 4 * (32 * y + x)
+                let value: UInt8 = (6..<22).contains(x) && (6..<22).contains(y) ? 0 : 255
+                XCTAssertEqual(Array(rgba[start..<(start + 4)]), [value, value, value, 255],
+                               "Pixel (\(x), \(y))")
+            }
+        }
+    }
+
     func testUnsupportedRectClipsKeepMaskEncoding() throws {
         guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
         let queue = try XCTUnwrap(device.renderQueue())
         for mode in 0..<5 {
             let buffer = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
-            var context = try context(buffer, viewport: mode == 4 ? CGRect(x: 2, y: 2, width: 28, height: 28) : nil)
+            let viewport = mode == 4 ? CGRect(x: 2.5, y: 2, width: 28, height: 28) : nil
+            var context = try context(buffer, viewport: viewport)
             if mode == 2 { context.rotate(by: .degrees(15)) }
             if mode == 3 { context.concatenate(CGAffineTransform(a: 1, b: 0, c: 0.25, d: 1, tx: 0, ty: 0)) }
             let rect = CGRect(x: mode == 0 ? 4.25 : 4, y: 4, width: 16, height: 16)
@@ -236,6 +265,64 @@ final class GraphicsContextRectClipTests: XCTestCase {
         }
     }
 
+    func testHiddenFillCanCastAShadowInsideCoverageClips() throws {
+        let device = try makeGraphicsTestDeviceContext()
+        let queue = try XCTUnwrap(device.renderQueue())
+        let rect = CGRect(x: 8, y: 8, width: 16, height: 16)
+        var quadrilateral = Path()
+        quadrilateral.move(to: CGPoint(x: rect.minX, y: rect.minY + 0.75))
+        quadrilateral.addLine(to: CGPoint(x: rect.maxX - 3, y: rect.minY + 3))
+        quadrilateral.addLine(to: CGPoint(x: rect.maxX + 1, y: rect.maxY))
+        quadrilateral.addLine(to: CGPoint(x: rect.minX + 2.25, y: rect.maxY - 1.5))
+        quadrilateral.closeSubpath()
+        var ring = polygon(rect)
+        ring.addPath(polygon(rect.insetBy(dx: 3, dy: 3)))
+        let corners = CGSize(width: 4, height: 6)
+        let clips: [(Path, FillStyle, CGRect?)] = [
+            (polygon(rect), FillStyle(), nil),
+            (quadrilateral, FillStyle(), nil),
+            (quadrilateral, FillStyle(antialiased: false), nil),
+            (ring, FillStyle(eoFill: true), nil),
+            (ring, FillStyle(eoFill: true), rect.insetBy(dx: 1, dy: -1)),
+            (Path(ellipseIn: rect), FillStyle(), nil),
+            (Path(roundedRect: rect, cornerSize: corners, style: .circular), FillStyle(), nil),
+            (Path(roundedRect: rect, cornerSize: corners, style: .continuous), FillStyle(), nil)
+        ]
+
+        let input = try XCTUnwrap(Data(base64Encoded: clippedShadowReference))
+        let stream = OutputStream.toMemory()
+        guard case .success = decompress(input: InputStream(data: input), output: stream, algorithm: .zstd) else {
+            return XCTFail("Invalid shadow images")
+        }
+        let reference = try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
+        let byteCount = 32 * 32 * 4
+        guard reference.count == 2 * clips.count * byteCount else { return XCTFail("Incomplete shadow images") }
+        var offset = 0
+        for antialiased in [true, false] {
+            for (index, clip) in clips.enumerated() {
+                let buffer = try XCTUnwrap(queue.makeCommandBuffer())
+                var context = try context(buffer)
+                context.clear(with: .white)
+                let green = VUI.Color(red: 0, green: 1, blue: 0)
+                context.fill(Path(CGRect(x: 0, y: 0, width: 32, height: 4)), with: .color(green))
+                context.clip(to: clip.0, style: clip.1)
+                if let second = clip.2 { context.clip(to: Path(second)) }
+                // The source is entirely outside every clip. Clipping it
+                // before applying the offset would also erase the shadow.
+                context.addFilter(.shadow(color: .black, radius: 2, x: 10, y: 0))
+                context.fill(Path(CGRect(x: 2, y: 10, width: 4, height: 10)),
+                             with: .color(.red),
+                             style: FillStyle(antialiased: antialiased))
+                let actual = try pixels(context, device: device, buffer: buffer)
+                XCTAssertEqual(actual.count, byteCount)
+                let expected = reference[offset..<(offset + byteCount)]
+                let peak = zip(actual, expected).map { abs(Int($0) - Int($1)) }.max()
+                XCTAssertLessThanOrEqual(try XCTUnwrap(peak), 2, "clip \(index), AA \(antialiased)")
+                offset += byteCount
+            }
+        }
+    }
+
     func testRectClipNonPowerOfTwoTargetsAndReflectedScaledPixelGrids() throws {
         guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
         let queue = try XCTUnwrap(device.renderQueue())
@@ -244,6 +331,7 @@ final class GraphicsContextRectClipTests: XCTestCase {
             var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: EnvironmentValues(),
                 viewport: CGRect(x: 0, y: 0, width: 63, height: 47), contentOffset: CGPoint(x: 2, y: 2),
                 contentScaleFactor: scale, resolution: CGSize(width: 63, height: 47), commandBuffer: buffer))
+            retainedDeviceResources = context.deviceResources
             context.clear(with: .white)
             if reflected { context.transform = CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 25, ty: 0) }
             let rect = CGRect(x: 2, y: 2, width: 20, height: 16)
@@ -269,3 +357,15 @@ final class GraphicsContextRectClipTests: XCTestCase {
         }
     }
 }
+
+// Two sets of eight RGBA8 frames in clip order, with and without edge antialiasing.
+private let clippedShadowReference = """
+    KLUv/WAA/30RAMJJHxvADSRJktyUURiGJJoGAaCm+vqB9lMrHx7eQQbP8/wcxzEMs2EYK4ryT9OUZdl1XVVVSZKkadqO4zwM\
+    w9Zaz/NummYEQU6SZBAEY4zPOb/3ThDEEARJKY+i6G3bppRea52iqIMgWBCEMQz7+76Lovg4jpdl2bKsu647DMOBgL+oUQcU\
+    4pIiKGCAyMjQjLgJIsgFAkCQgASBIAgDwi8IgNAorRixBFop3AcMQJ8MAIzd4NqPA9GbD0Cf6AGojgEgRLnvJBZ+AExw4GCY\
+    IT1wIw8SmQdn/YMCaDC2dSf2bzc1DEB547w015XDL3zlI7kPwG0r90Gi0+IfHFI9eB70BqKsoX8u/4N/m4Nsj5Va8t/WANB9\
+    OxAz6u+oLrJsfut+f1zzi3O+ah4Amg8esDcAuqdoDubBZXYe1AL5YJasmAG4J0eDaeh+EP0dzDdqEOEtOERv4gDUEEe1BoCY\
+    +/ljDzsPQDNYHsyqf+Ac/+Bj/QcZLxw9uPVi4IPaPiM4HQ4fOwPQ6vIu4HhNiyro5cCg+i+u6wAQP0AROJikBtQPdfGMlAdw\
+    oufBwpiMPEgcpHxjMcDy4OyBADg7vljxdXcdDADDGlDenHl0fM1499jzAED+9N7Hx+937c4wB9E/qO4Ppv2D6HEwm9YG+Wn/\
+    znyUeEwZQK87/Z9nHt9xn3uua1Hi4DjdvzMdj8O85DuxVdOor3PavzOPvYN7h3VzM7/Oaf/OPO7mlQ4WyX6j+Qc=
+    """

@@ -41,6 +41,9 @@ extension RBDisplayList {
         let preparedLayerContents: Bool
 
         private var extendedTarget: Bool { format == .rgba16Float && workingColorSpace == .sRGB }
+        private var linearTarget: Bool {
+            format == .rgba16Float && workingColorSpace == .linearSRGB && colorSpace == .linearSRGB
+        }
         private var unorm8: Bool { format == .rgba8Unorm || format == .bgra8Unorm }
         private var ordinaryTarget: Bool { workingColorSpace == .sRGB && unorm8 }
 
@@ -80,7 +83,7 @@ extension RBDisplayList {
 
         private func acceptsColorRange(of item: Item) -> Bool {
             singleColorSource || extendedTarget || preparesExtendedTarget ||
-                item.recording?.preservesColorFunctionRange != true
+                !item.requiresCommandColorRange
         }
 
         private func isPathOrStrokeColorGradientOrImage(_ source: Item) -> Bool {
@@ -95,11 +98,11 @@ extension RBDisplayList {
             guard acceptsColorRange(of: source) else { return false }
             if let paint = source as? GenericItem1<RBCoverage.Primitive, RBFill.Color>,
                (0..<3).contains(where: { !(0...1).contains(paint.fill.value.components[$0]) }) {
+                let extended = extendedTarget || preparesExtendedTarget
                 guard paint.blendMode == .normal, workingColorSpace == .sRGB,
-                      singleColorSource && unorm8 ||
-                        (extendedTarget || preparesExtendedTarget) && paint.fill.value.components.indices.allSatisfy({
-                            Float16(paint.fill.value.components[$0]).isFinite
-                        }) else { return false }
+                      unorm8 || extended,
+                      paint.fill.canRenderComponents(allowingExtended: singleColorSource || extended)
+                else { return false }
             }
             // The receiver clip belongs to the root Item. A child group
             // applies it when compositing, after its paints have rendered.
@@ -114,7 +117,8 @@ extension RBDisplayList {
             if hasPaintClip, isPathOrStrokeColorGradientOrImage(source) {
                 // Child Path colors use the task's ClipInfo and coverage
                 // attachment before the enclosing Layer's filter is applied.
-                guard !inChild || source is GenericItem<RBCoverage.Path, RBFill.Color>,
+                guard !inChild || source.hasTiledImagePaint ||
+                    source is GenericItem<RBCoverage.Path, RBFill.Color>,
                       !scalarRoot, ordinaryTarget else { return false }
             }
             return true
@@ -143,6 +147,7 @@ extension RBDisplayList {
             let customCopy = source.blendMode == .copy &&
                 (source is GenericItem1<RBCoverage.Primitive, RBFill.Custom> ||
                  source is GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Custom>)
+            let imageLayer = (source as? LayerItem)?.layer?.canCompositeImage == true
             let copyLayer = source is LayerItem && source.blendMode == .copy &&
                 (source.style == nil || source.style is AlphaThresholdStyle) &&
                 source.clip?.isRectangular != false
@@ -154,8 +159,10 @@ extension RBDisplayList {
             // Connected paint blends keep their Item and prepared clip in
             // the complete root. Other paints and child targets retain
             // their separate receiving contracts.
-            guard RBBlendFunction(blendMode: source.blendMode) != nil, !inChild || customMultiply,
-                  copyLayer || customCopy || customMultiply || source is GenericItem<RBCoverage.Primitive, RBFill.Color> ||
+            let tiled = source.hasTiledImagePaint
+            guard RBBlendFunction(blendMode: source.blendMode) != nil,
+                  !inChild || customMultiply || imageLayer || tiled,
+                  imageLayer || copyLayer || customCopy || customMultiply || source is GenericItem<RBCoverage.Primitive, RBFill.Color> ||
                     source is GenericItem<RBCoverage.Primitive, RBFill.Image> ||
                     source is GenericItem<RBCoverage.Primitive, RBFill.Gradient> ||
                     (source as? GenericItem1<RBCoverage.Primitive, RBFill.Custom>).map({
@@ -163,7 +170,7 @@ extension RBDisplayList {
                     }) == true ||
                     isPathOrStrokeColorGradientOrImage(source),
                   copyLayer || source.style == nil,
-                  customCopy || receiverClip == nil ||
+                  customCopy || tiled || receiverClip == nil ||
                     primitiveColor && receiverClip?.isGlyphClipWithRectangularTail == true ||
                     acceptsRectangularClip && receiverClip?.isRectangular == true,
                   !scalarRoot, workingColorSpace == .sRGB,
@@ -204,7 +211,9 @@ extension RBDisplayList {
                     }
                 } else if let blur = style as? FilterStyle<RBFilter.GaussianBlur> {
                     if source is LayerItem {
-                        guard blur.canPrepareLayerFilter || blur.canPrepareLayerThreshold else { return false }
+                        let tiled = (source as? LayerItem)?.layer?.canCompositeTiledImage == true
+                        guard blur.canPrepareLayerFilter || blur.canPrepareLayerThreshold ||
+                            tiled && blur.canPrepareImageLayerFilter else { return false }
                     } else {
                         guard allowsInnerPaintFilter, blur.canPrepareImageLayerFilter,
                               source is GenericItem1<RBCoverage.Path, RBFill.Image> ||
@@ -227,7 +236,7 @@ extension RBDisplayList {
                 source is GenericItem<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color>
             if let primitive = source as? GenericItem<RBCoverage.Primitive, RBFill.Color>,
                primitive.coverage.strokeWidth > 0 || primitive.coverage.blurDistance > 0,
-               !ordinaryTarget {
+               !ordinaryTarget, !extendedTarget || primitive.coverage.blurDistance != 0 {
                 return false
             }
             let childPaintStyle: Bool
@@ -249,7 +258,10 @@ extension RBDisplayList {
             if ordinaryTarget { return true }
             guard source.style == nil else { return false }
             return source is GenericItem<RBCoverage.Primitive, RBFill.Color> ||
-                source is GenericItem<RBCoverage.Primitive, RBFill.Image> || floatingCustomFilter
+                source is GenericItem<RBCoverage.Primitive, RBFill.Image> ||
+                extendedTarget && (source is GenericItem<RBCoverage.Path, RBFill.Color> ||
+                    source is GenericItem<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color>) ||
+                floatingCustomFilter
         }
 
         private func canReceiveLayer(_ group: LayerItem, child: Layer, inChild: Bool,
@@ -287,7 +299,7 @@ extension RBDisplayList {
             // the wrapper's separate opacity consumer.
             let hasImageBlur: Bool
             if !inChild || allowsInnerPaintFilter,
-               let blur = child.firstFilter as? GenericFilter<RBFilter.GaussianBlur>,
+               let blur = child.imageBlurFilter,
                blur.next == nil, blur.canRenderPrepared, child.scale.isFinite,
                child.scale >= 0, child.scale <= 1,
                child.singleItem is GenericItem1<RBCoverage.Path, RBFill.Image> ||
@@ -296,6 +308,7 @@ extension RBDisplayList {
             } else {
                 hasImageBlur = false
             }
+            let hasImageColorFilter = child.hasInlineTiledColorFilter
             let hasCustomBlur = group.style == nil && child.canPrepareCustomGaussian
             let hasCustomColorFilter = group.style == nil && supportsCustomColorFilter(child)
             let hasThresholdBlur = group.style == nil && supportsThresholdBlur(child)
@@ -311,6 +324,7 @@ extension RBDisplayList {
             }
             let floatingImageBlur = hasImageBlur && format == .rgba16Float &&
                 workingColorSpace == .linearSRGB && colorSpace == .linearSRGB
+            let linearColor = linearTarget && !scalarRoot && group.canReceiveLinearColorMatrix
             let floatingPrimitiveBlur = hasPrimitiveBlur && extendedTarget && colorSpace == .sRGB
             // A retained color matrix can promote the target after replay.
             // Only its single prepared Custom primitive inherits that permission.
@@ -321,15 +335,19 @@ extension RBDisplayList {
                     customEffect?.canRenderPrepared == true,
                   child.scale == 0 || hasImageBlur || hasThresholdBlur || hasPrimitiveBlur || hasCustomBlur,
                   ordinaryTarget || floatingCopy || floatingImageBlur || floatingPrimitiveBlur ||
-                    floatingCustomFilter else { return false }
-            // Multiple filtered paints retain a middle task with separate
-            // Spill scopes. A single filtered paint keeps its command
-            // receiver until its root target transition is supported.
+                    floatingCustomFilter || linearColor else { return false }
+            // A single tiled paint can move under a blur either before or
+            // after its matrix has been lowered into a child layer. Keep
+            // both forms on the same receiving path as sibling paints.
             let innerMatrix = allowsInnerPaintFilter && hasColorFilter && child.firstFilter?.next == nil
-            let allowsPaint = allowsChildPaint && group.style == nil &&
+            let tiledBlur = group.style is FilterStyle<RBFilter.GaussianBlur> && child.canCompositeTiledImage
+            let allowsPaint = allowsChildPaint && (group.style == nil || tiledBlur) &&
                 (child.firstFilter == nil || hasImageBlur || hasPrimitiveBlur ||
-                 hasCustomBlur || hasCustomColorFilter || innerMatrix)
-            let allowsInnerFilter = allowsPaint && child.firstFilter == nil && child.hasMultipleItems
+                 hasCustomBlur || hasCustomColorFilter || hasImageColorFilter || innerMatrix)
+            let inner = child.singleItem
+            let allowsInnerFilter = allowsPaint && child.firstFilter == nil &&
+                (child.hasMultipleItems || inner?.hasTiledImagePaint == true ||
+                    (inner as? LayerItem)?.layer?.singleItem?.hasTiledImagePaint == true)
             return child.linkedItems.allSatisfy {
                 canReceive($0, inChild: true, allowsChildPaint: allowsPaint,
                            allowsInnerPaintFilter: allowsInnerFilter, floatingCustomFilter: floatingCustomFilter)

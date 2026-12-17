@@ -55,7 +55,8 @@ extension RBDisplayList.Layer {
 
     func makeTask(_ state: RBDisplayList.RenderState, input: RBBounds,
                   output: RBBounds, flags: TaskFlag, scale: Float,
-                  options: RBDisplayList.RenderingOptions) -> RBDisplayList.LayerTask? {
+                  options: RBDisplayList.RenderingOptions,
+                  maskStatus: RBRenderPass.EncodingStatus? = nil) -> RBDisplayList.LayerTask? {
         guard let params = state.params else {
             preconditionFailure("Layer preparation requires its receiving parameters.")
         }
@@ -69,7 +70,8 @@ extension RBDisplayList.Layer {
             flags.contains(.root) ? params.workingColorSpace : params.colorSpace
         guard let task = RBDisplayList.LayerTask(heap: state.heap, layer: self, options: options, bounds: input,
             format: format, outputBounds: output, scale: scale,
-            colorSpace: colorSpace, suppliesThresholdColor: flags.contains(.thresholdColor)) else { return nil }
+            colorSpace: colorSpace, suppliesThresholdColor: flags.contains(.thresholdColor),
+            maskStatus: maskStatus) else { return nil }
         let previous = state.params
         state.params = RBRenderParams(frame: params.frame, commandBuffer: params.commandBuffer,
             deviceResources: params.deviceResources, uploadBufferArena: params.uploadBufferArena,
@@ -151,7 +153,8 @@ extension RBDisplayList.Layer {
                 let childOptions = RBDisplayList.RenderingOptions(transform: .identity, pixels: .identity,
                     opacity: 1, viewport: options.viewport)
                 guard let child = mask.layer.makeTask(state, input: region, output: output,
-                    flags: flags, scale: 0, options: childOptions) else { return false }
+                    flags: flags, scale: 0, options: childOptions,
+                    maskStatus: maskStatus ?? .init()) else { return false }
                 task.addTask(state, key: Self.taskKey(mask.layer), serial: UInt64(mask.serial), task: child)
             }
             task.sortTasks()
@@ -261,7 +264,7 @@ extension RBDisplayList.LayerTask {
             opacity: 1, viewport: options.viewport,
             permitsExtendedPrimitiveColor: options.permitsExtendedPrimitiveColor)
         guard let child = layer.makeTask(state, input: input, output: output,
-            flags: flags, scale: scale, options: childOptions) else { return nil }
+            flags: flags, scale: scale, options: childOptions, maskStatus: maskStatus) else { return nil }
         // The admitted domain has no continuation, explicit color override or
         // format conversion. Preserve the remaining ordered inline decisions.
         let parentEnd = inputOrigin &+ size
@@ -277,6 +280,7 @@ extension RBDisplayList.LayerTask {
             return true
         }
         if child.flags & 8 == 0, layer.flags & 0x800 == 0,
+           !child.requiresPrimaryOutput,
            layer.flags & 1 == 0 || self.layer.flags & 0x80 == 0,
            child.scale == scale, (layer.flags ^ self.layer.flags) & 2 == 0,
            child.format == format, layer.flags & 0x2000 == 0,
@@ -308,9 +312,9 @@ extension RBDisplayList.LayerTask {
             // retires before the ending item's common clip/prepare/append tail.
             return .spill(end)
         }
-        // Copy has an inline Spill consumer, but no separate texture-task
-        // receiver. Reject before encoding if this child cannot be inlined.
-        guard item.blendMode != .copy else { return nil }
+        // A non-normal layer blend is consumed by the ending Spill.
+        // A separate texture-task receiver only implements source-over.
+        guard item.blendMode == .normal else { return nil }
         addTask(state, key: UInt(bitPattern: Unmanaged.passUnretained(item).toOpaque()),
             serial: 0, task: child)
         return .init(item)

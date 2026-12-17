@@ -314,10 +314,16 @@ extension RBDisplayList {
                 }
             }
         }
+        // The supplied target remains normalized. A resolved color can
+        // still carry extended components up to its premultiplication and
+        // final attachment write.
+        let extendedPaint = singleColorSource || params.format == .rgba16Float ||
+            preparesExtendedTarget && (params.format == .bgra8Unorm || params.format == .rgba8Unorm) &&
+            (layer.colorInfo?.flags ?? 0) & 2 != 0
         let prepared = Renderable(layer: layer,
             options: RenderingOptions(transform: .identity, pixels: .identity,
                                       opacity: options.opacity, viewport: options.viewport,
-                                      permitsExtendedPrimitiveColor: singleColorSource || params.format == .rgba16Float),
+                                      permitsExtendedPrimitiveColor: extendedPaint),
             bounds: renderable.bounds, origin: renderable.origin, initialState: renderable.initialState)
         // Cache preparation, binding capture and Frame registration share one
         // Device scope. Collection must not purge a prepared Buffer between

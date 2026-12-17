@@ -36,9 +36,14 @@ extension RBDisplayList.FilterStyle where Filter == RBFilter.GaussianBlur {
     }
 
     var canPrepareImageLayerFilter: Bool {
-        next == nil && (canPrepareLayerClip ||
-            clip?.containsOnlyCoverageClips(allowingInverse: true, allowingPaths: true) == true) &&
-            canPrepareDefaultLayerFilter
+        guard next == nil, canPrepareDefaultLayerFilter else { return false }
+        if canPrepareLayerClip { return true }
+        guard let clip else { return false }
+        // A retained mask is checked by its task after receiving the copy.
+        if clip.next == nil, let mask = clip.clip as? RBDisplayList.LayerClip {
+            return mask.mode <= 1 && mask.effect.isEmpty
+        }
+        return clip.containsOnlyCoverageClips(allowingInverse: true, allowingPaths: true)
     }
 
     func canPreparePrimitiveColor(_ paint: RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color>) -> Bool {
@@ -499,8 +504,9 @@ extension RBDisplayList {
             let coverage = source.coverage
             let inverseWithoutBlur = radius == 0 && options == [.shadowOnly, .invertsAlpha] &&
                 next == nil && clip == nil && coverage.mode <= 1
+            let drawsPair = next == nil && options.isEmpty
             let ordinaryBlur = radius > 0 && (options.isEmpty || options == .shadowOnly) &&
-                coverage.mode == 1
+                (coverage.mode == 1 || drawsPair && coverage.mode == 0)
             if let next {
                 guard options.isEmpty, clip == nil,
                       let blur = next as? FilterStyle<RBFilter.GaussianBlur>,
@@ -509,14 +515,11 @@ extension RBDisplayList {
                       blur.filter.radii.x == blur.filter.radii.y else { return false }
             }
             if let clip {
-                guard clip.next == nil, clip.clip.mode == 0 else { return false }
-                if !clip.isRectangular {
+                guard clip.canReceivePrimitiveShadow else { return false }
+                if !drawsPair, clip.next != nil { return false }
+                if !drawsPair, !clip.isRectangular {
                     guard let primitive = clip.clip as? GenericClip<RBCoverage.Primitive>,
-                          primitive.alpha == 1, Self.isFiniteInvertible(primitive.transform),
-                          primitive.coverage.kind == 2, primitive.coverage.mode == 1,
-                          primitive.coverage.flags == 0, primitive.coverage.aspect == 1,
-                          primitive.coverage.strokeWidth == 0,
-                          primitive.coverage.blurDistance == 0 else { return false }
+                          primitive.coverage.mode == 1 else { return false }
                 }
             }
             guard Self.isFiniteInvertible(transform), filterOptions.isEmpty,
@@ -529,7 +532,8 @@ extension RBDisplayList {
                   source.coverage.kind == 2,
                   source.coverage.flags == 0, source.coverage.aspect == 1,
                   source.coverage.strokeWidth == 0, source.coverage.blurDistance == 0,
-                  source.fill.value.colorSpace == .sRGB, source.fill.value.components.w == 1,
+                  source.fill.value.colorSpace == .sRGB,
+                  drawsPair || source.fill.value.components.w == 1,
                   color.colorSpace == .sRGB else { return false }
             return [color.components, source.fill.value.components].allSatisfy { components in
                 components.indices.allSatisfy { components[$0].isFinite && (0...1).contains(components[$0]) }
@@ -845,7 +849,10 @@ extension RBDisplayList {
                 customPaint = false
             }
             guard let style = gaussianStyle,
-                  primitiveColor || customPaint || capturedPrimitiveColor || layerShadow || groupedColor || style.canPrepareLayerFilter || paint != nil && style.canPrepareImageLayerFilter ||
+                  primitiveColor || customPaint || capturedPrimitiveColor || layerShadow || groupedColor ||
+                    style.canPrepareLayerFilter ||
+                    (paint != nil || (item as? LayerItem)?.layer?.canCompositeTiledImage == true) &&
+                        style.canPrepareImageLayerFilter ||
                     item is LayerItem && style.canPrepareLayerThreshold,
                   primitiveColor || customPaint ||
                     capturedPrimitiveColor && builder.profile.rawValue != 0 && !builder.preservesExecutionCommands ||

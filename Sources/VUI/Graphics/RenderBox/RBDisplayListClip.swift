@@ -608,13 +608,18 @@ extension RBDisplayList {
                 let simplified = builder.simplifyClipLayer(layer, inverse: mode == 1)
                 if let item = simplified.item {
                     let basis = layerTransform(using: transform)
+                    if !preparesPrimitiveGaussian {
+                        // The image Style owns its captured clips until this copy.
+                        // Installation prepends each entry, so the transferred
+                        // geometry follows the filtered layer in the temporary list.
+                        let next = transferClips(from: item, using: basis, tail: tail, inverse: false)
+                        return transform.makeClipList(from: item, alpha: opacity, mode: mode, next: next)
+                    }
                     let clips = item.clip
                     item.clip = nil
                     item.applyTransform(basis, applyingOuterState: false)
                     var result = transform.makeClipList(from: item, alpha: opacity, mode: mode, next: tail)
-                    // Generic copy lists are prepended when installed as ClipNodes.
-                    // Keep the filtered clip ahead of its rectangular tail so the
-                    // tail bounds the scissor without replacing receiver coverage.
+                    // A primitive's rectangular tail only bounds its scissor.
                     var node = clips
                     while let current = node {
                         result = current.clip.copy(using: basis, tail: result, inverse: false)
@@ -958,6 +963,14 @@ extension RBDisplayList {
                source.linkedItems.allSatisfy({ item in
                    let primitive = item is GenericItem1<RBCoverage.Primitive, RBFill.Color> ||
                        item is GenericItem1<RBCoverage.Primitive, RBFill.Image>
+                   // A generated shadow already owns its coverage and Color.
+                   // Only its foreground retains the originating command.
+                   if item.recording == nil, item.style == nil, item.clip == nil,
+                      item.blendMode == .normal,
+                      let shadow = item as? GenericItem1<RBCoverage.Primitive, RBFill.Color> {
+                       return shadow.coverage.kind == 3 && shadow.coverage.flags == 6 &&
+                           shadow.coverage.blurDistance.isFinite && shadow.coverage.blurDistance > 0
+                   }
                    guard item.recording != nil, item.blendMode == .normal else { return false }
                    if primitive {
                        guard let style = item.style else { return true }
@@ -1031,6 +1044,39 @@ extension RBDisplayList {
         var isRectangular: Bool { value.pointee.isRectangular }
         var isGlyphClipWithRectangularTail: Bool {
             clip is GenericClip<RBCoverage.Glyphs> && next?.isRectangular != false
+        }
+
+        // Both paints consume the captured list. A retained alpha mask
+        // still has to pass its own task and child checks after copying.
+        var canReceivePrimitiveShadow: Bool {
+            var node: ClipNode? = self
+            while let current = node {
+                guard current.clip.mode == 0 else { return false }
+                if let primitive = current.clip as? GenericClip<RBCoverage.Primitive> {
+                    let coverage = primitive.coverage
+                    guard primitive.alpha == 1, Style.isFiniteInvertible(primitive.transform),
+                          (2...5).contains(coverage.kind), coverage.mode <= 1, coverage.flags == 0,
+                          coverage.aspect.isFinite, coverage.aspect > 0, coverage.strokeWidth == 0,
+                          coverage.blurDistance == 0 else { return false }
+                } else if let path = current.clip as? GenericClip<RBCoverage.Path> {
+                    guard path.alpha == 1, path.coverage.rule <= 1,
+                          path.coverage.mode <= 1, path.coverage.scalar == 0,
+                          Style.isFiniteInvertible(path.transform) else { return false }
+                } else if let mask = current.clip as? LayerClip {
+                    guard mask.effect.isEmpty, mask.opacity == 1,
+                          Style.isFiniteInvertible(mask.command.transform),
+                          let layer = mask.contents.rootLayer, layer.firstFilter == nil,
+                          layer.hasMultipleItems,
+                          layer.linkedItems.allSatisfy({
+                              $0 is GenericItem1<RBCoverage.Primitive, RBFill.Color> &&
+                                  $0.style == nil && $0.blendMode == .normal && $0.clip == nil
+                          }) else { return false }
+                } else {
+                    return false
+                }
+                node = current.next
+            }
+            return true
         }
 
         func containsOnlyCoverageClips(allowingInverse: Bool = false, allowingPaths: Bool = false) -> Bool {

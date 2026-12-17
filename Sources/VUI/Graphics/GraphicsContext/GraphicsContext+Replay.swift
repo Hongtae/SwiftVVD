@@ -180,10 +180,11 @@ extension GraphicsContext {
         return receiver
     }
 
-    // The mask executor can replay an ItemClip without a second owning
-    // Layer. Only the receiving copy enters the destination's Item chain.
+    // An ItemClip records a mask without a second owning Layer. A live
+    // color receiver still needs a color root when replaying one command.
     func replay(_ item: RBDisplayList.Item) {
-        replay([item], flags: 2, hasFilters: false)
+        let mask = recording != nil || drawingBackend.discardsColor
+        replay([item], flags: mask ? 2 : 0x100, hasFilters: false)
     }
 
     private func replay(_ items: [RBDisplayList.Item], flags: UInt32, hasFilters: Bool) {

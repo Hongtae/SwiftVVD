@@ -88,7 +88,9 @@ enum RBCoverage {
                 result.flags = 7
                 return result
             }
-            guard mode == 1, !inverted else { return nil }
+            // The source edge mode survives on the generated primitive.
+            // Its blur distance controls the shadow coverage independently.
+            guard mode <= 1, !inverted else { return nil }
             let radius = radius * RBAffineTransform(relative).scale()
             guard radius.isFinite, radius > 0 else { return nil }
             let minimum = min(rect.size.x, rect.size.y)

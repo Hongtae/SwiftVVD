@@ -102,6 +102,148 @@ final class GraphicsContextImageReceivingTests: GraphicsDeviceTestCase {
         }
     }
 
+    func testIncompleteMaskDoesNotExposeItsReceiverOrSuppressIndependentPaint() throws {
+        let rect = CGRect(x: 0, y: 0, width: 32, height: 32)
+        let left = Path(CGRect(x: 2, y: 2, width: 12, height: 28))
+        let right = Path(CGRect(x: 18, y: 2, width: 12, height: 28))
+        let sibling = Path(CGRect(x: 0, y: 0, width: 4, height: 4))
+        let red = GraphicsContext.Shading.color(.sRGB, red: 1, green: 0, blue: 0)
+        let green = GraphicsContext.Shading.color(.sRGB, red: 0, green: 1, blue: 0)
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
+
+        enum Failure: CaseIterable {
+            case none, maskInput, firstDraw
+        }
+        for inverse in [false, true] {
+            for recorded in [false, true] {
+                for blurred in [false, true] {
+                    for failure in Failure.allCases {
+                        // A plain recorded mask uses one input pass. Its second
+                        // encoder owns the entire destination, including siblings.
+                        if recorded && !blurred && failure == .maskInput { continue }
+                        let reject = failure != .none
+                        let label = "inverse=\(inverse) replay=\(recorded) blur=\(blurred) failure=\(failure)"
+                        let pixels = try draw(viewport: rect, resolution: rect.size,
+                                              background: .blue) { context, commands in
+                            var source = recorded ? context.recordingContext(size: rect.size) : context
+                            let independent = source
+                            var count = 0
+                            if failure == .maskInput {
+                                commands.onCreateRenderEncoder = { [weak commands] in
+                                    count += 1
+                                    if count == 2 { commands?.rejectNextRenderEncoder = true }
+                                }
+                            }
+                            source.clipToLayer(options: inverse ? .inverse : []) { mask in
+                                mask.fill(left, with: red)
+                                if blurred { mask.addFilter(.blur(radius: 1)) }
+                                mask.fill(right, with: red)
+                            }
+                            if !recorded { source.finish() }
+                            if failure == .firstDraw { commands.rejectNextRenderEncoder = true }
+                            source.fill(Path(rect), with: red)
+                            if recorded {
+                                independent.fill(sibling, with: green)
+                                source.recording!.moveContents().draw(in: context)
+                            }
+                            context.finish()
+                            commands.onCreateRenderEncoder = nil
+                            if failure == .maskInput { XCTAssertGreaterThanOrEqual(count, 2, label) }
+                            XCTAssertFalse(commands.rejectNextRenderEncoder, label)
+                            XCTAssertEqual(context.contentBoundsState.hasFailedPaint ||
+                                           context.drawingBackend.hasDroppedCommands, reject, label)
+                            if !recorded { context.fill(sibling, with: green) }
+                        }
+                        let exposed = stride(from: 0, to: pixels.count, by: 4).filter { pixels[$0] != 0 }
+                        if reject {
+                            XCTAssertEqual(exposed.count, 0, label)
+                        } else {
+                            XCTAssertEqual(pixels[4 * (16 * 32 + 8)], inverse ? 0 : 255, label)
+                            XCTAssertEqual(pixels[4 * (16 * 32 + 24)], inverse ? 0 : 255, label)
+                            XCTAssertEqual(pixels[4 * (16 * 32 + 16)], inverse ? 255 : 0, accuracy: 16, label)
+                        }
+                        XCTAssertEqual(Array(pixels[0..<4]), [0, 255, 0, 255], label)
+                    }
+                }
+            }
+        }
+    }
+
+    func testFilteredClipsRetainTheDrawingViewportInsideALargerTarget() throws {
+        let tile = CGRect(x: 0, y: 0, width: 32, height: 32)
+        let backing = CGRect(x: 0, y: 0, width: 56, height: 48)
+        let clip = CGRect(x: 5, y: 7, width: 12, height: 14)
+        let red = GraphicsContext.Shading.color(.sRGB, red: 1, green: 0, blue: 0)
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
+
+        for origin in [CGPoint.zero, CGPoint(x: 16, y: 8), CGPoint(x: 1, y: 0), CGPoint(x: 0, y: 1)] {
+            let viewport = CGRect(origin: origin, size: tile.size)
+            for (path, inverse) in [(Path(clip), false), (Path(ellipseIn: clip), false), (Path(clip), true)] {
+                func paint(_ context: inout GraphicsContext) {
+                    context.clip(to: path, options: inverse ? .inverse : [])
+                    context.addFilter(.blur(radius: 1.5))
+                    context.fill(Path(tile), with: red)
+                }
+
+                // Keep the same physical pixel centers and derivative neighbors.
+                let translated = try draw(viewport: backing, resolution: backing.size,
+                                          background: .blue) { context, _ in
+                    context.translateBy(x: origin.x, y: origin.y)
+                    paint(&context)
+                }
+                for recorded in [false, true] {
+                    let actual = try draw(viewport: viewport, resolution: backing.size,
+                                          background: .blue) { context, _ in
+                        if recorded {
+                            var source = context.recordingContext(size: tile.size)
+                            paint(&source)
+                            source.recording!.moveContents().draw(in: context)
+                        } else {
+                            paint(&context)
+                        }
+                    }
+                    var maximum = 0
+                    var exterior = 0
+                    for y in 0..<Int(backing.height) {
+                        for x in 0..<Int(backing.width) {
+                            let index = 4 * (y * Int(backing.width) + x)
+                            if viewport.contains(CGPoint(x: x, y: y)) {
+                                for i in index..<(index + 4) {
+                                    maximum = max(maximum, abs(Int(actual[i]) - Int(translated[i])))
+                                }
+                            } else if !actual[index..<(index + 4)].elementsEqual(blue) {
+                                exterior += 1
+                            }
+                        }
+                    }
+                    let label = "origin=\(origin) inverse=\(inverse) replay=\(recorded) path=\(path)"
+                    XCTAssertLessThanOrEqual(maximum, 2, label)
+                    XCTAssertEqual(exterior, 0, label)
+                    let sample = 4 * ((Int(origin.y) + 14) * Int(backing.width) + Int(origin.x) + 14)
+                    XCTAssertEqual(actual[sample], inverse ? 0 : 255, label)
+                }
+            }
+        }
+    }
+
+    func testScissorVisibilityUsesTheViewportOrigin() throws {
+        let viewport = CGRect(x: 48, y: 24, width: 32, height: 32)
+        let size = CGSize(width: 80, height: 56)
+        _ = try draw(viewport: viewport, resolution: size, background: .blue) { context, _ in
+            let rect = CGRect(x: 2, y: 2, width: 6, height: 6)
+            context.clip(to: Path(rect))
+            XCTAssertEqual(context.storage.state.pointee.clipScissorRect,
+                           rect.offsetBy(dx: viewport.minX, dy: viewport.minY))
+            XCTAssertFalse(context.isSourceBoundsOutsideDestination(rect))
+            XCTAssertTrue(context.isSourceBoundsOutsideDestination(rect.offsetBy(dx: 19, dy: 12)))
+        }
+    }
+
     func testFiltersMaintainFullViewportColorInPaddedTarget() throws {
         let queue = try XCTUnwrap(device.renderQueue())
         let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))

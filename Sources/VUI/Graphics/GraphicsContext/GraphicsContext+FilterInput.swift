@@ -12,7 +12,7 @@ extension GraphicsContext {
     // Construct commands with the public drawing state, then let the receiving
     // Builder consume supported Styles before the raster execution adapter.
     func drawWithPreparedStyle(includingColorMatrix: Bool = false,
-                               preparesCustomColor: Bool = false,
+                               preparesFilteredPaint: Bool = false,
                                preparesAlphaThreshold: Bool = false,
                                content: (GraphicsContext) -> Void) -> Bool {
         let builder = storage.destinationList.builder
@@ -20,7 +20,7 @@ extension GraphicsContext {
         let state = storage.state.pointee
         let copyMatrix = includingColorMatrix && blendMode == .copy && state.maskTexture == nil &&
             state.clipScissorRect == nil ? state.style as? RBDisplayList.ColorMatrixStyle : nil
-        guard preparesCustomColor || preparesAlphaThreshold ||
+        guard preparesFilteredPaint || preparesAlphaThreshold ||
                 copyMatrix.map({ !$0.isIdentityColorFilter }) == true ||
                 builder.canPrepare(state.style, blendMode: blendMode,
                                    includingColorMatrix: includingColorMatrix,
@@ -52,14 +52,30 @@ extension GraphicsContext {
                   builder.canLowerColorMatrix(item, style: copyMatrix) else { return false }
             return receiver.drawPreparedRoot(source.rootLayer, sourceProfile: source.profile) != .rejected
         }
-        if preparesCustomColor || preparesAlphaThreshold ||
+        if preparesFilteredPaint || preparesAlphaThreshold ||
             storage.state.pointee.style is RBDisplayList.ColorMatrixStyle ||
             storage.state.pointee.style is RBDisplayList.FilterStyle<RBFilter.GaussianBlur> {
             guard let source = contents.contents else { return true }
+            if includingColorMatrix && preparesFilteredPaint {
+                // Retain the input profile until the Builder has selected
+                // the source and applied the outer Style to its receiving copy.
+                return receiver.drawPreparedRoot(source.rootLayer, sourceProfile: source.profile) != .rejected
+            }
             return receiver.drawPreparedCommands(source, receivingProfile: storage.destinationList.builder.profile)
         }
         contents.draw(in: receiver)
         return true
+    }
+
+    func drawWithTiledImageFilter(_ paint: RBFill.Image, content: (GraphicsContext) -> Void) -> Bool {
+        let state = storage.state.pointee
+        guard paint.coordinateMode == 2, paint.image.hasRasterSource,
+              RBBlendFunction(blendMode: blendMode) != nil,
+              state.style?.colorMatrixFunction != nil ||
+                (state.style as? RBDisplayList.FilterStyle<RBFilter.GaussianBlur>)?.canPrepareImageLayerFilter == true,
+              state.clip != nil || state.maskTexture == nil && state.clipScissorRect == nil
+        else { return false }
+        return drawWithPreparedStyle(preparesFilteredPaint: true, content: content)
     }
 
     // A filter can move source pixels into the destination from outside its
@@ -237,7 +253,8 @@ extension GraphicsContext {
         // The input now fits. Avoid reevaluating its bounds after floating-point
         // normalization, which can place an edge just beyond the expanded target.
         expanded.drawingBackend.hasExtendedFilterInput = true
-        if styles.count == 1, styles[0] is RBDisplayList.ShadowStyle,
+        if styles.count == 1,
+           styles[0] is RBDisplayList.ShadowStyle || styles[0] is RBDisplayList.FilterStyle<RBFilter.GaussianBlur>,
            viewport.origin == .zero, viewport.size == resolution {
             expanded.drawingBackend.styleRasterReceiver = RenderBackend.StyleRasterReceiver(
                 coordinates: drawingCoordinates,

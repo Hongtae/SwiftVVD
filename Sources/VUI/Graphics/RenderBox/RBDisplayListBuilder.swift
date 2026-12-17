@@ -405,9 +405,17 @@ extension RBDisplayList {
                 let function = color.filter.function
                 let flags = color.filter.colorFlags
                 if function.test(.identity, flags: flags) {
-                    // The command adapter still needs its original target
-                    // transition even when preparation removes the operation.
-                    item.recording?.preservesColorFunctionRange = true
+                    // An identity does not change sampled paint. Keep the
+                    // original target and any range already required by an
+                    // earlier operation. Scalar color still uses its adapter.
+                    switch item.recording?.shading?.storage {
+                    case .gradient, .resolved(.gradient), .resolved(.fillGradient):
+                        break
+                    default:
+                        if !item.hasTiledImagePaint {
+                            item.recording?.preservesColorFunctionRange = true
+                        }
+                    }
                     return item
                 }
                 if item.blendMode.mayDiscardAlpha {
@@ -500,12 +508,30 @@ extension RBDisplayList {
         }
 
         func canApplyColorFunction(_ function: RBColorMatrixFn, style: Style, to item: Item) -> Bool {
-            guard Style.isFiniteInvertible(style.transform),
-                  item.blendMode.mayDiscardAlpha else { return false }
+            guard Style.isFiniteInvertible(style.transform) else { return false }
             let flags = RBColorFilterFlags(options: style.filterOptions,
                                            isPremultiplied: style.isPremultipliedColorFilter)
+            // Only an unfiltered, single-paint group can transfer its
+            // function without crossing a child operation.
+            let singlePaint: Item?
+            if let group = item as? LayerItem, group.effect.isEmpty,
+               let layer = group.layer, layer.firstFilter == nil,
+               let child = layer.singleItem, child.style == nil {
+                singlePaint = child
+            } else {
+                singlePaint = nil
+            }
+            let tiled = item.hasTiledImagePaint || singlePaint?.hasTiledImagePaint == true ||
+                (item as? LayerItem)?.layer?.hasInlineTiledColorFilter == true
+            if tiled, (style as? ColorMatrixStyle)?.usesDefaultColorSpace != true,
+               function.test(.alphaIdentity, flags: flags), !function.test(.identity, flags: flags),
+               RBBlendFunction(blendMode: item.blendMode) != nil {
+                return true
+            }
+            guard item.blendMode.mayDiscardAlpha else { return false }
             let hasImagePaint = item is GenericItem1<RBCoverage.Primitive, RBFill.Image> ||
-                item is GenericItem1<RBCoverage.Path, RBFill.Image>
+                item is GenericItem1<RBCoverage.Path, RBFill.Image> ||
+                singlePaint?.hasTiledImagePaint == true
             let hasCustomPaint = item is GenericItem1<RBCoverage.Primitive, RBFill.Custom> ||
                 item is GenericItem1<RBCoverage.Path, RBFill.Custom>
             if hasCustomPaint,
@@ -583,7 +609,8 @@ extension RBDisplayList {
             // A partially prepared command tree can still contain a Style
             // owned by its raster adapter. Do not move an outer function ahead
             // of that unconsumed child operation.
-            guard !hasPendingChildStyles(item) else { return false }
+            guard singlePaint is GenericItem1<RBCoverage.Path, RBFill.Color> ||
+                !hasPendingChildStyles(item) else { return false }
             // Sampled Image paint retains the function on a filter Layer.
             // Other command inputs keep their raster receiver until they can
             // consume the function without changing the input boundary.
@@ -610,11 +637,31 @@ extension RBDisplayList {
                 // copy replaces the destination with that child's clear border.
                 return true
             }
-            guard style.next == nil, item.recording == nil || style.clips.isEmpty,
+            // Once every child has consumed its paint Style, its group
+            // supplies the source texture for the outer alpha function.
+            let preparedColors = group?.effect.isEmpty == true && group?.layer.map { layer in
+                guard layer.firstFilter == nil, !layer.isEmpty, layer.scale == 0, layer.flags & 2 == 0,
+                      layer.linkedItems.allSatisfy({
+                          $0.style == nil && $0.blendMode == .normal && $0.hasPrimitiveColorFilterInput
+                      }) else { return false }
+                // Replay can discard a transparent command. Keep the Style
+                // on its group so the matrix still runs on the clear layer.
+                return layer.singleItem?.hasCompositableContent != false
+            } == true && style.next == nil && style.filterOptions.isEmpty &&
+                !style.isPremultiplied && Float16(style.matrix.a5) != 0
+            // Keep the remaining color operations on the filter produced
+            // by the alpha offset. They cannot be folded into the input paint.
+            let colorChain = item.hasPrimitiveColorFilterInput && style.next is ColorMatrixStyle &&
+                style.canPrepareLayerFilterChain && style.executionStyles.allSatisfy {
+                    $0 is ColorMatrixStyle && !$0.isPremultipliedColorFilter &&
+                        $0.filterOptions == style.filterOptions
+                }
+            guard style.next == nil || colorChain, item.recording == nil || style.clips.isEmpty,
                   !style.usesDefaultColorSpace, Style.isFiniteInvertible(style.transform),
                   item.blendMode == .normal,
                   item is LayerItem || !style.isPremultiplied && Float16(style.matrix.a5) != 0,
-                  filtersEmptyLayer || item.hasSampledColorFilterInput || item.hasPrimitiveColorFilterInput ||
+                  filtersEmptyLayer || preparedColors || item.hasSampledColorFilterInput ||
+                    item.hasPrimitiveColorFilterInput ||
                     item.recording == nil && (item is LayerItem ||
                         item is GenericItem1<RBCoverage.Path, RBFill.Color> ||
                         item is GenericItem1<RBCoverage.Primitive, RBFill.Color> ||

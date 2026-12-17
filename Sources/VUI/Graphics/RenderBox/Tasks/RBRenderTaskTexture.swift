@@ -62,13 +62,15 @@ class RBRenderTaskTexture {
         preconditionFailure("A task texture requires its concrete executor.")
     }
 
-    func extraAttachments() -> RBRenderPass.ExtraAttachments {
+    func extraAttachments(collectMask: (RBRenderPass.EncodingStatus) -> Void = { _ in })
+        -> RBRenderPass.ExtraAttachments {
         guard let head = tasks else { return [] }
         let minimumLevel = head.level
         var attachments = RBRenderPass.ExtraAttachments(rawValue: 5)
         var current: RBRenderTask? = head
         while let task = current, task.level >= minimumLevel {
             if let layer = task as? RBDisplayList.LayerTask {
+                if let status = layer.maskStatus { collectMask(status) }
                 attachments.formUnion(.init(rawValue:
                     ((layer.flags >> 1) & 8) | ((layer.flags >> 2) & 2)))
             }
@@ -186,14 +188,26 @@ extension RBDisplayList.RenderState {
                 // inputs outside their bounds. Initialize a new attachment
                 // once; later levels must retain previously rendered regions.
                 let initialState: RBRenderPass.InitialState = initializesTexture ? .clear : .preserve
+                // A packed attachment can be reused by unrelated task levels.
+                // Only the mask inputs submitted in this pass depend on its result.
+                var masks: [RBRenderPass.EncodingStatus] = []
+                let attachments = extraAttachments { masks.append($0) }
+                let status = masks.isEmpty ? state.encodingStatus : RBRenderPass.EncodingStatus()
                 let viewport = CGRect(x: 0, y: 0, width: Int(size.x), height: Int(size.y))
                 guard let pass = RBRenderPass(frame: state.frame, commandBuffer: params.commandBuffer,
                     backdrop: texture!, viewport: viewport, deviceResources: params.deviceResources,
                     uploadBufferArena: params.uploadBufferArena, initialState: initialState,
-                    extraAttachments: extraAttachments(), colorSpace: colorSpace,
-                    backdropResource: resource, encodingStatus: state.encodingStatus) else { return false }
+                    extraAttachments: attachments, colorSpace: colorSpace,
+                    backdropResource: resource, encodingStatus: status) else { return false }
                 let rendered = renderTasks(in: pass, state: state, minimumLevel: level)
                 pass.finish()
+                if !masks.isEmpty {
+                    state.frame.endEncoding()
+                    if status.droppedCommands {
+                        state.encodingStatus.failEncoding()
+                        for mask in masks { mask.failEncoding() }
+                    }
+                }
                 if !rendered { return false }
             }
             return true

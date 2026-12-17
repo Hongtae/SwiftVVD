@@ -420,8 +420,33 @@ extension RBDisplayList {
 
         var canMakeClip: Bool { false }
 
+        // A color function folded into a standard solid paint has already
+        // supplied its range. An enclosing alpha filter consumes that same
+        // source and keeps its own independent attachment.
+        var requiresCommandColorRange: Bool {
+            guard recording?.preservesColorFunctionRange == true else { return false }
+            let source: Item
+            if let group = self as? LayerItem, group.effect.isEmpty,
+               let child = group.layer, child.firstFilter is GenericFilter<RBFilter.ColorMatrix>,
+               child.firstFilter?.next == nil, let single = child.singleItem {
+                source = single
+            } else {
+                source = self
+            }
+            guard let paint = source as? GenericItem1<RBCoverage.Primitive, RBFill.Color>,
+                  paint.style == nil, paint.blendMode == .normal, paint.fill.value.colorSpace == .sRGB
+            else { return true }
+            return !paint.fill.canRenderComponents(allowingExtended: false)
+        }
+
         var hasPrimitiveColorFilterInput: Bool {
             recording != nil && self is GenericItem1<RBCoverage.Primitive, RBFill.Color>
+        }
+
+        var hasTiledImagePaint: Bool {
+            let paint = (self as? GenericItem1<RBCoverage.Primitive, RBFill.Image>)?.fill ??
+                (self as? GenericItem1<RBCoverage.Path, RBFill.Image>)?.fill
+            return paint?.coordinateMode == 2 && paint?.image.hasRasterSource == true
         }
 
         var hasSampledColorFilterInput: Bool {
@@ -429,6 +454,8 @@ extension RBDisplayList {
             switch contents {
             case let .image(image, rect, _):
                 return image.hasRasterSource && rect.width > 0 && rect.height > 0
+            case .fill, .stroke:
+                return hasTiledImagePaint
             case let .shading(shading, _):
                 switch shading.storage {
                 case .gradient, .resolved(.gradient), .resolved(.fillGradient): break

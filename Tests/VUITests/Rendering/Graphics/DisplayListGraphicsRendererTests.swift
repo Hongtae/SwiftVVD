@@ -56,12 +56,14 @@ final class DisplayListGraphicsRendererTests: XCTestCase {
     }
 
     func testSurfaceExecutionPreservesSceneAndOverlayPixels() throws {
-        #if canImport(Metal)
-        let device = try XCTUnwrap(makeGraphicsDeviceContext(api: .metal))
+        let device = try makeGraphicsTestDeviceContext()
         let queue = try XCTUnwrap(device.renderQueue())
+        // Use the same device lifetime as a window. The first generated
+        // image must be visible in both draws, even on a cold device.
+        XCTAssertTrue(RenderDeviceResources.cache(in: device, requiredForWindow: true))
         let resources = SceneResources()
         let previous = appContext
-        appContext = StyleTestAppContext()
+        appContext = StyleTestAppContext(graphicsDeviceContext: device)
         defer { appContext = previous }
         var environment = EnvironmentValues()
         environment.defaultFontRenderingMode = .vector()
@@ -133,12 +135,20 @@ final class DisplayListGraphicsRendererTests: XCTestCase {
                     commands.addCompletedHandler { _ in completed.fulfill() }
                     XCTAssertNoThrow(try commands.commit())
                     wait(for: [completed], timeout: 10)
-                    let staging = try XCTUnwrap(device.makeCPUAccessible(texture: texture))
-                    let pixels = Array(UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()),
-                        count: Int(bounds.width * bounds.height) * 4))
+                    let pixels = try readGraphicsRGBA8(texture, device: device)
                     if let directory = ProcessInfo.processInfo.environment["VUI_SURFACE_EXECUTION_CAPTURE_DIRECTORY"] {
                         try Data(pixels).write(to: URL(fileURLWithPath: directory).appendingPathComponent(
                             "scene-\(scene)-scale-\(Int(scale))-recording-\(recording).rgba"))
+                    }
+                    if scene == 6 {
+                        // A missing backing leaves the entire source red.
+                        // Check the two generated paints before comparing paths.
+                        let width = Int(bounds.width)
+                        func component(_ x: Int, _ y: Int, _ channel: Int) -> UInt8 {
+                            pixels[4 * Int(scale) * (y * width + x) + channel]
+                        }
+                        XCTAssertGreaterThan(component(6, 5, 2), component(6, 5, 1))
+                        XCTAssertGreaterThan(component(14, 11, 1), component(14, 11, 2))
                     }
                     return pixels
                 }
@@ -146,9 +156,6 @@ final class DisplayListGraphicsRendererTests: XCTestCase {
                                "Surface scene \(scene), scale \(scale)")
             }
         }
-        #else
-        throw XCTSkip("Metal is required for image readback")
-        #endif
     }
 
     func testRendererRecordsIntoTheSuppliedSurfaceWithoutMovingItsContents() throws {
@@ -366,16 +373,23 @@ final class DisplayListGraphicsRendererTests: XCTestCase {
     }
 
     func testTypedReplayPreservesPixelsWithClipsTransformsAndExpandedEffects() throws {
-        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
+        let device = try makeGraphicsTestDeviceContext()
         let queue = try XCTUnwrap(device.renderQueue())
-        func render(mode: Int, transform: CGAffineTransform, shadow: Bool, layerClip: Bool) throws -> [UInt8] {
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
+        func render(mode: Int, transform: CGAffineTransform, variant: Int, layerClip: Bool) throws -> [UInt8] {
             let buffer = try XCTUnwrap(queue.makeCommandBuffer())
             var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
                 environment: EnvironmentValues(), viewport: CGRect(x: 0, y: 0, width: 32, height: 32),
                 contentOffset: .zero, contentScaleFactor: 1, resolution: CGSize(width: 32, height: 32),
                 commandBuffer: buffer))
             context.clear(with: .white)
-            context.clip(to: Path(CGRect(x: 2, y: 2, width: 16, height: 24)))
+            let hard = variant == 3 || variant == 6
+            let style = FillStyle(antialiased: !hard)
+            let color = VUI.Color.red.opacity(variant == 2 ? 1 : variant == 5 ? 0.125 : 0.4)
+            if variant != 6 {
+                context.clip(to: Path(CGRect(x: 2, y: 2, width: 16, height: 24)))
+            }
             if layerClip {
                 context.clipToLayer { layer in
                     layer.addFilter(.shadow(color: .black, radius: 2, x: -20, y: 0))
@@ -383,8 +397,11 @@ final class DisplayListGraphicsRendererTests: XCTestCase {
                 }
             }
             context.concatenate(transform)
-            if shadow {
-                context.addFilter(.shadow(color: .black, radius: 3, x: -20, y: 0))
+            if variant != 0 {
+                let offset: CGFloat = variant == 4 ? 2.5 : -20
+                let radius: CGFloat = variant == 2 ? 0.75 : variant == 5 ? 5.5 : 3
+                context.addFilter(.shadow(color: .black, radius: radius,
+                                          x: offset, y: variant == 4 ? 1 : 0))
             }
             let rectangles = [CGRect(x: 4.25, y: 4, width: 6, height: 5),
                               CGRect(x: 16.5, y: 10, width: 8, height: 5),
@@ -394,33 +411,24 @@ final class DisplayListGraphicsRendererTests: XCTestCase {
             for rect in rectangles {
                 switch mode {
                 case 0:
-                    if shadow {
-                        context.fill(Path(rect), with: .color(.red.opacity(0.4)))
-                    } else {
-                        // Execute the original source/composition path even when
-                        // a later visibility gate would reject this geometry.
-                        let pass = try XCTUnwrap(context.beginRenderPass(enableStencil: true, enableMSAA: true))
-                        XCTAssertTrue(context.encodeStencilPathFillCommand(renderPass: pass, path: Path(rect)))
-                        context.encodeShadingBoxCommand(renderPass: pass, shading: .color(.red.opacity(0.4)),
-                            stencil: .testNonZero, blendState: .opaque, bounds: rect)
-                        pass.end()
-                        context.drawSource()
-                    }
+                    // Compare the two replay paths against the public fill.
+                    // A multisampled stencil uses a different edge rasterizer.
+                    context.fill(Path(rect), with: .color(color), style: style)
                 case 1:
                     list.appendShapeItem(path: Path(rect), role: .fill,
-                        style: VUI.Color.red.opacity(0.4), bounds: rect)
+                        style: color, bounds: rect, fillStyle: style)
                 default:
-                    recording.fill(Path(rect), with: .color(.red.opacity(0.4)))
+                    recording.fill(Path(rect), with: .color(color), style: style)
                 }
             }
             if mode == 1 { list.draw(in: context) }
             if mode == 2 { recording.recording!.moveContents().draw(in: context) }
+            context.finish()
             let completed = expectation(description: "GPU completed")
             buffer.addCompletedHandler { _ in completed.fulfill() }
             XCTAssertNoThrow(try buffer.commit())
             wait(for: [completed], timeout: 10)
-            let staging = try XCTUnwrap(device.makeCPUAccessible(texture: context.backdrop))
-            return Array(UnsafeRawBufferPointer(start: try XCTUnwrap(staging.contents()), count: 32 * 32 * 4))
+            return try readGraphicsRGBA8(context.backdrop, device: device)
         }
         let transforms = [CGAffineTransform.identity,
             CGAffineTransform(translationX: -16, y: 0),
@@ -428,12 +436,47 @@ final class DisplayListGraphicsRendererTests: XCTestCase {
             CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 30, ty: 0),
             CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 32, ty: 0),
             CGAffineTransform(a: 1, b: 0.25, c: -0.4, d: 1, tx: 8, ty: -4)]
-        for transform in transforms {
-            for shadow in [false, true] {
+        // The two replay paths must be identical, including mask samples
+        // outside the foreground. Check all three against independent images.
+        let packed = try XCTUnwrap(Data(base64Encoded: Self.shadowImages, options: .ignoreUnknownCharacters))
+        let stream = OutputStream.toMemory()
+        guard case .success = decompress(input: InputStream(data: packed), output: stream, algorithm: .zstd)
+        else { return XCTFail("Invalid rectangle shadow images") }
+        let data = try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
+        let stride = 32 * 32 * 4
+        XCTAssertEqual(data.count, transforms.count * 7 * 2 * stride)
+        let capture = ProcessInfo.processInfo.environment["VUI_RECTANGLE_SHADOW_CAPTURE_DIRECTORY"]
+        var offset = 0
+        for (index, transform) in transforms.enumerated() {
+            for variant in 0...6 {
                 for layerClip in [false, true] {
-                    let reference = try render(mode: 0, transform: transform, shadow: shadow, layerClip: layerClip)
-                    XCTAssertEqual(try render(mode: 1, transform: transform, shadow: shadow, layerClip: layerClip), reference)
-                    XCTAssertEqual(try render(mode: 2, transform: transform, shadow: shadow, layerClip: layerClip), reference)
+                    let label = "typed-\(index)-\(variant)-\(layerClip)"
+                    let expected = data.dropFirst(offset).prefix(stride)
+                    offset += stride
+                    var direct: [UInt8]?
+                    for mode in 0...2 {
+                        let pixels = try render(mode: mode, transform: transform,
+                                                variant: variant, layerClip: layerClip)
+                        XCTAssertEqual(pixels.count, stride, label)
+                        if let capture {
+                            let file = URL(fileURLWithPath: capture)
+                                .appendingPathComponent("\(label)-\(mode).rgba")
+                            try Data(pixels).write(to: file)
+                        }
+                        if let direct {
+                            XCTAssertTrue(direct == pixels, "Replay \(mode) differs for \(label)")
+                        } else {
+                            let peak = zip(pixels, expected).reduce(0) {
+                                max($0, abs(Int($1.0) - Int($1.1)))
+                            }
+                            XCTAssertLessThanOrEqual(peak, 2, label)
+                            if transform == CGAffineTransform(translationX: 32, y: 0), variant <= 1 {
+                                // Only the shadow can reach this destination.
+                                XCTAssertEqual(pixels.allSatisfy { $0 == 255 }, variant == 0, label)
+                            }
+                            direct = pixels
+                        }
+                    }
                 }
             }
         }
@@ -468,20 +511,47 @@ final class DisplayListGraphicsRendererTests: XCTestCase {
     }
 
     func testReplayDoesNotTreatUnenforcedLayerBoundsOrCopyBlendAsCoverage() throws {
-        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
+        let device = try makeGraphicsTestDeviceContext()
         let queue = try XCTUnwrap(device.renderQueue())
         let buffer = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
         var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
             environment: EnvironmentValues(), viewport: CGRect(x: 0, y: 0, width: 32, height: 32),
             contentOffset: .zero, contentScaleFactor: 1, resolution: CGSize(width: 32, height: 32),
             commandBuffer: buffer))
+        let red = VUI.Color(.sRGB, red: 1, green: 0, blue: 0, opacity: 0.4)
+        context.clear(with: .blue)
+        let afterClear = buffer.descriptors.count
         context.clipBoundingRect = CGRect(x: 0, y: 0, width: 8, height: 8)
-        context.fill(Path(CGRect(x: 20, y: 20, width: 4, height: 4)), with: .color(.red.opacity(0.4)))
-        XCTAssertGreaterThan(buffer.descriptors.count, 0)
-        let before = buffer.descriptors.count
+        context.fill(Path(CGRect(x: 20, y: 20, width: 4, height: 4)), with: .color(red))
+        XCTAssertGreaterThan(buffer.descriptors.count, afterClear)
+
+        // Source culling is disabled for copy, even though the rasterizer
+        // can discard an empty intersection without starting a new pass.
         context.blendMode = .copy
-        context.fill(Path(CGRect(x: 100, y: 100, width: 4, height: 4)), with: .color(.red))
-        XCTAssertGreaterThan(buffer.descriptors.count, before)
+        let outside = CGRect(x: 100, y: 100, width: 4, height: 4)
+        XCTAssertFalse(context.isSourceBoundsOutsideDestination(outside))
+        context.fill(Path(outside), with: .color(red))
+        context.fill(Path(CGRect(x: 31, y: 31, width: 4, height: 4)), with: .color(.clear))
+        context.finish()
+
+        let completed = expectation(description: "Copy frame completed")
+        buffer.addCompletedHandler { _ in completed.fulfill() }
+        XCTAssertNoThrow(try buffer.commit())
+        wait(for: [completed], timeout: 10)
+        let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
+        var expected = [UInt8]()
+        for y in 0..<32 {
+            for x in 0..<32 {
+                if x == 31 && y == 31 {
+                    expected += [0, 0, 0, 0]
+                } else if (20..<24).contains(x) && (20..<24).contains(y) {
+                    expected += [102, 0, 153, 255]
+                } else {
+                    expected += [0, 0, 255, 255]
+                }
+            }
+        }
+        XCTAssertEqual(pixels, expected)
     }
 
     func testOffscreenTextBackgroundPreservesInkAndFrameBoundsBookkeeping() throws {
@@ -1116,4 +1186,138 @@ private final class TextRendererTestBox: TextRendererBoxBase {
     override var displayPadding: EdgeInsets {
         EdgeInsets(top: 5, leading: 7, bottom: 7, trailing: 11)
     }
+}
+
+private extension DisplayListGraphicsRendererTests {
+    // RGBA8 in transform, variant and layer-clip order.
+    static let shadowImages = """
+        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
+        """
 }

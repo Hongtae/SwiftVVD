@@ -54,7 +54,83 @@ final class GraphicsContextSolidColorTransportTests: XCTestCase {
                                    count: count).map { Float($0) / 255 }
     }
 
+    func testRoundedPaintPreservesNonfiniteComponentsAndLinearTransfer() throws {
+        let device = try makeGraphicsTestDeviceContext()
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "rounded_color_transport", withExtension: "zst"))
+        let output = OutputStream.toMemory()
+        let input = try XCTUnwrap(InputStream(url: url))
+        guard case .success = decompress(input: input, output: output, algorithm: .zstd) else {
+            return XCTFail("Unable to decode color transport fixtures")
+        }
+        let bank = try XCTUnwrap(output.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
+        let path = Path(roundedRect: CGRect(x: 3.25, y: 4.5, width: 21.5, height: 19.25), cornerRadius: 3.5)
+        let reds: [Double] = [2, .nan, .infinity, -.infinity, -.nan, 0.75]
+        let count = 32 * 32 * 4
+        guard bank.count == reds.count * count * 3 else { return XCTFail("Invalid color fixture size") }
+        var offset = 0
+        for (index, red) in reds.enumerated() {
+            for format in [PixelFormat.rgba8Unorm, .rgba16Float] {
+                let floating = format == .rgba16Float
+                let bytes = floating ? count * 2 : count
+                let expected = bank[offset..<(offset + bytes)].withUnsafeBytes { raw -> [Float] in
+                    if floating {
+                        return (0..<count).map { index in
+                            let bits = raw.loadUnaligned(fromByteOffset: index * 2, as: UInt16.self)
+                            return Float(Float16(bitPattern: UInt16(littleEndian: bits)))
+                        }
+                    }
+                    return raw.map { Float($0) / 255 }
+                }
+                offset += bytes
+                for recorded in [false, true] {
+                    let pixels = try render(format: format, recorded: recorded, device: device) { context in
+                        context.fill(path, with: .color(.sRGBLinear, red: red, green: 0, blue: 0, opacity: 1))
+                    }
+                    let key = "\(index)-\(format)-\(recorded)"
+                    if let path = ProcessInfo.processInfo.environment["VUI_ROUNDED_COLOR_CAPTURE_DIRECTORY"] {
+                        let file = URL(fileURLWithPath: path).appendingPathComponent("\(key).raw")
+                        try pixels.withUnsafeBytes { try Data($0).write(to: file) }
+                    }
+                    XCTAssertEqual(pixels.count, count, key)
+                    let first = expected.indices.first { i in
+                        expected[i].isNaN ? !pixels[i].isNaN : expected[i] != pixels[i]
+                    }
+                    if let first {
+                        XCTFail("\(key) component \(first) got \(pixels[first]), expected \(expected[first])")
+                    }
+                }
+            }
+        }
+    }
+
     func testPreparedConstantsRetainNonfiniteAndHalfValues() {
+        let viewport = CGRect(x: 0, y: 0, width: 32, height: 32)
+        let context = GraphicsContext(recording: RBDisplayList(viewport: viewport),
+            environment: .init(),
+            inputs: .init(sceneResources: SceneResources(), viewport: viewport,
+                          contentScaleFactor: 1, resourceCommandQueue: nil))
+        // Only replacement into an sRGB byte attachment stores alpha up front.
+        for target: PixelFormat? in [nil, .rgba16Float, .rgba8Unorm,
+                                    .rgba8Unorm_srgb, .bgra8Unorm_srgb] {
+            let storesAlpha = target == .rgba8Unorm_srgb || target == .bgra8Unorm_srgb
+            let values: [(Float, Float)] = [
+                (-0.0, -0.0), (0.25, 64 / 255), (0.5, 128 / 255), (0.75, 191 / 255),
+                (1, 1), (.infinity, .infinity), (.nan, .nan)
+            ]
+            for (alpha, stored) in values {
+                let vertices = context.solidColorVertices((0.125, 0.25, 0.5, alpha),
+                    bounds: nil, opaqueTarget: target)
+                let expected = storesAlpha ? stored : alpha
+                XCTAssertEqual(vertices.count, 6)
+                for vertex in vertices {
+                    XCTAssertEqual(vertex.color.0, 0.125)
+                    XCTAssertEqual(vertex.color.1, 0.25)
+                    XCTAssertEqual(vertex.color.2, 0.5)
+                    XCTAssertEqual(vertex.color.3.bitPattern, expected.bitPattern)
+                }
+            }
+        }
+
         let cases: [(SIMD4<Float>, RBColorSpace, SIMD4<Float>)] = [
             (SIMD4(.nan, .nan, .nan, 1), .sRGB, SIMD4(.nan, .nan, .nan, 1)),
             (SIMD4(.infinity, .infinity, .infinity, 1), .sRGB,

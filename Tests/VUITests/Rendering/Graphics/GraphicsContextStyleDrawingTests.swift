@@ -15,9 +15,8 @@ final class GraphicsContextStyleDrawingTests: XCTestCase {
     override func setUpWithError() throws { device = try makeGraphicsTestDeviceContext() }
     override func tearDownWithError() throws { retainedDeviceResources = nil; device = nil }
 
-    private func render(_ kind: Int, resolved: Bool, filter: Int, recorded: Bool,
-                        mode: GraphicsContext.BlendMode = .normal, background: Bool = false,
-                        radius: CGFloat = 1) throws -> [UInt8] {
+    private func render(recorded: Bool, clampsRGBToAlpha: Bool = true,
+                        paint: (inout GraphicsContext) -> Void) throws -> [UInt8] {
         let queue = try XCTUnwrap(device.renderQueue())
         let commands = try XCTUnwrap(queue.makeCommandBuffer())
         let size = CGSize(width: 16, height: 16)
@@ -26,6 +25,23 @@ final class GraphicsContextStyleDrawingTests: XCTestCase {
             contentScaleFactor: 1, resolution: size, commandBuffer: commands))
         retainedDeviceResources = context.deviceResources
         context.clear(with: .clear)
+        if recorded {
+            var recorder = context.recordingContext(size: size)
+            paint(&recorder)
+            recorder.recording!.moveContents().draw(in: context)
+        } else {
+            paint(&context)
+        }
+        let done = expectation(description: "style drawing readback")
+        commands.addCompletedHandler { _ in done.fulfill() }
+        XCTAssertNoThrow(try commands.commit())
+        wait(for: [done], timeout: 10)
+        return try readGraphicsRGBA8(context.backdrop, device: device, clampsRGBToAlpha: clampsRGBToAlpha)
+    }
+
+    private func render(_ kind: Int, resolved: Bool, filter: Int, recorded: Bool,
+                        mode: GraphicsContext.BlendMode = .normal, background: Bool = false,
+                        radius: CGFloat = 1) throws -> [UInt8] {
         func paint(_ context: inout GraphicsContext) {
             if background {
                 context.fill(Path(CGRect(x: 0, y: 0, width: 16, height: 16)),
@@ -87,18 +103,7 @@ final class GraphicsContextStyleDrawingTests: XCTestCase {
                 with: resolved ? context.resolve(input) : input,
                 style: FillStyle(antialiased: false))
         }
-        if recorded {
-            var recorder = context.recordingContext(size: size)
-            paint(&recorder)
-            recorder.recording!.moveContents().draw(in: context)
-        } else {
-            paint(&context)
-        }
-        let done = expectation(description: "style drawing readback")
-        commands.addCompletedHandler { _ in done.fulfill() }
-        XCTAssertNoThrow(try commands.commit())
-        wait(for: [done], timeout: 10)
-        let result = try readGraphicsRGBA8(context.backdrop, device: device)
+        let result = try render(recorded: recorded, paint: paint)
         if let directory = ProcessInfo.processInfo.environment["VUI_STYLE_CAPTURE_DIRECTORY"] {
             try Data(result).write(to: URL(fileURLWithPath: directory)
                 .appendingPathComponent("effects-\(kind)-\(Int(radius))-\(filter)-\(resolved)-\(recorded).rgba"))
@@ -125,6 +130,82 @@ final class GraphicsContextStyleDrawingTests: XCTestCase {
                     }
                 }
             }
+        }
+    }
+
+    private func drawStyle(_ context: inout GraphicsContext,
+                           kind: Int, resolved: Bool, gain: Float, opacity: Double, outer: Double) {
+        let red = VUI.Color(.sRGB, red: 1, green: 0, blue: 0)
+        let blue = VUI.Color(.sRGB, red: 0, green: 0, blue: 1)
+        let style: AnyShapeStyle
+        switch kind {
+        case 0:
+            style = AnyShapeStyle(AnyShapeStyle(red).opacity(opacity))
+        case 1:
+            style = AnyShapeStyle(red.opacity(opacity))
+        case 2:
+            let gradient = LinearGradient(colors: [red, red], startPoint: .leading, endPoint: .trailing)
+            style = AnyShapeStyle(gradient.opacity(opacity))
+        case 3:
+            let gradient = LinearGradient(colors: [red, blue], startPoint: .leading, endPoint: .trailing)
+            style = AnyShapeStyle(gradient.opacity(opacity))
+        case 4:
+            let gradient = LinearGradient(colors: [red, red.opacity(0.25)],
+                                          startPoint: .leading, endPoint: .trailing)
+            style = AnyShapeStyle(gradient.opacity(opacity))
+        default:
+            style = AnyShapeStyle(red)
+        }
+        context.opacity = kind == 5 ? outer * opacity : outer
+        var matrix = ColorMatrix()
+        matrix.a4 = gain
+        context.addFilter(.colorMatrix(matrix))
+        let input = GraphicsContext.Shading.style(style)
+        context.fill(Path(CGRect(x: 4, y: 4, width: 8, height: 8)),
+                     with: resolved ? context.resolve(input) : input,
+                     style: FillStyle(antialiased: false))
+    }
+
+    func testStyleOpacityMultipliesTheFilteredPaintBeforeStorage() throws {
+        let input = try XCTUnwrap(Data(base64Encoded: styleOpacityReference))
+        let stream = OutputStream.toMemory()
+        guard case .success = decompress(input: InputStream(data: input), output: stream, algorithm: .zstd) else {
+            return XCTFail("Invalid style opacity reference")
+        }
+        let reference = try XCTUnwrap(stream.property(forKey: .dataWrittenToMemoryStreamKey) as? Data)
+        guard reference.count == 360 * 2 * 1024 else { return XCTFail("Incomplete style images") }
+        let directory = ProcessInfo.processInfo.environment["VUI_STYLE_OPACITY_CAPTURE_DIRECTORY"]
+        let gains: [Float] = [0.5, 1, 1.5, 2, 4]
+        let opacities = [0.25, 0.5, 0.75]
+        // The two complete reference images for each scene are adjacent.
+        for scene in 0..<360 {
+            let kind = scene / 60
+            let resolved = (scene / 30) % 2 == 1
+            let outer = (scene / 15) % 2 == 0 ? 0.5 : 1.0
+            let opacity = opacities[(scene / 5) % 3]
+            let gain = gains[scene % 5]
+            func image(recorded: Bool) throws -> [UInt8] {
+                let pixels = try render(recorded: recorded, clampsRGBToAlpha: false) {
+                    drawStyle(&$0, kind: kind, resolved: resolved,
+                              gain: gain, opacity: opacity, outer: outer)
+                }
+                XCTAssertEqual(pixels.count, 1024)
+                for build in 0..<2 {
+                    let offset = (scene * 2 + build) * 1024
+                    let expected = reference[offset..<(offset + 1024)]
+                    let peak = zip(pixels, expected).map { abs(Int($0) - Int($1)) }.max()!
+                    XCTAssertLessThanOrEqual(peak, 1, "Style scene \(scene), replay \(recorded)")
+                }
+                if let directory {
+                    let url = URL(fileURLWithPath: directory)
+                        .appendingPathComponent("\(scene)-\(recorded).rgba")
+                    try Data(pixels).write(to: url)
+                }
+                return pixels
+            }
+            let direct = try image(recorded: false)
+            let replay = try image(recorded: true)
+            XCTAssertEqual(direct, replay, "Style scene \(scene)")
         }
     }
 
@@ -392,3 +473,44 @@ final class GraphicsContextStyleDrawingTests: XCTestCase {
     }
 
 }
+
+private let styleOpacityReference = """
+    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\
+    7T4ghwYVAAE=
+    """

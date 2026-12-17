@@ -29,16 +29,29 @@ extension GraphicsContext {
             drawBackdrop(color, coverage: .fill(path, style), bounds: path.boundingBoxOfPath)
             return
         }
-        if storage.state.pointee.style is RBDisplayList.ColorMatrixStyle,
-           RBCoverage.Primitive(path: path) != nil,
-           case .color? = shading.singleProperty,
-           drawWithPreparedStyle(includingColorMatrix: true, content: {
-               $0.fill(path, with: shading, style: style)
-           }) { return }
+        if let filter = storage.state.pointee.style,
+           filter is RBDisplayList.ColorMatrixStyle || filter is RBDisplayList.CustomEffectStyle,
+           RBCoverage.Primitive(path: path) != nil, case .color? = shading.singleProperty {
+            // A sampled effect owns the input bounds for its layer and
+            // position globals. A supplied matrix chain also needs the
+            // complete input before the receiver selects its working format.
+            let matrix = filter is RBDisplayList.ColorMatrixStyle
+            let effect = filter as? RBDisplayList.CustomEffectStyle
+            let prepare = blendMode == .normal &&
+                (effect?.canPrepareEffect == true || matrix && drawingBackend.usesSuppliedColorFormat)
+            if drawWithPreparedStyle(includingColorMatrix: matrix,
+                                     preparesFilteredPaint: prepare,
+                                     content: { $0.drawPreparedFill(path, shading: shading, style: style) }) {
+                return
+            }
+        }
+        let image = RBFill.Image.recording(shading)
+        if let image, drawWithTiledImageFilter(image, content: {
+            $0.drawPreparedFill(path, shading: shading, style: style)
+        }) { return }
         if drawCustomRoot(path, shading: shading, style: style) { return }
         if drawPathRoot(path, shading: shading, style: style) { return }
-        if let paint = RBFill.Image.recording(shading),
-           drawImageRoot(path, paint: paint, style: style) { return }
+        if let image, drawImageRoot(path, paint: image, style: style) { return }
         if drawClippedCustomFill(path, shading: shading, style: style) { return }
         if drawThresholdLayer(path, shading: shading, fillStyle: style) { return }
         finish()
@@ -56,6 +69,20 @@ extension GraphicsContext {
                 output.fill(path, with: paint, style: style)
             }
         }) { return }
+        // The direct analytic group cannot represent a captured mask or
+        // a hard subpixel edge. Prepare both paints before applying the
+        // captured clip and keep the unmasked smooth path independent.
+        if !drawingBackend.hasExtendedFilterInput,
+           let shadow = storage.state.pointee.style as? RBDisplayList.ShadowStyle,
+           shadow.next == nil, shadow.options.isEmpty, shadow.filterOptions.isEmpty,
+           shadow.blendMode == .normal, shadow.radius.isFinite, shadow.radius > 0,
+           shadow.clip != nil || !style.isAntialiased,
+           shadow.clip?.canReceivePrimitiveShadow != false,
+           storage.state.pointee.clip == nil, blendMode == .normal, opacity == 1,
+           case .rect = path.storage, !style.isEOFilled, case .color? = shading.singleProperty,
+           drawWithPreparedStyle(preparesFilteredPaint: true, content: {
+               $0.drawPreparedFill(path, shading: shading, style: style)
+           }) { return }
         if drawSampledPrimitiveShadow(path, shading: shading, style: style) { return }
         let shadowPrimitive = analyticShadowPrimitive(path, shading: shading, style: style)
         if let shadowPrimitive, let shadow = storage.state.pointee.style as? RBDisplayList.ShadowStyle,
@@ -124,7 +151,18 @@ extension GraphicsContext {
         }
 
         if drawHardShaderEllipse(path, shading: shading, style: style) { return }
-        drawPathCoverage(path, shading: shading, style: style)
+        // Path fallback stores a separate source before composition. Match
+        // the task renderer's order so the store cannot clip an amplified
+        // paint alpha before applying the item's opacity.
+        if storage.state.pointee.style == nil, blendMode == .normal,
+           opacity > 0, opacity < 1, case let .resolved(resolved) = shading.storage,
+           let paint = resolved.applyingFillOpacity(Float16(opacity)) {
+            var drawing = self
+            drawing.opacity = 1
+            drawing.drawPathCoverage(path, shading: Shading(storage: .resolved(paint)), style: style)
+        } else {
+            drawPathCoverage(path, shading: shading, style: style)
+        }
     }
 
     private func drawClippedCustomFill(_ path: Path, shading: Shading, style: FillStyle) -> Bool {
@@ -566,7 +604,30 @@ extension GraphicsContext {
         let isAntialiased = self.environment.disableMSAA == false && style.isAntialiased
         let resolved = resolvedShading ?? resolvedDrawingShading(shading, bounds: path.boundingBoxOfPath)
         let prepared = prepareShadingForDrawing(resolved, bounds: path.boundingBoxOfPath)
-        if let renderPass = self.beginRenderPass(enableStencil: true, enableMSAA: isAntialiased) {
+        let resolvesMesh: Bool = switch prepared.shading.singleProperty {
+        case .meshGradient, .resolved(.meshGradient):
+            isAntialiased && (colorFormat == .rgba8Unorm || colorFormat == .bgra8Unorm)
+        default:
+            false
+        }
+        let target: Texture
+        if resolvesMesh {
+            // Keep fractional mesh coverage until all samples have been
+            // averaged. A fixed-point resolve can truncate half coverage.
+            guard let floating = sourceTexture.device.makeTexture(descriptor: TextureDescriptor(
+                textureType: .type2D, pixelFormat: .rgba16Float,
+                width: sourceTexture.width, height: sourceTexture.height,
+                usage: [.renderTarget, .sampled])) else {
+                contentBoundsState.hasFailedPaint = true
+                return
+            }
+            target = floating
+        } else {
+            target = sourceTexture
+        }
+        if let renderPass = beginRenderPass(enableStencil: true,
+                                            enableMSAA: isAntialiased,
+                                            target: target) {
             let encoded = if let geometry {
                 drawingBackend.encodeStencilPathFillCommand(renderPass: renderPass,
                                                             geometry: geometry)
@@ -603,8 +664,26 @@ extension GraphicsContext {
                     renderPass.end()
                     return
                 }
-                guard drawingBackend.endSourcePass(renderPass, scissor: sourceScissorRect,
-                                                   target: sourceTexture) else { return }
+                if resolvesMesh {
+                    renderPass.end()
+                    // The copy owns the normalized store and the source
+                    // scissor. No destination color participates in the copy.
+                    guard let copy = beginRenderPass(enableStencil: false) else {
+                        contentBoundsState.hasFailedPaint = true
+                        return
+                    }
+                    let copied = drawingBackend.encodeBlendTexturesCommand(renderPass: copy,
+                        source: target, backdrop: target, textureFrame: viewport,
+                        blendMode: .copy, color: .white)
+                    copy.end()
+                    guard copied else {
+                        contentBoundsState.hasFailedPaint = true
+                        return
+                    }
+                } else {
+                    guard drawingBackend.endSourcePass(renderPass, scissor: sourceScissorRect,
+                                                       target: target) else { return }
+                }
                 var destination = self
                 if case .resolved(.fillColor) = resolved.storage, case .rect = path.storage,
                    storage.state.pointee.style == nil, let clip = storage.state.pointee.clip {
@@ -685,5 +764,29 @@ extension GraphicsContext {
                                  baseInstance: 0)
         return drawingBackend.endSourcePass(pass, scissor: sourceScissorRect,
                                             target: sourceTexture) ? .encoded : .failed
+    }
+}
+
+private extension GraphicsContext.ResolvedShading {
+    func applyingFillOpacity(_ opacity: Float16) -> Self? {
+        func adjusted(_ gradient: ResolvedGradient) -> ResolvedGradient {
+            var gradient = gradient
+            for index in gradient.stops.indices {
+                let alpha = gradient.stops[index].color.opacity
+                gradient.stops[index].color.opacity = Float(Float16(alpha) * opacity)
+            }
+            return gradient
+        }
+        switch self {
+        case var .fillColor(paint):
+            paint.value.components.w = Float(Float16(paint.value.components.w) * opacity)
+            return .fillColor(paint)
+        case let .gradient(gradient, geometry, options):
+            return .gradient(adjusted(gradient), geometry, options)
+        case let .fillGradient(gradient, geometry, options):
+            return .fillGradient(adjusted(gradient), geometry, options)
+        default:
+            return nil
+        }
     }
 }

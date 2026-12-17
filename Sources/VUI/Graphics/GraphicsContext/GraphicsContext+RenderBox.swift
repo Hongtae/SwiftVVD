@@ -25,8 +25,6 @@ extension GraphicsContext {
               RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
               blendMode == .normal, !drawingBackend.copiesLayerContents,
               !drawingBackend.discardsColor else { return .rejected }
-        // Consumed color Styles retain a per-command target transition. Batch
-        // promotion here would change the precision of preceding commands.
         let profiledSource = sourceProfile.map { $0.rawValue != 0 } == true
         let singleColorSource = (profiledSource || fromSingleColorFunctionSource) && layer.permitsSingleColorFunctionSource
         let target = renderTargets.backdrop
@@ -35,8 +33,13 @@ extension GraphicsContext {
         let fixedGradientPlane = drawingBackend.usesSuppliedColorFormat &&
             [.bgra8Unorm, .rgba8Unorm].contains(target.pixelFormat) &&
             (layer.singleItem as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Gradient>)?.coverage.kind == 1
-        guard singleColorSource || fixedGradientPlane ||
-              !layer.linkedItems.contains(where: { $0.recording?.preservesColorFunctionRange == true })
+        // A prepared Surface selects its adaptive attachment from the
+        // entire layer. Earlier paint must reach the same precision before
+        // any part of the layer is encoded.
+        let extendedLayer = !drawingBackend.usesSuppliedColorFormat &&
+            (layer.colorInfo?.flags ?? 0) & 2 != 0
+        guard singleColorSource || fixedGradientPlane || extendedLayer ||
+              !layer.linkedItems.contains(where: { $0.requiresCommandColorRange })
         else { return .rejected }
         let receiving = CGRect(x: Int(viewport.minX), y: Int(viewport.minY),
                                width: Int(viewport.width), height: Int(viewport.height))
@@ -216,7 +219,7 @@ extension GraphicsContext {
            colorStyle.next == nil || colorStyle.canPrepareBrightnessContrastChain,
            let function = colorStyle.colorMatrixFunction,
            builder.canApplyColorFunction(function, style: colorStyle, to: item),
-           drawWithPreparedStyle(preparesCustomColor: true, content: {
+           drawWithPreparedStyle(preparesFilteredPaint: true, content: {
                $0.drawPreparedFill(path, shading: shading, style: style)
            }) { return true }
         return drawPreparedItem(item) {
@@ -229,8 +232,7 @@ extension GraphicsContext {
         let custom: Bool
         if case .resolved(.shader) = shading.storage { custom = true }
         else { custom = false }
-        if !custom, storage.state.pointee.clip != nil,
-           !storage.state.pointee.clip!.isRectangular { return false }
+        let hasNonrectangularClip = storage.state.pointee.clip?.isRectangular == false
         var state = DrawingState(self)
         state.transform = .identity
         state.opacity = 1
@@ -246,20 +248,34 @@ extension GraphicsContext {
         }
         let item = RBDisplayList.Item.make(recording: recording,
             using: storage.destinationList.builder.heap, source: storage.shared.shape)
-        if let value = item as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color> {
-            if value.coverage.kind == 0 { return true }
-        } else if let value = item as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Gradient> {
-            if value.coverage.kind == 0 { return true }
-        } else {
-            guard item is RBDisplayList.GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color> ||
-                  item is RBDisplayList.GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Gradient> ||
-                  item is RBDisplayList.GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Custom> ||
-                  item is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Custom> else { return false }
+        let image = item as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Image>
+        let color = item as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Color>
+        let gradient = item as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Gradient>
+        let solid = color != nil ||
+            item is RBDisplayList.GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color>
+        guard solid || image != nil || gradient != nil ||
+            item is RBDisplayList.GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Gradient> ||
+            item is RBDisplayList.GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Custom> ||
+            item is RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Custom> else { return false }
+        if hasNonrectangularClip, !custom, image == nil, !solid { return false }
+        if (image?.coverage.kind ?? color?.coverage.kind ?? gradient?.coverage.kind) == 0 { return true }
+
+        // Preserve the resolved paint. The new context owns the Style and
+        // reconstructs the original stroke geometry in its own shape buffer.
+        func draw(_ context: GraphicsContext, _ paint: Shading) {
+            context.stroke(path, with: paint, style: style, isAntialiased: isAntialiased,
+                           primitiveIsAntialiased: primitiveIsAntialiased, preparesShading: false)
+        }
+        if solid, blendMode == .normal,
+           drawWithSolidColorFunctions(path: path, shading: shading, bounds: bounds,
+                                      content: { context, paint, _ in draw(context, paint) }) { return true }
+        if let image, drawWithTiledImageFilter(image.fill, content: { draw($0, shading) }) {
+            return true
         }
         var receiver = self
         if blendMode != .normal,
            storage.state.pointee.clip == nil || storage.state.pointee.clip!.isRectangular ||
-            custom && blendMode == .copy {
+            item.hasTiledImagePaint || custom && blendMode == .copy {
             // The Item owns this blend while the receiver submits it once.
             receiver.blendMode = .normal
         }
@@ -333,10 +349,11 @@ extension GraphicsContext {
         let isImageOrGradient = item is RBDisplayList.GenericItem<RBCoverage.Path, RBFill.Image> ||
             item is RBDisplayList.GenericItem<RBCoverage.Path, RBFill.Gradient>
         guard isImageOrGradient || item is RBDisplayList.GenericItem<RBCoverage.Path, RBFill.Color> else { return false }
-        guard isImageOrGradient && (storage.state.pointee.clip?.isRectangular ?? true) ||
+        guard item.hasTiledImagePaint ||
+            isImageOrGradient && (storage.state.pointee.clip?.isRectangular ?? true) ||
             item.canReceivePath(clip: storage.state.pointee.clip, transform: transform) else { return false }
         var receiver = self
-        if blendMode != .normal, storage.state.pointee.clip == nil {
+        if blendMode != .normal, storage.state.pointee.clip == nil || item.hasTiledImagePaint {
             // The Item already owns the blend. Submit it to the same ordinary
             // root receiver used by recorded commands without applying it twice.
             receiver.blendMode = .normal
@@ -368,10 +385,16 @@ extension GraphicsContext {
                 recordContentBounds(path.boundingBoxOfPath, transparent: item.paintAlpha * Float16(opacity) == 0)
             }
         }
-        guard var coverage = RBCoverage.Primitive(path: path),
-              case let .color(color)? = shading.singleProperty else { return false }
+        guard var coverage = RBCoverage.Primitive(path: path) else { return false }
         coverage.mode = style.isAntialiased ? 0 : 1
-        let paint = RecordedColor(color.resolveHDR(in: environment))
+        let paint: RecordedColor
+        if case let .resolved(.fillColor(value)) = shading.storage {
+            paint = value.value
+        } else if case let .color(color)? = shading.singleProperty {
+            paint = RecordedColor(color.resolveHDR(in: environment))
+        } else {
+            return false
+        }
         let item = RBDisplayList.GenericItem(coverage: coverage, fill: RBFill.Color(value: paint),
                                              transform: .identity, clip: nil)
         var receiver = self
@@ -396,7 +419,8 @@ extension GraphicsContext {
         layer.appendItem(item)
         var receiver = self
         let clip = storage.state.pointee.clip
-        if blendMode != .normal, clip == nil || blendMode == .difference && clip?.isRectangular == true,
+        if blendMode != .normal, clip == nil || item.hasTiledImagePaint ||
+            blendMode == .difference && clip?.isRectangular == true,
            opacity.isFinite, (0...1).contains(opacity) {
             // Blend the image sample with its draw opacity before storing color.
             // An intermediate normalized texture would quantize the sample first.

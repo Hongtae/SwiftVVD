@@ -52,9 +52,10 @@ extension GraphicsContext {
     }
 
     func drawWithSolidColorFunctions(
-        path: Path, shading: Shading, content: (GraphicsContext, Shading, SourceCoverage?) -> Void
+        path: Path, shading: Shading, bounds sourceBounds: CGRect? = nil,
+        content: (GraphicsContext, Shading, SourceCoverage?) -> Void
     ) -> Bool {
-        guard case .rect = path.storage,
+        guard RBCoverage.Primitive(path: path) != nil,
               Float16(opacity) == 1, let first = storage.state.pointee.style,
               blendMode == .normal || blendMode == .copy && first.next == nil,
               case let .color(color)? = shading.singleProperty else { return false }
@@ -62,7 +63,7 @@ extension GraphicsContext {
         var transparentInput = paint.value.components.w == 0
         var remaining: RBDisplayList.Style? = first
         var bounds = deviceClipBoundingRect
-        let paintBounds = path.boundingBoxOfPath.applying(transform)
+        let paintBounds = (sourceBounds ?? path.boundingBoxOfPath).applying(transform)
         func coversInput(_ style: RBDisplayList.Style) -> Bool {
             if style.clipBoundingRect.contains(paintBounds) { return true }
             // A blur requests only its input region. A clip-free color
@@ -89,7 +90,7 @@ extension GraphicsContext {
         }
         guard remaining !== first else { return false }
         if transparentInput && remaining == nil && blendMode.mayDiscardAlpha {
-            recordContentBounds(path.boundingBoxOfPath, transparent: true)
+            recordContentBounds(sourceBounds ?? path.boundingBoxOfPath, transparent: true)
             return true
         }
         guard preserveColorFunctionRange(paint.value) else { return true }
@@ -596,7 +597,8 @@ extension GraphicsContext {
             return encodeDrawCommand(renderPass: renderPass, shader: .solidColor,
                 stencil: stencil,
                 vertices: solidColorVertices((color.x, color.y, color.z, color.w),
-                                             bounds: solidColorBounds),
+                    bounds: solidColorBounds,
+                    opaqueTarget: blendState == .opaque ? renderPass.colorFormat : nil),
                 texture: nil, blendState: blendState)
         case let .tiledImage(image, origin, sourceRect, scale):
             return encodeRepeatedImage(renderPass: renderPass, image: image, origin: origin,

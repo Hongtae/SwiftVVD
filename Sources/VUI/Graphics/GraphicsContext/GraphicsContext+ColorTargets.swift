@@ -22,14 +22,13 @@ extension GraphicsContext {
     }
 
     func preserveColorFunctionRange(_ color: RecordedColor?) -> Bool {
-        // Nonfinite paint is prepared in the receiving color space. Normalized
-        // storage converts the source before blending with the backdrop.
-        if drawingBackend.usesSuppliedColorFormat, let color,
-           color.components.indices.contains(where: { !color.components[$0].isFinite }) {
-            return true
-        }
-        if !drawingBackend.usesSuppliedColorFormat, let color,
-           color.components.indices.allSatisfy({ color.components[$0].isFinite }) {
+        // The receiving attachment owns the precision of a resolved
+        // color. Keep its format through straight and premultiplied color
+        // functions, including extended and nonfinite components.
+        if drawingBackend.usesSuppliedColorFormat, let color {
+            if colorFormat == .bgra8Unorm || colorFormat == .rgba8Unorm ||
+                color.components.indices.contains(where: { !color.components[$0].isFinite }) { return true }
+        } else if let color, color.components.indices.allSatisfy({ color.components[$0].isFinite }) {
             var info = RBColorInfo()
             info.color(color)
             if info.flags & 2 == 0 { return true }

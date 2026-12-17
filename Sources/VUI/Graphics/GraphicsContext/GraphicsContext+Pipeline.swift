@@ -15,9 +15,10 @@ extension GraphicsContext {
               userToDeviceScale: userToDeviceScale)
     }
 
-    func beginRenderPass(enableStencil: Bool, enableMSAA: Bool = false) -> RenderCommandPass? {
+    func beginRenderPass(enableStencil: Bool, enableMSAA: Bool = false,
+                         target: Texture? = nil) -> RenderCommandPass? {
         let pass = beginRenderPass(viewport: self.viewport,
-                                   renderTarget: self.renderTargets.source,
+                                   renderTarget: target ?? renderTargets.source,
                                    loadAction: .clear,
                                    clearColor: .clear,
                                    useStencil: enableStencil,
