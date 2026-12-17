@@ -36,6 +36,8 @@ extension RBRenderFrame {
         let argumentBuffers: [Int: CustomBufferOperand]
         let vertex: CustomBufferOperand
         let geometry: (binding: Int, buffer: CustomBufferOperand)?
+        let centers: CustomBufferOperand?
+        let rasterInputs: RBCustomPlaneDraw.Inputs
         let outputOrigin: CustomBufferOperand?
         let opacity: CustomBufferOperand?
         let imageTextureIDs: [UInt32]
@@ -348,6 +350,10 @@ extension RBRenderFrame {
                 }
                 let geometry: (binding: Int, buffer: CustomBufferOperand)?
                 let entry = try ShaderLibrary.Storage.entryPoint(named: function.info.name, in: interface.shader)
+                let usesPosition = entry.inputAttributes.contains {
+                    let attribute = interface.shader.inputAttributes[$0]
+                    return attribute.location == 2 && attribute.type == .float2
+                }
                 if var primitiveCoverage {
                     if !taskMasked, primitiveCoverage.count == 3, primitiveCoverage[1].x == 3 {
                         // An unprepared capsule uses its varying. Supply a valid
@@ -356,10 +362,7 @@ extension RBRenderFrame {
                         primitiveCoverage.append(.zero)
                     }
                     geometry = (1, try primitiveCoverage.withUnsafeBytes { try customBuffer($0, arena: uploadBufferArena) })
-                } else if entry.inputAttributes.contains(where: {
-                    let attribute = interface.shader.inputAttributes[$0]
-                    return attribute.location == 2 && attribute.type == .float2
-                }) {
+                } else if usesPosition {
                     guard let drawingContext, drawingContext.vectors.count == 8 else {
                         throw ShaderLibrary.BackendError.invalidDrawingContext
                     }
@@ -367,6 +370,27 @@ extension RBRenderFrame {
                     geometry = (0, try position.withUnsafeBytes { try customBuffer($0, arena: uploadBufferArena) })
                 } else {
                     geometry = nil
+                }
+                // The fragment may consume the paint position, a hard
+                // stroke distance, or both. Keep their coordinates separate.
+                var inputs: RBCustomPlaneDraw.Inputs = []
+                if usesPosition, function.supportsPositionCenters(shader: interface.shader) {
+                    inputs.insert(.position)
+                }
+                if let coverage = primitiveCoverage, coverage[1].x == 2,
+                   coverage[1].y == 1, coverage[1].z > 0 {
+                    inputs.insert(.coverage)
+                }
+                var centers: CustomBufferOperand?
+                var rasterInputs: RBCustomPlaneDraw.Inputs = []
+                if let viewport = rasterViewport ?? taskViewport ?? renderPass?.viewport,
+                   let sampled = RBCustomPlaneDraw.centers(
+                       vertices: vertices, viewport: viewport,
+                       transform: drawingContext?.vectors ?? [],
+                       usesVertexPaint: primitiveCoverage != nil || taskPass?.depthFormat.isDepthFormat == true,
+                       inputs: inputs) {
+                    rasterInputs = sampled.inputs
+                    centers = try sampled.words.withUnsafeBytes { try customBuffer($0, arena: uploadBufferArena) }
                 }
                 let outputOrigin: CustomBufferOperand?
                 if dithersColor {
@@ -381,6 +405,7 @@ extension RBRenderFrame {
                 return PreparedCustomShader(functionID: self.functionID(function),
                     pushConstants: arguments.pushConstants, pushConstantLayouts: arguments.pushConstantLayouts,
                     argumentBuffers: buffers, vertex: vertex, geometry: geometry,
+                    centers: centers, rasterInputs: rasterInputs,
                     outputOrigin: outputOrigin, opacity: opacity, imageTextureIDs: imageTextureIDs,
                     sourceTextureID: request.sourceResource.map { self.textureID($0) })
             } catch {
@@ -415,6 +440,7 @@ extension RBRenderFrame {
         let frameID = self.frameID
         let age = self.age
         let kind = primitiveCoverage.map { $0[1].x }
+        let rasterInputs = prepared?.rasterInputs ?? []
         func pipeline(for id: UInt32, in state: RBRenderQueue.EncoderState, pass: RenderCommandPass)
             throws -> (function: RBFunction.Backend, state: RenderPipelineState) {
             let function = state.function(at: id)!
@@ -424,7 +450,8 @@ extension RBRenderFrame {
                     deviceResources: deviceResources, renderPass: pass, blendState: blendState,
                     dithersColor: dithersColor, primitiveKind: kind.map { UInt32($0) },
                     paintBlend: paintBlend, taskMasked: hasTaskPass ? taskMasked : nil,
-                    accumulatorCoverage: accumulatorCoverage, colorOutput: colorOutput, effectFlags: effectFlags)
+                    accumulatorCoverage: accumulatorCoverage, colorOutput: colorOutput,
+                    effectFlags: effectFlags, rasterInputs: rasterInputs)
             } catch {
                 switch error as? ShaderLibrary.BackendError {
                 case .functionNotFound?, .argumentTypeMismatch?, .argumentCountMismatch?:
@@ -462,7 +489,8 @@ extension RBRenderFrame {
         guard let prepared else { preconditionFailure("A Custom command requires its prepared operands.") }
         let buffers = [prepared.vertex.identifier] + prepared.argumentBuffers.keys.sorted().map {
             prepared.argumentBuffers[$0]!.identifier
-        } + [prepared.geometry?.buffer.identifier, prepared.outputOrigin?.identifier, prepared.opacity?.identifier].compactMap { $0 }
+        } + [prepared.geometry?.buffer.identifier, prepared.centers?.identifier,
+             prepared.outputOrigin?.identifier, prepared.opacity?.identifier].compactMap { $0 }
         let textureIDs = (prepared.sourceTextureID.map { [$0] } ?? []) + prepared.imageTextureIDs
         let textures = preparedCommand?.textures ?? textureIDs.map { .init(identifier: $0, state: 0) }
         // Encoder-only state belongs to this fill and is discarded after all
@@ -563,7 +591,8 @@ extension RBRenderFrame {
             usage: usage, device: device, sampler: deviceResources.defaultSampler)
         if prepared.geometry != nil || prepared.opacity != nil {
             let operands = [prepared.geometry.map { ($0.binding, $0.buffer) },
-                            prepared.opacity.map { (3, $0) }].compactMap { $0 }
+                            prepared.opacity.map { (3, $0) },
+                            prepared.centers.map { (5, $0) }].compactMap { $0 }
             let layout = ShaderBindingSetLayout(bindings: operands.map {
                 ShaderBinding(binding: $0.0, type: .storageBuffer, arrayLength: 1)
             })

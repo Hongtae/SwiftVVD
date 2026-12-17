@@ -7,6 +7,161 @@ final class GraphicsContextShaderPositionBoundaryTests: XCTestCase {
     private var retainedDeviceResources: AnyObject?
     override func tearDownWithError() throws { retainedDeviceResources = nil }
 
+
+    func testSeparablePaintAndCoverageSharePixelCenters() throws {
+        let viewport = CGRect(x: 1, y: 3, width: 8, height: 4)
+        func vertex(_ u: Float, _ v: Float) -> _Vertex {
+            _Vertex(position: (2 * u - 1, 1 - 2 * v), texcoord: (0, 0),
+                    color: (2 * u - 1, 2 * v - 1, 8 * u, 4 * v))
+        }
+        let strip = [vertex(0, 0), vertex(1, 0), vertex(1, 1), vertex(0, 1)]
+        let triangles = [3, 0, 2, 2, 0, 1].map { strip[$0] }
+        let both: RBCustomPlaneDraw.Inputs = [.position, .coverage]
+        func sample(_ vertices: [_Vertex], _ inputs: RBCustomPlaneDraw.Inputs,
+                    transform: [SIMD2<Float>]? = nil) -> RBCustomPlaneDraw.Centers? {
+            RBCustomPlaneDraw.centers(vertices: vertices, viewport: viewport,
+                                      transform: transform ?? [], usesVertexPaint: transform == nil,
+                                      inputs: inputs)
+        }
+
+        // The bounding quad starts on odd pixels. Keep both sides of the
+        // first and last derivative pair, including their uncovered lanes.
+        let header: [UInt32] = [0, 2, 10, 6]
+        let x = (0..<10).map { Float($0) - 0.5 }
+        let y = (0..<6).map { Float($0) - 0.5 }
+        let paint = (x + y).map(\.bitPattern)
+        let local = (x.map { $0 / 4 - 1 } + y.map { $0 / 2 - 1 }).map(\.bitPattern)
+        for vertices in [strip, triangles] {
+            let result = try XCTUnwrap(sample(vertices, both))
+            XCTAssertEqual(result.inputs, both)
+            XCTAssertEqual(result.words, header + paint + local)
+            XCTAssertEqual(sample(vertices, .coverage)?.words, header + local)
+            XCTAssertEqual(sample(vertices, .position, transform: [[4, 0], [0, -2], [4, 2]])?.words,
+                           header + paint)
+            XCTAssertEqual(sample(vertices, both, transform: [[4, 1], [0, -2], [4, 2]])?.inputs, .coverage)
+            XCTAssertNil(sample(vertices, .position, transform: []))
+            XCTAssertNil(sample(vertices, []))
+        }
+        var mixed = triangles
+        mixed[3] = strip[0]
+        XCTAssertNil(sample(mixed, both))
+        var skewed = strip
+        skewed[0] = vertex(0.1, 0)
+        XCTAssertNil(sample(skewed, both))
+    }
+
+    // A position can be loaded as a vector and through individual
+    // components in the same entry point, after function-local variables.
+    private func fragment(version: UInt32, alias: Bool = false, scalar: Bool = false) -> [UInt32] {
+        var words: [UInt32] = [0x07230203, version, 0, 26, 0]
+        func emit(_ opcode: UInt32, _ operands: [UInt32]) {
+            words.append(UInt32(operands.count + 1) << 16 | opcode)
+            words += operands
+        }
+        emit(17, [1])
+        emit(14, [0, 1])
+        emit(15, [4, 9, 0x6e69616d, 0, 8, 11])
+        emit(16, [9, 7])
+        emit(71, [8, 30, 0])
+        emit(71, [11, 30, 2])
+        emit(19, [1])
+        emit(22, [2, 32])
+        emit(23, [3, 2, 2])
+        emit(23, [4, 2, 4])
+        emit(32, [5, 3, scalar ? 2 : 4])
+        emit(32, [6, 1, 3])
+        emit(33, [7, 1])
+        emit(21, [12, 32, 0])
+        emit(43, [12, 13, 1])
+        emit(32, [14, 1, 2])
+        emit(32, [15, 7, 3])
+        emit(59, [5, 8, 3])
+        emit(59, [6, 11, 1])
+        emit(54, [1, 9, 0, 7])
+        emit(248, [10])
+        emit(59, [15, 16, 7])
+        emit(61, [3, 17, 11])
+        emit(62, [16, 17])
+        if alias { emit(83, [6, 25, 11]) }
+        emit(61, [3, 18, alias ? 25 : 11])
+        emit(65, [14, 19, 11, 13])
+        emit(66, [14, 20, 11, 13])
+        emit(61, [2, 21, 19])
+        emit(61, [2, 22, 20])
+        emit(81, [2, 23, 18, 0])
+        emit(80, [4, 24, 23, 21, 22, 23])
+        emit(62, [8, scalar ? 23 : 24])
+        emit(253, [])
+        emit(56, [])
+        return words
+    }
+
+    func testPositionReadsReuseOnePlaneAcrossVectorAndScalarLoads() throws {
+        for version: UInt32 in [0x00010000, 0x00010600] {
+            let words = fragment(version: version)
+            XCTAssertTrue(ShaderFragmentOutput.readsPosition(words, entryPoint: "main"))
+            XCTAssertFalse(ShaderFragmentOutput.readsPosition(fragment(version: version, alias: true),
+                                                              entryPoint: "main"))
+            XCTAssertEqual(try ShaderFragmentOutput.raster(words, entryPoint: "main",
+                                                           inputs: [], store: .none), words)
+            let scalar = fragment(version: version, scalar: true)
+            XCTAssertEqual(try ShaderFragmentOutput.raster(scalar, entryPoint: "main",
+                                                           inputs: [], store: .replace), scalar)
+            let updated = try ShaderFragmentOutput.raster(words, entryPoint: "main",
+                                                          inputs: .position, store: .opaqueSource)
+            let module = try XCTUnwrap(VVD.SPIRVModule(words: updated))
+            XCTAssertTrue(module.validate())
+            XCTAssertEqual(module.descriptors.map(\.set), [3])
+            XCTAssertEqual(module.descriptors.map(\.binding), [5])
+            XCTAssertEqual(module.descriptors.first?.type, .storageBuffer)
+
+            var counts: [UInt32: Int] = [:]
+            var index = 5
+            while index < updated.count {
+                let length = Int(updated[index] >> 16)
+                guard length > 0 else { return XCTFail("Empty instruction") }
+                counts[updated[index] & 0xffff, default: 0] += 1
+                index += length
+            }
+            XCTAssertEqual(index, updated.count)
+            XCTAssertEqual(counts[61], 8) // Four header words, two centers, position and output.
+            XCTAssertEqual(counts[83], 2) // Two vector reads.
+            XCTAssertEqual(counts[77], 2) // Two component reads.
+            if let path = ProcessInfo.processInfo.environment["VUI_RASTER_MODULE_CAPTURE_DIRECTORY"] {
+                let url = URL(fileURLWithPath: path).appendingPathComponent("position-\(version).frag.spv")
+                try updated.map(\.littleEndian).withUnsafeBytes { try Data($0).write(to: url) }
+            }
+        }
+    }
+
+    func testTaskByteStoreReadsOnlyItsReceivingAttachment() throws {
+        for version: UInt32 in [0x00010000, 0x00010600] {
+            for attachment: UInt32 in [0, 2] {
+                let words = fragment(version: version)
+                let store = ShaderFragmentOutput.ByteStore.sourceOver(attachment: attachment)
+                var updated = try ShaderFragmentOutput.raster(words, entryPoint: "main",
+                                                               inputs: .position, store: store)
+                if attachment != 0 {
+                    updated = try ShaderFragmentOutput.attachment(updated, entryPoint: "main",
+                                                                  location: attachment)
+                }
+                let module = try XCTUnwrap(VVD.SPIRVModule(words: updated))
+                XCTAssertTrue(module.validate())
+                XCTAssertEqual(module.descriptors.map(\.binding), [5])
+                XCTAssertEqual(module.attachmentInputs.count, 1)
+                let destination = try XCTUnwrap(module.attachmentInputs.first)
+                XCTAssertEqual(destination.attachmentIndex, Int(attachment))
+                XCTAssertEqual(destination.set, 3)
+                XCTAssertEqual(destination.binding, 4)
+                if let path = ProcessInfo.processInfo.environment["VUI_TASK_STORE_CAPTURE_DIRECTORY"] {
+                    let url = URL(fileURLWithPath: path)
+                        .appendingPathComponent("store-\(version)-\(attachment).frag.spv")
+                    try updated.map(\.littleEndian).withUnsafeBytes { try Data($0).write(to: url) }
+                }
+            }
+        }
+    }
+
     func testCompletePublicShaderDiscontinuousPositions() throws {
         let device = try makeGraphicsTestDeviceContext()
         let selected = ProcessInfo.processInfo.environment["VUI_SHADER_POSITION_BOUNDARY_SCENE"].flatMap(Int.init)

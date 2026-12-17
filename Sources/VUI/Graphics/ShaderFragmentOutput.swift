@@ -12,6 +12,7 @@ import Foundation
 /// occupy descriptor sets 1 and 3; user resources remain in sets 0 and 2.
 struct ShaderFragmentOutput {
     private enum Op {
+        static let line: UInt32 = 8
         static let extInstImport: UInt32 = 11
         static let extInst: UInt32 = 12
         static let memoryModel: UInt32 = 14
@@ -24,18 +25,28 @@ struct ShaderFragmentOutput {
         static let typeRuntimeArray: UInt32 = 29
         static let typeStruct: UInt32 = 30
         static let typePointer: UInt32 = 32
+        static let typeFunction: UInt32 = 33
         static let constant: UInt32 = 43
         static let constantComposite: UInt32 = 44
         static let function: UInt32 = 54
+        static let functionParameter: UInt32 = 55
+        static let functionCall: UInt32 = 57
         static let functionEnd: UInt32 = 56
         static let variable: UInt32 = 59
         static let load: UInt32 = 61
         static let store: UInt32 = 62
+        static let copyMemory: UInt32 = 63
+        static let copyMemorySized: UInt32 = 64
         static let accessChain: UInt32 = 65
+        static let inBoundsAccessChain: UInt32 = 66
+        static let ptrAccessChain: UInt32 = 67
+        static let inBoundsPtrAccessChain: UInt32 = 70
         static let decorate: UInt32 = 71
         static let memberDecorate: UInt32 = 72
+        static let vectorExtractDynamic: UInt32 = 77
         static let compositeConstruct: UInt32 = 80
         static let compositeExtract: UInt32 = 81
+        static let copyObject: UInt32 = 83
         static let imageRead: UInt32 = 98
         static let convertFToU: UInt32 = 109
         static let convertUToF: UInt32 = 112
@@ -48,16 +59,22 @@ struct ShaderFragmentOutput {
         static let fMul: UInt32 = 133
         static let fDiv: UInt32 = 136
         static let fMod: UInt32 = 141
+        static let all: UInt32 = 155
+        static let logicalOr: UInt32 = 166
         static let select: UInt32 = 169
         static let iEqual: UInt32 = 170
+        static let uLessThan: UInt32 = 176
         static let fOrdEqual: UInt32 = 180
         static let fOrdLessThan: UInt32 = 184
         static let shiftRightLogical: UInt32 = 194
-        static let shiftLeftLogical: UInt32 = 196
         static let bitwiseOr: UInt32 = 197
         static let bitwiseAnd: UInt32 = 199
         static let fwidth: UInt32 = 209
+        static let phi: UInt32 = 245
+        static let label: UInt32 = 248
         static let functionReturn: UInt32 = 253
+        static let returnValue: UInt32 = 254
+        static let noLine: UInt32 = 317
     }
 
     enum Failure: LocalizedError {
@@ -214,9 +231,9 @@ struct ShaderFragmentOutput {
         return nil
     }
 
-    private func isFloat4(_ id: UInt32) -> Bool {
+    private func isFloatVector(_ id: UInt32, count: UInt32 = 4) -> Bool {
         guard let vector = instructions.first(where: {
-            $0.opcode == Op.typeVector && $0.operands.count == 3 && $0.operands[0] == id && $0.operands[2] == 4
+            $0.opcode == Op.typeVector && $0.operands.count == 3 && $0.operands[0] == id && $0.operands[2] == count
         }) else { return false }
         return instructions.contains {
             $0.opcode == Op.typeFloat && $0.operands == [vector.operands[1], 32]
@@ -226,7 +243,7 @@ struct ShaderFragmentOutput {
     private mutating func fragmentPosition(function: UInt32, interfaces: Set<UInt32>,
                                            float4: UInt32, pointer: UInt32) throws -> Interface {
         if let existing = interface(storage: 1, decoration: 11, value: 15, ids: interfaces) {
-            guard isFloat4(existing.type) else {
+            guard isFloatVector(existing.type) else {
                 throw Failure.unsupportedInterface("fragment coordinates must contain a float4")
             }
             return existing
@@ -246,10 +263,7 @@ struct ShaderFragmentOutput {
         }
     }
 
-    private mutating func wrap(entryPoint: String, primitiveKind: UInt32? = nil, preservesPrimitiveHalf: Bool = false,
-                               masked: Bool = false, opacity: Bool = false, accumulator: Bool = false,
-                               evenOdd: Bool = false, attachment: UInt32? = nil, effectFlags: UInt8 = 0,
-                               paintBlend: UInt32? = nil, primitiveColorAttachment: UInt32 = 0) throws -> [UInt32] {
+    private func entry(named entryPoint: String) throws -> (UInt32, Set<UInt32>) {
         func entryName(_ operands: [UInt32]) -> (name: String, end: Int)? {
             guard operands.count >= 3 else { return nil }
             var bytes: [UInt8] = []
@@ -270,8 +284,359 @@ struct ShaderFragmentOutput {
         }
         let function = instructions[entryIndex].operands[1]
         let interfaces = Set(instructions[entryIndex].operands.dropFirst(name.end))
+        return (function, interfaces)
+    }
+
+    private mutating func glslImport() throws -> UInt32 {
+        let importID: UInt32
+        if let existing = instructions.first(where: {
+            $0.opcode == Op.extInstImport && String(decoding: $0.operands.dropFirst().flatMap { word in
+                (0..<4).map { UInt8(truncatingIfNeeded: word >> ($0 * 8)) }
+            }.prefix(while: { $0 != 0 }), as: UTF8.self) == "GLSL.std.450"
+        }) {
+            importID = existing.operands[0]
+        } else {
+            importID = allocateID()
+            let text: [UInt32] = [0x4c534c47, 0x6474732e, 0x3035342e, 0]
+            guard let memoryModel = instructions.firstIndex(where: { $0.opcode == Op.memoryModel }) else {
+                throw Failure.invalidModule
+            }
+            instructions.insert(Instruction(opcode: Op.extInstImport, operands: [importID] + text), at: memoryModel)
+        }
+        return importID
+    }
+
+    private mutating func wordBuffer(function: UInt32, uint: UInt32, set: UInt32,
+                                     binding: UInt32) -> (variable: UInt32, pointer: UInt32) {
+        // StorageBuffer became core in SPIR-V 1.3. Older modules use the
+        // equivalent Uniform/BufferBlock representation of the same layout.
+        let storage: UInt32 = header[1] >= 0x00010300 ? 12 : 2
+        let samples = declare(Op.typeRuntimeArray, [uint])
+        let block = declare(Op.typeStruct, [samples])
+        let blockPointer = type(Op.typePointer, [storage, block])
+        let samplePointer = type(Op.typePointer, [storage, uint])
+        let buffer = allocateID()
+        declarations.append(Instruction(opcode: Op.variable, operands: [blockPointer, buffer, storage]))
+        annotations += [
+            Instruction(opcode: Op.decorate, operands: [samples, 6, 4]),
+            Instruction(opcode: Op.decorate, operands: [block, storage == 12 ? 2 : 3]),
+            Instruction(opcode: Op.memberDecorate, operands: [block, 0, 35, 0]),
+            Instruction(opcode: Op.decorate, operands: [buffer, 34, set]),
+            Instruction(opcode: Op.decorate, operands: [buffer, 33, binding]),
+            Instruction(opcode: Op.decorate, operands: [buffer, 24]),
+        ]
+        if header[1] >= 0x00010400 { appendEntryInterfaces([buffer], function: function) }
+        return (buffer, samplePointer)
+    }
+
+    enum ByteStore: Hashable {
+        case none
+        case replace
+        case opaqueSource
+        case sourceOver(attachment: UInt32)
+    }
+
+    private mutating func destinationInput(function: UInt32, float: UInt32, colorAttachment: UInt32)
+        -> (image: UInt32, variable: UInt32, coordinate: UInt32) {
+        let image = type(Op.typeImage, [float, 6, 0, 0, 0, 2, 0])
+        let pointer = type(Op.typePointer, [0, image])
+        let variable = allocateID()
+        declarations.append(Instruction(opcode: Op.variable, operands: [pointer, variable, 0]))
+        annotations += [
+            Instruction(opcode: Op.decorate, operands: [variable, 34, 3]),
+            Instruction(opcode: Op.decorate, operands: [variable, 33, 4]),
+            Instruction(opcode: Op.decorate, operands: [variable, 43, colorAttachment]),
+        ]
+        let int = type(Op.typeInt, [32, 1])
+        let int2 = type(Op.typeVector, [int, 2])
+        let origin = constant(int, 0)
+        let coordinate = allocateID()
+        declarations.append(Instruction(opcode: Op.constantComposite,
+            operands: [int2, coordinate, origin, origin]))
+        if !instructions.contains(where: { $0.opcode == 17 && $0.operands == [40] }) {
+            instructions.insert(Instruction(opcode: 17, operands: [40]), at: 0)
+        }
+        if header[1] >= 0x00010400 { appendEntryInterfaces([variable], function: function) }
+        return (image, variable, coordinate)
+    }
+
+    private struct PlaneRead {
+        let variable: UInt32
+        var component: UInt32?
+    }
+
+    // A single position can be read both as a vector and through scalar
+    // pointers in different branches. Redirect the complete set of loads.
+    // Leave interface blocks and pointers passed to other functions alone.
+    private func planeReads(_ input: Interface, in function: UInt32) -> [UInt32: PlaneRead]? {
+        guard input.member == nil, isFloatVector(input.type, count: 2) else { return nil }
+        var pointers = [input.variable: PlaneRead(variable: input.variable)]
+        var reads: [UInt32: PlaneRead] = [:]
+        var inside = false
+        for item in instructions {
+            let operands = item.operands
+            if item.opcode == Op.function { inside = operands.dropFirst().first == function }
+            if item.opcode == Op.functionEnd { inside = false }
+            // Follow only direct component addresses. A pointer used for
+            // another read must keep all reads on the original varying.
+            switch item.opcode {
+            case Op.functionCall, Op.select:
+                if operands.dropFirst(3).contains(where: { pointers[$0] != nil }) { return nil }
+            case Op.phi:
+                if operands.dropFirst(2).contains(where: { pointers[$0] != nil }) { return nil }
+            case Op.copyMemory, Op.copyMemorySized, Op.store:
+                if operands.count > 1, pointers[operands[1]] != nil { return nil }
+            default:
+                break
+            }
+            guard operands.count >= 3, let pointer = pointers[operands[2]] else { continue }
+            switch item.opcode {
+            case Op.load:
+                guard inside, operands.count == 3 else { return nil }
+                reads[operands[1]] = pointer
+            case Op.accessChain, Op.inBoundsAccessChain:
+                guard inside, pointer.component == nil, operands.count == 4 else { return nil }
+                pointers[operands[1]] = PlaneRead(variable: input.variable, component: operands[3])
+            case Op.ptrAccessChain, Op.inBoundsPtrAccessChain, Op.copyObject, Op.bitcast:
+                return nil
+            default:
+                break
+            }
+        }
+        return reads.isEmpty ? nil : reads
+    }
+
+    static func readsPosition(_ words: [UInt32], entryPoint: String) -> Bool {
+        guard let module = try? Self(words: words),
+              let (function, interfaces) = try? module.entry(named: entryPoint),
+              let input = module.interface(storage: 1, decoration: 30, value: 2, ids: interfaces)
+        else { return false }
+        return module.planeReads(input, in: function) != nil
+    }
+
+    static func raster(_ words: [UInt32], entryPoint: String, inputs: RBCustomPlaneDraw.Inputs,
+                       store: ByteStore) throws -> [UInt32] {
+        guard !inputs.isEmpty || store != .none else { return words }
+        var output = try Self(words: words)
+        let (function, interfaces) = try output.entry(named: entryPoint)
+        // Pre-rounding is optional for a direct byte attachment. Preserve
+        // the original output if the module uses another component layout.
+        var store = store
+        if store != .none {
+            let color = output.interface(storage: 3, decoration: 30, value: 0, ids: interfaces)
+            if color.map({ output.isFloatVector($0.type) }) != true {
+                guard !inputs.isEmpty else { return words }
+                store = .none
+            }
+        }
+        return try output.wrapRaster(function: function, interfaces: interfaces, inputs: inputs, store: store)
+    }
+
+    // The position table is tightly packed: origin, dimensions, then the X
+    // and Y axes of each active plane. Reuse the original load's result ID
+    // so all users, including derivatives, consume the same pixel center.
+    private mutating func wrapRaster(function: UInt32, interfaces: Set<UInt32>,
+                                     inputs: RBCustomPlaneDraw.Inputs, store: ByteStore) throws -> [UInt32] {
+        let importID = try glslImport()
+        let float = type(Op.typeFloat, [32])
+        let uint = type(Op.typeInt, [32, 0])
+        let float2 = type(Op.typeVector, [float, 2])
+        let float4 = type(Op.typeVector, [float, 4])
+        let zero = constant(uint, 0)
+        let one = constant(uint, 1)
+        let inputPointer = type(Op.typePointer, [1, float4])
+        let outputPointer = type(Op.typePointer, [3, float4])
+        let destination: (image: UInt32, variable: UInt32, coordinate: UInt32)?
+        if case let .sourceOver(attachment) = store {
+            destination = destinationInput(function: function, float: float, colorAttachment: attachment)
+        } else {
+            destination = nil
+        }
+        var planes: [UInt32] = []
+        var reads: [UInt32: PlaneRead] = [:]
+        var coordinates: Interface?
+        var table: (variable: UInt32, pointer: UInt32)?
+        if !inputs.isEmpty {
+            for (input, location) in [(RBCustomPlaneDraw.Inputs.position, UInt32(2)), (.coverage, 3)]
+                where inputs.contains(input) {
+                guard let plane = interface(storage: 1, decoration: 30, value: location, ids: interfaces),
+                      let loads = planeReads(plane, in: function) else {
+                    throw Failure.unsupportedInterface("expected a float2 plane at location \(location)")
+                }
+                planes.append(plane.variable)
+                reads.merge(loads) { previous, _ in previous }
+            }
+            coordinates = try fragmentPosition(function: function, interfaces: interfaces,
+                                               float4: float4, pointer: inputPointer)
+            table = wordBuffer(function: function, uint: uint, set: 3, binding: 5)
+        }
+        let color = interface(storage: 3, decoration: 30, value: 0, ids: interfaces)
+        var inside = false
+        var inPrologue = false
+        var samples: [UInt32: UInt32] = [:]
+        var wrapped: [Instruction] = []
+        func emit(_ opcode: UInt32, _ resultType: UInt32, _ operands: [UInt32]) -> UInt32 {
+            let id = allocateID()
+            wrapped.append(Instruction(opcode: opcode, operands: [resultType, id] + operands))
+            return id
+        }
+
+        // Define the centers once in the entry block, after all function
+        // variables. The values then dominate every branch and every read.
+        for item in instructions {
+            if item.opcode == Op.function { inside = item.operands.dropFirst().first == function }
+            if item.opcode == Op.functionEnd { inside = false }
+            if inside, samples.isEmpty, item.opcode == Op.label, !planes.isEmpty {
+                inPrologue = true
+            } else if inPrologue, item.opcode != Op.variable, item.opcode != Op.line,
+                      item.opcode != Op.noLine, let coordinates, let table {
+                inPrologue = false
+                func word(_ index: UInt32) -> UInt32 {
+                    let address = emit(Op.accessChain, table.pointer, [table.variable, zero, index])
+                    return emit(Op.load, uint, [address])
+                }
+                let address = coordinates.member.map {
+                    emit(Op.accessChain, inputPointer, [coordinates.variable, constant(uint, $0)])
+                } ?? coordinates.variable
+                let position = emit(Op.load, float4, [address])
+                let width = word(constant(uint, 2))
+                let height = word(constant(uint, 3))
+                func offset(_ axis: UInt32, origin: UInt32, count: UInt32) -> UInt32 {
+                    let component = emit(Op.compositeExtract, float, [position, axis])
+                    let pixel = emit(Op.convertFToU, uint, [component])
+                    // A helper invocation may sit just outside the covered quad.
+                    let low = emit(Op.extInst, uint, [importID, 41, pixel, origin])
+                    let local = emit(Op.iSub, uint, [low, origin])
+                    let last = emit(Op.iSub, uint, [count, one])
+                    return emit(Op.extInst, uint, [importID, 38, local, last])
+                }
+                let x = offset(0, origin: word(zero), count: width)
+                let y = emit(Op.iAdd, uint, [width, offset(1, origin: word(one), count: height)])
+                var start = constant(uint, 4)
+                for (index, variable) in planes.enumerated() {
+                    if index > 0 {
+                        start = emit(Op.iAdd, uint, [start, emit(Op.iAdd, uint, [width, height])])
+                    }
+                    let u = word(emit(Op.iAdd, uint, [start, x]))
+                    let v = word(emit(Op.iAdd, uint, [start, y]))
+                    samples[variable] = emit(Op.compositeConstruct, float2,
+                                             [emit(Op.bitcast, float, [u]), emit(Op.bitcast, float, [v])])
+                }
+            }
+            if inside, item.opcode == Op.load, item.operands.count >= 3,
+               let read = reads[item.operands[1]] {
+                guard let sample = samples[read.variable] else { throw Failure.invalidModule }
+                let result = item.operands[1]
+                if let index = read.component {
+                    wrapped.append(Instruction(opcode: Op.vectorExtractDynamic,
+                                               operands: [float, result, sample, index]))
+                } else {
+                    wrapped.append(Instruction(opcode: Op.copyObject, operands: [float2, result, sample]))
+                }
+                continue
+            }
+            if inside, item.opcode == Op.functionReturn, store != .none, let color {
+                // Opaque paint replaces every channel. Over a clear pixel
+                // the paint is also the final value. Keep full precision for
+                // translucent paint over any existing destination component.
+                let address = color.member.map {
+                    emit(Op.accessChain, outputPointer, [color.variable, constant(uint, $0)])
+                } ?? color.variable
+                let result = emit(Op.load, float4, [address])
+                let scale = constant(float, Float(255).bitPattern)
+                let high = constant(float, Float(1).bitPattern)
+                let low = constant(float, 0)
+                var replaces: UInt32?
+                if store != .replace {
+                    let boolean = type(Op.typeBool, [])
+                    let alpha = emit(Op.compositeExtract, float, [result, 3])
+                    let opaque = emit(Op.fOrdEqual, boolean, [alpha, high])
+                    replaces = opaque
+                    if let destination {
+                        let image = emit(Op.load, destination.image, [destination.variable])
+                        let target = emit(Op.imageRead, float4, [image, destination.coordinate])
+                        let zeros = emit(Op.compositeConstruct, float4, [low, low, low, low])
+                        let bool4 = type(Op.typeVector, [boolean, 4])
+                        let equal = emit(Op.fOrdEqual, bool4, [target, zeros])
+                        let clear = emit(Op.all, boolean, [equal])
+                        replaces = emit(Op.logicalOr, boolean, [opaque, clear])
+                    }
+                }
+                var components: [UInt32] = []
+                for axis: UInt32 in 0..<4 {
+                    let channel = emit(Op.compositeExtract, float, [result, axis])
+                    let normalized = emit(Op.extInst, float, [importID, 43, channel, low, high])
+                    let scaled = emit(Op.fMul, float, [normalized, scale])
+                    let rounded = emit(Op.extInst, float, [importID, 2, scaled])
+                    let stored = emit(Op.fDiv, float, [rounded, scale])
+                    components.append(replaces.map { emit(Op.select, float, [$0, stored, channel]) } ?? stored)
+                }
+                let value = emit(Op.compositeConstruct, float4, components)
+                wrapped.append(Instruction(opcode: Op.store, operands: [address, value]))
+            }
+            wrapped.append(item)
+        }
+        return try finish(wrapped)
+    }
+
+    // A pack followed by an unpack may collapse into a single conversion
+    // at the target store. Keep the intermediate Half operations observable,
+    // including on devices that narrow a floating attachment toward zero.
+    private mutating func halfRounding(float: UInt32, uint: UInt32, glsl: UInt32) -> UInt32 {
+        let boolean = type(Op.typeBool, [])
+        let signature = type(Op.typeFunction, [float, float])
+        let function = allocateID()
+        let value = allocateID()
+        var body = [
+            Instruction(opcode: Op.function, operands: [float, function, 0, signature]),
+            Instruction(opcode: Op.functionParameter, operands: [float, value]),
+            Instruction(opcode: Op.label, operands: [allocateID()]),
+        ]
+        func emit(_ opcode: UInt32, _ resultType: UInt32, _ operands: [UInt32]) -> UInt32 {
+            let id = allocateID()
+            body.append(Instruction(opcode: opcode, operands: [resultType, id] + operands))
+            return id
+        }
+        let bits = emit(Op.bitcast, uint, [value])
+        let sign = emit(Op.bitwiseAnd, uint, [bits, constant(uint, 0x80000000)])
+        let magnitude = emit(Op.bitwiseAnd, uint, [bits, constant(uint, 0x7fffffff)])
+        let infinity = constant(uint, 0x7f800000)
+        let finite = emit(Op.uLessThan, boolean, [magnitude, infinity])
+
+        // A normalized Half keeps ten explicit mantissa bits. Add the
+        // retained low bit to the half-way bias to round ties to even.
+        let mantissa = emit(Op.shiftRightLogical, uint, [magnitude, constant(uint, 13)])
+        let parity = emit(Op.bitwiseAnd, uint, [mantissa, constant(uint, 1)])
+        let bias = emit(Op.iAdd, uint, [parity, constant(uint, 0xfff)])
+        let rounded = emit(Op.iAdd, uint, [magnitude, bias])
+        let normal = emit(Op.bitwiseAnd, uint, [rounded, constant(uint, 0xffffe000)])
+        let fits = emit(Op.uLessThan, boolean, [normal, constant(uint, Float(0x1p16).bitPattern)])
+        let bounded = emit(Op.select, uint, [fits, normal, infinity])
+
+        // Below the first normal, every interval has width 2^-24. Limit
+        // the scaled operand to this range and carry the original sign.
+        let tiny = emit(Op.uLessThan, boolean, [magnitude, constant(uint, Float(0x1p-14).bitPattern)])
+        let fraction = emit(Op.select, uint, [tiny, magnitude, constant(uint, 0)])
+        let positive = emit(Op.bitcast, float, [fraction])
+        let scaled = emit(Op.fMul, float, [positive, constant(float, Float(0x1p24).bitPattern)])
+        let integer = emit(Op.extInst, float, [glsl, 2, scaled])
+        let subnormal = emit(Op.fMul, float, [integer, constant(float, Float(0x1p-24).bitPattern)])
+        let result = emit(Op.select, uint, [tiny, emit(Op.bitcast, uint, [subnormal]), bounded])
+        let signed = emit(Op.bitwiseOr, uint, [sign, result])
+        let converted = emit(Op.bitcast, float, [emit(Op.select, uint, [finite, signed, bits])])
+        body.append(Instruction(opcode: Op.returnValue, operands: [converted]))
+        body.append(Instruction(opcode: Op.functionEnd, operands: []))
+        instructions.append(contentsOf: body)
+        return function
+    }
+
+    private mutating func wrap(entryPoint: String, primitiveKind: UInt32? = nil, preservesPrimitiveHalf: Bool = false,
+                               masked: Bool = false, opacity: Bool = false, accumulator: Bool = false,
+                               evenOdd: Bool = false, attachment: UInt32? = nil, effectFlags: UInt8 = 0,
+                               paintBlend: UInt32? = nil, primitiveColorAttachment: UInt32 = 0) throws -> [UInt32] {
+        let (function, interfaces) = try entry(named: entryPoint)
         guard let color = interface(storage: 3, decoration: 30, value: 0, ids: interfaces),
-              isFloat4(color.type) else {
+              isFloatVector(color.type) else {
             throw Failure.unsupportedInterface("location 0 must contain a float4 color")
         }
         // Reject packed components rather than changing another output field.
@@ -325,48 +690,20 @@ struct ShaderFragmentOutput {
         }
         let float = type(Op.typeFloat, [32])
         let uint = type(Op.typeInt, [32, 0])
-        let float2 = type(Op.typeVector, [float, 2])
         let float4 = type(Op.typeVector, [float, 4])
         let outputPointer = type(Op.typePointer, [3, float4])
         let inputPointer = type(Op.typePointer, [1, float4])
         let position = try fragmentPosition(function: function, interfaces: interfaces,
                                             float4: float4, pointer: inputPointer)
-        var importID: UInt32
-        if let existing = instructions.first(where: {
-            $0.opcode == Op.extInstImport && String(decoding: $0.operands.dropFirst().flatMap { word in
-                (0..<4).map { UInt8(truncatingIfNeeded: word >> ($0 * 8)) }
-            }.prefix(while: { $0 != 0 }), as: UTF8.self) == "GLSL.std.450"
-        }) {
-            importID = existing.operands[0]
-        } else {
-            importID = allocateID()
-            let text: [UInt32] = [0x4c534c47, 0x6474732e, 0x3035342e, 0]
-            guard let memoryModel = instructions.firstIndex(where: { $0.opcode == Op.memoryModel }) else {
-                throw Failure.invalidModule
-            }
-            instructions.insert(Instruction(opcode: Op.extInstImport, operands: [importID] + text), at: memoryModel)
-        }
-        // StorageBuffer became core in SPIR-V 1.3. Older modules use the
-        // equivalent Uniform/BufferBlock representation of the same layout.
+        let importID = try glslImport()
+        let (noise, samplePointer) = wordBuffer(function: function, uint: uint, set: 1, binding: 0)
         let storage: UInt32 = header[1] >= 0x00010300 ? 12 : 2
-        let samples = declare(Op.typeRuntimeArray, [uint])
-        let block = declare(Op.typeStruct, [samples])
-        let blockPointer = type(Op.typePointer, [storage, block])
-        let samplePointer = type(Op.typePointer, [storage, uint])
-        let noise = allocateID()
-        declarations.append(Instruction(opcode: Op.variable, operands: [blockPointer, noise, storage]))
         let coordinateBlock = declare(Op.typeStruct, [float4])
         let coordinatePointer = type(Op.typePointer, [storage, coordinateBlock])
         let vectorPointer = type(Op.typePointer, [storage, float4])
         let coordinateOrigin = allocateID()
         declarations.append(Instruction(opcode: Op.variable, operands: [coordinatePointer, coordinateOrigin, storage]))
         annotations += [
-            Instruction(opcode: Op.decorate, operands: [samples, 6, 4]),
-            Instruction(opcode: Op.decorate, operands: [block, storage == 12 ? 2 : 3]),
-            Instruction(opcode: Op.memberDecorate, operands: [block, 0, 35, 0]),
-            Instruction(opcode: Op.decorate, operands: [noise, 34, 1]),
-            Instruction(opcode: Op.decorate, operands: [noise, 33, 0]),
-            Instruction(opcode: Op.decorate, operands: [noise, 24]),
             Instruction(opcode: Op.decorate, operands: [coordinateBlock, storage == 12 ? 2 : 3]),
             Instruction(opcode: Op.memberDecorate, operands: [coordinateBlock, 0, 35, 0]),
             Instruction(opcode: Op.decorate, operands: [coordinateOrigin, 34, 1]),
@@ -374,14 +711,14 @@ struct ShaderFragmentOutput {
             Instruction(opcode: Op.decorate, operands: [coordinateOrigin, 24]),
         ]
         if header[1] >= 0x00010400 {
-            appendEntryInterfaces([noise, coordinateOrigin], function: function)
+            appendEntryInterfaces([coordinateOrigin], function: function)
         }
         let zero = constant(uint, 0)
         let mask = constant(uint, 31)
         let rowStride = constant(uint, 32)
         let byteMask = constant(uint, 255)
         let shifts = [constant(uint, 16), constant(uint, 8), zero]
-        let zeroFloat = constant(float, Float(0).bitPattern)
+        let roundHalf = halfRounding(float: float, uint: uint, glsl: importID)
         let divisor = constant(float, Float(255).bitPattern)
         let period = constant(float, Float(32).bitPattern)
         let scale = constant(float, Float(Float16(bitPattern: 0x2004)).bitPattern)
@@ -406,13 +743,7 @@ struct ShaderFragmentOutput {
                     return id
                 }
                 func half(_ value: UInt32) -> UInt32 {
-                    let pair = emit(Op.compositeConstruct, float2, [value, zeroFloat])
-                    let packed = emit(Op.extInst, uint, [importID, 58, pair])
-                    // Masking keeps half rounding observable during translation
-                    // to backends whose arithmetic uses full-width floats.
-                    let low = emit(Op.bitwiseAnd, uint, [packed, constant(uint, 0xffff)])
-                    let unpacked = emit(Op.extInst, float2, [importID, 62, low])
-                    return emit(Op.compositeExtract, float, [unpacked, 0])
+                    emit(Op.functionCall, float, [roundHalf, value])
                 }
                 let colorAddress = colorMember.map {
                     emit(Op.accessChain, outputPointer, [color.variable, $0])
@@ -474,21 +805,7 @@ struct ShaderFragmentOutput {
             Instruction(opcode: Op.decorate, operands: [opacity, 24]),
         ]
         if header[1] >= 0x00010400 { appendEntryInterfaces([opacity], function: function) }
-        let importID: UInt32
-        if let existing = instructions.first(where: {
-            $0.opcode == Op.extInstImport && String(decoding: $0.operands.dropFirst().flatMap { word in
-                (0..<4).map { UInt8(truncatingIfNeeded: word >> ($0 * 8)) }
-            }.prefix(while: { $0 != 0 }), as: UTF8.self) == "GLSL.std.450"
-        }) {
-            importID = existing.operands[0]
-        } else {
-            importID = allocateID()
-            guard let index = instructions.firstIndex(where: { $0.opcode == Op.memoryModel }) else {
-                throw Failure.invalidModule
-            }
-            instructions.insert(Instruction(opcode: Op.extInstImport,
-                operands: [importID, 0x4c534c47, 0x6474732e, 0x3035342e, 0]), at: index)
-        }
+        let importID = try glslImport()
         let zero = constant(uint, 0)
         let zeroFloat = constant(float, 0)
         let mask = constant(uint, 0xffff)
@@ -618,21 +935,7 @@ struct ShaderFragmentOutput {
         } else {
             destination = nil
         }
-        let importID: UInt32
-        if let existing = instructions.first(where: {
-            $0.opcode == Op.extInstImport && String(decoding: $0.operands.dropFirst().flatMap { word in
-                (0..<4).map { UInt8(truncatingIfNeeded: word >> ($0 * 8)) }
-            }.prefix(while: { $0 != 0 }), as: UTF8.self) == "GLSL.std.450"
-        }) {
-            importID = existing.operands[0]
-        } else {
-            importID = allocateID()
-            guard let index = instructions.firstIndex(where: { $0.opcode == Op.memoryModel }) else {
-                throw Failure.invalidModule
-            }
-            instructions.insert(Instruction(opcode: Op.extInstImport,
-                operands: [importID, 0x4c534c47, 0x6474732e, 0x3035342e, 0]), at: index)
-        }
+        let importID = try glslImport()
         let oneFloat = constant(float, Float(1).bitPattern)
         let zeroFloat = constant(float, 0)
         let mask = constant(uint, 0xffff)
@@ -751,21 +1054,7 @@ struct ShaderFragmentOutput {
             pixelPosition = nil
         }
 
-        let importID: UInt32
-        if let existing = instructions.first(where: {
-            $0.opcode == Op.extInstImport && String(decoding: $0.operands.dropFirst().flatMap { word in
-                (0..<4).map { UInt8(truncatingIfNeeded: word >> ($0 * 8)) }
-            }.prefix(while: { $0 != 0 }), as: UTF8.self) == "GLSL.std.450"
-        }) {
-            importID = existing.operands[0]
-        } else {
-            importID = allocateID()
-            guard let memoryModel = instructions.firstIndex(where: { $0.opcode == Op.memoryModel }) else {
-                throw Failure.invalidModule
-            }
-            instructions.insert(Instruction(opcode: Op.extInstImport,
-                operands: [importID, 0x4c534c47, 0x6474732e, 0x3035342e, 0]), at: memoryModel)
-        }
+        let importID = try glslImport()
         // Prepared task coverage retains explicit binary16 conversion
         // boundaries, including the hard distance threshold. The separate
         // command receiver keeps its preceding compiler policy.
@@ -854,32 +1143,11 @@ struct ShaderFragmentOutput {
         } else {
             clip = nil
         }
-        let destination: (image: UInt32, variable: UInt32, coordinate: UInt32)?
-        if blend != nil {
-            let image = type(Op.typeImage, [float, 6, 0, 0, 0, 2, 0])
-            let pointer = type(Op.typePointer, [0, image])
-            let variable = allocateID()
-            declarations.append(Instruction(opcode: Op.variable, operands: [pointer, variable, 0]))
-            annotations += [
-                Instruction(opcode: Op.decorate, operands: [variable, 34, 3]),
-                Instruction(opcode: Op.decorate, operands: [variable, 33, 4]),
-                Instruction(opcode: Op.decorate, operands: [variable, 43, colorAttachment]),
-            ]
-            let int = type(Op.typeInt, [32, 1])
-            let int2 = type(Op.typeVector, [int, 2])
-            let origin = constant(int, 0)
-            let coordinate = allocateID()
-            declarations.append(Instruction(opcode: Op.constantComposite,
-                operands: [int2, coordinate, origin, origin]))
-            if !instructions.contains(where: { $0.opcode == 17 && $0.operands == [40] }) {
-                instructions.insert(Instruction(opcode: 17, operands: [40]), at: 0)
-            }
-            if header[1] >= 0x00010400 { appendEntryInterfaces([variable], function: function) }
-            destination = (image, variable, coordinate)
-        } else {
-            destination = nil
-        }
+        let destination = blend == nil ? nil :
+            destinationInput(function: function, float: float, colorAttachment: colorAttachment)
         var functionID: UInt32?
+        let exactThreshold = !masked && ((kind == 2 && preservesHalf) || kind == 3 || kind == 5)
+        let roundHalf = exactThreshold ? halfRounding(float: float, uint: uint, glsl: importID) : nil
         var wrapped: [Instruction] = []
         var returns = 0
         for item in instructions {
@@ -938,6 +1206,25 @@ struct ShaderFragmentOutput {
                     let usePrepared = emit(Op.fOrdEqual, boolean, [component(rowInfo, 2), oneFloat])
                     y = emit(Op.select, float, [usePrepared, prepared, y])
                     coordinates = emit(Op.compositeConstruct, float2, [component(coordinates, 0), y])
+                }
+                if kind == 2 {
+                    // The four unused rectangle radii carry the same edge
+                    // centers for a user paint as for a solid fill.
+                    let prepared = emit(Op.fOrdLessThan, boolean, [component(corners, 0), zeroFloat])
+                    let footprint = emit(Op.fwidth, float2, [coordinates])
+                    func edgeCoordinate(_ index: UInt32) -> UInt32 {
+                        let value = component(coordinates, index)
+                        let negative = emit(Op.fOrdLessThan, boolean, [value, zeroFloat])
+                        let center = emit(Op.select, float, [negative, component(corners, index),
+                                                            component(corners, index + 2)])
+                        let delta = emit(Op.fSub, float, [value, center])
+                        let distance = emit(Op.extInst, float, [importID, 4, delta])
+                        let radius = emit(Op.fMul, float, [component(footprint, index), halfFloat])
+                        let nearest = emit(Op.fOrdLessThan, boolean, [distance, radius])
+                        let sample = emit(Op.select, float, [nearest, center, value])
+                        return emit(Op.select, float, [prepared, sample, value])
+                    }
+                    coordinates = emit(Op.compositeConstruct, float2, [edgeCoordinate(0), edgeCoordinate(1)])
                 }
                 let absolute = emit(Op.extInst, float2, [importID, 4, coordinates])
                 let edges = emit(Op.compositeConstruct, float2, [component(shape, 0), component(shape, 1)])
@@ -1053,39 +1340,12 @@ struct ShaderFragmentOutput {
                     let width = emit(Op.fwidth, float, [distance])
                     let threshold = half(emit(Op.fMul, float, [half(width), halfFloat]))
                     var hardThreshold = threshold
-                    if kind == 3, !masked {
-                        // Scaling the packed derivative retains the first Half
-                        // rounding through the strict prepared-coverage test.
-                        let pair = emit(Op.compositeConstruct, float2, [width, zeroFloat])
-                        let packed = emit(Op.extInst, uint, [importID, 58, pair])
-                        let magnitude = emit(Op.bitwiseAnd, uint, [packed, constant(uint, 0x7fff)])
-                        let exponent = emit(Op.shiftRightLogical, uint, [magnitude, constant(uint, 10)])
-                        let special = emit(Op.iEqual, boolean, [exponent, constant(uint, 31)])
-                        let isTiny = emit(Op.iEqual, boolean,
-                            [emit(Op.shiftRightLogical, uint, [exponent, one]), zero])
-                        let truncated = emit(Op.shiftRightLogical, uint, [magnitude, one])
-                        // Subnormal results round to nearest-even. A finite
-                        // normal result only needs an exponent decrement.
-                        let tieOdd = emit(Op.iEqual, boolean,
-                            [emit(Op.bitwiseAnd, uint, [magnitude, constant(uint, 3)]), constant(uint, 3)])
-                        let tiny = emit(Op.iAdd, uint, [truncated, emit(Op.select, uint, [tieOdd, one, zero])])
-                        let normal = emit(Op.iSub, uint, [magnitude, constant(uint, 1024)])
-                        let scaled = emit(Op.select, uint, [special, magnitude,
-                            emit(Op.select, uint, [isTiny, tiny, normal])])
-                        let scaledExponent = emit(Op.shiftRightLogical, uint, [scaled, constant(uint, 10)])
-                        let isSubnormal = emit(Op.iEqual, boolean, [scaledExponent, zero])
-                        let mantissa = emit(Op.bitwiseAnd, uint, [scaled, constant(uint, 1023)])
-                        let subnormal = emit(Op.fMul, float, [emit(Op.convertUToF, float, [mantissa]),
-                            constant(float, Float(0x1p-24).bitPattern)])
-                        let exponentOffset = emit(Op.select, uint,
-                            [special, constant(uint, 224 << 10), constant(uint, 112 << 10)])
-                        let normalBits = emit(Op.shiftLeftLogical, uint,
-                            [emit(Op.iAdd, uint, [scaled, exponentOffset]), constant(uint, 13)])
-                        let unsignedBits = emit(Op.select, uint,
-                            [isSubnormal, emit(Op.bitcast, uint, [subnormal]), normalBits])
-                        let sign = emit(Op.shiftLeftLogical, uint,
-                            [emit(Op.bitwiseAnd, uint, [packed, constant(uint, 0x8000)]), constant(uint, 16)])
-                        hardThreshold = emit(Op.bitcast, float, [emit(Op.bitwiseOr, uint, [unsignedBits, sign])])
+                    if let roundHalf {
+                        // Preserve the first rounding even when the derivative
+                        // or the scaled result is a subnormal Half.
+                        let rounded = emit(Op.functionCall, float, [roundHalf, width])
+                        let scaled = emit(Op.fMul, float, [rounded, halfFloat])
+                        hardThreshold = emit(Op.functionCall, float, [roundHalf, scaled])
                     }
                     let inside = emit(Op.fOrdLessThan, boolean, [distance, hardThreshold])
                     let hard = emit(Op.select, float, [inside, oneFloat, zeroFloat])
@@ -1095,8 +1355,10 @@ struct ShaderFragmentOutput {
                     let smooth = half(emit(Op.fMul, float, [half(emit(Op.fMul, float, [t, t])),
                         half(emit(Op.extInst, float, [importID, 50, t, negativeTwo, threeFloat]))]))
                     let isHard = emit(Op.fOrdEqual, boolean, [component(mode, 1), oneFloat])
-                    let distanceCoverage = emit(Op.select, float, [isHard, hard, smooth])
-                    factor = distanceCoverage
+                    let ramp = kind == 2
+                        ? choose(emit(Op.fOrdEqual, boolean, [threshold, zeroFloat]), hard, smooth)
+                        : smooth
+                    factor = emit(Op.select, float, [isHard, hard, ramp])
                 }
                 let shapeAlpha = half(emit(Op.fMul, float, [half(component(shape, 3)), factor]))
                 var alpha = shapeAlpha

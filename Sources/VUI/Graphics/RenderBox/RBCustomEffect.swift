@@ -97,15 +97,10 @@ struct RBCustomEffect: RBLayerEffectValue {
         rectangle.intersect(pass.bounds.rect)
         let blendState: BlendState = clip == nil ? pass.colorBlend :
             blend.clipFirst == true ? .opaque : .multiply
-        let vertices = pass.planeVertices(rectangle.cgRect, transform: pass.pixelToClip,
-            color: SIMD4(repeating: 1)).map { vertex in
-                var vertex = vertex
-                let x = vertex.position.0, y = vertex.position.1
-                let px = context.vectors[2].x.addingProduct(y, context.vectors[1].x).addingProduct(x, context.vectors[0].x)
-                let py = context.vectors[2].y.addingProduct(y, context.vectors[1].y).addingProduct(x, context.vectors[0].y)
-                vertex.color = (0, 0, px, py)
-                return vertex
-            }
+        let globals = RBRenderPass.PlaneGlobals(coverage: rectangle.cgRect,
+                                                viewport: pass.viewport,
+                                                depth: pass.depth)
+        let vertices = RBCustomPlaneDraw.vertices(for: globals, coordinates: context.vectors)
         return pass.frame.recordCustomShader(.init(
             target: .task(pass),
             deviceResources: params.deviceResources,

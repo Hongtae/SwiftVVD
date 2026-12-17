@@ -181,6 +181,7 @@ final class RBFunction {
     unowned let library: RBFunctionLibrary?
     private let lock = NSLock()
     private var normalFunction: RBFunction.Backend?
+    private var positionRead: (words: [UInt32], direct: Bool)?
     var backend: RBFunction.Backend? { lock.withLock { normalFunction } }
     private(set) var explicitlyCompiled = false
     private(set) var isProtected = false
@@ -203,6 +204,17 @@ final class RBFunction {
         self.frameID = frameID
         self.age = age
         index = 0
+    }
+
+    // A portable module may expose the position through an interface
+    // block or a helper function. Check the full set of vector and scalar reads.
+    func supportsPositionCenters(shader: VVD.SPIRVModule) -> Bool {
+        lock.withLock {
+            if let positionRead, positionRead.words == shader.spirvData { return positionRead.direct }
+            let supported = ShaderFragmentOutput.readsPosition(shader.spirvData, entryPoint: info.name)
+            positionRead = (shader.spirvData, supported)
+            return supported
+        }
     }
 
     // The producer reads the portable transport layout without creating a GPU

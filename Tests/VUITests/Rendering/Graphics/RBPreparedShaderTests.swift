@@ -106,29 +106,38 @@ extension RBPreparedShaderTests {
             }
             XCTAssertEqual(try fragment(.imagePrimitive, .rgba8Unorm, .opaque, samples: 4),
                            "primitive_image")
-            XCTAssertEqual(try fragment(.imagePrimitive, .bgra8Unorm, .premultipliedAlphaBlend),
-                           "primitive_image")
             if device.features.contains(.colorAttachmentInput) {
-                XCTAssertEqual(try fragment(.primitiveMaskedColor, .rgba8Unorm, .premultipliedAlphaBlend),
-                               "primitive_masked_color_source_over")
-                for format: PixelFormat in [.rgba16Float, .rgba8Unorm_srgb, .bgra8Unorm] {
+                // The fragment sees logical RGBA in either byte layout. The
+                // written attachment can differ from the root color format.
+                for format in [PixelFormat.rgba8Unorm, .bgra8Unorm] {
+                    XCTAssertEqual(try fragment(.imagePrimitive, format, .premultipliedAlphaBlend),
+                                   "primitive_image_source_over")
+                    XCTAssertEqual(try fragment(.primitiveMaskedColor, format, .premultipliedAlphaBlend),
+                                   "primitive_masked_color_source_over")
+                    XCTAssertEqual(try fragment(.primitiveMaskedColor, format, .alphaBlend),
+                                   "primitive_masked_color")
+                    XCTAssertEqual(try fragment(.primitiveMaskedColor, format, .premultipliedAlphaBlend,
+                                                layer: .rgba16Float), "primitive_masked_color_layer")
+                    XCTAssertEqual(try fragment(.primitiveMaskedColor, .rgba16Float, .premultipliedAlphaBlend,
+                                                layer: format), "primitive_masked_color_layer_clear_store")
+                    XCTAssertEqual(try fragment(.taskImage, .rgba16Float, .premultipliedAlphaBlend,
+                                                layer: format), "task_image_layer_clear_store")
+                    XCTAssertEqual(try fragment(.taskImage, format, .premultipliedAlphaBlend,
+                                                layer: .rgba16Float), "task_image_layer")
+                    XCTAssertEqual(try fragment(.taskImage, format, .opaque, layer: format),
+                                   "task_image_layer")
+                }
+                for format: PixelFormat in [.rgba16Float, .rgba8Unorm_srgb, .bgra8Unorm_srgb] {
                     XCTAssertEqual(try fragment(.primitiveMaskedColor, format, .premultipliedAlphaBlend),
                                    "primitive_masked_color")
+                    XCTAssertEqual(try fragment(.imagePrimitive, format, .premultipliedAlphaBlend),
+                                   "primitive_image")
                 }
-                XCTAssertEqual(try fragment(.primitiveMaskedColor, .rgba8Unorm, .alphaBlend),
-                               "primitive_masked_color")
-                XCTAssertEqual(try fragment(.primitiveMaskedColor, .rgba8Unorm, .premultipliedAlphaBlend,
-                                            layer: .rgba16Float), "primitive_masked_color_layer")
-                XCTAssertEqual(try fragment(.primitiveMaskedColor, .rgba16Float, .premultipliedAlphaBlend,
-                                            layer: .rgba8Unorm), "primitive_masked_color_layer_clear_store")
-                XCTAssertEqual(try fragment(.imagePrimitive, .rgba8Unorm, .premultipliedAlphaBlend),
-                               "primitive_image_source_over")
-                XCTAssertEqual(try fragment(.taskImage, .rgba16Float, .premultipliedAlphaBlend,
-                                            layer: .rgba8Unorm), "task_image_layer_clear_store")
-                XCTAssertEqual(try fragment(.taskImage, .rgba8Unorm, .premultipliedAlphaBlend,
-                                            layer: .rgba16Float), "task_image_layer")
-                XCTAssertEqual(try fragment(.taskImage, .rgba8Unorm, .opaque, layer: .rgba8Unorm),
-                               "task_image_layer")
+            } else {
+                for format in [PixelFormat.rgba8Unorm, .bgra8Unorm] {
+                    XCTAssertEqual(try fragment(.imagePrimitive, format, .premultipliedAlphaBlend),
+                                   "primitive_image")
+                }
             }
             XCTAssertTrue(device.rejectedHalfStageIOShaders.isEmpty)
         }

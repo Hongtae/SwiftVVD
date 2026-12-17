@@ -547,14 +547,9 @@ extension GraphicsContext {
         // Keep this separate from the implicit shader-position basis above.
         let pixelDomain = domain.applying(pixels)
         let plane = usage == .colorEffect ? pixelDomain.integral : pixelDomain
-        let scale = SIMD2<Float>(2 / Float(viewport.width), -2 / Float(viewport.height))
-        let origin = SIMD2<Float>(
-            Float(-1).addingProduct(Float(plane.minX - viewport.minX), scale.x),
-            Float(1).addingProduct(Float(plane.minY - viewport.minY), scale.y))
-        let axis = SIMD2<Float>(Float(plane.width) * scale.x, Float(plane.height) * scale.y)
+        let globals = RBRenderPass.PlaneGlobals(paint: plane, viewport: viewport, depth: 1)
         func planeVertex(_ x: Float, _ y: Float) -> _Vertex {
-            let position = SIMD2<Float>(origin.x.addingProduct(axis.x, x),
-                                        origin.y.addingProduct(axis.y, y))
+            let position = globals.position(x, y)
             return _Vertex(position: (position.x, position.y),
                 texcoord: ((position.x + 1) * 0.5, (1 - position.y) * 0.5), color: (1, 1, 1, 1))
         }

@@ -475,17 +475,24 @@ final class RBDevice: @unchecked Sendable {
                 : [(indexRegions[2], 4)]
         }
 
+        static func quadIndices(count: Int) -> [UInt16] {
+            precondition((1...Int(UInt16.max) / 4).contains(count))
+            var quads: [UInt16] = []
+            quads.reserveCapacity(count * 5 - 1)
+            for i in UInt16(0)..<UInt16(count) {
+                if i != 0 { quads.append(.max) }
+                quads.append(contentsOf: [4 * i + 1, 4 * i, 4 * i + 2, 4 * i + 3])
+            }
+            return quads
+        }
+
         private func makeIndexBuffer(on graphicsDevice: GraphicsDevice) throws {
             dispatchPrecondition(condition: .onQueue(queue))
             var triangles: [UInt16] = []
             for i in UInt16(0)..<21 {
                 triangles.append(contentsOf: [4 * i + 1, 4 * i, 4 * i + 2])
             }
-            var quads: [UInt16] = []
-            for i in UInt16(0)..<13 {
-                if i != 0 { quads.append(.max) }
-                quads.append(contentsOf: [4 * i + 1, 4 * i, 4 * i + 2, 4 * i + 3])
-            }
+            let quads = Self.quadIndices(count: 13)
             let sequences: [[UInt16]] = [
                 Array(0..<64), triangles, quads,
                 [4, 0, 5, 1, 6, 2, 7, 3, 4, 0],
@@ -561,7 +568,8 @@ final class RBDevice: @unchecked Sendable {
                                  renderPass: RenderCommandPass, blendState: BlendState,
                                  dithersColor: Bool, primitiveKind: UInt32?, paintBlend: UInt32? = nil, taskMasked: Bool? = nil,
                                  accumulatorCoverage: RBShader.AccumulatorCoverageState? = nil, colorOutput: Int = 0,
-                                 effectFlags: UInt8 = 0)
+                                 effectFlags: UInt8 = 0,
+                                 rasterInputs: RBCustomPlaneDraw.Inputs = [])
             throws -> (function: RBFunction.Backend, state: RenderPipelineState) {
             dispatchPrecondition(condition: .onQueue(encoderQueue))
             precondition(deviceResources.renderDevice === self)
@@ -572,7 +580,7 @@ final class RBDevice: @unchecked Sendable {
                 dithersColor: dithersColor, primitiveKind: primitiveKind, paintBlend: paintBlend,
                 taskMasked: taskMasked, accumulatorCoverage: accumulatorCoverage,
                 coverageFormat: renderPass.coverageFormat, layerFormat: renderPass.layerFormat,
-                colorOutput: colorOutput, effectFlags: effectFlags)
+                colorOutput: colorOutput, effectFlags: effectFlags, rasterInputs: rasterInputs)
             guard let state = try renderPipelineState(key: .custom(function.identifier, key),
                 frameID: frameID, age: age, make: {
                     try backend.makeRenderState(for: key, deviceResources: deviceResources)

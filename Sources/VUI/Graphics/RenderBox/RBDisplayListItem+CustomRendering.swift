@@ -150,7 +150,8 @@ private struct RBCustomPrimitiveDraw {
         }
         vertices = mesh
         var inverseHeight: Float = 0
-        var corners = lowering.cornerRadii
+        var corners = RBPrimitiveRaster.cornerParameters(
+            lowering, vertices: mesh, halfWidth: halfWidth, viewport: rasterViewport ?? viewport)
         if reconstructsLineY, lowering.kind == 3, lowering.mode == 1,
            inset == .zero, let rasterViewport,
            mesh[0].position.1 == mesh[1].position.1, mesh[2].position.1 == mesh[3].position.1,

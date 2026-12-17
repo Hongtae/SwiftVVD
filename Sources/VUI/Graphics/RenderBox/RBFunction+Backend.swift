@@ -27,6 +27,8 @@ extension RBFunction {
             var accumulatorCoverage: RBShader.AccumulatorCoverageState?
             var colorOutput: Int
             var effectFlags: UInt8
+            var rasterInputs: RBCustomPlaneDraw.Inputs = []
+            var store: ShaderFragmentOutput.ByteStore
         }
 
         private struct FragmentOutputFunction {
@@ -59,7 +61,8 @@ extension RBFunction {
                 dithersColor: key.dithersColor, primitiveKind: key.primitiveKind,
                 paintBlend: key.paintBlend, taskMasked: key.taskMasked,
                 accumulatorCoverage: key.accumulatorCoverage, colorOutput: key.colorOutput,
-                effectFlags: key.effectFlags, device: function.device)
+                effectFlags: key.effectFlags, rasterInputs: key.rasterInputs,
+                store: key.byteStore, device: function.device)
             return deviceResources.makeCustomRenderState(
                 fragmentFunction: fragment, colorFormat: key.colorFormat,
                 depthFormat: key.depthFormat, blendState: key.blendState, sampleCount: key.sampleCount,
@@ -77,13 +80,17 @@ extension RBFunction {
             accumulatorCoverage: RBShader.AccumulatorCoverageState?,
             colorOutput: Int,
             effectFlags: UInt8,
+            rasterInputs: RBCustomPlaneDraw.Inputs,
+            store: ShaderFragmentOutput.ByteStore,
             device: GraphicsDevice
         ) throws -> any VVD.ShaderFunction {
-            guard colorOutput != 0 || dithersColor || primitiveKind != nil || taskMasked != nil || accumulatorCoverage != nil else { return function }
+            guard colorOutput != 0 || dithersColor || primitiveKind != nil || taskMasked != nil ||
+                    accumulatorCoverage != nil || !rasterInputs.isEmpty || store != .none else { return function }
             lock.lock()
             defer { lock.unlock() }
             let key = FragmentOutputKey(dithersColor: dithersColor, primitiveKind: primitiveKind,
-                paintBlend: paintBlend, taskMasked: taskMasked, accumulatorCoverage: accumulatorCoverage, colorOutput: colorOutput, effectFlags: effectFlags)
+                paintBlend: paintBlend, taskMasked: taskMasked, accumulatorCoverage: accumulatorCoverage,
+                colorOutput: colorOutput, effectFlags: effectFlags, rasterInputs: rasterInputs, store: store)
             if let cached = outputFunctions[key] { return cached.function }
             var words = shader.spirvData
             if taskMasked != nil {
@@ -106,6 +113,8 @@ extension RBFunction {
                     masked: taskMasked == true, evenOdd: accumulatorCoverage == .evenOdd,
                     blend: paintBlend, colorAttachment: UInt32(colorOutput))
             }
+            words = try ShaderFragmentOutput.raster(words, entryPoint: function.functionName,
+                                                    inputs: rasterInputs, store: store)
             if colorOutput != 0 {
                 words = try ShaderFragmentOutput.attachment(words, entryPoint: function.functionName, location: UInt32(colorOutput))
             }
@@ -143,6 +152,21 @@ extension RBFunction {
             var layerFormat: PixelFormat
             var colorOutput: Int
             var effectFlags: UInt8
+            var rasterInputs: RBCustomPlaneDraw.Inputs = []
+
+            var byteStore: ShaderFragmentOutput.ByteStore {
+                let format = colorOutput == 0 ? colorFormat : layerFormat
+                guard colorOutput != 1, sampleCount == 1,
+                      format == .rgba8Unorm || format == .bgra8Unorm else { return .none }
+                if blendState == .opaque { return .replace }
+                if blendState == .premultipliedAlphaBlend {
+                    // A task binds its receiving attachment for ordered reads.
+                    // A standalone source pass has no such input contract.
+                    if taskMasked != nil { return .sourceOver(attachment: UInt32(colorOutput)) }
+                    return .opaqueSource
+                }
+                return .none
+            }
         }
 
         func makeBindingSets(
