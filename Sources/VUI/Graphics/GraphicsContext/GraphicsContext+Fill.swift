@@ -29,22 +29,7 @@ extension GraphicsContext {
             drawBackdrop(color, coverage: .fill(path, style), bounds: path.boundingBoxOfPath)
             return
         }
-        if let filter = storage.state.pointee.style,
-           filter is RBDisplayList.ColorMatrixStyle || filter is RBDisplayList.CustomEffectStyle,
-           RBCoverage.Primitive(path: path) != nil, case .color? = shading.singleProperty {
-            // A sampled effect owns the input bounds for its layer and
-            // position globals. A supplied matrix chain also needs the
-            // complete input before the receiver selects its working format.
-            let matrix = filter is RBDisplayList.ColorMatrixStyle
-            let effect = filter as? RBDisplayList.CustomEffectStyle
-            let prepare = blendMode == .normal &&
-                (effect?.canPrepareEffect == true || matrix && drawingBackend.usesSuppliedColorFormat)
-            if drawWithPreparedStyle(includingColorMatrix: matrix,
-                                     preparesFilteredPaint: prepare,
-                                     content: { $0.drawPreparedFill(path, shading: shading, style: style) }) {
-                return
-            }
-        }
+        if drawStyledColorFill(path, shading: shading, style: style) { return }
         let image = RBFill.Image.recording(shading)
         if let image, drawWithTiledImageFilter(image, content: {
             $0.drawPreparedFill(path, shading: shading, style: style)
@@ -108,24 +93,8 @@ extension GraphicsContext {
         if drawingBackend.hasExtendedFilterInput,
            case .rect = path.storage, RBShape.usesPathCoverage(path),
            storage.state.pointee.style is RBDisplayList.FilterStyle<RBFilter.GaussianBlur>,
-           case let .color(color)? = shading.singleProperty {
-            let source = RenderBackend.PathSource(coverage: .init(path: path, style: style),
-                color: RecordedColor(color.resolveHDR(in: environment)))
-            switch drawingBackend.renderPathSource(source.coverage, color: source.color,
-                                                   coordinates: drawingCoordinates) {
-            case .failed:
-                contentBoundsState.hasFailedPaint = true
-                return
-            case .encoded:
-                guard drawSource(coverage: .fill(path, style), pathSource: source,
-                                 colorOperations: shading.supportsColorOperations,
-                                 colorInput: shading.resolvedColorInput) else { return }
-                recordContentBounds(path.boundingBoxOfPath, transparent: isTransparentNormalSource(shading))
-                return
-            case .empty: return
-            case .unsupported: break
-            }
-        }
+           case let .color(color)? = shading.singleProperty,
+           drawPathColorSource(path, color: color, shading: shading, style: style) { return }
         if drawPrimitiveRoot(path, shading: shading, style: style) { return }
 
         if let plane = SolidColorPlane(path: path, shading: shading, style: style, context: self) {
@@ -163,6 +132,46 @@ extension GraphicsContext {
         } else {
             drawPathCoverage(path, shading: shading, style: style)
         }
+    }
+
+    private func drawStyledColorFill(_ path: Path, shading: Shading, style: FillStyle) -> Bool {
+        guard let filter = storage.state.pointee.style,
+              filter is RBDisplayList.ColorMatrixStyle || filter is RBDisplayList.CustomEffectStyle,
+              RBCoverage.Primitive(path: path) != nil,
+              case .color? = shading.singleProperty else { return false }
+
+        // A sampled effect owns the input bounds for its layer and position
+        // globals. A supplied matrix also needs the complete input before
+        // the receiver selects its working format.
+        let matrix = filter is RBDisplayList.ColorMatrixStyle
+        let effect = filter as? RBDisplayList.CustomEffectStyle
+        let prepare = blendMode == .normal &&
+            (effect?.canPrepareEffect == true || matrix && drawingBackend.usesSuppliedColorFormat)
+        return drawWithPreparedStyle(includingColorMatrix: matrix, preparesFilteredPaint: prepare) {
+            $0.drawPreparedFill(path, shading: shading, style: style)
+        }
+    }
+
+    // Only unsupported geometry can be retried using a different source.
+    private func drawPathColorSource(_ path: Path, color: Color, shading: Shading, style: FillStyle) -> Bool {
+        let source = RenderBackend.PathSource(coverage: .init(path: path, style: style),
+                                              color: RecordedColor(color.resolveHDR(in: environment)))
+        switch drawingBackend.renderPathSource(source.coverage, color: source.color,
+                                               coordinates: drawingCoordinates) {
+        case .unsupported:
+            return false
+        case .failed:
+            contentBoundsState.hasFailedPaint = true
+        case .empty:
+            break
+        case .encoded:
+            if drawSource(coverage: .fill(path, style), pathSource: source,
+                          colorOperations: shading.supportsColorOperations,
+                          colorInput: shading.resolvedColorInput) {
+                recordContentBounds(path.boundingBoxOfPath, transparent: isTransparentNormalSource(shading))
+            }
+        }
+        return true
     }
 
     private func drawClippedCustomFill(_ path: Path, shading: Shading, style: FillStyle) -> Bool {
@@ -305,14 +314,14 @@ extension GraphicsContext {
         let receiving: GraphicsContext?
         let receivesNormalizedMask = colorFormat == .rgba8Unorm ||
             (colorFormat == .bgra8Unorm && blendMode == .normal)
+        // Once a receiver is required, failed clip resolution ends this draw.
+        // A nil receiver is reserved for paints that need no reconstruction.
         if storage.state.pointee.style == nil, (blendMode == .normal || blendMode == .copy),
            opacity.isFinite, (0...1).contains(opacity),
            receivesNormalizedMask, !recordedClips.isEmpty,
            maskTexture !== deviceResources.defaultMaskTexture || storage.state.pointee.clipScissorRect != nil,
            RBDisplayList.Style.isFiniteInvertible(transform),
            case let .color(color)? = shading.singleProperty {
-            var clips = recordedClipValues
-            var bounds = path.boundingBoxOfPath.applying(transform)
             if RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
                var coverage = RBCoverage.Primitive(path: path) {
                 coverage.mode = style.isAntialiased ? 0 : 1
@@ -324,22 +333,19 @@ extension GraphicsContext {
                         .transformClip(storage.state.pointee.clip))
                 item.simplify(using: storage.destinationList.builder)
                 primitiveItem = item
-                clips = item.clip?.values ?? []
-                bounds = item.coverage.bounds(transform: item.transform).cgRect
-            }
-            var output: GraphicsContext?
-            if let primitiveItem {
-                output = resolvingClips(primitiveItem.clip, primitiveBounds: bounds)
+                let bounds = item.coverage.bounds(transform: item.transform).cgRect
+                guard var output = resolvingClips(item.clip, primitiveBounds: bounds) else { return }
+                output.transform = item.transform
+                receiving = output
             } else {
-                output = resolvingClips(clips, primitiveBounds: bounds, solidFillCoverage: true)
+                let bounds = path.boundingBoxOfPath.applying(transform)
+                guard let output = resolvingClips(recordedClipValues, primitiveBounds: bounds,
+                                                  solidFillCoverage: true) else { return }
+                receiving = output
             }
-            // An absent receiver after clip preparation is not an
-            // unclipped draw. Neither the primitive nor the stencil fallback
-            // may submit this command against the original state.
-            guard var output else { return }
-            if let primitiveItem { output.transform = primitiveItem.transform }
-            receiving = output
-        } else { receiving = nil }
+        } else {
+            receiving = nil
+        }
         let hasFiniteFillState = opacity.isFinite && (0...1).contains(opacity) &&
             RBDisplayList.Style.isFiniteInvertible(transform)
         let drawsUnmaskedFiniteFill = hasFiniteFillState &&
@@ -380,8 +386,10 @@ extension GraphicsContext {
                     transform: primitiveItem?.transform ?? transform,
                     blendState: .opaque, mayDiscardAlpha: false)
                 pass.end()
-                if result == .failed { return }
-                if result.succeeded {
+                switch result {
+                case .unsupported: break
+                case .failed: return
+                case .encoded, .empty:
                     // Hard replacement and destination-in cover the expanded
                     // mesh, including transparent corners outside the shape.
                     guard (receiving ?? self).drawSource(coverage: .primitive(
@@ -394,161 +402,174 @@ extension GraphicsContext {
                 }
             }
         }
-        if drawsNormalPrimitive || drawsReplacementPrimitive || drawsDestructivePath,
-           !hasFilters, colorFormat == .rgba8Unorm,
-           RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
-           shading.properties.count == 1,
-           var primitive = FilledPrimitive(path: path, color: Color.white.resolve(in: environment)),
-           let image = lineStrokeImage(shading) {
-            primitive.isAntialiased = style.isAntialiased
-            guard let pass = beginRenderPass(enableStencil: false, enableMSAA: false) else { return }
-            let result = encodeRepeatedImage(renderPass: pass, image: image.image,
-                origin: image.origin, sourceRect: image.sourceRect, scale: image.scale,
-                stencil: .ignore, blendState: .opaque, primitive: primitive, imagePaint: image.paint)
-            pass.end()
-            if result == .failed { return }
-            if result.succeeded {
-                guard drawSource(coverage: .primitive(primitive, coversMesh: !style.isAntialiased)) else { return }
-                recordContentBounds(path.boundingBoxOfPath)
-                return
-            }
-        }
-        if drawsNormalPrimitive || drawsReplacementPrimitive,
-           !hasFilters, colorFormat == .rgba8Unorm,
-           RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
-           shading.properties.count == 1,
-           var primitive = FilledPrimitive(path: path, color: Color.white.resolve(in: environment)),
-           let gradient = lineStrokeGradient(shading) {
-            primitive.isAntialiased = style.isAntialiased
-            guard let pass = beginRenderPass(enableStencil: false, enableMSAA: false) else { return }
-            let result = encodeGradient(renderPass: pass, gradient: gradient.gradient,
-                geometry: gradient.geometry, options: gradient.options, stencil: .ignore,
-                blendState: .opaque, bounds: .null, primitive: primitive,
-                constantColor: gradient.constantColor)
-            pass.end()
-            if result == .encoded {
-                guard drawSource(coverage: .primitive(primitive, coversMesh: drawsHardReplacement),
-                                 colorOperations: shading.supportsColorOperations,
-                                 colorInput: shading.resolvedColorInput) else { return }
-                recordContentBounds(path.boundingBoxOfPath)
-            }
-            if result != .unsupported { return }
-        }
-        let usesPathCoverage: Bool
-        var usesGradientPathCoverage = false
-        var gradientPlaneBounds: CGRect?
-        var drawsPathCoverage = drawsNormalPrimitive || drawsDestructivePath ||
-            drawsReplacementPrimitive || drawsShadowPathSource
-        switch shading.properties.first {
-        case .color?:
-            usesPathCoverage = true
+        let allowsGradient = drawsNormalPrimitive || drawsReplacementPrimitive
+        let allowsImage = allowsGradient || drawsDestructivePath
+        if allowsImage,
+           drawImageOrGradientPrimitive(path, shading: shading, style: style,
+                                        allowsGradient: allowsGradient,
+                                        hardReplacement: drawsHardReplacement) { return }
+
+        let property = shading.singleProperty
+        let gradient = usesGradientPath(property, path: path)
+        let usePath: Bool
+        if gradient {
+            usePath = allowsGradient
+        } else if style.isAntialiased, case .color? = property {
             if case .path = path.storage, blendMode == .normal,
                storage.state.pointee.style is RBDisplayList.FilterStyle<RBFilter.GaussianBlur>,
                storage.state.pointee.clip?.isRectangular == true,
                storage.state.pointee.clipScissorRect != nil, storage.state.pointee.maskTexture == nil {
                 // The filter input applies its hard scissor before the blur.
-                // The Path inside that scissor retains its analytic coverage.
-                drawsPathCoverage = hasFiniteFillState
+                // The path inside it retains its analytic coverage.
+                usePath = hasFiniteFillState
+            } else {
+                usePath = drawsNormalPrimitive || drawsReplacementPrimitive ||
+                    drawsDestructivePath || drawsShadowPathSource
             }
-        case .linearGradient?, .radialGradient?, .conicGradient?:
-            usesGradientPathCoverage = true
-            drawsPathCoverage = drawsNormalPrimitive || drawsReplacementPrimitive
-            if case .path = path.storage { usesPathCoverage = drawsPathCoverage }
-            else { usesPathCoverage = false }
-        case let .gradient(_, geometry, _)?, let .resolved(.gradient(_, geometry, _))?,
-             let .resolved(.fillGradient(_, geometry, _))?:
-            switch geometry {
-            case .axial, .radial, .radial2, .conic:
-                usesGradientPathCoverage = true
-                drawsPathCoverage = drawsNormalPrimitive || drawsReplacementPrimitive
-                if case .path = path.storage { usesPathCoverage = drawsPathCoverage }
-                else { usesPathCoverage = false }
-            default: usesPathCoverage = false
-            }
-        default: usesPathCoverage = false
+        } else {
+            usePath = false
         }
-        if drawsPathCoverage, (style.isAntialiased || usesGradientPathCoverage),
-           (colorFormat == .rgba8Unorm || colorFormat == .rgba16Float),
-           shading.properties.count == 1,
-           usesPathCoverage {
-            let clipToPixels = RBAffineTransform.clipToPixels(in: viewport)
+
+        var plane: CGRect?
+        if usePath, colorFormat == .rgba8Unorm || colorFormat == .rgba16Float {
             let pixels = transform.concatenating(viewTransform)
-                .concatenating(clipToPixels)
+                .concatenating(RBAffineTransform.clipToPixels(in: viewport))
             let clip = CGRect(origin: .zero, size: resolution)
-            if let buffer = RBPathAccumulator.buffer(for: path, transform: pixels,
-                                                      clip: clip) {
-                if usesGradientPathCoverage {
+            if let buffer = RBPathAccumulator.buffer(for: path, transform: pixels, clip: clip) {
+                if gradient {
                     let bounds = RBBounds(RBRect(buffer.bounds.intersectionBounds(clip)))
-                    gradientPlaneBounds = CGRect(x: CGFloat(bounds.origin.x) - 1,
-                                                 y: CGFloat(bounds.origin.y) - 1,
-                                                 width: CGFloat(bounds.size.x) + 2,
-                                                 height: CGFloat(bounds.size.y) + 2)
+                    plane = CGRect(x: CGFloat(bounds.origin.x) - 1,
+                                   y: CGFloat(bounds.origin.y) - 1,
+                                   width: CGFloat(bounds.size.x) + 2,
+                                   height: CGFloat(bounds.size.y) + 2)
                 }
                 if style.isAntialiased {
-                    var sourceShading: Shading?
-                    if drawsShadowPathSource, case .color? = shading.properties.first {
-                        let resolved = resolvedDrawingShading(shading, bounds: path.boundingBoxOfPath)
-                        sourceShading = resolved
-                        if case let .color(color)? = resolved.properties.first {
-                            let source = RenderBackend.PathSource(coverage: .init(path: path, style: style),
-                                color: RecordedColor(color.resolveHDR(in: environment)))
-                            let result = drawingBackend.renderPathSource(
-                                source.coverage, color: source.color, coordinates: drawingCoordinates)
-                            if result == .failed {
-                                contentBoundsState.hasFailedPaint = true
-                                return
-                            }
-                            if result == .encoded {
-                                guard drawSource(coverage: .fill(path, style), pathSource: source,
-                                                 colorOperations: resolved.supportsColorOperations,
-                                                 colorInput: resolved.resolvedColorInput) else { return }
-                                recordContentBounds(path.boundingBoxOfPath, transparent: isTransparentNormalSource(resolved))
-                                return
-                            }
-                        }
-                    }
-                    if let mask = RBPathMaskRenderer(context: self).renderCoverage(
-                        buffer, style: style, inverse: false, opacity: 1) {
-                        let resolved = sourceShading ?? resolvedDrawingShading(shading, bounds: path.boundingBoxOfPath)
-                        var masked = self
-                        masked.maskTexture = mask
-                        let prepared = masked.prepareShadingForDrawing(resolved, bounds: path.boundingBoxOfPath)
-                        guard let pass = (receiving ?? self).beginRenderPass(enableStencil: false) else { return }
-                        let painted: Bool
-                        if let plane = gradientPlaneBounds,
-                           let gradient = lineStrokeGradient(resolved) {
-                            painted = masked.encodeGradient(renderPass: pass, gradient: gradient.gradient,
-                                geometry: gradient.geometry, options: gradient.options,
-                                stencil: .ignore, blendState: .opaque, bounds: .null,
-                                planeBounds: plane, constantColor: gradient.constantColor) == .encoded
-                        } else {
-                            painted = masked.encodeShadingBoxCommand(
-                                renderPass: pass,
-                                resolvedShading: prepared.shading,
-                                preparedImages: prepared.images,
-                                stencil: .ignore,
-                                blendState: .opaque,
-                                bounds: path.boundingBoxOfPath,
-                                coversViewport: true)
-                        }
-                        pass.end()
-                        guard painted, masked.applyMaskToSource() else { return }
-                        guard (receiving ?? self).drawSource(coverage: .fill(path, style, mask: mask),
-                                                             colorOperations: resolved.supportsColorOperations,
-                                                             colorInput: resolved.resolvedColorInput) else { return }
-                        recordContentBounds(path.boundingBoxOfPath,
-                                            transparent: isTransparentNormalSource(resolved))
-                        return
-                    }
-                    // This buffer covers a nonempty target. A missing mask
-                    // means its pass failed after the coverage was selected.
-                    contentBoundsState.hasFailedPaint = true
+                    drawAntialiasedPath(path, shading: shading, style: style, buffer: buffer,
+                                        receiving: receiving, gradientPlaneBounds: plane,
+                                        shadowSource: drawsShadowPathSource)
                     return
                 }
             }
         }
         drawStencilFill(path, shading: shading, style: style, sourceCoverage: .fill(path, style),
-                        gradientPlaneBounds: gradientPlaneBounds)
+                        gradientPlaneBounds: plane)
+    }
+
+    private func usesGradientPath(_ property: Shading.Property?, path: Path) -> Bool {
+        guard case .path = path.storage else { return false }
+        switch property {
+        case .linearGradient?, .radialGradient?, .conicGradient?:
+            return true
+        case let .gradient(_, geometry, _)?, let .resolved(.gradient(_, geometry, _))?,
+             let .resolved(.fillGradient(_, geometry, _))?:
+            switch geometry {
+            case .axial, .radial, .radial2, .conic: return true
+            default: return false
+            }
+        default:
+            return false
+        }
+    }
+
+    private func drawImageOrGradientPrimitive(_ path: Path,
+                                              shading: Shading,
+                                              style: FillStyle,
+                                              allowsGradient: Bool,
+                                              hardReplacement: Bool) -> Bool {
+        guard !hasFilters, colorFormat == .rgba8Unorm,
+              RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
+              shading.properties.count == 1,
+              var primitive = FilledPrimitive(path: path, color: Color.white.resolve(in: environment))
+        else { return false }
+
+        primitive.isAntialiased = style.isAntialiased
+        if let image = lineStrokeImage(shading) {
+            guard let pass = beginRenderPass(enableStencil: false, enableMSAA: false) else { return true }
+            let result = encodeRepeatedImage(renderPass: pass, image: image.image,
+                origin: image.origin, sourceRect: image.sourceRect, scale: image.scale,
+                stencil: .ignore, blendState: .opaque, primitive: primitive, imagePaint: image.paint)
+            pass.end()
+            switch result {
+            case .unsupported: break
+            case .failed: return true
+            case .encoded, .empty:
+                // The cleared source still participates in coverage composition.
+                if drawSource(coverage: .primitive(primitive, coversMesh: !style.isAntialiased)) {
+                    recordContentBounds(path.boundingBoxOfPath)
+                }
+                return true
+            }
+        }
+        guard allowsGradient, let gradient = lineStrokeGradient(shading) else { return false }
+        guard let pass = beginRenderPass(enableStencil: false, enableMSAA: false) else { return true }
+        let result = encodeGradient(renderPass: pass, gradient: gradient.gradient,
+            geometry: gradient.geometry, options: gradient.options, stencil: .ignore,
+            blendState: .opaque, bounds: .null, primitive: primitive,
+            constantColor: gradient.constantColor)
+        pass.end()
+        switch result {
+        case .unsupported: return false
+        case .failed, .empty: break
+        case .encoded:
+            if drawSource(coverage: .primitive(primitive, coversMesh: hardReplacement),
+                          colorOperations: shading.supportsColorOperations,
+                          colorInput: shading.resolvedColorInput) {
+                recordContentBounds(path.boundingBoxOfPath)
+            }
+        }
+        return true
+    }
+
+    private func drawAntialiasedPath(_ path: Path,
+                                     shading: Shading,
+                                     style: FillStyle,
+                                     buffer: RBPathAccumulator.Buffer,
+                                     receiving: GraphicsContext?,
+                                     gradientPlaneBounds: CGRect?,
+                                     shadowSource: Bool) {
+        var sourceShading: Shading?
+        if shadowSource, case .color? = shading.properties.first {
+            let resolved = resolvedDrawingShading(shading, bounds: path.boundingBoxOfPath)
+            sourceShading = resolved
+            if case let .color(color)? = resolved.properties.first,
+               drawPathColorSource(path, color: color, shading: resolved, style: style) { return }
+        }
+        guard let mask = RBPathMaskRenderer(context: self).renderCoverage(
+            buffer, style: style, inverse: false, opacity: 1) else {
+            // Coverage was selected for a nonempty target. A missing mask
+            // is a failed pass and must stop the paint.
+            contentBoundsState.hasFailedPaint = true
+            return
+        }
+        let resolved = sourceShading ?? resolvedDrawingShading(shading, bounds: path.boundingBoxOfPath)
+        var masked = self
+        masked.maskTexture = mask
+        let prepared = masked.prepareShadingForDrawing(resolved, bounds: path.boundingBoxOfPath)
+        guard let pass = (receiving ?? self).beginRenderPass(enableStencil: false) else { return }
+        let painted: Bool
+        if let plane = gradientPlaneBounds,
+           let gradient = lineStrokeGradient(resolved) {
+            painted = masked.encodeGradient(renderPass: pass, gradient: gradient.gradient,
+                geometry: gradient.geometry, options: gradient.options,
+                stencil: .ignore, blendState: .opaque, bounds: .null,
+                planeBounds: plane, constantColor: gradient.constantColor) == .encoded
+        } else {
+            painted = masked.encodeShadingBoxCommand(
+                renderPass: pass,
+                resolvedShading: prepared.shading,
+                preparedImages: prepared.images,
+                stencil: .ignore,
+                blendState: .opaque,
+                bounds: path.boundingBoxOfPath,
+                coversViewport: true)
+        }
+        pass.end()
+        guard painted, masked.applyMaskToSource() else { return }
+        guard (receiving ?? self).drawSource(coverage: .fill(path, style, mask: mask),
+                                             colorOperations: resolved.supportsColorOperations,
+                                             colorInput: resolved.resolvedColorInput) else { return }
+        recordContentBounds(path.boundingBoxOfPath,
+                            transparent: isTransparentNormalSource(resolved))
     }
 
     private func drawStencilFill(_ path: Path, shading: Shading, style: FillStyle,
