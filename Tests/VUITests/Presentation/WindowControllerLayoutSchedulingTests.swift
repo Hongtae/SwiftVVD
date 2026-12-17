@@ -2608,6 +2608,87 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
         )
     }
 
+    func testOnDemandFramesResumeForAnimationAndSettleAfterCompletion() throws {
+        let probe = LayoutSchedulingAnimationProbe()
+        let controller = WindowController(
+            content: LayoutSchedulingAnimationRoot(
+                counter: LayoutSchedulingCounter(),
+                probe: probe
+            ),
+            scene: WindowKey(
+                namespace: .app,
+                sceneID: SceneID(LayoutSchedulingAnimationRoot.self)
+            )
+        )
+        let start = controller.date
+        let interval = 1.0 / 60.0
+        func advance(_ frame: Int) -> Int {
+            var drawings = 0
+            controller.updateFrame(
+                tick: UInt64(frame),
+                delta: interval,
+                date: start.addingTimeInterval(Double(frame) * interval),
+                contentSize: CGSize(width: 420, height: 240),
+                shouldDrawFrame: frame == 0
+            ) { request, _ in
+                if case .drawing = request {
+                    drawings += 1
+                }
+            }
+            return drawings
+        }
+
+        XCTAssertEqual(advance(0), 1)
+        // Allow the initial focused values to reach their host.
+        _ = advance(1)
+        let first = try displayBounds(in: controller)
+        let toggle = try XCTUnwrap(probe.toggle)
+        for frame in 2...10 {
+            XCTAssertEqual(advance(frame), 0)
+        }
+
+        withAnimation(.linear(duration: 0.5)) {
+            toggle()
+        }
+        for frame in 11...25 {
+            XCTAssertEqual(advance(frame), 1)
+        }
+        let middle = try displayBounds(in: controller)
+        XCTAssertNotEqual(middle, first)
+        for frame in 26...50 {
+            _ = advance(frame)
+        }
+        let last = try displayBounds(in: controller)
+        XCTAssertNotEqual(last, middle)
+        XCTAssertFalse(controller.viewGraph.hasScheduledViewUpdate)
+        let idleStart = controller.animationTimestamp
+        for frame in 51...70 {
+            XCTAssertEqual(advance(frame), 0)
+        }
+        XCTAssertGreaterThan(controller.animationTimestamp, idleStart)
+        toggle()
+        XCTAssertEqual(advance(71), 1)
+        XCTAssertEqual(try displayBounds(in: controller), first)
+        XCTAssertEqual(advance(72), 0)
+
+        // A spring may keep requesting frames beyond its nominal duration.
+        withAnimation(.spring(duration: 0.5, bounce: 0.35)) {
+            toggle()
+        }
+        for frame in 73...85 {
+            XCTAssertEqual(advance(frame), 1)
+        }
+        XCTAssertNotEqual(try displayBounds(in: controller), first)
+        for frame in 86...220 {
+            _ = advance(frame)
+        }
+        XCTAssertEqual(try displayBounds(in: controller), last)
+        XCTAssertFalse(controller.viewGraph.hasScheduledViewUpdate)
+        for frame in 221...240 {
+            XCTAssertEqual(advance(frame), 0)
+        }
+    }
+
     func testIdleUpdateDoesNotRepeatRootLayoutPlacement() {
         let counter = LayoutSchedulingCounter()
         let controller = WindowController(

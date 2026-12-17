@@ -263,6 +263,7 @@ class WindowContext: @unchecked Sendable {
             var shouldDrawFrame = true
             var additionalDeltaNanoseconds: UInt64 = 0
             var displaySyncEnabled = true
+            var wasDrawingContinuously = false
 
             var debugFrameCount: UInt64 = 1
             var updateTiming = PeriodicFrameTiming()
@@ -310,9 +311,12 @@ class WindowContext: @unchecked Sendable {
                 if renderTargets == nil {
                     shouldDrawFrame = true
                 }
-                if config.drawEveryFrames {
+                // Present the new policy once when continuous drawing stops.
+                // The last continuous frame can still contain an FPS label.
+                if config.drawEveryFrames || wasDrawingContinuously {
                     shouldDrawFrame = true
                 }
+                wasDrawingContinuously = config.drawEveryFrames
                 if displaySyncEnabled != config.displaySyncEnabled {
                     displaySyncEnabled = config.displaySyncEnabled
                     // Swap-chain presentation policy is render-thread-owned.
@@ -336,26 +340,18 @@ class WindowContext: @unchecked Sendable {
                     pendingResourceCache = nil
                 }
                 if let swapChain, pendingResourceCache == nil {
-                    var renderPass = swapChain.currentRenderPassDescriptor()
-                    let device = swapChain.commandQueue.device
-                    let backBuffer =
-                        renderPass.colorAttachments[0].renderTarget!
-
-                    let dim = { (tex: Texture) in (tex.width, tex.height, tex.depth) }
-                    let deviceResolution = CGSize(
-                        width: backBuffer.width,
-                        height: backBuffer.height
-                    )
-                    // The drawable is the native-pixel authority. The
-                    // override changes only the offscreen rendering density.
-                    let resolvedContentSize =
-                        deviceResolution / nativeScaleFactor
-                    if contentSize != resolvedContentSize {
-                        contentSize = resolvedContentSize
-                        shouldDrawFrame = true
+                    // An idle update must not reserve the next drawable. Forced
+                    // frames (including resize and scale changes) need its size
+                    // before layout. Other updates can use the last known size.
+                    let initialPass = shouldDrawFrame
+                        ? swapChain.currentRenderPassDescriptor()
+                        : nil
+                    if let initialPass {
+                        contentSize = Self.drawableSize(initialPass) / nativeScaleFactor
                     }
-                    let renderTargetResolution =
-                        resolvedContentSize * effectiveScaleFactor
+                    let device = swapChain.commandQueue.device
+                    let dim = { (tex: Texture) in (tex.width, tex.height, tex.depth) }
+                    let renderTargetResolution = contentSize * effectiveScaleFactor
                     let renderWidth = max(
                         1,
                         Int(ceil(renderTargetResolution.width))
@@ -364,8 +360,6 @@ class WindowContext: @unchecked Sendable {
                         1,
                         Int(ceil(renderTargetResolution.height))
                     )
-
-                    renderPass.colorAttachments[0].clearColor = .clear
 
                     if let updateFrame {
                         let debugDrawInfo = config.drawDebugInfo
@@ -453,10 +447,6 @@ class WindowContext: @unchecked Sendable {
                             }
                         }
 
-                        if debugDrawInfo.isEmpty == false {
-                            shouldDrawFrame = true
-                        }
-
                         let timingUpdateStart = measureUpdateTiming
                             ? timestamp(0)
                             : nil
@@ -494,7 +484,9 @@ class WindowContext: @unchecked Sendable {
                         }
                         additionalDeltaNanoseconds = 0
 
-                        if debugDrawInfo.isEmpty == false {
+                        // The overlay describes a content frame. It must never
+                        // request a frame of its own, even to update its counter.
+                        if present, !debugDrawInfo.isEmpty {
                             withGC(.drawing(clearColor: nil)) { context in
                                 var debugTexts: [Text] = []
                                 let appendText = { (text: Text) in
@@ -587,6 +579,12 @@ class WindowContext: @unchecked Sendable {
                         }
                         
                         if present {
+                            // Acquire outside the graph update lock. A resize
+                            // can race an update that started with cached bounds.
+                            var renderPass = initialPass ?? swapChain.currentRenderPassDescriptor()
+                            let deviceResolution = Self.drawableSize(renderPass)
+                            shouldDrawFrame = deviceResolution / nativeScaleFactor != contentSize
+                            renderPass.colorAttachments[0].clearColor = .clear
                             if let context = graphicsContext {
                                 if let rp = context.beginRenderPass(descriptor: renderPass,
                                                                     viewport: CGRect(origin: .zero,
@@ -618,7 +616,7 @@ class WindowContext: @unchecked Sendable {
                                 let presentStart = measurePresentTiming
                                     ? timestamp(0)
                                     : nil
-                                _=swapChain.present()
+                                let didPresent = swapChain.present()
                                 if let presentStart {
                                     let presentDuration = timestamp(presentStart)
                                     presentTiming.record(
@@ -628,13 +626,15 @@ class WindowContext: @unchecked Sendable {
                                     )
                                 }
 
-                                shouldDrawFrame = false
-                                debugFrameCount += 1
+                                if didPresent {
+                                    debugFrameCount += 1
+                                }
                             }
                         }
                     } else {
                         let clearColor = config.backgroundColor
                         if let commandBuffer = swapChain.commandQueue.makeCommandBuffer() {
+                            var renderPass = initialPass ?? swapChain.currentRenderPassDescriptor()
                             renderPass.colorAttachments[0].clearColor = clearColor.anyColor
                             renderPass.colorAttachments[0].loadAction = .clear
                             if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPass) {
@@ -698,6 +698,11 @@ class WindowContext: @unchecked Sendable {
             Self.runningUpdateTasks.removeValue(forKey: uuid)
         }
         return task
+    }
+
+    private static func drawableSize(_ pass: RenderPassDescriptor) -> CGSize {
+        let target = pass.colorAttachments[0].renderTarget!
+        return CGSize(width: target.width, height: target.height)
     }
 
     static func resolvedFrameInterval(
