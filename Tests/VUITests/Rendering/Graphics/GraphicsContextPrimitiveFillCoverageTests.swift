@@ -3,9 +3,8 @@ import VVD
 import XCTest
 @testable import VUI
 
-final class GraphicsContextPrimitiveFillCoverageTests: XCTestCase {
+final class GraphicsContextPrimitiveFillCoverageTests: GraphicsDeviceTestCase {
     private func checkScenes(_ scenes: [Int]) throws {
-        let device = try XCTUnwrap(makeGraphicsTestDeviceContext())
         let output = ProcessInfo.processInfo.environment[
             "VUI_GRAPHICS_PRIMITIVE_FILL_CAPTURE_DIRECTORY"
         ].map { URL(fileURLWithPath: $0) }
