@@ -86,6 +86,12 @@ final class GraphicsContextCompositionReuseTests: GraphicsDeviceTestCase {
             let encoded: Bool
             switch encoder {
             case .reference:
+                // A full-size copy addresses exactly one texel. Sampling the
+                // identity quad linearly can mix neighbors on long, odd rows.
+                let sampler = frame == nil ? context.deviceResources.nearestSampler :
+                    context.deviceResources.defaultSampler
+                context.bindingSet2.setSamplerState(sampler, binding: 0)
+                context.bindingSet2.setSamplerState(sampler, binding: 1)
                 encoded = context.referenceBlendTexturesCommand(renderPass: pass, source: currentSource,
                     backdrop: context.backdrop, textureFrame: textureFrame, blendMode: .normal, color: .white)
             case .normal:

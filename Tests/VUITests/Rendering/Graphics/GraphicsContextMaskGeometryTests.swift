@@ -156,18 +156,6 @@ final class GraphicsContextMaskGeometryTests: XCTestCase {
         wait(for: [done], timeout: 10)
     }
 
-    private func readableMask(_ mask: Texture, in context: GraphicsContext) throws -> Texture {
-        // Production masks support sampling. Read back a test-owned attachment
-        // after sampling the original mask at its texel centers with linear filtering.
-        let target = try XCTUnwrap(context.commandBuffer.device.makeTexture(descriptor: .init(
-            textureType: .type2D, pixelFormat: mask.pixelFormat, width: mask.width,
-            height: mask.height, usage: [.renderTarget, .copySource])))
-        let bounds = CGRect(x: 0, y: 0, width: mask.width, height: mask.height)
-        XCTAssertTrue(context.drawingBackend.copyTexture(mask, to: target, viewport: bounds,
-            frame: bounds, transform: context.viewTransform, textureFrame: bounds))
-        return target
-    }
-
     private func read(_ texture: Texture, device: GraphicsDeviceContext) throws -> [UInt8] {
         let buffer = try XCTUnwrap(device.makeCPUAccessible(texture: texture))
         let pointer = try XCTUnwrap(buffer.contents())

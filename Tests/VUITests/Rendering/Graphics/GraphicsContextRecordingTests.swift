@@ -512,8 +512,8 @@ final class GraphicsContextRecordingTests: XCTestCase {
         }
     }
 
-    func testNamedImageUploadAndReplayUseTheResourceQueueWithoutAFrame() throws {
-        let device = try device()
+    func testNamedBitmapSurvivesRecordingCacheRemovalUntilReplay() throws {
+        let device = try makeGraphicsTestDeviceContext()
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("recording-\(UUID().uuidString).bundle")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -526,15 +526,28 @@ final class GraphicsContextRecordingTests: XCTestCase {
         let context = recording(queue: queue)
         let image = VUI.Image("sample.png", bundle: bundle)
         let resolved = context.resolve(image)
-        let texture = try XCTUnwrap(resolved.texture)
-        XCTAssertEqual(try pixels(texture, device: device), Array(bytes))
-        XCTAssertTrue(try XCTUnwrap(context.resolve(image).texture) as AnyObject === texture as AnyObject)
+        // Resolution preserves the PNG source. The receiving frame owns
+        // device preparation, including a replay after the cache is cleared.
+        let header = try XCTUnwrap(resolved.resolved.sourceResource as? ImageTexture)
+        let bitmap = try XCTUnwrap(header.bitmapSource)
+        XCTAssertNil(resolved.texture)
+        XCTAssertEqual(bitmap.withUnsafeBytes { Data($0) }, bytes)
+        XCTAssertTrue(context.resolve(image).resolved.sourceResource === header)
         XCTAssertEqual(context.sceneResources.cachedTextures.count, 1)
         context.draw(resolved, in: CGRect(x: 4, y: 4, width: 24, height: 16))
         let contents = context.recording!.moveContents()
         context.sceneResources.cachedTextures.removeAll()
         let result = try render(contents, device: device, queue: queue)
-        XCTAssertGreaterThan(result.reduce(0) { $0 + Int($1) }, 0)
+        func pixel(_ x: Int, _ y: Int) -> [UInt8] {
+            let index = (y * Int(size.width) + x) * 4
+            return Array(result[index..<(index + 4)])
+        }
+        XCTAssertEqual(pixel(3, 4), [0, 0, 0, 0])
+        XCTAssertEqual(pixel(6, 6), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(25, 6), [0, 255, 0, 255])
+        XCTAssertEqual(pixel(6, 17), [0, 0, 255, 255])
+        XCTAssertEqual(pixel(25, 17), [255, 255, 255, 255])
+        XCTAssertEqual(pixel(28, 19), [0, 0, 0, 0])
     }
 
     func testLiveAndIndependentContextsProduceTheSameGeneratedImage() throws {

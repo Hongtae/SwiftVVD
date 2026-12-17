@@ -239,6 +239,13 @@ final class ShaderTests: XCTestCase {
         }
     }
 
+    private func preloadProducerLibrary(_ producer: any CommandQueue) throws {
+        // Isolate GPU ordering from the separate deadline for preparing
+        // a generated image on a device with a cold shader library.
+        let logical = RBDevice.sharedDevice(producer.device).rbDevice
+        _ = try XCTUnwrap(logical.withQueueContext { logical.defaultLibrary })
+    }
+
     func testCachedSymbolArgumentWaitsForItsProducerAcrossQueues() throws {
         for recorded in [false, true] {
             guard let graphics = makeGraphicsDeviceContext(api: .metal) else {
@@ -266,6 +273,7 @@ final class ShaderTests: XCTestCase {
                 viewport: frame, contentOffset: .zero, contentScaleFactor: 1,
                 resolution: frame.size, commandBuffer: commands))
             _ = destination.deviceResources
+            try preloadProducerLibrary(producer)
             blocked.encodeWaitSemaphore(gate, value: 1)
             XCTAssertNoThrow(try blocked.commit())
             let shader = try customShader(named: "custom_image", arguments: [.image(Image(systemName: "heart.fill"))])
@@ -323,6 +331,7 @@ final class ShaderTests: XCTestCase {
             resolution: frame.size, commandBuffer: commands))
         // Initialize pipelines before blocking the raster queue.
         _ = destination.deviceResources
+        try preloadProducerLibrary(producer)
         blocked.encodeWaitSemaphore(gate, value: 1)
         XCTAssertNoThrow(try blocked.commit())
         let svg = try SVG(source: """

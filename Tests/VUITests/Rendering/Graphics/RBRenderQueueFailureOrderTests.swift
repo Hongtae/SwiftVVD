@@ -2074,6 +2074,10 @@ final class RBRenderQueueFailureOrderTests: XCTestCase {
         let captures = try JSONDecoder().decode([Capture].self, from: Data(contentsOf: url))
         let context = try await makeScopedGraphicsDevice()
         let owner = RBDevice(device: context.device)
+        // These synthetic commands never request a pipeline. Join the
+        // device's asynchronous preload before the service scope can end.
+        let device = owner.rbDevice
+        XCTAssertNotNil(device.withQueueContext { device.defaultLibrary })
         for capture in captures {
             let queue = RBRenderQueue()
             var reached: [Int] = []

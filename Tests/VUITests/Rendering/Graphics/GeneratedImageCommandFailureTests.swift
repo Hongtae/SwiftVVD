@@ -350,6 +350,10 @@ final class GeneratedImageCommandFailureTests: XCTestCase {
             let provider = try XCTUnwrap(RBImageProvider(contents: contents!, size: bounds.size, device: owner))
             let header = try XCTUnwrap(provider.makeImage())
             contents = nil
+            // This gate delays the first image command. Finish the
+            // independent library load on the same device queue first.
+            let logical = owner.rbDevice
+            XCTAssertNotNil(logical.withQueueContext { logical.defaultLibrary })
             provider.startRendering(inputs: inputs, environment: .init(), commandQueue: queue,
                                     prefersMask: false, asynchronous: true)
             XCTAssertEqual(queue.factoryEntered.wait(timeout: .now() + 10), .success)
@@ -448,6 +452,10 @@ final class GeneratedImageCommandFailureTests: XCTestCase {
             let font = VUI.Font.file(fontURL, size: 12)
             let base = try XCTUnwrap(deviceContext.renderQueue())
             let bounds = CGRect(x: 0, y: 0, width: 20, height: 20)
+            // Only image production is gated here. Wait for the logical
+            // device's independent preload before timing the first command.
+            let logical = RBDevice.sharedDevice(base.device).rbDevice
+            XCTAssertNotNil(logical.withQueueContext { logical.defaultLibrary })
             var controlMetrics: CGSize?
             var controlPixels: Data?
             for delayed in [false, true] {
@@ -944,6 +952,9 @@ final class GeneratedImageCommandFailureTests: XCTestCase {
                 context.fill(Path(bounds), with: .color(.red), style: .init(antialiased: false))
             }
             let resolved = drawing.resolve(source)
+            // Header queries are independent of backing preparation.
+            // Drain the producer after checking them, before releasing the device.
+            defer { RBDevice.sharedDevice(queue.device).rbDevice.withQueueContext {} }
             guard case let .texture(header)? = resolved.resolved.contents else {
                 return XCTFail("Generated source lost its header")
             }
@@ -1045,6 +1056,9 @@ final class GeneratedImageCommandFailureTests: XCTestCase {
                 var owner: RBDevice? = RBDevice(device: queue.device)
                 weak let retiredOwner = owner
                 let logical = owner!.rbDevice
+                // Measure the pending command after the independent device
+                // preload has completed. The producer itself remains gated.
+                XCTAssertNotNil(logical.withQueueContext { logical.defaultLibrary })
                 var context: GraphicsContext? = GraphicsContext(recording: RBDisplayList(viewport: bounds),
                     environment: .init(), inputs: .init(sceneResources: SceneResources(), viewport: bounds,
                         contentScaleFactor: 1, resourceCommandQueue: queue, renderDevice: owner))

@@ -3,17 +3,7 @@ import Foundation
 import XCTest
 @testable import VUI
 
-final class RenderedImageCacheTests: XCTestCase {
-    override func tearDown() async throws {
-        RBDevice.purgeSharedDevices()
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while await MainActor.run(body: { !detachedServiceTasks.isEmpty }), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let finished = await MainActor.run { detachedServiceTasks.isEmpty }
-        XCTAssertTrue(finished)
-    }
-
+final class RenderedImageCacheTests: GraphicsDeviceTestCase {
     private let frame = CGRect(x: 0, y: 0, width: 16, height: 8)
     private let states: [(ColorScheme, CGFloat, LayoutDirection)] = [
         (.light, 1, .leftToRight), (.light, 1, .leftToRight), (.light, 1, .rightToLeft),
@@ -22,7 +12,7 @@ final class RenderedImageCacheTests: XCTestCase {
     ]
 
     func testCachedGeneratedImagesWaitForTheirProducerAcrossDrawingRoutes() throws {
-        let device = try device()
+        let device = try XCTUnwrap(self.device)
 #if os(Linux) || os(Windows) || os(Android)
         if let gpu = device.device as? VulkanGraphicsDevice {
             // Vulkan graphics queue capability is bit zero.
@@ -99,7 +89,7 @@ final class RenderedImageCacheTests: XCTestCase {
     }
 
     func testRepeatedResolutionUsesReadDependenciesAndOneCachedImage() throws {
-        let device = try device()
+        let device = try XCTUnwrap(self.device)
         let queue = try XCTUnwrap(device.renderQueue())
         // Standalone recordings select a different logical device from the
         // destination. Finish its library preload before testing consumption.
@@ -137,7 +127,7 @@ final class RenderedImageCacheTests: XCTestCase {
     }
 
     func testNestedImagesPropagateDependenciesOnMissAndCacheHit() throws {
-        let device = try device()
+        let device = try XCTUnwrap(self.device)
         let queue = try XCTUnwrap(device.renderQueue())
         // Standalone recordings select a different logical device from the
         // destination. Finish its library preload before testing consumption.
@@ -171,7 +161,7 @@ final class RenderedImageCacheTests: XCTestCase {
     }
 
     func testCacheReplacementDiscardsDependenciesNotReadByTheNewRenderer() throws {
-        let device = try device()
+        let device = try XCTUnwrap(self.device)
         let queue = try XCTUnwrap(device.renderQueue())
         var calls = 0
         let image = VUI.Image(size: CGSize(width: 4, height: 2)) { drawing in
@@ -185,11 +175,11 @@ final class RenderedImageCacheTests: XCTestCase {
             _ = recording(queue, resources: resources, state: state).resolve(image)
             XCTAssertEqual(calls, [1, 2, 3, 3, 4][index])
         }
-        try wait(XCTUnwrap(queue.makeCommandBuffer()))
+        try finishImageProduction(on: queue)
     }
 
     func testNestedCachedReadsFromAnotherPropertyListKeepTheParentDirty() throws {
-        let device = try device()
+        let device = try XCTUnwrap(self.device)
         let queue = try XCTUnwrap(device.renderQueue())
         let resources = SceneResources()
         var childCalls = 0, parentCalls = 0
@@ -208,11 +198,11 @@ final class RenderedImageCacheTests: XCTestCase {
             XCTAssertEqual(childCalls, 1)
             XCTAssertEqual(parentCalls, index + 1)
         }
-        try wait(XCTUnwrap(queue.makeCommandBuffer()))
+        try finishImageProduction(on: queue)
     }
 
     func testCachedResolutionNeedsNoQueueAndPurgedResourcesAreRegenerated() throws {
-        let device = try device()
+        let device = try XCTUnwrap(self.device)
         let queue = try XCTUnwrap(device.renderQueue())
         let resources = SceneResources()
         var calls = 0
@@ -229,17 +219,13 @@ final class RenderedImageCacheTests: XCTestCase {
         first.purgeResources(reason: .appTermination)
         XCTAssertFalse(first === (try resource(source.resolve(image))))
         XCTAssertEqual(calls, 2)
-        try wait(XCTUnwrap(queue.makeCommandBuffer()))
+        try finishImageProduction(on: queue)
     }
 
     private func fill(_ drawing: inout GraphicsContext) {
         let dark = drawing.environment.colorScheme == .dark
         drawing.fill(Path(CGRect(x: 0, y: 0, width: 4, height: 2)),
             with: .color(.sRGB, red: dark ? 0 : 1, green: 0, blue: dark ? 1 : 0))
-    }
-
-    private func device() throws -> GraphicsDeviceContext {
-        try makeGraphicsTestDeviceContext()
     }
 
     private func environment(_ state: (ColorScheme, CGFloat, LayoutDirection)) -> EnvironmentValues {
@@ -271,6 +257,13 @@ final class RenderedImageCacheTests: XCTestCase {
             throw NSError(domain: "RenderedImageCacheTests", code: 1)
         }
         return resource
+    }
+
+    private func finishImageProduction(on queue: CommandQueue) throws {
+        // A standalone recording publishes the image header before its
+        // provider submits work. Put the fence after that submission.
+        RBDevice.sharedDevice(queue.device).rbDevice.withQueueContext {}
+        try wait(XCTUnwrap(queue.makeCommandBuffer()))
     }
 
     private func wait(_ commands: CommandBuffer) throws {

@@ -29,13 +29,25 @@ final class GraphicsContextGeneralPathFillTests: XCTestCase {
     private func components(_ rect: ScissorRect) -> [Int] { [rect.x, rect.y, rect.width, rect.height] }
 
     func testGeneralPathKeepsReceivingPassAndPaintEvaluation() throws {
-        guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
+        let device = try makeGraphicsTestDeviceContext()
+        try checkReceivingPass(device)
+        let features = device.device.features
+        if features.isSuperset(of: [.float16Arithmetic, .float16InputOutput]) {
+            let ordered = GraphicsDeviceFeatureMask(
+                device.device,
+                features: features.subtracting([.float16Arithmetic, .float16InputOutput]))
+            try checkReceivingPass(GraphicsDeviceContext(device: ordered))
+        }
+    }
+
+    private func checkReceivingPass(_ device: GraphicsDeviceContext) throws {
         let queue = try XCTUnwrap(device.renderQueue())
         let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
         defer { withExtendedLifetime(resources) {} }
         for msaa in [false, true] {
             for clipped in [false, true] {
                 let buffer = RenderPassCountingCommandBuffer(try XCTUnwrap(queue.makeCommandBuffer()))
+                buffer.captureVertices = true
                 var context = try context(buffer, msaa: msaa)
                 if clipped { context.clip(to: Path(CGRect(x: 10, y: 10, width: 8, height: 8))) }
                 let calls = Calls()
@@ -52,8 +64,23 @@ final class GraphicsContextGeneralPathFillTests: XCTestCase {
                 XCTAssertNil(source.colorAttachments[0].resolveTarget)
                 XCTAssertEqual(source.colorAttachments[0].storeAction, .store)
                 let scissor = clipped ? [10, 10, 8, 8] : [0, 0, 32, 32]
-                let encoder = try XCTUnwrap(buffer.encoders.first)
-                XCTAssertEqual(encoder.drawScissors.map(components), [scissor, scissor])
+                let geometry = try XCTUnwrap(RBPathAccumulator.buffer(
+                    for: path, transform: .identity, clip: context.viewport))
+                // Ordered accumulation submits one quad per edge. The instanced
+                // path covers thirteen edges at a time in a single draw.
+                let ordered = context.deviceResources.usesOrderedPathAccumulation
+                let draws = ordered ? geometry.edges : 1
+                let counts = ordered ? Array(repeating: 4, count: draws) : [64]
+                let instances = ordered ? Array(repeating: 1, count: draws) : [(geometry.edges + 12) / 13]
+                let bases = (0..<draws).map { $0 * 4 }
+                func checkDraws(_ encoder: RenderPassCommandRecorder) {
+                    XCTAssertEqual(encoder.indexDraws.map(\.count), counts + [4])
+                    XCTAssertEqual(encoder.indexBindings.map(\.instances), instances + [1])
+                    XCTAssertEqual(encoder.indexBaseVertices, bases + [0])
+                    XCTAssertEqual(encoder.drawScissors.map(components),
+                                   Array(repeating: scissor, count: draws + 1))
+                }
+                checkDraws(try XCTUnwrap(buffer.encoders.first))
                 XCTAssertEqual(calls.count, 1)
                 let recording = context.recordingContext(size: CGSize(width: 32, height: 32))
                 recording.fill(path, with: shading, style: FillStyle(eoFill: true))
@@ -61,8 +88,7 @@ final class GraphicsContextGeneralPathFillTests: XCTestCase {
                 XCTAssertEqual(calls.count, 2)
                 recording.recording!.moveContents().draw(in: context)
                 XCTAssertEqual(buffer.descriptors.count, 2)
-                let replay = try XCTUnwrap(buffer.encoders.dropFirst().first)
-                XCTAssertEqual(replay.drawScissors.map(components), [scissor, scissor])
+                checkDraws(try XCTUnwrap(buffer.encoders.dropFirst().first))
                 XCTAssertEqual(calls.count, 2)
             }
         }

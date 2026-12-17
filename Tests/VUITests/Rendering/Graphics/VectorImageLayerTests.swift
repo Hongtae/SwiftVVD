@@ -64,9 +64,7 @@ final class VectorImageLayerTests: XCTestCase {
     }
 
     func testOnlyNaturalSizeRastersAreCachedSeparatelyForColorAndMask() throws {
-        guard let device = makeGraphicsDeviceContext(api: .metal) else {
-            throw XCTSkip("Metal graphics device unavailable")
-        }
+        let device = try makeGraphicsTestDeviceContext()
         let queue = try XCTUnwrap(device.renderQueue())
         let frame = CGRect(x: 0, y: 0, width: 8, height: 4)
         let context = GraphicsContext(recording: RBDisplayList(viewport: frame), environment: EnvironmentValues(),
@@ -90,14 +88,23 @@ final class VectorImageLayerTests: XCTestCase {
         XCTAssertFalse(first === second)
         XCTAssertTrue(color === layer.image(size: frame.size, imageScale: 1, prefersMask: false, in: context))
 
-        // Finish the producer queue before CPU readback on a separate queue.
+        // Queue the sampling pass after the producer, then wait for it before CPU readback.
         RBDevice.sharedDevice(queue.device).rbDevice.withQueueContext {}
         let complete = DispatchSemaphore(value: 0)
         let commands = try XCTUnwrap(queue.makeCommandBuffer())
+        let receiver = try XCTUnwrap(GraphicsContext(
+            sceneResources: SceneResources(),
+            environment: EnvironmentValues(),
+            viewport: frame,
+            contentOffset: .zero,
+            contentScaleFactor: 1,
+            resolution: frame.size,
+            commandBuffer: commands))
+        let readable = try readableMask(try XCTUnwrap(mask.texture), in: receiver)
         commands.addCompletedHandler { _ in complete.signal() }
         XCTAssertNoThrow(try commands.commit())
         XCTAssertEqual(complete.wait(timeout: .now() + 5), .success)
-        let staging = try XCTUnwrap(device.makeCPUAccessible(texture: try XCTUnwrap(mask.texture)))
+        let staging = try XCTUnwrap(device.makeCPUAccessible(texture: readable))
         let pointer = try XCTUnwrap(staging.contents())
         let alpha = Array(UnsafeRawBufferPointer(start: pointer, count: 8 * 4))
         XCTAssertEqual(alpha, (0..<32).map { $0 % 8 < 4 ? UInt8(255) : UInt8(128) })

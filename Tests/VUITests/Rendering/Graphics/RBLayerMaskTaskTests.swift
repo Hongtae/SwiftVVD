@@ -268,8 +268,15 @@ final class RBLayerMaskTaskTests: XCTestCase {
                     XCTAssertEqual(depth.storeAction, .dontCare)
                     XCTAssertEqual(depth.clearDepth, 0)
                     XCTAssertEqual(descriptor.colorAttachments[1].renderTarget?.pixelFormat, .rg16Float)
-                    XCTAssertEqual(descriptor.colorAttachments[2].renderTarget?.pixelFormat,
-                        target.pixelFormat == .r16Float ? .rgba16Float : target.pixelFormat)
+                    // These mask tasks need coverage and stencil, without a layer spill.
+                    // A transient device supplies the optional layer attachment too.
+                    let layer = descriptor.colorAttachments[2].renderTarget
+                    if device.device.features.contains(.transientAttachmentMemory) {
+                        XCTAssertEqual(layer?.pixelFormat,
+                                       target.pixelFormat == .r16Float ? .rgba16Float : target.pixelFormat)
+                    } else {
+                        XCTAssertNil(layer)
+                    }
                     XCTAssertEqual(descriptor.colorAttachments[2].loadAction, .dontCare)
                 }
                 let count = commands.descriptors.count - before

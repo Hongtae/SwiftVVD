@@ -62,18 +62,31 @@ final class RBGlyphStaticSourceTests: XCTestCase {
             var bytes = try data(profile)
             XCTAssertEqual(SHA256.hash(data: bytes).string, profile.sha256, profile.name)
             let path = folder.appendingPathComponent(profile.name + ".font")
-            let font: VVD.Font
-            if fileProvider {
-                try bytes.write(to: path)
-                font = try XCTUnwrap(VVD.Font(path: path.path), profile.name)
-            } else { font = try XCTUnwrap(VVD.Font(data: bytes), profile.name) }
-            XCTAssertEqual(font.designMetrics?.unitsPerEM, profile.unitsPerEm, profile.name)
-            let source = try font.glyphOutlineSource()
-            XCTAssertNotNil(source, profile.name)
-            let input = try XCTUnwrap(RBGlyphFont.snapshot(font: font, scale: 1), profile.name)
-            font.setPointSize(43.75, dpi: (96, 120))
+            // Release the file-backed face before replacing its path. The
+            // outline source and the render snapshot each own their inputs.
+            let source: GlyphOutlineSource?
+            let input: RBGlyphFont.Input
+            weak var original: VVD.Font?
+            do {
+                let font: VVD.Font
+                if fileProvider {
+                    try bytes.write(to: path)
+                    font = try XCTUnwrap(VVD.Font(path: path.path), profile.name)
+                } else { font = try XCTUnwrap(VVD.Font(data: bytes), profile.name) }
+                XCTAssertEqual(font.designMetrics?.unitsPerEM, profile.unitsPerEm, profile.name)
+                source = try font.glyphOutlineSource()
+                XCTAssertNotNil(source, profile.name)
+                input = try XCTUnwrap(RBGlyphFont.snapshot(font: font, scale: 1), profile.name)
+                font.setPointSize(43.75, dpi: (96, 120))
+                original = font
+            }
+            XCTAssertNil(original)
             bytes.resetBytes(in: 0..<bytes.count)
-            if fileProvider { try Data([0, 1, 2, 3]).write(to: path, options: .atomic) }
+            if fileProvider {
+                let replacement = Data([0, 1, 2, 3])
+                try replacement.write(to: path, options: .atomic)
+                XCTAssertEqual(try Data(contentsOf: path), replacement)
+            }
             let metrics = input.font.metrics(for: profile.samples.map(\.glyph))
             let reciprocal = RBFloatMath.reciprocal(Float(profile.unitsPerEm))
             var outputs: [[String: Any]] = []

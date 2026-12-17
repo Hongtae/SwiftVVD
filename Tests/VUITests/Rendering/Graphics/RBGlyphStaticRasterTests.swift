@@ -62,22 +62,35 @@ final class RBGlyphStaticRasterTests: XCTestCase {
             var bytes = try profile.font.data()
             XCTAssertEqual(SHA256.hash(data: bytes).string, profile.font.sha256, name)
             let path = folder.appendingPathComponent(name + ".font")
-            let caller: VVD.Font
-            if fileProvider {
-                try bytes.write(to: path)
-                caller = try XCTUnwrap(VVD.Font(path: path.path), name)
-            } else { caller = try XCTUnwrap(VVD.Font(data: bytes), name) }
-            XCTAssertEqual(caller.designMetrics?.unitsPerEM, profile.units, name)
-            XCTAssertEqual([caller.glyphIndex(named: "o"), caller.glyphIndex(named: "X")], profile.selectors, name)
-            XCTAssertEqual(bounds(try XCTUnwrap(caller.designBoundingBox)), profile.fontBox, name)
-            let source = try XCTUnwrap(caller.glyphOutlineSource(), name)
-            for (glyph, expected) in zip(profile.selectors, profile.boxes) {
-                XCTAssertEqual(bounds(try source.idealBounds(at: glyph)), expected, name)
+            // Release the file-backed face before replacing its path. The
+            // outline source and the render snapshot each own their inputs.
+            let source: GlyphOutlineSource
+            let snapshot: RBGlyphFont.Input
+            weak var original: VVD.Font?
+            do {
+                let caller: VVD.Font
+                if fileProvider {
+                    try bytes.write(to: path)
+                    caller = try XCTUnwrap(VVD.Font(path: path.path), name)
+                } else { caller = try XCTUnwrap(VVD.Font(data: bytes), name) }
+                XCTAssertEqual(caller.designMetrics?.unitsPerEM, profile.units, name)
+                XCTAssertEqual([caller.glyphIndex(named: "o"), caller.glyphIndex(named: "X")], profile.selectors, name)
+                XCTAssertEqual(bounds(try XCTUnwrap(caller.designBoundingBox)), profile.fontBox, name)
+                source = try XCTUnwrap(caller.glyphOutlineSource(), name)
+                for (glyph, expected) in zip(profile.selectors, profile.boxes) {
+                    XCTAssertEqual(bounds(try source.idealBounds(at: glyph)), expected, name)
+                }
+                snapshot = try XCTUnwrap(RBGlyphFont.snapshot(font: caller, scale: 1), name)
+                caller.setPointSize(43.75, dpi: (96, 120))
+                original = caller
             }
-            let snapshot = try XCTUnwrap(RBGlyphFont.snapshot(font: caller, scale: 1), name)
-            caller.setPointSize(43.75, dpi: (96, 120))
+            XCTAssertNil(original)
             bytes.resetBytes(in: 0..<bytes.count)
-            if fileProvider { try Data([0, 1, 2, 3]).write(to: path, options: .atomic) }
+            if fileProvider {
+                let replacement = Data([0, 1, 2, 3])
+                try replacement.write(to: path, options: .atomic)
+                XCTAssertEqual(try Data(contentsOf: path), replacement)
+            }
             XCTAssertEqual(profile.cases.count, 48, name)
             var missing: [Int] = []
             var outputs: [[String: Any]] = []

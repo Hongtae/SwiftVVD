@@ -315,6 +315,10 @@ final class GraphicsContextPassLifecycleTests: XCTestCase {
               let release = device.device.makeCommandQueue(flags: .render) else {
             throw XCTSkip("The blocked upload requires three independent queues")
         }
+        // Finish library compilation before blocking a live GPU queue.
+        // Creating the mask and its upload still happens behind the gate.
+        let owner = RBDevice(device: device.device)
+        XCTAssertNotNil(owner.rbDevice.withQueueContext { owner.rbDevice.defaultLibrary })
         let gate = try XCTUnwrap(device.device.makeSemaphore())
         let unblock = try XCTUnwrap(release.makeCommandBuffer())
         unblock.encodeSignalSemaphore(gate, value: 1)
@@ -324,7 +328,6 @@ final class GraphicsContextPassLifecycleTests: XCTestCase {
         block.encodeWaitSemaphore(gate, value: 1)
         try block.commit()
 
-        let owner = RBDevice(device: device.device)
         let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: producer,
                                                                            renderDevice: owner.rbDevice))
         let commands = try XCTUnwrap(consumer.makeCommandBuffer())

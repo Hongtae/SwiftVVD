@@ -13,16 +13,12 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
     ]
 
     private func device() throws -> GraphicsDeviceContext {
-        #if canImport(Metal)
-        let context = try XCTUnwrap(makeGraphicsDeviceContext(api: .metal))
+        let context = try makeGraphicsTestDeviceContext()
         if ProcessInfo.processInfo.environment["VUI_PRIMITIVE_FORCE_FLOAT_OUTPUT"] == "1" {
             return GraphicsDeviceContext(device: GraphicsDeviceFeatureMask(context.device,
                 features: context.device.features.subtracting([.float16Arithmetic, .float16InputOutput])))
         }
         return context
-        #else
-        throw XCTSkip("Metal is required for this readback fixture")
-        #endif
     }
 
     func testHardCapsuleCoordinatesUseTheSubmittedAxes() throws {
@@ -68,18 +64,20 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
     }
 
     func testPrimitiveShaderVariantsRequireBothDeviceFeatures() throws {
-        #if canImport(Metal)
         defer { RBDevice.purgeSharedDevices() }
-        let base = try XCTUnwrap(makeGraphicsDeviceContext(api: .metal))
+        let base = try makeGraphicsTestDeviceContext()
         let required: GraphicsDeviceFeatures = [.float16Arithmetic, .float16InputOutput]
-        XCTAssertTrue(base.device.features.isSuperset(of: required))
+        let supported = base.device.features.intersection(required)
         var retained: [RenderDeviceResources] = []
         for features: GraphicsDeviceFeatures in [[], [.float16Arithmetic], [.float16InputOutput], required] {
             let device = GraphicsDeviceFeatureMask(base.device,
                 features: base.device.features.subtracting(required).union(features))
             let queue = try XCTUnwrap(device.makeCommandQueue(flags: .render))
             let deviceResources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
-            let half = features == required
+            // A mask can disable features, but cannot add missing stage I/O.
+            let effective = supported.intersection(features)
+            XCTAssertEqual(device.features.intersection(required), effective)
+            let half = effective == required
             XCTAssertEqual(deviceResources.primitiveOutputUsesFloat16, half)
             XCTAssertTrue((deviceResources.device as AnyObject) === device)
             XCTAssertFalse(retained.contains { $0 === deviceResources })
@@ -143,16 +141,24 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
             let hasAttachmentInput = device.features.contains(.colorAttachmentInput)
             if hasAttachmentInput {
                 fixedFloatShaders.append("primitive_masked_color_layer_clear_store.rte16.p16c.frag")
+                fixedFloatShaders.append("primitive_color_source_over.rte16.p16c.frag")
+                fixedFloatShaders.append("primitive_group_source_over.frag")
+                fixedFloatShaders.append("primitive_gradient_task_source_over.rte16.p16c.frag")
+                fixedFloatShaders.append("primitive_masked_color_source_over.rte16.p16c.frag")
+            } else {
+                XCTAssertNil(outputs["primitive_color_source_over.rte16.p16c.frag"])
+                XCTAssertNil(outputs["primitive_masked_color_source_over.rte16.p16c.frag"])
             }
             if !half && hasAttachmentInput {
-                fixedFloatShaders.append("pass_plane_clear_store.frag")
+                fixedFloatShaders.append("pass_plane_source_over.frag")
+                // Spill writes the composited color and resets the layer.
+                XCTAssertEqual(outputs["layer_spill_source_over.frag"], [.float4, .float4])
                 fixedFloatShaders.append("plane_color_clear_store.frag")
                 fixedFloatShaders.append("primitive_image_source_over.rte16.frag")
-                fixedFloatShaders.append("primitive_masked_color_source_over.rte16.p16c.frag")
                 fixedFloatShaders.append("primitive_ellipse_layer.frag")
             } else {
-                XCTAssertNil(outputs["pass_plane_clear_store.frag"])
-                XCTAssertNil(outputs["primitive_masked_color_source_over.rte16.p16c.frag"])
+                XCTAssertNil(outputs["pass_plane_source_over.frag"])
+                XCTAssertNil(outputs["layer_spill_source_over.frag"])
             }
             // Framebuffer fetch requires matching Float input/output types,
             // independently of the blend's intermediate arithmetic precision.
@@ -188,9 +194,6 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
         }
         // Keeping every instance alive makes cross-device cache reuse observable.
         XCTAssertEqual(retained.count, 4)
-        #else
-        throw XCTSkip("Metal is required for this shader compilation fixture")
-        #endif
     }
 
     func testInverseShadowLoweringPreservesClipAndCoverageInputs() throws {
@@ -919,13 +922,15 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
                             }
                         }
                         if name == "shear" && density == 1 && !isFloat && role == "layer" {
-                            let half = device.device.features.isSuperset(of: [
-                                .float16Arithmetic, .float16InputOutput
-                            ])
+                            // The attachment-reading shader reproduces Half blending
+                            // even on a device with Float-only fragment output.
+                            let features = device.device.features
+                            let halfBlend = features.contains(.colorAttachmentInput) ||
+                                features.isSuperset(of: [.float16Arithmetic, .float16InputOutput])
                             let expected: [(Int, Int, [UInt8])] = [
-                                (127, 52, [16, 3, 4, half ? 80 : 81]),
-                                (129, 55, [16, 3, 4, half ? 80 : 81]),
-                                (129, 59, [77, 17, 18, half ? 122 : 121])
+                                (127, 52, [16, 3, 4, halfBlend ? 80 : 81]),
+                                (129, 55, [16, 3, 4, halfBlend ? 80 : 81]),
+                                (129, 59, [77, 17, 18, halfBlend ? 122 : 121])
                             ]
                             for (x, y, color) in expected {
                                 let offset = (y * Int(size.width) + x) * 4

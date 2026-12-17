@@ -1,16 +1,16 @@
 import Foundation
 @testable import VUI
 
-private final class ClipHeapRetirement {
+private final class HeapRetirement {
     let signal: DispatchSemaphore
     init(_ signal: DispatchSemaphore) { self.signal = signal }
     deinit { signal.signal() }
 }
 
 extension RBHeap.Storage {
-    // Contents may retire the root and its clip heap on a worker.
-    func signalClipRetirement(_ signal: DispatchSemaphore) {
-        ownObject(ClipHeapRetirement(signal))
+    // Contents may retire the root and its heap on a worker.
+    func signalRetirement(_ signal: DispatchSemaphore) {
+        ownObject(HeapRetirement(signal))
     }
 }
 

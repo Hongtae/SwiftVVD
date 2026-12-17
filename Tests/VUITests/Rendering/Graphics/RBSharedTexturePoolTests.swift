@@ -654,7 +654,14 @@ final class RBSharedTexturePoolTests: GraphicsDeviceTestCase {
         XCTAssertEqual(originalGPU.height, 32)
         let frameID = frame!.frameID
         let age = frame!.age
-        owner.rbDevice.withQueueContext { _ = frame!.textureID(resource) }
+        // A completed backend command may outlive the device wrapper.
+        // Observe the recording lease without extending its lifetime.
+        weak var residency: RBResource.RecordingResidency?
+        owner.rbDevice.withQueueContext {
+            _ = frame!.textureID(resource)
+            residency = resource!.retainRecordingResidency()
+        }
+        XCTAssertNotNil(residency)
         do {
             let fill = try XCTUnwrap(firstCommands?.makeCopyCommandEncoder())
             fill.fill(buffer: readback, offset: 0, length: 32768, value: 0xa5)
@@ -675,10 +682,11 @@ final class RBSharedTexturePoolTests: GraphicsDeviceTestCase {
         }
         firstCommands = nil
         let deadline = ContinuousClock.now + .seconds(5)
-        while recording != nil && ContinuousClock.now < deadline {
+        while (recording != nil || residency != nil) && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(1))
         }
         XCTAssertNil(recording)
+        XCTAssertNil(residency)
         try owner.rbDevice.withQueueContext {
             var next = UInt32.max
             owner.rbDevice.pruneTextures(completed: frameID, now: age &+ 2, nextCollection: &next)

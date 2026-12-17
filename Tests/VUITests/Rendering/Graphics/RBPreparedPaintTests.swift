@@ -53,6 +53,7 @@ final class RBPreparedPaintTests: XCTestCase {
         for scene in 0..<16 {
             let first = RBDisplayList.Builder()
             let second = RBDisplayList.Builder()
+            let retired = DispatchSemaphore(value: 0)
             weak var resolvedShader: RBShader?
             weak var closure: RBCustomShader.Closure?
             func copySource() throws -> RBDisplayList.Item {
@@ -62,6 +63,7 @@ final class RBPreparedPaintTests: XCTestCase {
                                   contentScaleFactor: 1, resourceCommandQueue: nil))
                 draw(&context, scene: scene, library: library)
                 let contents = list.moveContents()
+                try XCTUnwrap(contents.contents?.heap).signalRetirement(retired)
                 let source = try XCTUnwrap(contents.rootLayer?.items.first)
                 if case let .resolved(.shader(shader, _)) = source.recording?.shading?.storage {
                     resolvedShader = shader.rbShader
@@ -78,6 +80,9 @@ final class RBPreparedPaintTests: XCTestCase {
                 return copy
             }
             var copy: RBDisplayList.Item? = try copySource()
+            // The source recording can still own the resolved shader until
+            // its contents finish retiring on the cleanup queue.
+            XCTAssertEqual(retired.wait(timeout: .now() + 5), .success)
             XCTAssertNil(resolvedShader, "Typed paint must not keep the resolved command owner")
             XCTAssertNotNil(closure)
             XCTAssertEqual(copy?.alpha, 0.75)

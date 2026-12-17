@@ -57,7 +57,7 @@ final class RBRecordedCopyOwnershipTests: XCTestCase {
                 paint(&context)
             }
             let source = try XCTUnwrap(context.recording).moveContents()
-            try XCTUnwrap(source.contents?.heap).signalClipRetirement(retired)
+            try XCTUnwrap(source.contents?.heap).signalRetirement(retired)
             let result = try copy(source, replacement: replacement)
             func nodes(_ items: [RBDisplayList.Item]) -> [RBDisplayList.ClipNode] {
                 items.flatMap { item in

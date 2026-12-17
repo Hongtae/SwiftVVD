@@ -188,7 +188,7 @@ final class RBItemLayerOwnershipTests: XCTestCase {
         weak let lifetime = output?.items.first
         try checkReplacement(output, original: original)
         let retired = DispatchSemaphore(value: 0)
-        try XCTUnwrap(output?.contents?.heap).signalClipRetirement(retired)
+        try XCTUnwrap(output?.contents?.heap).signalRetirement(retired)
         output = nil
         XCTAssertEqual(retired.wait(timeout: .now() + 5), .success)
         XCTAssertNil(lifetime)

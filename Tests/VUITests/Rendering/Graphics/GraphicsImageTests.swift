@@ -143,18 +143,23 @@ final class GraphicsImageTests: XCTestCase {
     }
 
     func testTextureProviderCarriesScaleOrientationAndValueResizingThroughCanvas() throws {
-        guard let device = makeGraphicsDeviceContext(api: .metal) else {
-            throw XCTSkip("Metal graphics device unavailable")
-        }
+        let device = try makeGraphicsTestDeviceContext()
         let queue = try XCTUnwrap(device.renderQueue())
         let texture = try XCTUnwrap(device.device.makeTexture(descriptor: TextureDescriptor(
             textureType: .type2D, pixelFormat: .rgba8Unorm, width: 4, height: 2, usage: .sampled)))
         let context = try makeContext(queue: queue, size: CGSize(width: 8, height: 8), scale: 3)
+        // A supplied texture carries its producer metadata. An internal
+        // wrapper for the same GPU allocation makes no such claim.
+        let supplied = ImageTexture(texture, sourceKind: .gpuTexture, metadataSource: .gpuTexture)
+        XCTAssertNotEqual(supplied, ImageTexture(texture, sourceKind: .gpuTexture))
+        XCTAssertNotEqual(supplied, ImageTexture(texture, metadataSource: .gpuTexture))
         for orientation in Image.Orientation.allCases {
             for scale: CGFloat in [-2, 0, 0.5, 1, 2] {
                 let source = Image(decorative: texture, scale: scale, orientation: orientation)
                 let image = context.resolve(source)
-                let expected = GraphicsImage(texture: texture, scale: scale, orientation: orientation)
+                let expected = GraphicsImage(contents: .texture(supplied), scale: scale,
+                                             unrotatedPixelSize: CGSize(width: 4, height: 2),
+                                             orientation: orientation)
                 XCTAssertEqual(image.resolved, expected)
                 XCTAssertEqual(image.baseline, expected.size.height)
                 let resized = context.resolve(source.resizable(
@@ -167,6 +172,9 @@ final class GraphicsImageTests: XCTestCase {
                     return XCTFail("Texture contents missing")
                 }
                 XCTAssertTrue(a === b)
+                XCTAssertTrue(a.texture === texture)
+                XCTAssertNotEqual(image.resolved, GraphicsImage(texture: texture, scale: scale,
+                                                                orientation: orientation))
             }
         }
     }
