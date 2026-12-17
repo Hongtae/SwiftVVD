@@ -41,7 +41,8 @@ extension GraphicsContext {
         let output = outputBounds.integral.intersectionBounds(clip.integral)
         guard !output.isNull, !output.isEmpty else { return true }
         // Region adjustment keeps bilinear taps in transparent surrounding
-        // pixels. Reduced and alpha-only tasks retain another border pixel.
+        // pixels. Tasks that sample the transparent exterior, reduce the
+        // input or discard color share one additional border pixel.
         // Only source pixels within the backwards-expanded receiving ROI can
         // contribute. A large offscreen source must not size the input target.
         let requiredSource = inputBounds.intersectionBounds(
@@ -51,7 +52,7 @@ extension GraphicsContext {
         let adjustedOutput = output.intersectionBounds(outputBounds)
             .insetBy(dx: -1.5, dy: -1.5)
         var extent = requiredSource.union(adjustedOutput).integral
-        if scale != 1 || drawingBackend.discardsColor {
+        if needsSourceCoverage || scale != 1 || drawingBackend.discardsColor {
             extent = extent.insetBy(dx: -1, dy: -1)
         }
         guard [extent.minX, extent.minY, extent.width, extent.height]

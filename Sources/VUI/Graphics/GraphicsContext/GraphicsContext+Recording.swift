@@ -308,6 +308,33 @@ extension RBDisplayList.Item {
         // Environment overrides write directly to storage, so detach before
         // installing captured state even when transform and opacity match.
         context.copyOnWrite()
+        if context.recording == nil, let item = self as? RBDisplayList.LayerItem,
+           item.style == nil, item.effect.isEmpty, let layer = item.layer,
+           layer.scale == 0 || layer.scale == 1,
+           let blur = layer.firstFilter as? RBDisplayList.GenericFilter<RBFilter.GaussianBlur>,
+           blur.next == nil {
+            // The retained blur has already consumed its Style. Restore the
+            // wrapper clip on the output, then replay only the unfiltered
+            // children. Reusing the filtered Layer would append its variance
+            // again if the intermediate target accepts prepared commands.
+            let builder = context.storage.destinationList.builder
+            var state = self.state
+            let bounds = state.clip.map {
+                state.deviceClipBoundingRect.intersectionBounds($0.bounds.cgRect)
+            } ?? state.deviceClipBoundingRect
+            let style = blur.executionStyle(bounds: bounds, using: builder)
+            builder.heap.ownObject(style)
+            style.clip = state.clip
+            style.hasClip = state.clip != nil
+            state.clip = nil
+            state.style = style
+            state.apply(to: &context)
+            context.storage.state.pointee.style = transform.transformStyle(style)
+            let input = RBLayerExecutionView(taking: layer.linkedItems.map { $0.copy(using: builder) },
+                                             profile: .init(rawValue: 0))
+            context.drawRecordedLayer(input, transform: context.transform)
+            return
+        }
         if context.recording == nil, context.storage.state.pointee.style == nil,
            context.storage.state.pointee.clip == nil, context.storage.state.pointee.maskTexture == nil,
            context.storage.state.pointee.clipScissorRect == nil,

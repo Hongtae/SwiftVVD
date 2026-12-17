@@ -206,7 +206,11 @@ extension GraphicsContext {
             receiver.draw(shading: shading, bounds: bounds)
             return
         }
-        if effect.isEmpty,
+        // The blur input has already been sized from the receiving clip.
+        // Preparing another filtered layer here would expand its ROI again.
+        let hasBlurInput = drawingBackend.hasExtendedFilterInput &&
+            storage.state.pointee.style is RBDisplayList.FilterStyle<RBFilter.GaussianBlur>
+        if effect.isEmpty, !hasBlurInput,
            drawPreparedLayer(contents, transform: contentsTransform) {
             return
         }
@@ -214,7 +218,7 @@ extension GraphicsContext {
            drawSingletonLayer(contents, transform: contentsTransform) { return }
         if effect.isEmpty,
            drawColorFunctionLayer(contents, transform: contentsTransform) { return }
-        if effect.isEmpty, drawWithPreparedStyle(content: { receiver in
+        if effect.isEmpty, !hasBlurInput, drawWithPreparedStyle(content: { receiver in
             var receiver = receiver
             let source: any RBLayerExecutionContents
             if let layer = contents.rootLayer {
@@ -275,7 +279,8 @@ extension GraphicsContext {
                 items.removeAll { $0.color!.components.w == 0 }
             }
             if items.isEmpty { return true }
-            var clips: [RBDisplayList.Clip] = []
+            // Lowering changes the child paints, not the wrapper's mask.
+            var clips = recordedClipValues
             var clipBounds = deviceClipBoundingRect
             for style in styles {
                 clips += style.clipValues
@@ -407,6 +412,43 @@ extension GraphicsContext {
         }
     }
 
+    private func clippedLayerStyle(_ clip: RBDisplayList.ClipNode) -> RBDisplayList.Style? {
+        guard let first = storage.state.pointee.style else { return nil }
+        let styles: [RBDisplayList.Style]
+        if first is RBDisplayList.AlphaThresholdStyle {
+            styles = [first]
+        } else {
+            guard needsSourceCoverage else { return nil }
+            // A retained layer keeps its clip across consecutive color
+            // filters, even when they require separate texture passes.
+            // Identity functions do not execute and cannot receive a mask.
+            styles = first.executionStyles.prefix { $0.colorMatrixFunction != nil }
+                .filter { !$0.isIdentityColorFilter }
+        }
+        guard let last = styles.last else { return nil }
+
+        // Only the output of the last commuting operation owns the wrapper
+        // clip. Copy its prefix without changing the caller's shared chain.
+        let builder = storage.destinationList.builder
+        var next = last.next
+        for style in styles.reversed() {
+            let copy = style.copy(using: builder)
+            copy.transform = style.transform
+            copy.clipBoundingRect = style.clipBoundingRect
+            copy.clip = style.clip
+            copy.hasClip = style.hasClip
+            if style === last {
+                copy.clipBoundingRect = style.clipBoundingRect.intersectionBounds(deviceClipBoundingRect)
+                copy.clip = builder.joinClipLists(clip, style.clip)
+                copy.hasClip = true
+            }
+            copy.next = next
+            builder.heap.ownObject(copy)
+            next = copy
+        }
+        return next
+    }
+
     private func compositeRasterizedLayer(_ context: GraphicsContext, hasContents: Bool,
                                           effect: RBDisplayList.Layer.Effect, projectionInput: CGRect?) {
         guard let texture = layerOutput(context) else { return }
@@ -424,18 +466,7 @@ extension GraphicsContext {
         // domain, just like a primitive. The mask made when the public clip was
         // recorded does not carry this receiving geometry.
         var destination = self
-        if let clip = storage.state.pointee.clip,
-           let threshold = storage.state.pointee.style as? RBDisplayList.AlphaThresholdStyle {
-            // A clip on the layer wrapper belongs to its filtered result.
-            // Keep the style shared by the caller unchanged for later draws.
-            let builder = storage.destinationList.builder
-            let output = threshold.copy(using: builder)
-            output.clipBoundingRect = threshold.clipBoundingRect.intersectionBounds(deviceClipBoundingRect)
-            output.transform = threshold.transform
-            output.clip = builder.joinClipLists(clip, threshold.clip)
-            output.hasClip = true
-            output.next = threshold.next
-            builder.heap.ownObject(output)
+        if let clip = storage.state.pointee.clip, let output = clippedLayerStyle(clip) {
             destination.copyOnWrite()
             destination.storage.state.pointee.style = output
             destination.storage.state.pointee.clip = nil
@@ -443,7 +474,11 @@ extension GraphicsContext {
             destination.storage.state.pointee.maskCoverageRect = nil
             destination.storage.state.pointee.clipScissorRect = nil
         } else if let clip = storage.state.pointee.clip {
-            let bounds = context.contentBoundsState.bounds.intersectionBounds(deviceClipBoundingRect)
+            // A destructive group also replaces the destination where its
+            // source is transparent. The child's ink only limits blends
+            // that can discard those pixels.
+            let bounds = needsSourceCoverage ? deviceClipBoundingRect :
+                context.contentBoundsState.bounds.intersectionBounds(deviceClipBoundingRect)
             guard let clipped = resolvingClips(clip, primitiveBounds: bounds) else { return }
             destination = clipped
         }

@@ -312,6 +312,7 @@ extension GraphicsContext {
     private func drawPathCoverage(_ path: Path, shading: Shading, style: FillStyle) {
         var primitiveItem: RBDisplayList.GenericItem<RBCoverage.Primitive, RBFill.Color>?
         let receiving: GraphicsContext?
+        let sampled: GraphicsContext
         let receivesNormalizedMask = colorFormat == .rgba8Unorm ||
             (colorFormat == .bgra8Unorm && blendMode == .normal)
         // Once a receiver is required, failed clip resolution ends this draw.
@@ -322,6 +323,7 @@ extension GraphicsContext {
            maskTexture !== deviceResources.defaultMaskTexture || storage.state.pointee.clipScissorRect != nil,
            RBDisplayList.Style.isFiniteInvertible(transform),
            case let .color(color)? = shading.singleProperty {
+            sampled = self
             if RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
                var coverage = RBCoverage.Primitive(path: path) {
                 coverage.mode = style.isAntialiased ? 0 : 1
@@ -345,6 +347,16 @@ extension GraphicsContext {
             }
         } else {
             receiving = nil
+            // Some fills sample the installed mask without preparing an
+            // item. Resolve smooth ellipses over this paint's bounds here.
+            // A later style that owns the clip prepares its own coverage.
+            if let clip = storage.state.pointee.clip, clip.requiresEllipseMaskForFill {
+                let bounds = path.boundingBoxOfPath.applying(transform)
+                guard let context = resolvingClips(clip, primitiveBounds: bounds) else { return }
+                sampled = context
+            } else {
+                sampled = self
+            }
         }
         let hasFiniteFillState = opacity.isFinite && (0...1).contains(opacity) &&
             RBDisplayList.Style.isFiniteInvertible(transform)
@@ -392,7 +404,7 @@ extension GraphicsContext {
                 case .encoded, .empty:
                     // Hard replacement and destination-in cover the expanded
                     // mesh, including transparent corners outside the shape.
-                    guard (receiving ?? self).drawSource(coverage: .primitive(
+                    guard (receiving ?? sampled).drawSource(coverage: .primitive(
                         primitive, coversMesh: drawsHardReplacement || drawsHardDestinationIn),
                         colorOperations: true,
                         colorInput: SIMD4(resolvedColor.red, resolvedColor.green,
@@ -451,8 +463,8 @@ extension GraphicsContext {
                 }
             }
         }
-        drawStencilFill(path, shading: shading, style: style, sourceCoverage: .fill(path, style),
-                        gradientPlaneBounds: plane)
+        sampled.drawStencilFill(path, shading: shading, style: style, sourceCoverage: .fill(path, style),
+                                gradientPlaneBounds: plane)
     }
 
     private func usesGradientPath(_ property: Shading.Property?, path: Path) -> Bool {
@@ -785,6 +797,28 @@ extension GraphicsContext {
                                  baseInstance: 0)
         return drawingBackend.endSourcePass(pass, scissor: sourceScissorRect,
                                             target: sourceTexture) ? .encoded : .failed
+    }
+}
+
+private extension RBDisplayList.ClipNode {
+    var requiresEllipseMaskForFill: Bool {
+        guard !isRectangular else { return false }
+        var node: RBDisplayList.ClipNode? = self
+        var hasEllipse = false
+        while let current = node {
+            // Keep compound masks with a layer, path or glyph on their
+            // existing receiver. Only reconstruct a primitive clip chain.
+            guard let item = current.clip as? RBDisplayList.GenericClip<RBCoverage.Primitive>,
+                  item.mode <= 1, RBDisplayList.Style.isFiniteInvertible(item.transform)
+            else { return false }
+            if case let .path(path, _, _) = item.drawingCommand.contents,
+               case .ellipse = path.storage, item.coverage.mode == 0,
+               item.coverage.blurDistance == 0, item.coverage.strokeWidth == 0 {
+                hasEllipse = true
+            }
+            node = current.next
+        }
+        return hasEllipse
     }
 }
 

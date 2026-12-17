@@ -153,9 +153,12 @@ extension GraphicsContext {
         wrapper.blendMode = blendMode
         wrapper.clip = storage.state.pointee.clip
         wrapper.style = style
-        guard builder.canApplyColorFunction(function, style: style, to: wrapper) else { return false }
         let prepared = RBDisplayList.Layer(flags: 0x100)
-        builder.draw(wrapper, in: prepared)
+        if builder.canApplyColorFunction(function, style: style, to: wrapper) {
+            builder.draw(wrapper, in: prepared)
+        } else if !prepareNestedColorLayer(wrapper, in: prepared) {
+            return false
+        }
 
         var receiver = layerReplayReceiver()
         receiver.deviceClipBoundingRect = style.executionStyles.last!.clipBoundingRect
@@ -163,6 +166,41 @@ extension GraphicsContext {
         let receiving = RBDisplayList.CachedTransform(builder: builder)
         for item in prepared.items { item.draw(in: receiver, copyingStylesWith: receiving) }
         return true
+    }
+
+    // Keep group alpha outside the color passes. Materializing the inner
+    // opacity before a change of color space changes the filter's input.
+    private func prepareNestedColorLayer(_ wrapper: RBDisplayList.LayerItem,
+                                         in root: RBDisplayList.Layer) -> Bool {
+        guard wrapper.blendMode == .copy, let style = wrapper.style, style.next != nil,
+              let layer = wrapper.layer, layer.firstFilter == nil,
+              let nested = layer.singleItem as? RBDisplayList.LayerItem,
+              nested.recording != nil, nested.clip == nil, let child = nested.layer,
+              child.firstFilter == nil, !child.isEmpty, child.singleItem == nil,
+              child.linkedItems.allSatisfy({
+                  $0.style == nil && $0.blendMode == .normal && $0.hasPrimitiveColorFilterInput
+              }) else { return false }
+
+        // Only the receiving copy is consumed. Leave the recorded layer
+        // and its styles intact if any operation requires another receiver.
+        let builder = storage.destinationList.builder
+        wrapper.style = nil
+        for current in style.executionStyles {
+            guard current.clip == nil, !current.isPremultipliedColorFilter,
+                  RBDisplayList.Style.isFiniteInvertible(current.transform),
+                  let function = current.colorMatrixFunction,
+                  function.test(.alphaIdentity, flags: .init(options: current.filterOptions)),
+                  builder.applyColorMatrixFunction(function, options: current.filterOptions,
+                      to: wrapper, transform: current.transform, clip: nil) === wrapper
+            else { return false }
+        }
+        guard layer.firstFilter?.next != nil else { return false }
+        let preservesCommands = builder.preservesExecutionCommands
+        builder.preservesExecutionCommands = false
+        defer { builder.preservesExecutionCommands = preservesCommands }
+        guard builder.canMergeLayerItem(layer, effect: wrapper.effect, flags: 1) else { return false }
+        builder.draw(wrapper, in: root)
+        return root.singleItem === nested
     }
 
     // The copied layer owns the outer transform, opacity, blend and clips.
