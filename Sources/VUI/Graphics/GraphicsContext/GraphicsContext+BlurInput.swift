@@ -117,7 +117,7 @@ extension GraphicsContext {
             contentBoundsState.hasFailedPaint = true
             return true
         }
-        if !recordedClips.isEmpty {
+        if hasRecordedClips {
             guard let clipped = input.resolvingClips(recordedClipValues) else {
                 return true
             }

@@ -60,6 +60,8 @@ final class RBClipStateReceivingTests: XCTestCase {
         let alias = receiving
         receiving.receiveClip(input.storage.state.pointee.clip)
         let copy = try XCTUnwrap(receiving.storage.state.pointee.clip)
+        XCTAssertFalse(alias.hasRecordedClips)
+        XCTAssertTrue(receiving.hasRecordedClips)
         XCTAssertNil(alias.storage.state.pointee.clip)
         XCTAssertTrue(receiving.storage.shared === alias.storage.shared)
         XCTAssertFalse(receiving.storage.state == alias.storage.state)
@@ -68,6 +70,10 @@ final class RBClipStateReceivingTests: XCTestCase {
         XCTAssertFalse(copy.clip.ownsScopedPayload)
         XCTAssertEqual(copy.bounds, original.bounds)
         receiving.receiveClip(nil)
+        XCTAssertEqual(receiving.recordedClipCount, 0)
+        XCTAssertEqual(input.recordedClipCount, input.recordedClips.count)
+        XCTAssertFalse(receiving.hasRecordedClips)
+        XCTAssertTrue(input.hasRecordedClips)
         XCTAssertNil(receiving.storage.state.pointee.clip)
         XCTAssertFalse(copy.clip.isRetired, "Unlinking a node does not retire its registered Clip")
         withExtendedLifetime((input, source, receiving, alias, destination)) {}
@@ -87,6 +93,8 @@ final class RBClipStateReceivingTests: XCTestCase {
         XCTAssertTrue(style.clip?.next === first)
         XCTAssertNil(drawing.storage.state.pointee.clip)
         XCTAssertTrue(alias.storage.state.pointee.clip === prefix)
+        XCTAssertEqual(alias.recordedClipCount, 2)
+        XCTAssertEqual(drawing.recordedClipCount, 0)
         XCTAssertNil(alias.storage.state.pointee.style)
         XCTAssertEqual(style.clips.count, 2)
         withExtendedLifetime((drawing, alias, list)) {}
@@ -108,6 +116,8 @@ final class RBClipStateReceivingTests: XCTestCase {
         let prefix = try XCTUnwrap(drawing.storage.state.pointee.clip)
         drawing.clip(to: Path(CGRect(x: 2, y: 3, width: 18, height: 16)))
         drawing.storage.state.pointee.replaceLastClip(with: original)
+        XCTAssertEqual(drawing.recordedClipCount, 2)
+        XCTAssertEqual(drawing.recordedClipCount, drawing.recordedClips.count)
         XCTAssertTrue(drawing.storage.state.pointee.clip?.next === prefix)
         XCTAssertTrue(drawing.storage.state.pointee.clip?.next?.clip === prefix.clip)
         let copy = try XCTUnwrap(drawing.storage.state.pointee.clip?.clip as? RBDisplayList.LayerClip)

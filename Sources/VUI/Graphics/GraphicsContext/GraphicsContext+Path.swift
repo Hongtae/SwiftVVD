@@ -279,7 +279,8 @@ extension GraphicsContext {
 
     func lineStrokeShader(_ shading: Shading)
         -> (resolve: (GraphicsContext) -> RBShader, bounds: CGRect)? {
-        let hardRectangles = recordedClips.allSatisfy { clip in
+        let clips = recordedClips
+        let hardRectangles = clips.allSatisfy { clip in
             if case let .path(path, style, options) = clip.contents,
                !style.isAntialiased, !options.contains(.inverse),
                case .rect = path.storage { return true }
@@ -287,10 +288,10 @@ extension GraphicsContext {
         }
         // Retain the line's own geometry when a draw-local mask owns clipping.
         // Layer consumers without a known line mask retain the fallback.
-        guard recordedClips.isEmpty ? storage.state.pointee.maskTexture == nil : true,
+        guard !clips.isEmpty || storage.state.pointee.maskTexture == nil,
               hardRectangles || storage.state.pointee.style == nil &&
                 (blendMode == .normal || blendMode == .copy),
-              recordedClips.allSatisfy({ clip in
+              clips.allSatisfy({ clip in
             switch clip.contents {
             case .path: return true
             case .layer, .item, .glyphs:

@@ -400,6 +400,37 @@ final class GraphicsContextMaskGeometryTests: XCTestCase {
         }
     }
 
+    func testLayerMaskKeepsPriorClipBoundsUntilMaskReplacement() throws {
+        let device = try makeDevice()
+        let (initial, commands) = try makeContext(device, width: 32, height: 24)
+        var parent = initial
+        parent.clip(to: Path(CGRect(x: 1, y: 2, width: 30, height: 20)))
+        parent.clip(to: Path(ellipseIn: CGRect(x: 4, y: 3, width: 20, height: 16)))
+        let mask = parent.maskTexture
+        let coverage = try XCTUnwrap(parent.storage.state.pointee.maskCoverageRect)
+        let scissor = try XCTUnwrap(parent.storage.state.pointee.clipScissorRect)
+
+        var child = parent
+        child.clipToLayer(opacity: 0.75, options: .inverse) { layer in
+            layer.fill(Path(CGRect(x: 0, y: 0, width: 28, height: 12)), with: .color(.white))
+            layer.fill(Path(CGRect(x: 0, y: 9, width: 12, height: 15)), with: .color(.white))
+        }
+        XCTAssertFalse(child.maskTexture === mask)
+        XCTAssertEqual(child.storage.state.pointee.maskCoverageRect, coverage)
+        XCTAssertEqual(child.storage.state.pointee.clipScissorRect, scissor)
+
+        var replacement = child
+        replacement.maskTexture = initial.maskTexture
+        XCTAssertNil(replacement.storage.state.pointee.maskCoverageRect)
+        XCTAssertNil(replacement.storage.state.pointee.clipScissorRect)
+        XCTAssertEqual(child.storage.state.pointee.maskCoverageRect, coverage)
+        XCTAssertEqual(child.storage.state.pointee.clipScissorRect, scissor)
+        XCTAssertTrue(parent.maskTexture === mask)
+        XCTAssertEqual(parent.storage.state.pointee.maskCoverageRect, coverage)
+        XCTAssertEqual(parent.storage.state.pointee.clipScissorRect, scissor)
+        complete(commands)
+    }
+
     func testEmptyPathClipsSuppressDrawingAndKeepCopiesIsolated() throws {
         let device = try makeDevice()
         var moveOnly = Path()

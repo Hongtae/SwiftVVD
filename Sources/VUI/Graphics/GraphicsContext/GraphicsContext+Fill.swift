@@ -219,7 +219,7 @@ extension GraphicsContext {
         // clips as invocation scissors, scoped to this draw's copied state.
         if !style.isAntialiased, case .rect = path.storage,
            storage.state.pointee.maskTexture != nil,
-           !recordedClips.isEmpty {
+           hasRecordedClips {
             let usesCustomPaint = shading.properties.contains {
                 switch $0 {
                 case .shader, .resolved(.shader): return true
@@ -318,7 +318,7 @@ extension GraphicsContext {
         // A nil receiver is reserved for paints that need no reconstruction.
         if storage.state.pointee.style == nil, (blendMode == .normal || blendMode == .copy),
            opacity.isFinite, (0...1).contains(opacity),
-           receivesNormalizedMask, !recordedClips.isEmpty,
+           receivesNormalizedMask, hasRecordedClips,
            maskTexture !== deviceResources.defaultMaskTexture || storage.state.pointee.clipScissorRect != nil,
            RBDisplayList.Style.isFiniteInvertible(transform),
            case let .color(color)? = shading.singleProperty {
@@ -349,7 +349,7 @@ extension GraphicsContext {
         let hasFiniteFillState = opacity.isFinite && (0...1).contains(opacity) &&
             RBDisplayList.Style.isFiniteInvertible(transform)
         let drawsUnmaskedFiniteFill = hasFiniteFillState &&
-            ((storage.state.pointee.maskTexture == nil && recordedClips.isEmpty) || receiving != nil)
+            ((storage.state.pointee.maskTexture == nil && !hasRecordedClips) || receiving != nil)
         let drawsNormalPrimitive = blendMode == .normal && drawsUnmaskedFiniteFill
         let drawsShadowPathSource: Bool
         if case .path = path.storage,

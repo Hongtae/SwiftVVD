@@ -139,12 +139,12 @@ extension GraphicsContext {
         if !grouped, !shadowOnly, shadowAbove { drawUngroupedForeground() }
         let directImageBlend = shadow.radius == 0 && !inverted &&
             canCompositeImagePrimitive(blendMode: shadow.blendMode) &&
-            shadow.clips.isEmpty && recordedClips.isEmpty &&
+            shadow.clip == nil && !hasRecordedClips &&
             maskTexture === deviceResources.defaultMaskTexture &&
             storage.state.pointee.clipScissorRect == nil
         let directShadingBlend = shadow.radius == 0 && !inverted &&
             imageStyle == nil && shadow.blendMode == .colorDodge &&
-            shadow.clips.isEmpty && !recordedClips.isEmpty
+            shadow.clip == nil && hasRecordedClips
         let directPaintBlend = directImageBlend || directShadingBlend
         if directPaintBlend, !grouped {
             var shifted = self
@@ -183,7 +183,7 @@ extension GraphicsContext {
         // store. Keep the receiving viewport even on a padded target.
         let independentBlend = !grouped && shadow.blendMode != .normal
         let usesReceivingTarget = independentBlend && groupExtent == viewport &&
-            shadow.clips.isEmpty && maskTexture === deviceResources.defaultMaskTexture &&
+            shadow.clip == nil && maskTexture === deviceResources.defaultMaskTexture &&
             storage.state.pointee.clipScissorRect == nil
         guard var group = makeLayerContext(pixelExtent: usesReceivingTarget ? nil : groupExtent,
             discardsColor: drawingBackend.discardsColor,
@@ -381,8 +381,9 @@ extension GraphicsContext {
     private func sampledShadowImageClipStyle(bounds: CGRect) -> FillStyle? {
         // Shaded Image paint keeps its geometry in a sampled clip. The
         // retained Image is also available when the shading command replays.
-        guard recordedClips.count == 1, let clip = recordedClips.first,
-              clip.transform == .identity, clip.effect.isEmpty,
+        guard let node = storage.state.pointee.clip, node.next == nil else { return nil }
+        let clip = node.clip.drawingCommand
+        guard clip.transform == .identity, clip.effect.isEmpty,
               case let .layer(contents, opacity, options) = clip.contents,
               opacity == 1, options.isEmpty, contents.rootLayer?.firstFilter == nil,
               let image = contents.singleItem as? RBDisplayList.GenericItem1<RBCoverage.Primitive, RBFill.Image>,
@@ -412,7 +413,7 @@ extension GraphicsContext {
               RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
               storage.state.pointee.maskTexture == nil,
               storage.state.pointee.clipScissorRect == nil,
-              recordedClips.isEmpty, !style.isEOFilled, style.isAntialiased,
+              !hasRecordedClips, !style.isEOFilled, style.isAntialiased,
               opacity.isFinite, opacity > 0, opacity <= 1,
               RBDisplayList.Style.isFiniteInvertible(transform),
               RBDisplayList.Style.isFiniteInvertible(viewTransform),

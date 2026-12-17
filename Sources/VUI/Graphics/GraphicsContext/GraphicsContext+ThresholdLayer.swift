@@ -19,7 +19,7 @@ extension GraphicsContext {
         let styles = storage.state.pointee.style?.executionStyles ?? []
         guard styles.count == 1,
             let style = styles[0] as? RBDisplayList.AlphaThresholdStyle,
-            style.clips.isEmpty, recordedClips.isEmpty,
+            style.clip == nil, !hasRecordedClips,
             !fillStyle.isEOFilled,
             storage.state.pointee.maskTexture == nil,
             storage.state.pointee.clipScissorRect == nil,

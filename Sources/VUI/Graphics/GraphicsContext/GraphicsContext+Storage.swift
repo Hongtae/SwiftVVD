@@ -202,6 +202,10 @@ extension GraphicsContext {
         storage.state.pointee.isRecording ? storage.destinationList : nil
     }
 
+    // Each node contributes exactly one command. Presence checks do not
+    // need to reverse the list or materialize the drawing commands.
+    var hasRecordedClips: Bool { storage.state.pointee.clip != nil }
+    var recordedClipCount: Int { storage.state.pointee.clip?.count ?? 0 }
     var recordedClips: [DrawingClip] { storage.state.pointee.recordedClips }
     var recordedClipValues: [RBDisplayList.Clip] { storage.state.pointee.recordedClipValues }
 
@@ -224,11 +228,16 @@ extension GraphicsContext {
     var maskTexture: Texture {
         get { storage.state.pointee.maskTexture ?? drawingBackend.deviceResources.defaultMaskTexture }
         set {
-            copyOnWrite()
-            storage.state.pointee.maskTexture = newValue
+            setMaskPreservingClipBounds(newValue)
             storage.state.pointee.maskCoverageRect = nil
             storage.state.pointee.clipScissorRect = nil
         }
+    }
+
+    // Multiplying coverage cannot widen the previous mask or its scissor.
+    mutating func setMaskPreservingClipBounds(_ texture: Texture) {
+        copyOnWrite()
+        storage.state.pointee.maskTexture = texture
     }
 
     var viewTransform: CGAffineTransform {

@@ -80,13 +80,15 @@ final class RBClipReceivingTests: XCTestCase {
 
     private func check(_ head: RBDisplayList.ClipNode?, _ values: [NodeData],
                        file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(head?.count ?? 0, values.count, file: file, line: line)
         var current = head
-        for value in values {
+        for (index, value) in values.enumerated() {
             guard let node = current,
                   let clip = node.clip as? RBDisplayList.GenericClip<RBCoverage.Primitive> else {
                 XCTFail("Missing typed clip node", file: file, line: line)
                 return
             }
+            XCTAssertEqual(node.count, values.count - index, file: file, line: line)
             XCTAssertEqual(node.bounds, rect(value.bounds), file: file, line: line)
             XCTAssertEqual(node.isRectangular, value.tagged != 0, file: file, line: line)
             XCTAssertEqual(clip.bounds, rect(value.clip.bounds), file: file, line: line)
@@ -199,6 +201,8 @@ final class RBClipReceivingTests: XCTestCase {
         XCTAssertNil(tail)
         let emptyHead = RBDisplayList.ClipNode(clip: empty, next: source)
         let collapsed = try XCTUnwrap(cache.transformClip(emptyHead, includeOuter: false))
+        XCTAssertEqual(collapsed.count, 1)
+        XCTAssertEqual(collapsed.commands.count, collapsed.count)
         XCTAssertTrue(collapsed.clip.bounds.isEmpty)
         XCTAssertNil(collapsed.next, "An incoming empty clip replaces the older tail")
     }

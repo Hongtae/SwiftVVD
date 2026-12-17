@@ -75,7 +75,7 @@ extension GraphicsContext {
         }
         while let style = remaining, let function = style.colorMatrixFunction,
               RBDisplayList.Style.isFiniteInvertible(style.transform),
-              !style.hasClip, style.clips.isEmpty,
+              !style.hasClip, style.clip == nil,
               coversInput(style),
               Float16(function.colorMatrix(options: style.filterOptions).a5) == 0 {
             if !style.isIdentityColorFilter {
@@ -185,7 +185,7 @@ extension GraphicsContext {
         if drawWithGradientColorFunctions(shading: shading, content: {
             $0.draw(shading: $1, bounds: bounds)
         }) { return }
-        if !recordedClips.isEmpty {
+        if hasRecordedClips {
             let shadowMinimum = recordedClips.reduce(Optional<Float>(0)) { minimum, clip in
                 guard let minimum, let child = clip.sampledInputMinimumScale else { return nil }
                 return max(minimum, child)
@@ -195,7 +195,7 @@ extension GraphicsContext {
                    content: { $0.draw(shading: shading, bounds: bounds) }) { return }
         }
         var minimumScale: Float? = nil
-        if drawingBackend.discardsColor, !recordedClips.isEmpty {
+        if drawingBackend.discardsColor, hasRecordedClips {
             minimumScale = recordedClips.reduce(Optional<Float>(0)) { minimum, clip in
                 guard let minimum, let child = clip.sampledInputMinimumScale else { return nil }
                 return max(minimum, child)
@@ -206,7 +206,7 @@ extension GraphicsContext {
                $0.draw(shading: shading, bounds: bounds)
            }) { return }
         let drawing: GraphicsContext
-        if recordedClips.isEmpty {
+        if !hasRecordedClips {
             drawing = self
         } else {
             guard let receiving = resolvingClips(recordedClipValues,

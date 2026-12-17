@@ -347,7 +347,7 @@ extension GraphicsContext {
               (blendMode == .normal && !drawingBackend.discardsColor)
                 || canCompositeImagePrimitive(blendMode: blendMode),
               maskTexture === deviceResources.defaultMaskTexture,
-              storage.state.pointee.clipScissorRect == nil, recordedClips.isEmpty,
+              storage.state.pointee.clipScissorRect == nil, !hasRecordedClips,
               (colorFormat == .rgba8Unorm || drawingBackend.discardsColor),
               RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
               (0...1).contains(opacity), rect.width > 0, rect.height > 0,

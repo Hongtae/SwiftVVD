@@ -276,7 +276,7 @@ extension GraphicsContext {
             transform: CGAffineTransform.identity.concatenating(expanded.viewTransform),
             textureFrame: viewport) else { return true }
 
-        if !recordedClips.isEmpty {
+        if hasRecordedClips {
             guard let clipped = expanded.resolvingClips(recordedClipValues) else { return true }
             expanded = clipped
         } else if let mask = storage.state.pointee.maskTexture {
@@ -286,7 +286,7 @@ extension GraphicsContext {
                 textureFrame: viewport) else { return true }
             expanded.maskTexture = texture
         }
-        if recordedClips.isEmpty {
+        if !hasRecordedClips {
             expanded.storage.state.pointee.clipScissorRect = storage.state.pointee.clipScissorRect?
                 .offsetBy(dx: -extent.minX, dy: -extent.minY)
         }

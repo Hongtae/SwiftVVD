@@ -192,7 +192,7 @@ extension GraphicsContext {
         if case let .blur(radius, _) = filter.style, radius <= 0 { return }
         copyOnWrite()
         let style: RBDisplayList.Style
-        let hasClip = !recordedClips.isEmpty
+        let hasClip = hasRecordedClips
         switch filter.style {
         case let .projectionTransform(matrix):
             style = RBDisplayList.ProjectionStyle(builder: storage.destinationList.builder,

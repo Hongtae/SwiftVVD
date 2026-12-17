@@ -18,7 +18,7 @@ extension GraphicsContext {
     func encodeSmoothStrokeSource(_ path: Path, style: StrokeStyle,
                                   shading: Shading) -> RenderBackend.PaintResult {
         guard viewport.origin == .zero, viewport.size == resolution,
-              recordedClips.isEmpty, storage.state.pointee.maskTexture == nil,
+              !hasRecordedClips, storage.state.pointee.maskTexture == nil,
               !hasFilters, blendMode == .normal, let property = shading.singleProperty
         else { return .unsupported }
 
@@ -160,9 +160,7 @@ extension GraphicsContext {
            var primitive = FilledPrimitive(stroke: path, style: style,
                                            color: Color.white.resolve(in: environment)),
            let line = primitive.strokeLine, line.length > 0.00001 {
-            guard var output = recordedClips.isEmpty ? self
-                : resolvingClips(recordedClipValues, roundingRectangles: true,
-                                 primitiveBounds: strokeBounds.applying(transform)) else { return }
+            guard var output = resolvingStrokeClips(strokeBounds) else { return }
             if output.storage.state.pointee.maskTexture != nil {
                 guard applyLineScissor(strokeBounds, to: &output) else { return }
             }
@@ -216,9 +214,7 @@ extension GraphicsContext {
            var primitive = FilledPrimitive(stroke: path, style: style,
                                            color: Color.white.resolve(in: environment)),
            let line = primitive.strokeLine, line.length > 0.00001 {
-            guard let output = recordedClips.isEmpty ? self
-                : resolvingClips(recordedClipValues, roundingRectangles: true,
-                                 primitiveBounds: strokeBounds.applying(transform)) else { return }
+            guard let output = resolvingStrokeClips(strokeBounds) else { return }
             if output.storage.state.pointee.maskTexture == nil {
                 guard let pass = output.beginRenderPass(enableStencil: false, enableMSAA: false) else { return }
                 primitive.isAntialiased = primitiveIsAntialiased
@@ -239,10 +235,7 @@ extension GraphicsContext {
         if !isAntialiased, let shader = shaderLine,
            var primitive = FilledPrimitive(stroke: path, style: style,
                                            color: Color.white.resolve(in: environment)) {
-            guard var output = recordedClips.isEmpty ? self
-                : resolvingClips(recordedClipValues, roundingRectangles: true,
-                                 primitiveBounds: strokeBounds.applying(transform),
-                                 customLineCoverage: true) else { return }
+            guard var output = resolvingStrokeClips(strokeBounds, customLineCoverage: true) else { return }
             let hasMask = output.storage.state.pointee.maskTexture != nil
             if hasMask {
                 guard applyLineScissor(strokeBounds, to: &output) else { return }
@@ -340,6 +333,14 @@ extension GraphicsContext {
                 renderPass.end()
             }
         }
+    }
+
+    private func resolvingStrokeClips(_ bounds: CGRect, customLineCoverage: Bool = false) -> GraphicsContext? {
+        guard hasRecordedClips else { return self }
+        return resolvingClips(recordedClipValues,
+                              roundingRectangles: true,
+                              primitiveBounds: bounds.applying(transform),
+                              customLineCoverage: customLineCoverage)
     }
 
     private func applyLineScissor(_ strokeBounds: CGRect, to output: inout GraphicsContext) -> Bool {

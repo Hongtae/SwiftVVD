@@ -376,7 +376,7 @@ extension GraphicsContext {
                                     colorOperations: colorOperations,
                                     colorInput: colorInput)
         return drawFilteredSource(styles[...], source: source,
-                                  primitive: recordedClips.isEmpty ? primitive : nil,
+                                  primitive: hasRecordedClips ? nil : primitive,
                                   pathSource: pathSource)
     }
 }

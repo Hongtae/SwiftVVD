@@ -170,7 +170,7 @@ extension RBDisplayList.Item {
     func requireColorOperations(receivingTransform: CGAffineTransform = .identity) {
         let effectiveTransform = state.transform.concatenating(receivingTransform)
         if hasRecordedEffects {
-            precondition(RBDisplayList.Style.isFiniteInvertible(effectiveTransform) && state.clips.isEmpty,
+            precondition(RBDisplayList.Style.isFiniteInvertible(effectiveTransform) && state.clip == nil,
                 "Color operations require finite, invertible, unclipped effects.")
             precondition(geometryBounds.isNull || geometryBounds.isEmpty || state.clipBoundingRect.contains(geometryBounds),
                 "Color operations on effects crossing recording clip bounds are not implemented.")

@@ -122,7 +122,7 @@ extension GraphicsContext {
                 }
                 context.deviceClipBoundingRect = inputBounds
             }
-            if style != nil, !context.recordedClips.isEmpty {
+            if style != nil, context.hasRecordedClips {
                 context.copyOnWrite()
                 context.storage.state.pointee.clip = nil
                 context.storage.state.pointee.maskTexture = nil

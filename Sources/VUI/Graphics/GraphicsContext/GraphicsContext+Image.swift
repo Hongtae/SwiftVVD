@@ -89,14 +89,14 @@ extension GraphicsContext {
                 clipped.storage.shapeDistance = storage.shapeDistance
                 var mask = image
                 mask.shading = nil
-                let clipCount = clipped.recordedClips.count
+                let clipCount = clipped.recordedClipCount
                 clipped.clipToLayer { layer in
                     // This child supplies the intrinsic image alpha. The receiving
                     // paint owns any clip captured by its filters.
                     layer.deviceClipBoundingRect = rect.applying(layer.transform)
                     layer.draw(mask, in: rect, style: style)
                 }
-                guard clipped.recordedClips.count > clipCount else { return }
+                guard clipped.recordedClipCount > clipCount else { return }
                 // General shading replaces the paint prepared by the image mask.
                 let prepared = clipped.resolvedDrawingShading(shading, bounds: rect)
                 let paint = clipped.storage.shared.setShading(prepared, in: clipped)
@@ -125,11 +125,11 @@ extension GraphicsContext {
         if recording == nil, preparedPaint == nil, image.hasRasterSource,
            blendMode.mayDiscardAlpha,
            Float16(opacity) == 1 || canCompositeImagePrimitive(blendMode: blendMode),
-           recordedClips.isEmpty,
+           !hasRecordedClips,
            RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
            let colorStyle = storage.state.pointee.style as? RBDisplayList.ColorMatrixStyle,
            colorStyle.usesDefaultColorSpace,
-           colorStyle.next == nil, colorStyle.clips.isEmpty,
+           colorStyle.next == nil, colorStyle.clip == nil,
            colorStyle.filterOptions.isEmpty, !colorStyle.isPremultipliedColorFilter,
            let function = colorStyle.colorMatrixFunction,
            case var .fillImage(paint)? = storage.shared.fill.contents {
@@ -178,7 +178,7 @@ extension GraphicsContext {
         if image.hasRasterSource, let format = image.pixelFormat, (rect.width > 0 && rect.height > 0) {
             if format == .rgba16Float && !preserveExtendedColor() { return }
             let drawing: GraphicsContext
-            if recordedClips.isEmpty {
+            if !hasRecordedClips {
                 drawing = self
             } else {
                 guard let receiving = resolvingClips(storage.state.pointee.clip,

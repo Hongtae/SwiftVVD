@@ -357,7 +357,7 @@ extension RBDisplayList {
         var isIdentityColorFilter: Bool { false }
         var supportsColorOperations: Bool {
             // Replay can append receiver clips after this style was created.
-            Self.isFiniteInvertible(transform) && !hasClip && clips.isEmpty && filterOptions.isEmpty
+            Self.isFiniteInvertible(transform) && !hasClip && clip == nil && filterOptions.isEmpty
         }
         func matches(_ predicate: RBDisplayListPredicate) -> UInt16 { 0 }
         func applyPredicate(styleOnly: Bool) {}

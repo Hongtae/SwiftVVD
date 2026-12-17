@@ -138,7 +138,7 @@ extension RBDisplayList.Builder {
             item is RBDisplayList.GenericItem1<RBCoverage.Path, RBFill.Gradient> ||
             item is RBDisplayList.GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Gradient>
         if hasGradientPaint, style.next != nil { return false }
-        guard item.recording == nil || style.clips.isEmpty else { return false }
+        guard item.recording == nil || style.clip == nil else { return false }
         if let matrix = style as? RBDisplayList.ColorMatrixStyle, matrix.usesDefaultColorSpace { return false }
         // The projection adapter still establishes an intermediate texture
         // boundary. Keep its complete color chain until that receiver owns
@@ -205,7 +205,7 @@ extension RBDisplayList.Builder {
                 $0 is RBDisplayList.ColorMatrixStyle && !$0.isPremultipliedColorFilter &&
                     $0.filterOptions == style.filterOptions
             }
-        guard style.next == nil || colorChain, item.recording == nil || style.clips.isEmpty,
+        guard style.next == nil || colorChain, item.recording == nil || style.clip == nil,
               !style.usesDefaultColorSpace, RBDisplayList.Style.isFiniteInvertible(style.transform),
               item.blendMode == .normal,
               item is RBDisplayList.LayerItem || !style.isPremultiplied && Float16(style.matrix.a5) != 0,

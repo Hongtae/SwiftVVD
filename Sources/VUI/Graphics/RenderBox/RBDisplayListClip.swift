@@ -1030,6 +1030,10 @@ extension RBDisplayList {
         private let retainedClip: Clip
         private let retainedNext: ClipNode?
 
+        // A node and its prefix are immutable. A new head may replace or
+        // discard a prefix, so derive the count from the actual link.
+        let count: Int
+
         var value: UnsafeMutablePointer<Value> {
             precondition(isScoped || heap != nil, "ClipNode arena has retired")
             return storage
@@ -1117,6 +1121,7 @@ extension RBDisplayList {
             isScoped = heap == nil
             retainedClip = clip
             retainedNext = next
+            count = (next?.count ?? 0) + 1
             var bounds = clip.bounds
             if let next { bounds.intersect(next.bounds) }
             let value = Value(next: next?.storage,
@@ -1154,12 +1159,14 @@ extension RBDisplayList {
 
         var values: [Clip] {
             var values: [Clip] = []
+            values.reserveCapacity(count)
             var current: ClipNode? = self
             while let node = current {
                 values.append(node.clip)
                 current = node.next
             }
-            return values.reversed()
+            values.reverse()
+            return values
         }
 
         var commands: [GraphicsContext.DrawingClip] { values.map(\.drawingCommand) }
