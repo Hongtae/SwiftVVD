@@ -796,7 +796,7 @@ class WindowController: WindowDelegate,
         self.viewGraph.graphDelegate = self
         // updateDelegate: WindowController provides root value updates (size, env, etc.).
         self.viewGraph.updateDelegate = self
-        installContentScaleFactorOverrideAction()
+        installWindowActions()
         // delegate (ViewGraphHostDelegate): not wired yet. Root input attributes
         // are updated directly through ViewGraphRootValueUpdater for now.
         // self.viewGraph.delegate = self
@@ -1112,7 +1112,7 @@ class WindowController: WindowDelegate,
         environment.defaultPresentationHostMode =
             sceneConfiguration.defaultPresentationHostMode
         updateAutomaticBackground()
-        installContentScaleFactorOverrideAction()
+        installWindowActions()
         viewChangedWhileDrawing = true
     }
 
@@ -1158,7 +1158,7 @@ class WindowController: WindowDelegate,
         self.viewGraph.viewDelegate = self
         self.viewGraph.graphDelegate = self
         self.viewGraph.updateDelegate = self
-        installContentScaleFactorOverrideAction()
+        installWindowActions()
         appContext?.appWindowsController?.registerForAppTermination(self)
     }
 
@@ -1203,11 +1203,23 @@ class WindowController: WindowDelegate,
         self.viewGraph.viewDelegate = self
         self.viewGraph.graphDelegate = self
         self.viewGraph.updateDelegate = self
-        installContentScaleFactorOverrideAction()
+        installWindowActions()
         appContext?.appWindowsController?.registerForAppTermination(self)
     }
 
-    private func installContentScaleFactorOverrideAction() {
+    private func installWindowActions() {
+        // A settings control may run in a presentation child. Apply the two
+        // policy fields together on the owning window's update lane.
+        let inbox = viewGraph.data.graph.inbox
+        environment.setFrameRenderingMode = { [weak self, weak inbox] mode in
+            inbox?.enqueue { [weak self] in
+                guard let self else { return }
+                var override = self.configurationOverride
+                override.displaySyncEnabled = mode.displaySyncEnabled
+                override.drawEveryFrames = mode.drawsEveryFrame
+                self.configurationOverride = override
+            }
+        }
         environment._contentScaleFactorOverride =
             _ContentScaleFactorOverrideAction { [weak self] value in
                 guard let self else { return }

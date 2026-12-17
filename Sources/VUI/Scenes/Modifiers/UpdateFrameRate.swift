@@ -38,6 +38,18 @@ public enum FrameRenderingMode: Equatable, Sendable {
     }
 }
 
+private struct SetFrameRenderingModeKey: EnvironmentKey {
+    static let defaultValue: @Sendable (FrameRenderingMode) -> Void = { _ in }
+}
+
+extension EnvironmentValues {
+    /// Changes only the presentation policy of the hosting window.
+    package var setFrameRenderingMode: @Sendable (FrameRenderingMode) -> Void {
+        get { self[SetFrameRenderingModeKey.self] }
+        set { self[SetFrameRenderingModeKey.self] = newValue }
+    }
+}
+
 public struct _UpdateFrameRate: _SceneModifier {
     public typealias Body = Never
 

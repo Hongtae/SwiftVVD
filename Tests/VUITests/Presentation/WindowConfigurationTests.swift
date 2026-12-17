@@ -225,6 +225,60 @@ final class WindowConfigurationTests: XCTestCase {
     }
 
     @MainActor
+    func testRenderingModeActionPreservesWindowSettingsAndUpdatesChildren() {
+        let scene = WindowKey(
+            namespace: .app,
+            sceneID: SceneID(WindowConfigurationTests.self)
+        )
+        let root = WindowController(content: EmptyView(), scene: scene)
+        root.setRootSceneEnvironment(.tracking())
+        root.configurationOverride = .init(
+            activeFrameInterval: 1.0 / 90,
+            inactiveFrameInterval: 1.0 / 24,
+            drawDebugInfo: [.frameInfo, .presentTiming],
+            contentScaleFactor: 2
+        )
+        root.windowContext = WindowContext(
+            sceneResources: root.sceneResources,
+            configurationOverride: root.configurationOverride
+        )
+        let child = PopupWindowController(
+            content: EmptyView(),
+            scene: scene,
+            usesPlatformWindow: true
+        )
+        root.addPresentationChild(child: child)
+        let setMode = root.environment.setFrameRenderingMode
+        let modes: [FrameRenderingMode] = [
+            .onDemand, .continuousWithoutDisplaySync,
+            .continuousWithDisplaySync, .onDemand
+        ]
+        for (tick, mode) in modes.enumerated() {
+            let previous = root.configuration
+            setMode(mode)
+            // The window applies both fields together on its own update lane.
+            XCTAssertEqual(root.configuration.drawEveryFrames, previous.drawEveryFrames)
+            XCTAssertEqual(root.configuration.displaySyncEnabled, previous.displaySyncEnabled)
+            root.updateFrame(
+                tick: UInt64(tick),
+                delta: 1.0 / 90,
+                date: root.date,
+                contentSize: CGSize(width: 320, height: 240),
+                shouldDrawFrame: previous.drawEveryFrames
+            ) { _, _ in }
+            for window in [root, child] {
+                let config = window.configuration
+                XCTAssertEqual(config.drawEveryFrames, mode.drawsEveryFrame)
+                XCTAssertEqual(config.displaySyncEnabled, mode.displaySyncEnabled)
+                XCTAssertEqual(config.activeFrameInterval, 1.0 / 90)
+                XCTAssertEqual(config.inactiveFrameInterval, 1.0 / 24)
+                XCTAssertEqual(config.drawDebugInfo, [.frameInfo, .presentTiming])
+                XCTAssertEqual(config.contentScaleFactorOverride, 2)
+            }
+        }
+    }
+
+    @MainActor
     func testPresentationChildrenInheritAndTrackConfigurationOverride() {
         let scene = WindowKey(
             namespace: .app,
