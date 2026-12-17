@@ -36,9 +36,12 @@ extension RBFill.Image: RBFillTransform {
 extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fill == RBFill.Image {
     func canRenderImage(options: RBDisplayList.RenderingOptions) -> Bool {
         guard style == nil,
-              blendMode == .normal || RBBlendFunction(blendMode: blendMode) != nil && options.receiverClip == nil,
+              blendMode == .normal || RBBlendFunction(blendMode: blendMode) != nil &&
+                (fill.coordinateMode == 2 || options.receiverClip == nil),
               (2...5).contains(coverage.kind), coverage.flags == 0, coverage.mode <= 1,
-              coverage.strokeWidth == 0, coverage.blurDistance == 0,
+              coverage.strokeWidth == 0 || coverage.kind == 2 && fill.coordinateMode == 2 &&
+                coverage.strokeWidth.isFinite && coverage.strokeWidth > 0,
+              coverage.blurDistance == 0,
               alpha.isFinite, (0...1).contains(alpha), fill.destinationRect == nil,
               (1...2).contains(fill.coordinateMode),
               fill.coordinateMode != 2 || (!fill.usesImageAlpha &&
@@ -104,8 +107,11 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
         var rasterViewport: CGRect?
         var maskCoordinates: RBImageCoordinateMap?
         var indices = pass.device.primitiveIndexDraws(hasInnerMesh: draw.hasInnerMesh)
-        if fill.coordinateMode == 2, usesLinearFiltering, !coverageOnly,
-           let raster = RBPrimitiveRaster.tiledImageViewport(for: vertices, in: pass.viewport) {
+        if let clipped = draw.coverageViewport {
+            if vertices.isEmpty { return true }
+            rasterViewport = clipped
+            indices = [(pass.device.indexRegions[0], vertices.count)]
+        } else if let raster = draw.rasterViewport {
             for i in vertices.indices {
                 vertices[i].position = RBPrimitiveRaster.position(vertices[i].position,
                     viewport: pass.viewport, rasterViewport: raster)
@@ -138,7 +144,7 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Primitive, Fil
 extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Path, Fill == RBFill.Image {
     func canRenderImage(options: RBDisplayList.RenderingOptions) -> Bool {
         guard style == nil, canRenderClips(options: options),
-              blendMode == .normal || RBBlendFunction(blendMode: blendMode) != nil && options.receiverClip == nil,
+              blendMode == .normal || RBBlendFunction(blendMode: blendMode) != nil,
               coverage.rule <= 1, coverage.mode <= 1,
               alpha.isFinite, (0...1).contains(alpha), options.viewport.origin == .zero,
               fill.coordinateMode == 2, fill.destinationRect == nil, !fill.usesImageAlpha,

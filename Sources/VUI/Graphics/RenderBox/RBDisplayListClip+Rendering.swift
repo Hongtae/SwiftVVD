@@ -53,12 +53,9 @@ extension RBDisplayList.GenericClip where Coverage == RBCoverage.Primitive {
         let draw = RBPrimitiveColorDraw(lowering: lowering,
             color: SIMD4(repeating: Float(Float16(alpha))),
             transform: pixels.concatenating(pass.pixelToClip), viewport: pass.viewport,
-            rasterViewport: RBPrimitiveRaster.viewport(for: lowering, in: pass.viewport))
+            rasterViewport: RBPrimitiveRaster.viewport(for: lowering, in: pass.viewport),
+            clipCoverage: true)
         var constants = draw.constants
-        constants.append(Data(count: max(0, 40 - constants.count)))
-        if pass.clipDepthState == .write {
-            withUnsafeBytes(of: pass.depth) { constants.append(contentsOf: $0) }
-        }
         let blend = first ? BlendState(sourceBlendFactor: .one, destinationBlendFactor: .zero,
                                       blendOperation: .add) : .multiply
         let shader: _Shader = pass.clipDepthState == .write
@@ -68,16 +65,34 @@ extension RBDisplayList.GenericClip where Coverage == RBCoverage.Primitive {
         var rasterViewport = draw.rasterViewport
         var indexDraws = pass.device.primitiveIndexDraws(hasInnerMesh: draw.hasInnerMesh)
         let axisAligned = (pixels.b == 0 && pixels.c == 0) || (pixels.a == 0 && pixels.d == 0)
-        let clipsToGuardPlanes = (mode == 0 && !axisAligned) || (mode == 1 && first)
-        if clipsToGuardPlanes, lowering.kind == 2, lowering.mode == 1,
-           !draw.hasInnerMesh, rasterViewport == nil,
-           let expanded = RBPrimitiveRaster.guardViewport(for: vertices, in: pass.viewport) {
-            let polygons = RBPrimitiveRaster.guardClippedPolygons(vertices,
-                triangles: [[1, 0, 2], [2, 0, 3]], viewport: pass.viewport, rasterViewport: expanded)
-            vertices = RBPrimitiveRaster.triangleStrip(for: polygons)
+        let firstInverse = mode == 1 && first
+        if draw.usesClippedStrip {
             if vertices.isEmpty { return true }
-            rasterViewport = expanded
             indexDraws = [(pass.device.indexRegions[0], vertices.count)]
+        } else if (mode == 0 && !axisAligned) || firstInverse,
+           lowering.kind == 2, lowering.mode == 1, !draw.hasInnerMesh, rasterViewport == nil {
+            let inverseRectangle = firstInverse && axisAligned
+            if inverseRectangle, lowering.strokeRadius == 0,
+               let mesh = RBPrimitiveRaster.InverseRectangle.mesh(
+                   vertices, edges: lowering.edges, viewport: pass.viewport, scissor: scissor) {
+                guard let strip = pass.quadStrip(count: mesh.count / 4) else { return false }
+                vertices = mesh
+                constants = RBPrimitiveColorDraw.planeCoverage
+                indexDraws = [strip]
+            } else if let expanded = RBPrimitiveRaster.guardViewport(
+                for: vertices, in: pass.viewport, dyadic: inverseRectangle) {
+                let polygons = RBPrimitiveRaster.guardClippedPolygons(vertices,
+                    triangles: [[1, 0, 2], [2, 0, 3]], viewport: pass.viewport, rasterViewport: expanded,
+                    inverseRectangle: inverseRectangle)
+                vertices = RBPrimitiveRaster.triangleStrip(for: polygons)
+                if vertices.isEmpty { return true }
+                indexDraws = [(pass.device.indexRegions[0], vertices.count)]
+                rasterViewport = expanded
+            }
+        }
+        constants.append(Data(count: max(0, 40 - constants.count)))
+        if pass.clipDepthState == .write {
+            withUnsafeBytes(of: pass.depth) { constants.append(contentsOf: $0) }
         }
         return pass.append(shader: shader,
             vertices: vertices, blend: blend, constants: constants,

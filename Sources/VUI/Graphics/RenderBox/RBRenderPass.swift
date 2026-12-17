@@ -290,6 +290,16 @@ final class RBRenderPass {
         writeMask |= operation.write
     }
 
+    func quadStrip(count: Int) -> (region: RBBufferRegion, count: Int)? {
+        guard (1...Int(UInt16.max) / 4).contains(count) else { return nil }
+        let length = count * 5 - 1
+        let shared = device.indexRegions[2]
+        if length <= shared.size / MemoryLayout<UInt16>.stride { return (shared, length) }
+        let indices = RBDevice.Device.quadIndices(count: count)
+        guard let region = uploadBufferArena.copyTransport(indices) else { return nil }
+        return (region, length)
+    }
+
     func append(
         shader: _Shader, vertices: [_Vertex],
         blend: BlendState, constants: Data? = nil, state: SIMD2<UInt32>,

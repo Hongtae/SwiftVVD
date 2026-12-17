@@ -184,7 +184,9 @@ extension GraphicsContext {
                                           width: width,
                                           height: height,
                                           usage: [.renderTarget, .sampled])) {
-            let viewport = CGRect(x: 0, y: 0, width: width, height: height)
+            // Geometry uses the drawing viewport's clip space. Only the
+            // attachment and the scissor are expressed in target pixels.
+            let targetBounds = CGRect(x: 0, y: 0, width: width, height: height)
             if let renderPass = self.beginRenderPass(viewport: viewport,
                                                      renderTarget: maskTexture,
                                                      loadAction: .clear,
@@ -196,7 +198,8 @@ extension GraphicsContext {
                     let pixels = CGAffineTransform(translationX: contentOffset.x, y: contentOffset.y)
                         .concatenating(CGAffineTransform(scaleX: contentScaleFactor, y: contentScaleFactor))
                         .concatenating(CGAffineTransform(translationX: self.viewport.minX, y: self.viewport.minY))
-                    let bounds = primitiveBounds.applying(pixels).integral.intersectionBounds(viewport)
+                    let bounds = primitiveBounds.applying(pixels).integral
+                        .intersectionBounds(viewport).intersectionBounds(targetBounds)
                     if !bounds.isNull, !bounds.isEmpty {
                         renderPass.encoder.setScissorRect(ScissorRect(x: Int(bounds.minX), y: Int(bounds.minY),
                             width: Int(bounds.width), height: Int(bounds.height)))
@@ -304,7 +307,9 @@ extension GraphicsContext {
         guard options.isEmpty, case let .rect(rect) = path.storage,
               !rect.isEmpty, !rect.isNull, !rect.isInfinite,
               storage.state.pointee.maskTexture == nil,
-              viewport.origin == .zero, viewport.size == resolution,
+              viewport.origin.x == viewport.origin.x.rounded(),
+              viewport.origin.y == viewport.origin.y.rounded(),
+              CGRect(origin: .zero, size: resolution).contains(viewport),
               RBDisplayList.Style.isFiniteInvertible(transform),
               transform.b == 0, transform.c == 0 else { return false }
         let scale = viewport.size / contentScaleFactor
@@ -322,23 +327,24 @@ extension GraphicsContext {
         if roundingOutward { bounds = bounds.integral }
         guard [bounds.minX, bounds.minY, bounds.maxX, bounds.maxY].allSatisfy({
             $0.isFinite && $0 == $0.rounded()
-        }), CGRect(origin: .zero, size: resolution).contains(bounds) else { return false }
+        }), CGRect(origin: .zero, size: viewport.size).contains(bounds) else { return false }
         if !roundingOutward {
             // The stencil path uploads float clip-space vertices. Keep the mask
             // path if that conversion can move an edge near another pixel center.
             let matrix = transform.concatenating(viewTransform)
             let first = CGPoint(x: rect.minX, y: rect.minY).applying(matrix)
             let last = CGPoint(x: rect.maxX, y: rect.maxY).applying(matrix)
-            let x1 = (CGFloat(Float(first.x)) + 1) * resolution.width * 0.5
-            let x2 = (CGFloat(Float(last.x)) + 1) * resolution.width * 0.5
-            let y1 = (1 - CGFloat(Float(first.y))) * resolution.height * 0.5
-            let y2 = (1 - CGFloat(Float(last.y))) * resolution.height * 0.5
+            let x1 = (CGFloat(Float(first.x)) + 1) * viewport.width * 0.5
+            let x2 = (CGFloat(Float(last.x)) + 1) * viewport.width * 0.5
+            let y1 = (1 - CGFloat(Float(first.y))) * viewport.height * 0.5
+            let y2 = (1 - CGFloat(Float(last.y))) * viewport.height * 0.5
             guard [abs(min(x1, x2) - bounds.minX), abs(max(x1, x2) - bounds.maxX),
                    abs(min(y1, y2) - bounds.minY), abs(max(y1, y2) - bounds.maxY)].allSatisfy({
                 $0.isFinite && $0 < 0.25
             }) else { return false }
         }
-        let current = storage.state.pointee.clipScissorRect ?? CGRect(origin: .zero, size: resolution)
+        bounds = bounds.offsetBy(dx: viewport.minX, dy: viewport.minY)
+        let current = storage.state.pointee.clipScissorRect ?? viewport
         copyOnWrite()
         storage.state.pointee.clipScissorRect = current.intersectionBounds(bounds)
         deviceClipBoundingRect = Self.resolvedClipBoundingRect(
@@ -642,9 +648,11 @@ extension GraphicsContext {
         } else {
             contents.draw(in: context)
         }
-        // A rejected draw cannot supply alpha. Inverting the untouched
-        // initialization clear here would expose the entire destination.
-        guard let texture = layerOutput(context),
+        // A partial color layer may preserve successful siblings. A mask
+        // needs every input before its alpha can be used or inverted.
+        let texture = context.backdrop
+        guard !context.contentBoundsState.hasFailedPaint,
+              !context.drawingBackend.hasDroppedCommands,
               let resolved = _resolveMaskTexture(maskTexture, texture,
                                                   opacity: opacity, inverse: options.contains(.inverse),
                                                   sourceFrame: pixelExtent) else {

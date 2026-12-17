@@ -39,7 +39,9 @@ extension RBDisplayList {
             } else if !line, let paint = RBFill.Gradient.recording(shading, in: heap) {
                 result = GenericItem(coverage: coverage.copy(in: heap), fill: paint,
                     transform: state.transform, clip: state.clip)
-            } else if !isStroke, let paint = RBFill.Image.recording(shading) {
+            } else if let paint = RBFill.Image.recording(shading),
+                      !isStroke || paint.coordinateMode == 2 && (coverage as? RBCoverage.Primitive)?.kind == 2 {
+                // A tiled rectangular stroke keeps the primitive's stroke radius.
                 result = GenericItem(coverage: coverage.copy(in: heap), fill: paint,
                     transform: state.transform, clip: state.clip)
             } else if case let .resolved(.shader(resolved, bounds)) = shading.storage,
