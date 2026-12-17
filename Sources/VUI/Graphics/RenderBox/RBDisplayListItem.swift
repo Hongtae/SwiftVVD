@@ -187,6 +187,14 @@ extension RBDisplayList {
             if case let .layer(contents, .some) = recording?.contents {
                 return contents.rootLayer?.minScale() ?? 0
             }
+            // Vector runs retain their outlines as one text command. Replay
+            // fills those paths with the recorded antialiasing and paint.
+            if let recording, case let .text(drawing, shading) = recording.contents,
+               case .vectorGlyphs = drawing.contents {
+                let coverage: Float = recording.state.environment.disableMSAA ? 1 : 0
+                let paint = RBFill.Image.recording(shading)
+                return max(coverage, paint?.minScale(transform: recording.state.transform) ?? 0)
+            }
             preconditionFailure("Minimum scale requires a concrete item coverage and paint owner.")
         }
 

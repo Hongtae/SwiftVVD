@@ -206,6 +206,46 @@ final class RBGaussianPreparationTests: XCTestCase {
         }
     }
 
+    func testVectorGlyphBlurUsesOutlineAndPaintMinima() throws {
+        let viewport = CGRect(x: 0, y: 0, width: 64, height: 48)
+        let rect = CGRect(x: 6, y: 4, width: 14, height: 32)
+        let glyphs = GraphicsContext.TextDrawing(
+            contents: .vectorGlyphs([Path(ellipseIn: rect), Path(rect.offsetBy(dx: 20, dy: 0))]),
+            origin: .zero, scale: 1, frame: viewport, snapOrigin: false,
+            snappingOrigin: nil, clipBounds: false)
+        var image = GraphicsImage(texture: nil, scale: 1)
+        image.interpolation = .low
+        let paint = RBFill.Image(image: image, transform: .identity,
+                                 tint: SIMD4(repeating: 1), usesImageAlpha: false)
+        let paints: [(GraphicsContext.Shading, Float)] = [
+            (.color(.black), 0),
+            (.init(storage: .resolved(.fillImage(paint))), 0.5)
+        ]
+        for hard in [false, true] {
+            var environment = EnvironmentValues()
+            environment.disableMSAA = hard
+            for (shading, minimum) in paints {
+                let list = RBDisplayList(viewport: viewport)
+                list.builder.setProfile(.init(rawValue: 1))
+                let context = GraphicsContext(recording: list, environment: environment,
+                    inputs: .init(sceneResources: SceneResources(), viewport: viewport,
+                                  contentScaleFactor: 1, resourceCommandQueue: nil))
+                context.drawLayer { layer in
+                    layer.addFilter(.blur(radius: 7))
+                    layer.opacity = 0.6
+                    layer.draw(glyphs, shading: shading)
+                }
+                let root = try XCTUnwrap(list.builder.contents?.rootLayer)
+                let expected: Float = hard ? 1 : minimum
+                XCTAssertEqual(root.minScale(), expected)
+                let builder = RBDisplayList.Builder()
+                let copy = root.copy(using: builder)
+                XCTAssertEqual(copy.minScale(), expected)
+                withExtendedLifetime((list, builder)) {}
+            }
+        }
+    }
+
     func testImageInterpolationMinimumReachesLayerAndCoverage() throws {
         let modes: [(Image.Interpolation, Float)] = [(.none, 1), (.low, 0.5), (.medium, 0), (.high, 0)]
         for (interpolation, minimum) in modes {
