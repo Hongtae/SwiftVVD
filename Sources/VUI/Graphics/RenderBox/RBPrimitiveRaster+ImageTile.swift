@@ -80,15 +80,17 @@ extension RBPrimitiveRaster {
 
     static func imageTilePlanes(for vertices: [_Vertex], in viewport: CGRect,
                                 rounding: RBRasterAxis.Rounding = .raster) -> [ImageTilePlane]? {
-        tilePlanes(for: vertices, in: viewport, rounding: rounding, stroke: false)
+        tilePlanes(for: vertices, in: viewport, rounding: rounding, textureCoordinates: false)
     }
 
     // Both indexed triangles share one set of paint constants. Keep the
     // interpolated UVs if the strip needs two different rounded origins.
-    static func sharedImageTilePlane(for vertices: [_Vertex], in viewport: CGRect) -> ImageTilePlane? {
+    static func sharedImageTilePlane(for vertices: [_Vertex], in viewport: CGRect,
+                                     scissor: CGRect? = nil) -> ImageTilePlane? {
         guard vertices.count == 4 else { return nil }
         let strip = [vertices[1], vertices[0], vertices[2], vertices[3]]
-        guard let planes = imageTilePlanes(for: strip, in: viewport),
+        guard let planes = tilePlanes(for: strip, in: viewport, rounding: .raster,
+                                      textureCoordinates: false, scissor: scissor),
               let first = planes.first, first == planes.last else { return nil }
         return first
     }
@@ -107,16 +109,26 @@ extension RBPrimitiveRaster {
         return hardRectangleViewport(bounds: bounds, in: viewport)
     }
 
+    static func coverageTilePlane(for vertices: [_Vertex], in viewport: CGRect) -> ImageTilePlane? {
+        // Clipping changes the interpolation endpoints. Use only complete strips.
+        guard vertices.count == 4,
+              vertices.allSatisfy({ abs($0.position.0) <= 1 && abs($0.position.1) <= 1 }),
+              let planes = tilePlanes(for: vertices, in: viewport, rounding: .raster, textureCoordinates: true),
+              let first = planes.first, first == planes.last else { return nil }
+        return first
+    }
+
     static func strokeTilePlane(for vertices: [_Vertex], in viewport: CGRect) -> ImageTilePlane? {
         guard vertices.count == 4 else { return nil }
         let strip = [vertices[1], vertices[0], vertices[2], vertices[3]]
-        guard let planes = tilePlanes(for: strip, in: viewport, rounding: .raster, stroke: true),
+        guard let planes = tilePlanes(for: strip, in: viewport, rounding: .raster, textureCoordinates: true),
               let plane = planes.first, plane == planes.last, !plane.transposed else { return nil }
         return plane
     }
 
     private static func tilePlanes(for vertices: [_Vertex], in viewport: CGRect,
-                                   rounding: RBRasterAxis.Rounding, stroke: Bool) -> [ImageTilePlane]? {
+                                   rounding: RBRasterAxis.Rounding, textureCoordinates: Bool,
+                                   scissor: CGRect? = nil) -> [ImageTilePlane]? {
         guard vertices.count == 4 else { return nil }
         let ticks = RBRasterAxis.ticksPerPixel
         let tile = RBRasterAxis.tileWidth * ticks
@@ -124,8 +136,8 @@ extension RBPrimitiveRaster {
         var uv: [SIMD2<Float>] = []
         for vertex in vertices {
             let p = snappedFramebufferPosition(vertex.position, in: viewport)
-            let coordinate = stroke ? vertex.texcoord : (vertex.color.0, vertex.color.1)
-            let minimum = stroke ? -32768 * ticks : 0
+            let coordinate = textureCoordinates ? vertex.texcoord : (vertex.color.0, vertex.color.1)
+            let minimum = textureCoordinates || scissor != nil ? -32768 * ticks : 0
             guard let x = Int(exactly: p.0 * Float(ticks)), let y = Int(exactly: p.1 * Float(ticks)),
                   x >= minimum, y >= minimum, x < 32768 * ticks, y < 32768 * ticks,
                   coordinate.0.isFinite, coordinate.1.isFinite else { return nil }
@@ -141,12 +153,21 @@ extension RBPrimitiveRaster {
         else { return nil }
         let start = SIMD2(min(a.x, b.x), min(a.y, b.y))
         let end = SIMD2(max(a.x, b.x), max(a.y, b.y))
-        // A stroke fringe can extend above or to the left of the target.
-        // Keep its signed endpoints for the slope and the first visible tile for the origin.
-        let visible = SIMD2(max(start.x, 0), max(start.y, 0))
+        // Clip the visible domain to the draw scissor, keeping the original
+        // endpoints for the slope. A strip can span many tiles even when
+        // all of its visible samples share one rounded origin.
+        var visible = SIMD2(max(start.x, 0), max(start.y, 0))
+        var limit = end
+        if let scissor {
+            guard let x0 = Int(exactly: scissor.minX), let y0 = Int(exactly: scissor.minY),
+                  let x1 = Int(exactly: scissor.maxX), let y1 = Int(exactly: scissor.maxY),
+                  x0 >= 0, y0 >= 0, x1 <= 32768, y1 <= 32768 else { return nil }
+            visible = SIMD2(max(visible.x, x0 * ticks), max(visible.y, y0 * ticks))
+            limit = SIMD2(min(end.x, x1 * ticks), min(end.y, y1 * ticks))
+            guard limit.x > visible.x, limit.y > visible.y else { return nil }
+        }
         let corner = visible / tile &* tile
-        // Each tile needs its own rounded origin. Only one fits in the draw.
-        guard end.x - corner.x <= tile, end.y - corner.y <= tile else { return nil }
+        guard limit.x - corner.x <= tile, limit.y - corner.y <= tile else { return nil }
         let extent = end &- start
         let area = RBRasterAxis.normalizedArea(UInt64(extent.x * extent.y), rounding: rounding)
         let horizontalNeighbor = points[0].y == a.y ? 1 : 2

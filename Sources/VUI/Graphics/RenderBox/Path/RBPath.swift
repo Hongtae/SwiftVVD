@@ -226,11 +226,17 @@ struct RBPath {
     var isSingleLine: Bool {
         var count = 0
         let complete = applyCommands { command in
-            defer { count += 1 }
-            switch (count, command) {
-            case (0, .element(.move)), (1, .element(.line)): return true
-            default: return false
+            switch command {
+            case .element(.move) where count <= 1:
+                // Until a segment starts, a move replaces the pending
+                // start. A move after the line starts a second contour.
+                count = 1
+            case .element(.line) where count == 1:
+                count = 2
+            default:
+                return false
             }
+            return true
         }
         return complete && count == 2
     }

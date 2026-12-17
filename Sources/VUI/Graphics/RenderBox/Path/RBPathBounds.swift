@@ -78,7 +78,7 @@ struct RBPathBoundingRect {
             let end = point(value)
             guard let start = current else { return }
             let control = point(control)
-            bounds = (Self.minimum(start, end), Self.maximum(start, end))
+            bounds = (RBFloatMath.minimum(start, end), RBFloatMath.maximum(start, end))
             if control.x < bounds.0.x || control.x > bounds.1.x
                 || control.y < bounds.0.y || control.y > bounds.1.y {
                 bounds = Self.quadratic(start, control, end)
@@ -89,7 +89,7 @@ struct RBPathBoundingRect {
             guard let start = current else { return }
             let first = point(control1)
             let second = point(control2)
-            bounds = (Self.minimum(start, end), Self.maximum(start, end))
+            bounds = (RBFloatMath.minimum(start, end), RBFloatMath.maximum(start, end))
             if first.x < bounds.0.x || first.x > bounds.1.x
                 || first.y < bounds.0.y || first.y > bounds.1.y
                 || second.x < bounds.0.x || second.x > bounds.1.x
@@ -101,8 +101,8 @@ struct RBPathBoundingRect {
             // Closing does not reset the bounds consumer's current point.
             return
         }
-        lower = Self.minimum(lower, bounds.0)
-        upper = Self.maximum(upper, bounds.1)
+        lower = RBFloatMath.minimum(lower, bounds.0)
+        upper = RBFloatMath.maximum(upper, bounds.1)
     }
 
     var rect: CGRect {
@@ -116,28 +116,6 @@ struct RBPathBoundingRect {
         // step before widening the public rectangle.
         return CGRect(x: Double(lower.x), y: Double(lower.y),
                       width: Double(extent.x), height: Double(extent.y))
-    }
-
-    private static func minimum(_ a: Float, _ b: Float) -> Float {
-        if a.isNaN { return b }
-        if b.isNaN { return a }
-        if a == 0 && b == 0 { return Float(bitPattern: a.bitPattern | b.bitPattern) }
-        return min(a, b)
-    }
-
-    private static func maximum(_ a: Float, _ b: Float) -> Float {
-        if a.isNaN { return b }
-        if b.isNaN { return a }
-        if a == 0 && b == 0 { return Float(bitPattern: a.bitPattern & b.bitPattern) }
-        return max(a, b)
-    }
-
-    private static func minimum(_ a: Point, _ b: Point) -> Point {
-        Point(minimum(a.x, b.x), minimum(a.y, b.y))
-    }
-
-    private static func maximum(_ a: Point, _ b: Point) -> Point {
-        Point(maximum(a.x, b.x), maximum(a.y, b.y))
     }
 
     private static func fused(_ sum: Point, _ a: Point, _ b: Point) -> Point {
@@ -195,8 +173,8 @@ struct RBPathBoundingRect {
     private static let high = Float(bitPattern: 0x3f7fffef)
 
     private static func quadratic(_ p0: Point, _ p1: Point, _ p2: Point) -> (Point, Point) {
-        var lo = minimum(p0, p2)
-        var hi = maximum(p0, p2)
+        var lo = RBFloatMath.minimum(p0, p2)
+        var hi = RBFloatMath.maximum(p0, p2)
         let twiceControl = p1 + p1
         let denominator = (p2 - twiceControl) + p0
         if denominator.x == 0 && denominator.y == 0 { return (lo, hi) }
@@ -211,16 +189,16 @@ struct RBPathBoundingRect {
             let partial = fused(t * twiceControl, p0, u)
             let value = fused((t * t) * p2, u, partial)
             for axis in 0..<2 where valid[axis] {
-                lo[axis] = minimum(lo[axis], value[axis])
-                hi[axis] = maximum(hi[axis], value[axis])
+                lo[axis] = RBFloatMath.minimum(lo[axis], value[axis])
+                hi[axis] = RBFloatMath.maximum(hi[axis], value[axis])
             }
         }
         return (lo, hi)
     }
 
     static func cubic(_ p0: Point, _ p1: Point, _ p2: Point, _ p3: Point) -> (Point, Point) {
-        var lo = minimum(p0, p3)
-        var hi = maximum(p0, p3)
+        var lo = RBFloatMath.minimum(p0, p3)
+        var hi = RBFloatMath.maximum(p0, p3)
         let negativeThree = Point(repeating: -3)
         let a = fused(p3 - fused(p0, negativeThree, p1), negativeThree, p2)
         let halfB = (p0 - (p1 + p1)) + p2
@@ -237,8 +215,8 @@ struct RBPathBoundingRect {
             if a[axis] == 0 || discriminant[axis] < 0 { first[axis] = -1 }
             if b[axis] == 0 || discriminant[axis] < 0 { second[axis] = -1 }
         }
-        let sortedFirst = minimum(first, second)
-        second = maximum(first, second)
+        let sortedFirst = RBFloatMath.minimum(first, second)
+        second = RBFloatMath.maximum(first, second)
         first = sortedFirst
         var replaced = [false, false]
         for axis in 0..<2 where first[axis] < low {
@@ -257,15 +235,15 @@ struct RBPathBoundingRect {
         }
         let value = evaluate(first, Point(repeating: 1) - first)
         for axis in 0..<2 where valid[axis] {
-            lo[axis] = minimum(lo[axis], value[axis])
-            hi[axis] = maximum(hi[axis], value[axis])
+            lo[axis] = RBFloatMath.minimum(lo[axis], value[axis])
+            hi[axis] = RBFloatMath.maximum(hi[axis], value[axis])
         }
         let u = Point(repeating: 1) - second
         if u.x > low || u.y > low {
             let value = evaluate(second, u)
             for axis in 0..<2 where u[axis] > low {
-                lo[axis] = minimum(lo[axis], value[axis])
-                hi[axis] = maximum(hi[axis], value[axis])
+                lo[axis] = RBFloatMath.minimum(lo[axis], value[axis])
+                hi[axis] = RBFloatMath.maximum(hi[axis], value[axis])
             }
         }
         return (lo, hi)
@@ -274,28 +252,6 @@ struct RBPathBoundingRect {
 }
 
 private typealias Point = SIMD2<Float>
-
-private func minimum(_ a: Float, _ b: Float) -> Float {
-    if a.isNaN { return b }
-    if b.isNaN { return a }
-    if a == 0 && b == 0 { return Float(bitPattern: a.bitPattern | b.bitPattern) }
-    return min(a, b)
-}
-
-private func maximum(_ a: Float, _ b: Float) -> Float {
-    if a.isNaN { return b }
-    if b.isNaN { return a }
-    if a == 0 && b == 0 { return Float(bitPattern: a.bitPattern & b.bitPattern) }
-    return max(a, b)
-}
-
-private func minimum(_ a: Point, _ b: Point) -> Point {
-    Point(minimum(a.x, b.x), minimum(a.y, b.y))
-}
-
-private func maximum(_ a: Point, _ b: Point) -> Point {
-    Point(maximum(a.x, b.x), maximum(a.y, b.y))
-}
 
 private func fused(_ sum: Point, _ a: Point, _ b: Point) -> Point {
     Point(sum.x.addingProduct(a.x, b.x), sum.y.addingProduct(a.y, b.y))
@@ -340,8 +296,8 @@ private struct RBPathLineBounds {
             if !(a[axis] < p[axis]) { a[axis] = a[axis].nextDown }
             if !(b[axis] > p[axis]) { b[axis] = b[axis].nextUp }
         }
-        lo = minimum(lo, a)
-        hi = maximum(hi, b)
+        lo = RBFloatMath.minimum(lo, a)
+        hi = RBFloatMath.maximum(hi, b)
     }
     mutating func addCap(_ p: Point, _ w: Float, _ direction: Point, _ end: Bool) {
         if cap == 0 {
@@ -371,8 +327,8 @@ private struct RBPathLineBounds {
                 let normal = sum * reciprocalRoot(squared.x + squared.y)
                 let offset = perpendicular(normal) * length
                 let x = p - offset, y = p + offset
-                lo = minimum(lo, minimum(x, y))
-                hi = maximum(hi, maximum(x, y))
+                lo = RBFloatMath.minimum(lo, RBFloatMath.minimum(x, y))
+                hi = RBFloatMath.maximum(hi, RBFloatMath.maximum(x, y))
             }
         }
         addPoint(p, Point(repeating: w))
@@ -429,14 +385,15 @@ private struct RBPathLineBounds {
             needsMove = 0
         }
         else { addJoin(current, width, last, incoming) }
-        var lower = minimum(current, p), upper = maximum(current, p)
+        var lower = RBFloatMath.minimum(current, p)
+        var upper = RBFloatMath.maximum(current, p)
         if a.x < lower.x || a.y < lower.y || b.x < lower.x || b.y < lower.y ||
            a.x > upper.x || a.y > upper.y || b.x > upper.x || b.y > upper.y {
             (lower, upper) = RBPathBoundingRect.cubic(current, a, b, p)
         }
         let extent = Point(repeating: width < w ? w : width)
-        lo = minimum(lo, lower - extent)
-        hi = maximum(hi, upper + extent)
+        lo = RBFloatMath.minimum(lo, lower - extent)
+        hi = RBFloatMath.maximum(hi, upper + extent)
         current = p
         width = w
         last = outgoing

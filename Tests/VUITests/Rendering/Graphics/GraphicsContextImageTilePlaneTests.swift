@@ -17,6 +17,68 @@ final class GraphicsContextImageTilePlaneTests: XCTestCase {
                 vertex(x.1, y.1, u.1, v.1), vertex(x.0, y.1, u.0, v.1)]
     }
 
+    func testRectangleBoundaryCentersRetainEachRoundedAxis() throws {
+        let target = CGRect(x: 0, y: 0, width: 48, height: 48)
+        func vertex(_ x: Float, _ y: Float) -> _Vertex {
+            _Vertex(position: (x / 24 - 1, 1 - y / 24),
+                    texcoord: (0, 0), color: (1, 1, 1, 1))
+        }
+        var box = [vertex(11.5, 13.5), vertex(34, 13.5),
+                   vertex(34, 32.5), vertex(11.5, 32.5)]
+        let edges = SIMD2(Float(bitPattern: 0x3f0a1af2), Float(bitPattern: 0x3ee50d78))
+        func samples() -> SIMD4<Float>? {
+            RBPrimitiveRaster.rectangleEdgeCenters(for: box, in: target,
+                halfWidth: Float(bitPattern: 0x3f179435), edges: edges)
+        }
+        let p = try XCTUnwrap(samples())
+        // The left and bottom distances are exactly zero. At the top
+        // edge two extra units in the last place change the derivative.
+        XCTAssertEqual(p.x, -edges.x)
+        XCTAssertEqual(p.y.bitPattern, 0xbee50d7a)
+        XCTAssertEqual(p.z.bitPattern, 0x3f10d793)
+        XCTAssertEqual(p.w, edges.y)
+        box[1] = vertex(34, 13.75)
+        XCTAssertNil(samples())
+        box[1] = vertex(34, 13.5)
+        box[0] = vertex(-14, 13.5)
+        box[3] = vertex(-14, 32.5)
+        XCTAssertNil(samples())
+    }
+
+    func testRectangleCornerUsesBothCoverageCoordinates() throws {
+        let vertices = strip((1664, 7296), (1920, 7552), (0, 0), (0, 0))
+        var box = vertices
+        for i in 0..<4 {
+            box[i].texcoord = (i % 2 == 0 ? 0.5 : -0.5, i < 2 ? -0.5 : 0.5)
+        }
+        let plane = try XCTUnwrap(RBPrimitiveRaster.coverageTilePlane(for: box, in: viewport))
+        XCTAssertFalse(plane.transposed)
+        let center = plane.origin &+ plane.step &* SIMD2<Int32>(55, 17)
+        XCTAssertEqual(center.x, -center.y)
+        XCTAssertEqual(plane.exponent.x, plane.exponent.y)
+        let unit = Float(sign: .plus, exponent: Int(plane.exponent.x), significand: 1)
+        XCTAssertEqual(Float(center.x) * unit, Float(10) / 22)
+        box[3].texcoord.1 = 0
+        XCTAssertNil(RBPrimitiveRaster.coverageTilePlane(for: box, in: viewport))
+    }
+
+    func testSharedTileUsesTheScissorWithoutClippingItsEndpoints() throws {
+        let strip = strip((-32 * 256, 64 * 256), (-24 * 256, 48 * 256),
+                          (Float(-4.4375).bitPattern, Float(7.5625).bitPattern),
+                          (Float(-6.375).bitPattern, Float(11.625).bitPattern))
+        let vertices = [strip[1], strip[0], strip[2], strip[3]]
+        XCTAssertNil(RBPrimitiveRaster.sharedImageTilePlane(for: vertices, in: viewport))
+        let scissor = CGRect(x: 0, y: 0, width: 32, height: 24)
+        let plane = try XCTUnwrap(RBPrimitiveRaster.sharedImageTilePlane(
+            for: vertices, in: viewport, scissor: scissor))
+        XCTAssertFalse(plane.transposed)
+        XCTAssertEqual(plane.origin.x + 7 * plane.step.x, 0)
+        let unit = Float(sign: .plus, exponent: Int(plane.exponent.x), significand: 1)
+        XCTAssertEqual(Float(16 * plane.step.x) * unit, 1)
+        let next = CGRect(x: 1, y: 0, width: 32, height: 24)
+        XCTAssertNil(RBPrimitiveRaster.sharedImageTilePlane(for: vertices, in: viewport, scissor: next))
+    }
+
     func testSharedTileRequiresBothTrianglesToAgree() throws {
         let strip = strip((1814, 5674), (5952, 1584),
                           (0x3f99999b, 0xc074ccce), (0xbeccccca, 0xc0e73333))

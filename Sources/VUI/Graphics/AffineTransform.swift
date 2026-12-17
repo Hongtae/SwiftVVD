@@ -112,7 +112,9 @@ public struct AffineTransform: Equatable, Sendable {
     }
 
     public func scaledBy(x sx: CGFloat, y sy: CGFloat) -> Self {
-        Self(scaleX: sx, y: sy).concatenating(self)
+        // Each basis vector has its own factor. Adding a zero product
+        // would lose signed zeros and could mix in a nonfinite component.
+        Self(a: a * sx, b: b * sx, c: c * sy, d: d * sy, tx: tx, ty: ty)
     }
 
     public func translatedBy(x tx: CGFloat, y ty: CGFloat) -> Self {

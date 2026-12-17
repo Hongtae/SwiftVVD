@@ -9,6 +9,87 @@ import Foundation
 import VVD
 
 enum RBPrimitiveRaster {
+    // A filled rectangle needs no radii. Both the solid and custom
+    // pipelines can use those words for the four boundary samples.
+    static func cornerParameters(_ lowering: RBCoverage.Primitive.Lowering,
+                                 vertices: [_Vertex], halfWidth: Float, viewport: CGRect) -> SIMD4<Float> {
+        guard lowering.kind == 2, lowering.mode == 0, lowering.strokeRadius == 0,
+              let centers = rectangleEdgeCenters(for: vertices, in: viewport,
+                                                  halfWidth: halfWidth, edges: lowering.edges)
+        else { return lowering.cornerRadii }
+        return centers
+    }
+
+    // The strip lists its four corners clockwise from the top left.
+    // The triangle list repeats the diagonal. Both use index 2 at bottom right.
+    struct AxisAlignedQuad {
+        let start: SIMD2<Int>
+        let end: SIMD2<Int>
+        let topLeft: Int
+        let topRight: Int
+        let bottomLeft: Int
+    }
+
+    static func axisAlignedQuad(_ vertices: [_Vertex], in viewport: CGRect) -> AxisAlignedQuad? {
+        guard vertices.count == 4 || vertices.count == 6,
+              vertices.allSatisfy({ abs($0.position.0) <= guardBand && abs($0.position.1) <= guardBand })
+        else { return nil }
+        let leading = vertices.count == 4 ? 0 : 1
+        let trailing = vertices.count == 4 ? 1 : 5
+        let bottom = vertices.count == 4 ? 3 : 0
+        let ticks = RBRasterAxis.ticksPerPixel
+        func point(_ index: Int) -> SIMD2<Int>? {
+            let p = snappedFramebufferPosition(vertices[index].position, in: viewport)
+            guard let x = Int(exactly: p.0 * Float(ticks)),
+                  let y = Int(exactly: p.1 * Float(ticks)),
+                  RBRasterAxis.positionRange.contains(x),
+                  RBRasterAxis.positionRange.contains(y) else { return nil }
+            return SIMD2(x, y)
+        }
+        guard let start = point(leading), let end = point(2),
+              start.x < end.x, start.y < end.y,
+              point(trailing) == SIMD2(end.x, start.y),
+              point(bottom) == SIMD2(start.x, end.y) else { return nil }
+        if vertices.count == 6 {
+            guard point(3) == end, point(4) == start else { return nil }
+        }
+        return AxisAlignedQuad(start: start, end: end, topLeft: leading,
+                               topRight: trailing, bottomLeft: bottom)
+    }
+
+    // The two triangle planes share the top-left vertex. Retain the
+    // normalized coordinates of the centers nearest the four boundaries.
+    // At a corner the maximum of two nearly equal distances can have
+    // zero derivative. A one-bit interpolation change then flips coverage.
+    static func rectangleEdgeCenters(for vertices: [_Vertex], in viewport: CGRect,
+                                     halfWidth: Float, edges: SIMD2<Float>) -> SIMD4<Float>? {
+        guard vertices.count == 4, halfWidth.isFinite, halfWidth > 0,
+              edges.x > 0, edges.y > 0, edges.x <= halfWidth, edges.y <= 0.5,
+              let quad = axisAlignedQuad(vertices, in: viewport) else { return nil }
+        let ticks = RBRasterAxis.ticksPerPixel
+        let start = quad.start
+        let end = quad.end
+        let size = end &- start
+        let area = RBRasterAxis.normalizedArea(UInt64(size.x * size.y), rounding: .raster)
+        func samples(_ axis: Int, half: Float) -> SIMD2<Float>? {
+            let perpendicular = UInt64(size[1 - axis])
+            guard let plane = RBRasterAxis.prepare(delta: 2 * half, perpendicular: perpendicular,
+                                                   area: area) else { return nil }
+            let inset = (1 - Double(edges[axis]) / Double(half)) * Double(size[axis]) * 0.5
+            func coordinate(_ location: Double) -> Float? {
+                guard location >= 0 else { return nil }
+                let pixel = Int(location / Double(ticks))
+                return plane.center(from: -half, at: start[axis], pixel: pixel)
+            }
+            guard let low = coordinate(Double(start[axis]) + inset),
+                  let high = coordinate(Double(end[axis]) - inset),
+                  low < 0, high > 0 else { return nil }
+            return SIMD2(low, high)
+        }
+        guard let x = samples(0, half: halfWidth), let y = samples(1, half: 0.5) else { return nil }
+        return SIMD4(x.x, y.x, x.y, y.y)
+    }
+
     static func viewport(for lowering: RBCoverage.Primitive.Lowering,
                          in viewport: CGRect) -> CGRect? {
         guard lowering.innerInsets == .zero,
@@ -27,6 +108,10 @@ enum RBPrimitiveRaster {
     static func hardRectangleViewport(bounds: CGRect, in viewport: CGRect) -> CGRect? {
         // Clip-space intersection can round an oblique edge through a pixel
         // center. Keep both its endpoints on the raster grid until scissoring.
+        return enclosingViewport(bounds: bounds, in: viewport)
+    }
+
+    static func enclosingViewport(bounds: CGRect, in viewport: CGRect) -> CGRect? {
         let region = viewport.union(bounds).integral
         guard !region.isInfinite, !region.isNull else { return nil }
         let raster = self.viewport(in: region)
@@ -35,7 +120,7 @@ enum RBPrimitiveRaster {
         return isSupported(raster, relativeTo: viewport) ? raster : nil
     }
 
-    private static let guardBand: Float = 1.5
+    static let guardBand: Float = 1.5
 
     static func guardViewport(for vertices: [_Vertex], in viewport: CGRect,
                               dyadic: Bool = false, onlyWithinGuardBand: Bool = false) -> CGRect? {
@@ -60,9 +145,11 @@ enum RBPrimitiveRaster {
     }
 
     static func guardClippedPolygons(_ input: [_Vertex], triangles: [[Int]],
-                                     viewport: CGRect, rasterViewport: CGRect) -> [[_Vertex]] {
+                                     viewport: CGRect, rasterViewport: CGRect,
+                                     inverseRectangle: Bool = false) -> [[_Vertex]] {
         guardClippedPolygons(input, triangles: triangles, viewport: viewport,
-                            rasterViewport: rasterViewport, order: .polygon) ?? []
+                            rasterViewport: rasterViewport,
+                            order: inverseRectangle ? .clipFan : .polygon) ?? []
     }
 
     static func guardClippedImageTile(_ input: [_Vertex], viewport: CGRect,
@@ -116,9 +203,28 @@ enum RBPrimitiveRaster {
         return GuardClippedQuad(polygons: polygons, viewport: raster)
     }
 
+    static func guardClippedEllipse(_ input: [_Vertex],
+                                    for lowering: RBCoverage.Primitive.Lowering,
+                                    in viewport: CGRect) -> (vertices: [_Vertex], viewport: CGRect)? {
+        guard lowering.kind == 5, lowering.mode == 1, lowering.strokeRadius == 0,
+              input.count == 4, lowering.extraIndices.isEmpty,
+              let raster = guardViewport(for: input, in: viewport, dyadic: true) else {
+            return nil
+        }
+        // Cut the two original faces before snapping. The mask edge uses
+        // derivatives of the interpolated distance. Changing the diagonal
+        // after snapping can move a sample across the hard threshold.
+        let faces = guardClippedPolygons(input, triangles: [[1, 0, 2], [2, 0, 3]],
+                                        viewport: viewport, rasterViewport: raster,
+                                        order: .clipFan)
+        guard let faces else { return nil }
+        return (triangleStrip(for: faces), raster)
+    }
+
     private enum GuardPolygonOrder {
         case polygon
         case guardCorner
+        case clipFan
         case imageTile
     }
 
@@ -168,6 +274,25 @@ enum RBPrimitiveRaster {
                 polygon = clipped
             }
             guard polygon.count >= 3 else { continue }
+            if order == .clipFan, polygon.count > 3 {
+                // The outer two triangles share the diagonal from vertex 0
+                // to vertex 2. Both must use the same corner ordering before
+                // snapping, or the interpolated hard edge can change sides.
+                let center = authored[0].position + authored[2].position
+                let preferTop = center.y <= 0
+                let preferLeft = center.x <= 0
+                let corners = polygon.indices.filter { i in
+                    abs(polygon[i].position.x) == limit && abs(polygon[i].position.y) == limit
+                }
+                if let anchor = corners.min(by: { a, b in
+                    let p = polygon[a].position
+                    let q = polygon[b].position
+                    if p.y != q.y { return preferTop ? p.y > q.y : p.y < q.y }
+                    return preferLeft ? p.x < q.x : p.x > q.x
+                }) {
+                    polygon = Array(polygon[anchor...]) + polygon[..<anchor]
+                }
+            }
             if order == .guardCorner, polygon.count > 3 {
                 // Select the fan from the original triangle. Swapping the
                 // diagonal changes the planes after snapping clipped vertices.
@@ -193,7 +318,7 @@ enum RBPrimitiveRaster {
                     texcoord: (Float(point.uv.x), Float(point.uv.y)),
                     color: (Float(point.color.x), Float(point.color.y), Float(point.color.z), Float(point.color.w)))
             }
-            var fanAnchor: Int?
+            var fanAnchor: Int? = order == .clipFan ? 0 : nil
             if imageTile, polygon.count == 5 {
                 if triangle == triangles.first,
                    polygon.contains(where: { $0.onSharedDiagonal && $0.position.y == limit }),

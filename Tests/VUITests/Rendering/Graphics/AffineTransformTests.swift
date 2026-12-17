@@ -35,6 +35,18 @@ final class AffineTransformTests: XCTestCase {
                          [-0x1p-54, -1, 1, 1, -0x1p-54, -1])
     }
 
+    func testScalingPreservesIndependentBasisSignsAndTranslation() {
+        let translated = VUI.AffineTransform(translationX: 0.1, y: -8.3)
+        assertComponents(components(translated.scaledBy(x: 1.25, y: -0.75)),
+                         [1.25, 0, -0.0, -0.75, 0.1, -8.3])
+        let mixed = VUI.AffineTransform(a: -.infinity, b: -0.0, c: 3, d: -4,
+                                        tx: -0.0, ty: 2)
+        assertComponents(components(mixed.scaledBy(x: -2, y: 0)),
+                         [.infinity, 0, 0, -0.0, -0.0, 2])
+        let scaled = mixed.scaledBy(x: 0, y: -1)
+        assertComponents(components(scaled), [.nan, -0.0, -3, 4, -0.0, 2])
+    }
+
     func testInversionUsesTheFusedDeterminantAndAnExactZeroCheck() {
         let delta: CGFloat = 0x1p-27
         let small = VUI.AffineTransform(a: 0x1p-53, b: 0, c: 0, d: 2, tx: 3, ty: 4)

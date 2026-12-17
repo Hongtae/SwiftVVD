@@ -8,6 +8,30 @@
 import Foundation
 
 enum RBFloatMath {
+    // Bounds ignore one NaN and order negative zero before positive zero.
+    // Library min/max can select either operand when both compare equal.
+    static func minimum(_ a: Float, _ b: Float) -> Float {
+        if a.isNaN { return b }
+        if b.isNaN { return a }
+        if a == 0 && b == 0 { return Float(bitPattern: a.bitPattern | b.bitPattern) }
+        return min(a, b)
+    }
+
+    static func maximum(_ a: Float, _ b: Float) -> Float {
+        if a.isNaN { return b }
+        if b.isNaN { return a }
+        if a == 0 && b == 0 { return Float(bitPattern: a.bitPattern & b.bitPattern) }
+        return max(a, b)
+    }
+
+    static func minimum(_ a: SIMD2<Float>, _ b: SIMD2<Float>) -> SIMD2<Float> {
+        SIMD2<Float>(minimum(a.x, b.x), minimum(a.y, b.y))
+    }
+
+    static func maximum(_ a: SIMD2<Float>, _ b: SIMD2<Float>) -> SIMD2<Float> {
+        SIMD2<Float>(maximum(a.x, b.x), maximum(a.y, b.y))
+    }
+
     static func reciprocalRoot(_ value: Float, steps: Int = 2) -> Float {
         if value == 0 { return .infinity }
         if value == .infinity { return 0 }
@@ -218,6 +242,17 @@ struct RBRect: Equatable {
         [origin, origin + SIMD2(size.x, 0), origin + size, origin + SIMD2(0, size.y)]
     }
 
+    private init(enclosing first: SIMD2<Float>,
+                 _ second: SIMD2<Float>,
+                 _ third: SIMD2<Float>,
+                 _ fourth: SIMD2<Float>) {
+        let lower = RBFloatMath.minimum(RBFloatMath.minimum(first, second),
+                                        RBFloatMath.minimum(third, fourth))
+        let upper = RBFloatMath.maximum(RBFloatMath.maximum(first, second),
+                                        RBFloatMath.maximum(third, fourth))
+        self.init(lower: lower, upper: upper)
+    }
+
     init(lower: SIMD2<Float>, upper: SIMD2<Float>) {
         guard upper.x >= lower.x, upper.y >= lower.y else {
             self.init(origin: .zero, size: .zero)
@@ -252,11 +287,7 @@ struct RBRect: Equatable {
         // An invalid corner leaves the receiving rectangle untouched. The
         // caller chooses its unbounded input policy after a failed solve.
         guard validFirst && validSecond && validThird && validFourth else { return false }
-        let lower = SIMD2(fminf(fminf(first.x, second.x), fminf(third.x, fourth.x)),
-                          fminf(fminf(first.y, second.y), fminf(third.y, fourth.y)))
-        let upper = SIMD2(fmaxf(fmaxf(first.x, second.x), fmaxf(third.x, fourth.x)),
-                          fmaxf(fmaxf(first.y, second.y), fmaxf(third.y, fourth.y)))
-        self = Self(lower: lower, upper: upper)
+        self = Self(enclosing: first, second, third, fourth)
         return true
     }
 
@@ -289,7 +320,7 @@ struct RBRect: Equatable {
         if let affine = projection.affineTransform {
             return applying(affine.cgAffineTransform)
         }
-        let points = corners.map { point -> SIMD2<Float> in
+        func project(_ point: SIMD2<Float>) -> SIMD2<Float> {
             // Keep denominator products separate. The numerators use two
             // fused additions before the independently rounded reciprocal.
             let denominator = projection.m33 +
@@ -302,16 +333,10 @@ struct RBRect: Equatable {
                 projection.m32.addingProduct(point.x, projection.m12)
                     .addingProduct(point.y, projection.m22) * scale)
         }
-        // Numeric min/max retain the other endpoint when one lane is NaN.
-        // Pair the corners before reducing to preserve signed zero as well.
-        func lower(_ a: SIMD2<Float>, _ b: SIMD2<Float>) -> SIMD2<Float> {
-            SIMD2(fminf(a.x, b.x), fminf(a.y, b.y))
-        }
-        func upper(_ a: SIMD2<Float>, _ b: SIMD2<Float>) -> SIMD2<Float> {
-            SIMD2(fmaxf(a.x, b.x), fmaxf(a.y, b.y))
-        }
-        return Self(lower: lower(lower(points[0], points[1]), lower(points[2], points[3])),
-                    upper: upper(upper(points[0], points[1]), upper(points[2], points[3])))
+        return Self(enclosing: project(origin),
+                    project(origin + SIMD2(size.x, 0)),
+                    project(origin + size),
+                    project(origin + SIMD2(0, size.y)))
     }
 
     func applying(_ transform: CGAffineTransform) -> Self {
@@ -337,14 +362,13 @@ struct RBRect: Equatable {
                       Float(transform.ty.addingProduct(transform.d, CGFloat(value.y))))
             }
             let first = scaledPoint(origin), last = scaledPoint(origin + size)
-            return Self(lower: SIMD2(fminf(first.x, last.x), fminf(first.y, last.y)),
-                        upper: SIMD2(fmaxf(first.x, last.x), fmaxf(first.y, last.y)))
+            return Self(lower: RBFloatMath.minimum(first, last),
+                        upper: RBFloatMath.maximum(first, last))
         }
-        let corners = [point(origin), point(origin + SIMD2(size.x, 0)),
-                       point(origin + size), point(origin + SIMD2(0, size.y))]
-        let lower = corners.reduce(corners[0]) { SIMD2(fminf($0.x, $1.x), fminf($0.y, $1.y)) }
-        let upper = corners.reduce(corners[0]) { SIMD2(fmaxf($0.x, $1.x), fmaxf($0.y, $1.y)) }
-        return Self(lower: lower, upper: upper)
+        return Self(enclosing: point(origin),
+                    point(origin + SIMD2(size.x, 0)),
+                    point(origin + size),
+                    point(origin + SIMD2(0, size.y)))
     }
 }
 
