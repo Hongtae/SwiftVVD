@@ -27,6 +27,7 @@ extension RBCoverage.Primitive {
         let expandedWidth: Float
         let expandedHeight: Float
         let reciprocalHeight: Float
+        var unitWidth: Float { expandedWidth * reciprocalHeight }
         let edges: SIMD2<Float>
         let cornerRadii: SIMD4<Float>
         let distanceScale: Float

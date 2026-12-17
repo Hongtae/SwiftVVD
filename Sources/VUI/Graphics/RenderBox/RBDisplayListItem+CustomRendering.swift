@@ -111,21 +111,15 @@ private struct RBCustomPrimitiveDraw {
     init(lowering: RBCoverage.Primitive.Lowering, transform: CGAffineTransform,
          coordinates: [SIMD2<Float>], viewport: CGRect, snapsButtLine: Bool,
          reconstructsLineY: Bool) {
-        let matrix = lowering.pixelTransform ?? transform
-        let sx = 2 / Float(viewport.width), sy = -2 / Float(viewport.height)
-        let x = Float(matrix.tx.addingProduct(matrix.a, lowering.frame.minX)
-            .addingProduct(matrix.c, lowering.frame.minY)) - Float(viewport.minX)
-        let y = Float(matrix.ty.addingProduct(matrix.b, lowering.frame.minX)
-            .addingProduct(matrix.d, lowering.frame.minY)) - Float(viewport.minY)
-        let origin = SIMD2(Float(-1).addingProduct(x, sx), Float(1).addingProduct(y, sy))
-        let axisX = SIMD2(Float(lowering.frame.width * matrix.a) * sx, Float(lowering.frame.width * matrix.b) * sy)
-        let axisY = SIMD2(Float(lowering.frame.height * matrix.c) * sx, Float(lowering.frame.height * matrix.d) * sy)
-        let unitWidth = lowering.expandedWidth * lowering.reciprocalHeight
+        // Custom paint divides after narrowing the viewport dimensions.
+        let basis = RBPrimitiveRaster.VertexBasis(
+            origin: CGPoint(x: lowering.frame.minX, y: lowering.frame.minY),
+            size: CGSize(width: lowering.frame.width, height: lowering.frame.height),
+            pixelTransform: lowering.pixelTransform ?? transform, viewport: viewport,
+            scale: SIMD2(2 / Float(viewport.width), -2 / Float(viewport.height)))
         let rasterViewport = RBPrimitiveRaster.viewport(for: lowering, in: viewport)
         self.rasterViewport = rasterViewport
-        func corner(_ u: Float, _ v: Float, _ x: Float, _ y: Float) -> _Vertex {
-            let point = SIMD2(origin.x.addingProduct(v, axisY.x).addingProduct(u, axisX.x),
-                              origin.y.addingProduct(v, axisY.y).addingProduct(u, axisX.y))
+        let mesh = basis.vertices(for: lowering) { point, local in
             let paint = SIMD2(coordinates[2].x.addingProduct(point.y, coordinates[1].x)
                 .addingProduct(point.x, coordinates[0].x),
                 coordinates[2].y.addingProduct(point.y, coordinates[1].y).addingProduct(point.x, coordinates[0].y))
@@ -136,22 +130,13 @@ private struct RBCustomPrimitiveDraw {
                 lowering.kind == 2 && lowering.strokeRadius > 0
                 ? RBPrimitiveRaster.position(position, viewport: viewport, rasterViewport: rasterViewport) : position
             return _Vertex(position: rasterPosition,
-                texcoord: ((point.x + 1) * 0.5, (1 - point.y) * 0.5), color: (x, y, paint.x, paint.y))
+                texcoord: ((point.x + 1) * 0.5, (1 - point.y) * 0.5), color: (local.x, local.y, paint.x, paint.y))
         }
-        let halfWidth = unitWidth * 0.5
-        var mesh = [corner(0, 0, -halfWidth, -0.5), corner(1, 0, halfWidth, -0.5),
-                    corner(1, 1, halfWidth, 0.5), corner(0, 1, -halfWidth, 0.5)]
         let inset = lowering.innerInsets
-        if inset != .zero {
-            mesh += [corner(inset.x / unitWidth, inset.x, -halfWidth + inset.x, -0.5 + inset.x),
-                     corner(1 - inset.y / unitWidth, inset.y, halfWidth - inset.y, -0.5 + inset.y),
-                     corner(1 - inset.z / unitWidth, 1 - inset.z, halfWidth - inset.z, 0.5 - inset.z),
-                     corner(inset.w / unitWidth, 1 - inset.w, -halfWidth + inset.w, 0.5 - inset.w)]
-        }
         vertices = mesh
         var inverseHeight: Float = 0
         var corners = RBPrimitiveRaster.cornerParameters(
-            lowering, vertices: mesh, halfWidth: halfWidth, viewport: rasterViewport ?? viewport)
+            lowering, vertices: mesh, halfWidth: lowering.unitWidth * 0.5, viewport: rasterViewport ?? viewport)
         if reconstructsLineY, lowering.kind == 3, lowering.mode == 1,
            inset == .zero, let rasterViewport,
            mesh[0].position.1 == mesh[1].position.1, mesh[2].position.1 == mesh[3].position.1,

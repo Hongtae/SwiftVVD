@@ -21,6 +21,51 @@ final class GraphicsContextPrimitiveTests: XCTestCase {
         return context
     }
 
+    func testPrimitiveVerticesKeepClockwiseCornerInsetsAndAxisOrder() {
+        let frame = CGRect(x: -5, y: 11, width: 30, height: 16)
+        let viewport = CGRect(x: 5, y: -7, width: 61, height: 47)
+        let matrix = CGAffineTransform(a: 1.25, b: -0.375, c: 0.625, d: 1.5, tx: 17, ty: -3)
+        // Each corner inset advances a different number of source pixels.
+        let corners: [(Float, Float, Float, Float)] = [
+            (0, 0, -15 / 16, -8 / 16), (1, 0, 15 / 16, -8 / 16),
+            (1, 1, 15 / 16, 8 / 16), (0, 1, -15 / 16, 8 / 16),
+            (1 / 30, 1 / 16, -14 / 16, -7 / 16),
+            (1 - 2 / 30, 2 / 16, 13 / 16, -6 / 16),
+            (1 - 3 / 30, 1 - 3 / 16, 12 / 16, 5 / 16),
+            (4 / 30, 1 - 4 / 16, -11 / 16, 4 / 16),
+        ]
+        for inner in [false, true] {
+            var lowering = RBCoverage.Primitive.Lowering(
+                frame: frame, drawBounds: RBBounds(RBRect(frame)),
+                expandedWidth: 30, expandedHeight: 16, reciprocalHeight: 1 / 16,
+                edges: .zero, cornerRadii: .zero, distanceScale: 0, strokeRadius: 0,
+                kind: 7, mode: 0,
+                innerInsets: inner ? SIMD4(1, 2, 3, 4) / 16 : .zero,
+                mainIndices: inner ? [4, 0, 5, 1, 6, 2, 7, 3, 4, 0] : [1, 0, 2, 3],
+                extraIndices: inner ? [5, 4, 6, 7] : [])
+            for pixels in [false, true] {
+                lowering.pixelTransform = pixels ? matrix : nil
+                let draw = RBPrimitiveColorDraw(lowering: lowering, color: SIMD4(repeating: 1),
+                                                transform: matrix, viewport: viewport)
+                let sx: Float = pixels ? 2 / 61 : 1
+                let sy: Float = pixels ? -2 / 47 : 1
+                let x = pixels ? Float(-1).addingProduct(12.625, sx) : 17.625
+                let y = pixels ? Float(1).addingProduct(22.375, sy) : 15.375
+                XCTAssertEqual(draw.vertices.count, inner ? 8 : 4)
+                XCTAssertEqual(draw.hasInnerMesh, inner)
+                for (vertex, corner) in zip(draw.vertices, corners) {
+                    let (u, v, localX, localY) = corner
+                    let px = x.addingProduct(v, 10 * sx).addingProduct(u, 37.5 * sx)
+                    let py = y.addingProduct(v, 24 * sy).addingProduct(u, -11.25 * sy)
+                    XCTAssertEqual(vertex.position.0.bitPattern, px.bitPattern)
+                    XCTAssertEqual(vertex.position.1.bitPattern, py.bitPattern)
+                    XCTAssertEqual(vertex.texcoord.0.bitPattern, localX.bitPattern)
+                    XCTAssertEqual(vertex.texcoord.1.bitPattern, localY.bitPattern)
+                }
+            }
+        }
+    }
+
     func testHardCapsuleCoordinatesUseTheSubmittedAxes() throws {
         let viewport = CGRect(x: 3, y: 5, width: 24, height: 32)
         // A reflected quarter turn. The unit-height axis spans twelve pixels.

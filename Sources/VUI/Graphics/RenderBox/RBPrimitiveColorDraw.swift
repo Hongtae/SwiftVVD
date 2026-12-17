@@ -35,55 +35,21 @@ struct RBPrimitiveColorDraw {
         let color = color * SIMD4(repeating: separateCoverageAlpha ? 1 : alpha)
         let roundedColor = SIMD4(Float(Float16(color.x)), Float(Float16(color.y)),
                                 Float(Float16(color.z)), Float(Float16(color.w)))
-        let origin: Float2
-        let axisX: Float2
-        let axisY: Float2
-        if let matrix = lowering.pixelTransform {
-            let sx = Float(2 / viewport.width), sy = Float(-2 / viewport.height)
-            let x = Float(matrix.tx.addingProduct(matrix.a, lowering.frame.origin.x)
-                .addingProduct(matrix.c, lowering.frame.origin.y)) - Float(viewport.minX)
-            let y = Float(matrix.ty.addingProduct(matrix.b, lowering.frame.origin.x)
-                .addingProduct(matrix.d, lowering.frame.origin.y)) - Float(viewport.minY)
-            origin = (Float(-1).addingProduct(x, sx), Float(1).addingProduct(y, sy))
-            axisX = (Float(lowering.frame.size.width * matrix.a) * sx,
-                     Float(lowering.frame.size.width * matrix.b) * sy)
-            axisY = (Float(lowering.frame.size.height * matrix.c) * sx,
-                     Float(lowering.frame.size.height * matrix.d) * sy)
+        let basis: RBPrimitiveRaster.VertexBasis
+        if let pixels = lowering.pixelTransform {
+            basis = RBPrimitiveRaster.VertexBasis(
+                origin: lowering.frame.origin, size: lowering.frame.size,
+                pixelTransform: pixels, viewport: viewport,
+                scale: SIMD2(Float(2 / viewport.width), Float(-2 / viewport.height)))
         } else {
-            origin = Vector2(lowering.frame.origin.x, lowering.frame.origin.y).applying(matrix).float2
-            axisX = (Float(lowering.frame.size.width * matrix.a), Float(lowering.frame.size.width * matrix.b))
-            axisY = (Float(lowering.frame.size.height * matrix.c), Float(lowering.frame.size.height * matrix.d))
+            basis = RBPrimitiveRaster.VertexBasis(frame: lowering.frame, clipTransform: matrix)
         }
-        let makeVertex = { (x: Float, y: Float, u: Float, v: Float) in
-            let position = (origin.0.addingProduct(y, axisY.0).addingProduct(x, axisX.0),
-                            origin.1.addingProduct(y, axisY.1).addingProduct(x, axisX.1))
+        let vertices = basis.vertices(for: lowering) { point, local in
+            let position = (point.x, point.y)
             let rasterPosition = rasterViewport != nil || lowering.kind == 2 && lowering.strokeRadius > 0 && !coversMesh
                 ? RBPrimitiveRaster.position(position, viewport: viewport, rasterViewport: rasterViewport) : position
-            return _Vertex(position: rasterPosition,
-                texcoord: (u, v), color: (roundedColor.x, roundedColor.y, roundedColor.z, roundedColor.w))
-        }
-        let unitWidth = lowering.expandedWidth * lowering.reciprocalHeight
-        let halfWidth = unitWidth * 0.5
-        let tl = makeVertex(0, 0, -halfWidth, -0.5)
-        let tr = makeVertex(1, 0, halfWidth, -0.5)
-        let bl = makeVertex(0, 1, -halfWidth, 0.5)
-        let br = makeVertex(1, 1, halfWidth, 0.5)
-        var vertices = [tl, tr, br, bl]
-        if lowering.innerInsets != .zero {
-            let topLeft = lowering.innerInsets.x
-            let topRight = lowering.innerInsets.y
-            let bottomRight = lowering.innerInsets.z
-            let bottomLeft = lowering.innerInsets.w
-            vertices += [
-                makeVertex(topLeft / unitWidth, topLeft,
-                           -halfWidth + topLeft, -0.5 + topLeft),
-                makeVertex(1 - topRight / unitWidth, topRight,
-                           halfWidth - topRight, -0.5 + topRight),
-                makeVertex(1 - bottomRight / unitWidth, 1 - bottomRight,
-                           halfWidth - bottomRight, 0.5 - bottomRight),
-                makeVertex(bottomLeft / unitWidth, 1 - bottomLeft,
-                           -halfWidth + bottomLeft, 0.5 - bottomLeft),
-            ]
+            return _Vertex(position: rasterPosition, texcoord: (local.x, local.y),
+                           color: (roundedColor.x, roundedColor.y, roundedColor.z, roundedColor.w))
         }
         if clipCoverage, !coversMesh, rasterViewport == nil,
            let clipped = RBPrimitiveRaster.guardClippedEllipse(vertices, for: lowering, in: viewport) {
@@ -100,7 +66,7 @@ struct RBPrimitiveColorDraw {
             hardCoverage ? .primitiveColorHard :
             smoothStrokeCoverage ? .primitiveColorStroke : .primitiveColor
         let corners = coversMesh ? lowering.cornerRadii : RBPrimitiveRaster.cornerParameters(
-            lowering, vertices: vertices, halfWidth: halfWidth, viewport: rasterViewport ?? viewport)
+            lowering, vertices: vertices, halfWidth: lowering.unitWidth * 0.5, viewport: rasterViewport ?? viewport)
         self.constants = Self.coverageParameters(
             edges: lowering.edges, corners: corners, distanceScale: lowering.distanceScale,
             kind: coversMesh ? 1 : lowering.kind, mode: lowering.mode,

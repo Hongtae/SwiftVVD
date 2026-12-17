@@ -324,16 +324,10 @@ extension RenderBackend {
                   lowering.mode <= 1 else { return .unsupported }
             if lowering.drawBounds.isEmpty { return .empty }
             let matrix = lowering.pixelTransform ?? pixels
-            let sx = Float(2 / viewport.width), sy = Float(-2 / viewport.height)
-            let x = Float(matrix.tx.addingProduct(matrix.a, lowering.frame.origin.x)
-                .addingProduct(matrix.c, lowering.frame.origin.y)) - Float(viewport.minX)
-            let y = Float(matrix.ty.addingProduct(matrix.b, lowering.frame.origin.x)
-                .addingProduct(matrix.d, lowering.frame.origin.y)) - Float(viewport.minY)
-            let origin = SIMD2(Float(-1).addingProduct(x, sx), Float(1).addingProduct(y, sy))
-            let axisX = SIMD2(Float(lowering.frame.size.width * matrix.a) * sx,
-                              Float(lowering.frame.size.width * matrix.b) * sy)
-            let axisY = SIMD2(Float(lowering.frame.size.height * matrix.c) * sx,
-                              Float(lowering.frame.size.height * matrix.d) * sy)
+            let basis = RBPrimitiveRaster.VertexBasis(
+                origin: lowering.frame.origin, size: lowering.frame.size,
+                pixelTransform: matrix, viewport: viewport,
+                scale: SIMD2(Float(2 / viewport.width), Float(-2 / viewport.height)))
             let axisAligned = (matrix.b == 0 && matrix.c == 0) ||
                 (matrix.a == 0 && matrix.d == 0)
             let rotatedHardCapsule = lowering.kind == 3 && lowering.mode == 1 &&
@@ -346,10 +340,7 @@ extension RenderBackend {
             if rotatedHardCapsule || repeatingAxialMesh {
                 rasterViewport = RBPrimitiveRaster.viewport(in: viewport)
             }
-            let unitWidth = lowering.expandedWidth * lowering.reciprocalHeight
-            func corner(_ u: Float, _ v: Float, _ local: SIMD2<Float>? = nil) -> _PrimitiveGradientVertex {
-                let position = SIMD2(origin.x.addingProduct(v, axisY.x).addingProduct(u, axisX.x),
-                                     origin.y.addingProduct(v, axisY.y).addingProduct(u, axisX.y))
+            primitiveVertices = basis.vertices(for: lowering) { position, local in
                 let paint = vertex(CGFloat(position.x), CGFloat(position.y))
                 let rasterPosition = rasterViewport.map { rasterViewport in
                     let snapped = RBPrimitiveRaster.position((position.x, position.y),
@@ -359,22 +350,7 @@ extension RenderBackend {
                 return _PrimitiveGradientVertex(
                     position: rasterPosition ?? position,
                     coordinate: SIMD2(paint.texcoord.0, paint.texcoord.1),
-                    primitivePosition: local ?? SIMD2((u - 0.5) * unitWidth, v - 0.5))
-            }
-            primitiveVertices = [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)]
-            if lowering.innerInsets != .zero {
-                let insets = lowering.innerInsets
-                let halfWidth = unitWidth * 0.5
-                primitiveVertices += [
-                    corner(insets.x / unitWidth, insets.x,
-                           SIMD2(-halfWidth + insets.x, -0.5 + insets.x)),
-                    corner(1 - insets.y / unitWidth, insets.y,
-                           SIMD2(halfWidth - insets.y, -0.5 + insets.y)),
-                    corner(1 - insets.z / unitWidth, 1 - insets.z,
-                           SIMD2(halfWidth - insets.z, 0.5 - insets.z)),
-                    corner(insets.w / unitWidth, 1 - insets.w,
-                           SIMD2(-halfWidth + insets.w, 0.5 - insets.w)),
-                ]
+                    primitivePosition: local)
             }
             primitiveIndexDraws = renderFrame.device.primitiveIndexDraws(
                 hasInnerMesh: !lowering.extraIndices.isEmpty)
@@ -388,7 +364,7 @@ extension RenderBackend {
             if lowering.kind == 3, lowering.mode == 1, axisAligned,
                renderPass.sampleCount == 1, primitiveVertices.count == 4,
                lowering.extraIndices.isEmpty,
-               let prepared = RBPrimitiveRaster.axisCoverage(in: viewport, unitWidth: unitWidth,
+               let prepared = RBPrimitiveRaster.axisCoverage(in: viewport, unitWidth: lowering.unitWidth,
                    position: { (primitiveVertices[$0].position.x, primitiveVertices[$0].position.y) }) {
                 axis = prepared
             }

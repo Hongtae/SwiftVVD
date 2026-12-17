@@ -86,20 +86,12 @@ extension RenderBackend {
                                      viewport: CGRect, sourceRect: CGRect,
                                      viewportToImage: CGAffineTransform) -> [_PrimitiveGradientVertex] {
         let width = Float(sourceRect.size.width), height = Float(sourceRect.size.height)
-        let sx = Float(2 / viewport.width), sy = Float(-2 / viewport.height)
-        let x = Float(matrix.tx.addingProduct(matrix.a, lowering.frame.minX)
-            .addingProduct(matrix.c, lowering.frame.minY)) - Float(viewport.minX)
-        let y = Float(matrix.ty.addingProduct(matrix.b, lowering.frame.minX)
-            .addingProduct(matrix.d, lowering.frame.minY)) - Float(viewport.minY)
-        let origin = SIMD2(Float(-1).addingProduct(x, sx), Float(1).addingProduct(y, sy))
-        let axisX = SIMD2(Float(lowering.frame.width * matrix.a) * sx,
-                          Float(lowering.frame.width * matrix.b) * sy)
-        let axisY = SIMD2(Float(lowering.frame.height * matrix.c) * sx,
-                          Float(lowering.frame.height * matrix.d) * sy)
-        let unitWidth = lowering.expandedWidth * lowering.reciprocalHeight
-        func corner(_ u: Float, _ v: Float, _ local: SIMD2<Float>? = nil) -> _PrimitiveGradientVertex {
-            let position = SIMD2(origin.x.addingProduct(v, axisY.x).addingProduct(u, axisX.x),
-                                 origin.y.addingProduct(v, axisY.y).addingProduct(u, axisX.y))
+        let basis = RBPrimitiveRaster.VertexBasis(
+            origin: CGPoint(x: lowering.frame.minX, y: lowering.frame.minY),
+            size: CGSize(width: lowering.frame.width, height: lowering.frame.height),
+            pixelTransform: matrix, viewport: viewport,
+            scale: SIMD2(Float(2 / viewport.width), Float(-2 / viewport.height)))
+        return basis.vertices(for: lowering) { position, local in
             let paint = SIMD2(Float(viewportToImage.tx)
                 .addingProduct(position.y, Float(viewportToImage.c))
                 .addingProduct(position.x, Float(viewportToImage.a)),
@@ -112,24 +104,8 @@ extension RenderBackend {
             let size = SIMD2(width, height)
             return _PrimitiveGradientVertex(position: position,
                 coordinate: (paint - window) / size,
-                primitivePosition: local ?? SIMD2((u - 0.5) * unitWidth, v - 0.5))
+                primitivePosition: local)
         }
-        var vertices = [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)]
-        if lowering.innerInsets != .zero {
-            let insets = lowering.innerInsets
-            let halfWidth = unitWidth * 0.5
-            vertices += [
-                corner(insets.x / unitWidth, insets.x,
-                       SIMD2(-halfWidth + insets.x, -0.5 + insets.x)),
-                corner(1 - insets.y / unitWidth, insets.y,
-                       SIMD2(halfWidth - insets.y, -0.5 + insets.y)),
-                corner(1 - insets.z / unitWidth, 1 - insets.z,
-                       SIMD2(halfWidth - insets.z, 0.5 - insets.z)),
-                corner(insets.w / unitWidth, 1 - insets.w,
-                       SIMD2(-halfWidth + insets.w, 0.5 - insets.w)),
-            ]
-        }
-        return vertices
     }
 
     // An axis-aligned repeat has one paint origin for every receiving

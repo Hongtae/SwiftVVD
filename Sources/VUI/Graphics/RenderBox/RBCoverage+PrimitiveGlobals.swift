@@ -63,7 +63,7 @@ extension RBCoverage.Primitive {
         globals.edges = lowered.edges
         globals.cornerRadii = lowered.cornerRadii
         globals.innerInsets = lowered.innerInsets
-        globals.unitWidth = lowered.expandedWidth * lowered.reciprocalHeight
+        globals.unitWidth = lowered.unitWidth
         globals.depth = pass.depth
         globals.strokeRadius = lowered.strokeRadius
         globals.distance = SIMD2(Float16(lowered.distanceScale), 0)
