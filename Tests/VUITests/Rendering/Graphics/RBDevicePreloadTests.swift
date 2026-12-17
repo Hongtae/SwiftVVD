@@ -345,6 +345,48 @@ final class RBDevicePreloadTests: XCTestCase {
     }
 
     @MainActor
+    func testDefaultModulesAreLoadedOncePerLibraryAndRetriedAfterFailure() async throws {
+        final class RecordingDevice: GraphicsDeviceFeatureMask, @unchecked Sendable {
+            let requests = Mutex([String]())
+
+            override func makeShaderModule(from shader: VVD.SPIRVModule) -> ShaderModule? {
+                let reject = requests.withLock { names in
+                    names.append(shader.name)
+                    // Fail after one successful module in the first construction.
+                    return names.count == 2
+                }
+                if reject { return nil }
+                return super.makeShaderModule(from: shader)
+            }
+        }
+
+        try await withGraphicsTestDeviceContext { context in
+            let device = RecordingDevice(context.device, features: context.device.features)
+            XCTAssertThrowsError(try RBDefaultLibrary(device: device))
+            let failed = device.requests.withLock { $0 }
+            XCTAssertEqual(failed.count, 2)
+
+            let first = try RBDefaultLibrary(device: device)
+            let loaded = device.requests.withLock { Array($0.dropFirst(failed.count)) }
+            XCTAssertTrue(loaded.starts(with: failed))
+            XCTAssertEqual(Set(loaded).count, loaded.count)
+            let image = try XCTUnwrap(first.shaderFunctions[.image])
+            let sample = try XCTUnwrap(image.fragmentFunction)
+            let normalized = try XCTUnwrap(image.unorm8FragmentFunction)
+            let projective = try XCTUnwrap(first.shaderFunctions[.projectiveImage]?.fragmentFunction)
+            XCTAssertFalse(sample as AnyObject === normalized as AnyObject)
+            XCTAssertFalse(sample as AnyObject === projective as AnyObject)
+
+            let second = try RBDefaultLibrary(device: device)
+            let reloaded = device.requests.withLock {
+                Array($0.dropFirst(failed.count + loaded.count))
+            }
+            XCTAssertEqual(reloaded, loaded)
+            withExtendedLifetime((first, second)) {}
+        }
+    }
+
+    @MainActor
     func testDefaultLibrariesHaveSeparateLogicalOwnersAndAnIndependentLifetime() async throws {
         try await withGraphicsTestDeviceContext { context in
             var first: RBDevice? = RBDevice(device: context.device)
