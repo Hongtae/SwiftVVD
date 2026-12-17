@@ -6797,7 +6797,9 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
         }
     }
 
-    func testSystemFontNumericTransitionSurvivesRapidRepeatedRetargets() throws {
+    private func withSystemNumericTransition(
+        _ check: (_ sample: (Double, Bool) throws -> DisplayList) throws -> Void
+    ) throws {
         guard let deviceContext = makeGraphicsDeviceContext(api: .metal),
               let renderQueue = deviceContext.renderQueue() else {
             throw XCTSkip("Metal graphics device unavailable")
@@ -6838,9 +6840,12 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
         }
         let startDate = controller.date
         var tick: UInt64 = 0
-        let time = 0.0
 
-        func update() throws -> DisplayList {
+        func update(_ time: Double, increment: Bool) throws -> DisplayList {
+            if increment {
+                try XCTUnwrap(probe.increment)()
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.001))
+            }
             controller.updateFrame(
                 tick: tick,
                 delta: time - controller.animationTimestamp.seconds,
@@ -6853,29 +6858,62 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
             return try displayList(in: controller)
         }
 
-        _ = try update()
-        for _ in 0..<256 {
-            try XCTUnwrap(probe.increment)()
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.001))
-            let list = try update()
-            XCTAssertFalse(
-                renderedTextBounds(in: list).isEmpty
-            )
-            let transitionContents = drawingContents(in: list)
-            XCTAssertFalse(
-                transitionContents.isEmpty,
-                displayListTreeDescription(list)
-            )
-            let transitionCommandBounds = transitionContents.flatMap(
-                recursiveTextCommandBounds(in:)
-            )
-            XCTAssertFalse(transitionCommandBounds.isEmpty)
-            XCTAssertFalse(
-                transitionCommandBounds.contains {
-                    $0.width >= 100
-                },
-                "rapid numeric updates must retain glyph-bounded operations"
-            )
+        _ = try update(0, increment: false)
+        try check(update)
+    }
+
+    func testSystemFontNumericTransitionSamplesInFlightPositions() throws {
+        try withSystemNumericTransition { sample in
+            let presses = [0, 10, 22, 36, 54]
+            var initial: [CGRect] = []
+            for tick in 0...150 {
+                let list = try sample(Double(tick) * 0.01, presses.contains(tick))
+                if tick == 150 {
+                    XCTAssertTrue(drawingContents(in: list).isEmpty)
+                    XCTAssertEqual(renderedTextBounds(in: list, matching: "85").count, 1)
+                }
+
+                // Follow the same two departing digits as three more presses
+                // interrupt their motion. The host rounds origins to pixels.
+                guard [15, 20, 25, 30, 35, 40, 55].contains(tick) else { continue }
+                let digits = renderedTextBounds(in: list, matching: "17")
+                    .sorted { $0.midX < $1.midX }
+                XCTAssertEqual(digits.count, 2, "tick=\(tick)")
+                if tick == 15 {
+                    initial = digits
+                    continue
+                }
+                for (digit, start) in zip(digits, initial) {
+                    XCTAssertEqual(digit.midX, start.midX, accuracy: 1, "tick=\(tick)")
+                    XCTAssertLessThan(digit.midY, start.midY, "tick=\(tick)")
+                }
+            }
+        }
+    }
+
+    func testSystemFontNumericTransitionSurvivesRapidRepeatedRetargets() throws {
+        try withSystemNumericTransition { sample in
+            for _ in 0..<256 {
+                let list = try sample(0, true)
+                XCTAssertFalse(
+                    renderedTextBounds(in: list).isEmpty
+                )
+                let transitionContents = drawingContents(in: list)
+                XCTAssertFalse(
+                    transitionContents.isEmpty,
+                    displayListTreeDescription(list)
+                )
+                let transitionCommandBounds = transitionContents.flatMap(
+                    recursiveTextCommandBounds(in:)
+                )
+                XCTAssertFalse(transitionCommandBounds.isEmpty)
+                XCTAssertFalse(
+                    transitionCommandBounds.contains {
+                        $0.width >= 100
+                    },
+                    "rapid numeric updates must retain glyph-bounded operations"
+                )
+            }
         }
     }
 

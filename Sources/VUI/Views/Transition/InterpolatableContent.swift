@@ -234,10 +234,13 @@ extension DisplayList {
                     updatedInterpolator.setFrom(from)
                     removed[index].interpolator = updatedInterpolator
                 } else {
-                    let logicalFrom = if composedPresentation == nil {
-                        from
-                    } else {
-                        removed[index].contents.preparedList(
+                    // Construct from the actual presentation. Its exit items
+                    // belong to the earlier clock. The endpoint supplies only
+                    // the source columns and numeric direction for matching.
+                    var numericSource: DisplayList?
+                    if composedPresentation != nil,
+                       removed[index].transition?.method == ContentTransition.Method.prefixAndSuffix.method {
+                        numericSource = removed[index].contents.preparedList(
                             using: renderer,
                             at: time
                         )
@@ -261,13 +264,11 @@ extension DisplayList {
                         options[.transition] = transition
                     }
                     let interpolator = RBDisplayListInterpolator(
-                        from: logicalFrom,
+                        from: from,
                         to: to,
-                        options: options
+                        options: options,
+                        numericSource: numericSource
                     )
-                    if composedPresentation != nil {
-                        interpolator.setFrom(from)
-                    }
                     removed[index].interpolator = interpolator
                     let interpolatorDuration = interpolator.activeDuration
                     let contentDuration = interpolatorDuration > 0

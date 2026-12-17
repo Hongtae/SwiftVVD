@@ -139,6 +139,7 @@ final class RBDisplayListInterpolator: NSObject, NSCopying {
             case let .paired(_, target), let .inserted(target):
                 bounds = target.bounds
             case let .removed(source):
+                guard !source.item.isTransitionRemoval else { return nil }
                 bounds = source.bounds
             case let .wholeRemoved(_, value), let .wholeInserted(_, value):
                 bounds = value
@@ -255,6 +256,7 @@ final class RBDisplayListInterpolator: NSObject, NSCopying {
                     progress: progress
                 )
             case let .removed(source):
+                if source.item.isTransitionRemoval { return source.bounds }
                 // A present transition owns one-sided lifetime. A nonmatching removal
                 // event drops the old item instead of applying the generic cross-fade.
                 guard let transition else { return source.bounds }
@@ -376,6 +378,10 @@ final class RBDisplayListInterpolator: NSObject, NSCopying {
                     targetFraction: Float(progress)
                 )
             case let .removed(source):
+                if source.item.isTransitionRemoval {
+                    contents.items.append(source.item)
+                    return
+                }
                 guard let transition else {
                     appendRemovedCrossFade(source, progress: progress, into: &contents)
                     return
@@ -390,7 +396,13 @@ final class RBDisplayListInterpolator: NSObject, NSCopying {
                     appendRemovedCrossFade(source, progress: progress, into: &contents)
                     return
                 }
+                let start = contents.items.endIndex
                 appendTransitionedItem(source, results: results, into: &contents)
+                if transition.method == ContentTransition.Method.prefixAndSuffix.method {
+                    for index in start..<contents.items.endIndex {
+                        contents.items[index].isTransitionRemoval = true
+                    }
+                }
             case let .inserted(target):
                 guard let transition else {
                     appendInsertedCrossFade(target, progress: progress, into: &contents)
@@ -712,19 +724,24 @@ final class RBDisplayListInterpolator: NSObject, NSCopying {
     var from: DisplayList
     private(set) var to: DisplayList
     let options: [RBDisplayListInterpolatorOptionKey: Any]
-    private var classifiedFrom: DisplayList?
+    // A refreshed source keeps the glyph classification from construction.
+    // Only a composition built with prior exits can forward those exits.
+    private var classifiedFrom: (endpoint: DisplayList, includesRemovals: Bool)?
     private var cachedItemOperationPlan: ItemOperationPlan?
     private var hasCachedItemOperationPlan = false
 
     init(
         from: DisplayList,
         to: DisplayList,
-        options: [RBDisplayListInterpolatorOptionKey: Any] = [:]
+        options: [RBDisplayListInterpolatorOptionKey: Any] = [:],
+        numericSource: DisplayList? = nil
     ) {
         self.from = from
         self.to = to
         self.options = options
-        self.classifiedFrom = nil
+        self.classifiedFrom = numericSource.map {
+            ($0, from.renderItems.contains(where: \.isTransitionRemoval))
+        }
         self.cachedItemOperationPlan = nil
         super.init()
     }
@@ -777,9 +794,15 @@ final class RBDisplayListInterpolator: NSObject, NSCopying {
     }
 
     func setFrom(_ displayList: DisplayList) {
-        if classifiedFrom == nil,
-           transition?.method == ContentTransition.Method.prefixAndSuffix.method {
-            classifiedFrom = from
+        // Refreshing the same endpoint still supplies a whole text run.
+        // Only a replacement presentation has already been split into atoms.
+        if transition?.method == ContentTransition.Method.prefixAndSuffix.method {
+            let endpoint = classifiedFrom?.endpoint ?? from
+            if endpoint.hasSameInterpolationSurface(as: displayList) {
+                classifiedFrom = nil
+            } else if classifiedFrom == nil {
+                classifiedFrom = (endpoint, from.renderItems.contains(where: \.isTransitionRemoval))
+            }
         }
         from = displayList
         invalidateItemOperationPlan()
@@ -3377,19 +3400,30 @@ final class RBDisplayListInterpolator: NSObject, NSCopying {
     }
 
     private func numericTextOperations() -> [ItemInterpolationOperation]? {
-        let logicalSource = classifiedFrom ?? from
+        let logicalSource = classifiedFrom?.endpoint ?? from
         guard transition?.method == ContentTransition.Method.prefixAndSuffix.method,
-              logicalSource.renderItems.count == 1,
+              !logicalSource.renderItems.isEmpty,
               to.renderItems.count == 1,
-              let source = Self.textAtomInputs(
-                item: logicalSource.renderItems[0],
-                command: logicalSource.itemCommands[0],
-                presentation: classifiedFrom == nil ? nil : from
-              ), let target = Self.textAtomInputs(
+              let target = Self.textAtomInputs(
                 item: to.renderItems[0],
                 command: to.itemCommands[0]
-              ), !source.isEmpty, !target.isEmpty else {
+              ), !target.isEmpty else {
             return nil
+        }
+
+        let source: [TextAtomInterpolationInput]
+        if logicalSource.renderItems.allSatisfy(\.isTransitionRemoval) {
+            // The first sample may contain only a previous exit. It has no
+            // incoming column to match and will be forwarded exactly once.
+            source = []
+        } else {
+            guard logicalSource.renderItems.count == 1,
+                  let atoms = Self.textAtomInputs(
+                    item: logicalSource.renderItems[0],
+                    command: logicalSource.itemCommands[0],
+                    presentation: classifiedFrom == nil ? nil : from
+                  ), !atoms.isEmpty else { return nil }
+            source = atoms
         }
 
         var prefixCount = 0
@@ -3415,11 +3449,25 @@ final class RBDisplayListInterpolator: NSObject, NSCopying {
                 target: target[index].input
             ))
         }
-        for index in prefixCount..<(source.count - suffixCount) {
-            operations.append(.removed(source[index].input))
-        }
         for index in prefixCount..<(target.count - suffixCount) {
             operations.append(.inserted(target[index].input))
+        }
+        for index in prefixCount..<(source.count - suffixCount) {
+            let input = source[index].input
+            for item in input.renderedItems {
+                let command = item.command
+                guard let bounds = command.bounds else { return nil }
+                operations.append(.removed(.init(item: item, command: command, bounds: bounds)))
+            }
+        }
+        // Older exits have their own clock and current drawing transform.
+        // They no longer take part in prefix/suffix matching or staggering.
+        if classifiedFrom?.includesRemovals != false {
+            for item in from.renderItems where item.isTransitionRemoval {
+                let command = item.command
+                guard let bounds = command.bounds else { return nil }
+                operations.append(.removed(.init(item: item, command: command, bounds: bounds)))
+            }
         }
         if suffixCount > 0 {
             for offset in 0..<suffixCount {
@@ -3446,106 +3494,50 @@ final class RBDisplayListInterpolator: NSObject, NSCopying {
             return nil
         }
 
-        let atomBounds = atoms.map(\.bounds)
-        let presentationBounds = presentation?.interpolationBounds
-        let presentationPartitions = presentation.map {
-            textPresentationPartitions(
-                $0,
-                atomBounds: atomBounds
-            )
+        let presentationPartitions: [[DisplayList.Item]]?
+        if let presentation {
+            guard let partitions = textPresentationPartitions(
+                presentation,
+                atomBounds: atoms.map(\.bounds)
+            ) else { return nil }
+            presentationPartitions = partitions
+        } else {
+            presentationPartitions = nil
         }
 
         return atoms.enumerated().map { index, atom in
-            let command = DisplayList.ItemCommand.text(record, bounds: atom.bounds)
-            let presentationItems = presentationPartitions.map { partitions in
-                let partition = partitions[index]
-                let clipBounds = textPresentationClipBounds(
-                    at: index,
-                    atomBounds: atomBounds,
-                    presentationBounds: presentationBounds
-                )
-                return (partition.items + partition.debugItems).map { item in
-                    clippedPresentationItem(
-                        item,
-                        recordBounds: atom.bounds,
-                        clipBounds: clipBounds
-                    )
-                }
-            }
+            let bounds = atom.inkBounds ?? atom.bounds
+            let command = DisplayList.ItemCommand.text(record, bounds: bounds)
             var atomText = text
             atomText.command = command
             var atomContent = content
             atomContent.clipBounds = atomContent.clipBounds.map {
                 $0.intersectionBounds(atom.bounds)
             } ?? atom.bounds
-            atomContent.recordBoundsOverride = atom.bounds
+            atomContent.recordBoundsOverride = bounds
             atomContent.value = .text(atomText)
             var atomItem = item
-            atomItem.frame = atom.bounds
+            atomItem.frame = bounds
             atomItem.value = .content(atomContent)
             return TextAtomInterpolationInput(
                 scalar: atom.scalar,
                 input: ItemInterpolationInput(
                     item: atomItem,
                     command: command,
-                    bounds: atom.bounds,
-                    presentationItems: presentationItems
+                    bounds: bounds,
+                    presentationItems: presentationPartitions?[index]
                 )
             )
         }
     }
 
-    private static func clippedPresentationItem(
-        _ item: DisplayList.Item,
-        recordBounds: CGRect,
-        clipBounds: CGRect
-    ) -> DisplayList.Item {
-        guard case var .content(content) = item.value else {
-            return item
-        }
-        content.clipBounds = content.clipBounds.map {
-            $0.intersectionBounds(clipBounds)
-        } ?? clipBounds
-        content.recordBoundsOverride = recordBounds
-        var item = item
-        item.frame = recordBounds
-        item.value = .content(content)
-        return item
-    }
-
-    private static func textPresentationClipBounds(
-        at index: Int,
-        atomBounds: [CGRect],
-        presentationBounds: CGRect?
-    ) -> CGRect {
-        let atom = atomBounds[index]
-        let minimumX = if index == atomBounds.startIndex {
-            min(presentationBounds?.minX ?? atom.minX, atom.minX)
-        } else {
-            (atomBounds[index - 1].midX + atom.midX) * 0.5
-        }
-        let maximumX = if index == atomBounds.index(before: atomBounds.endIndex) {
-            max(presentationBounds?.maxX ?? atom.maxX, atom.maxX)
-        } else {
-            (atom.midX + atomBounds[index + 1].midX) * 0.5
-        }
-        let minimumY = min(presentationBounds?.minY ?? atom.minY, atom.minY)
-        let maximumY = max(presentationBounds?.maxY ?? atom.maxY, atom.maxY)
-        return CGRect(
-            x: minimumX,
-            y: minimumY,
-            width: max(maximumX - minimumX, 0),
-            height: max(maximumY - minimumY, 0)
-        )
-    }
-
     private static func textPresentationPartitions(
         _ presentation: DisplayList,
         atomBounds: [CGRect]
-    ) -> [DisplayList] {
+    ) -> [[DisplayList.Item]]? {
         guard !atomBounds.isEmpty else { return [] }
 
-        var partitions = Array(repeating: DisplayList(), count: atomBounds.count)
+        var partitions = Array(repeating: [DisplayList.Item](), count: atomBounds.count)
 
         func partitionIndex(for item: DisplayList.Item) -> Int? {
             guard let bounds = item.command.bounds,
@@ -3559,25 +3551,11 @@ final class RBDisplayListInterpolator: NSObject, NSCopying {
             }
         }
 
-        // A materialized numeric presentation already contains independent
-        // glyph-operation items. Keep only the nearest logical glyph's items
-        // in each replay closure so retained retargets do not multiply the
-        // entire preceding presentation at every level.
-        for item in presentation.items {
-            guard let index = partitionIndex(for: item) else {
-                return Array(repeating: presentation, count: atomBounds.count)
-            }
-            partitions[index].items.append(item)
-            partitions[index].recordInterpolationBounds(item.command.bounds)
-        }
-        for item in presentation.debugItems {
-            guard let index = partitionIndex(for: item) else {
-                return Array(repeating: presentation, count: atomBounds.count)
-            }
-            partitions[index].debugItems.append(item)
-        }
-        for index in partitions.indices {
-            partitions[index].numericValue = presentation.numericValue
+        // The column identifies the logical prefix or suffix only. Retain
+        // the incoming clip and geometry in presentation coordinates.
+        for item in presentation.renderItems where !item.isTransitionRemoval {
+            guard let index = partitionIndex(for: item) else { return nil }
+            partitions[index].append(item)
         }
         return partitions
     }
@@ -3742,7 +3720,7 @@ final class RBDisplayListInterpolator: NSObject, NSCopying {
     }
 
     private var transitionDirectionIsFlipped: Bool {
-        guard let source = (classifiedFrom ?? from).numericValue,
+        guard let source = (classifiedFrom?.endpoint ?? from).numericValue,
               let target = to.numericValue else {
             return false
         }

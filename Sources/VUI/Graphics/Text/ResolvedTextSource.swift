@@ -748,6 +748,9 @@ struct ResolvedTextSource {
         var scalar: UnicodeScalar
         var sourceRange: Range<Int>
         var bounds: CGRect
+        // The advance cell owns selection and clipping. Numeric effects use
+        // the ink at the drawing baseline, including source dilation.
+        var inkBounds: CGRect?
     }
 
     func glyphAtoms(
@@ -766,7 +769,11 @@ struct ResolvedTextSource {
         return glyphAtoms(lineGlyphs: lines, in: size)
     }
 
-    func glyphAtoms(lineGlyphs lines: [LineGlyphs], in size: CGSize) -> [GlyphAtom] {
+    func glyphAtoms(
+        lineGlyphs lines: [LineGlyphs],
+        in size: CGSize,
+        includingInk: Bool = false
+    ) -> [GlyphAtom] {
         let width = max(size.width, 0) * scaleFactor
         let scale = 1 / scaleFactor
         var atoms: [GlyphAtom] = []
@@ -777,7 +784,9 @@ struct ResolvedTextSource {
                 : width / CGFloat(clusterCount)
             var glyphOriginX = line.originX
             var pendingAtom: GlyphAtom?
-            for (index, glyph) in line.glyphs.enumerated() {
+            var index = 0
+            Self.forEachGlyph(in: [line]) { glyph, baseline in
+                defer { index += 1 }
                 let continuesCluster = index > 0 &&
                     Self.sameCluster(glyph, line.glyphs[index - 1])
                 let advance = glyph.advance.width > 0
@@ -795,10 +804,14 @@ struct ResolvedTextSource {
                         y: line.originY * scale,
                         width: advance * scale,
                         height: line.height * scale
-                    )
+                    ),
+                    inkBounds: includingInk ? glyphInkBounds(glyph, at: baseline) : nil
                 )
                 if var pending = pendingAtom, continuesCluster {
                     pending.bounds = pending.bounds.union(atom.bounds)
+                    if let ink = atom.inkBounds {
+                        pending.inkBounds = pending.inkBounds?.union(ink) ?? ink
+                    }
                     pendingAtom = pending
                 } else {
                     if let pendingAtom {
@@ -813,6 +826,38 @@ struct ResolvedTextSource {
             }
         }
         return atoms
+    }
+
+    private func glyphInkBounds(_ glyph: Glyph, at baseline: CGPoint) -> CGRect? {
+        guard let index = glyph.glyphIndex, index != 0, index != 65535,
+              let box = glyph.face.glyphBounds(at: index), !box.isEmpty else { return nil }
+
+        // The font box is baseline-relative with positive Y up. The drawing
+        // offset is specific to the prepared artwork, not part of the pen.
+        let rect = CGRect(
+            x: (baseline.x - glyph.contentOffset.x + box.minX) / scaleFactor,
+            y: (baseline.y - box.maxY) / scaleFactor,
+            width: box.width / scaleFactor,
+            height: box.height / scaleFactor
+        )
+        guard let font = glyph.face.selectedFont else { return rect }
+        let amount = RBCoverage.Glyphs.fontDilationParameters(
+            renderingStyle: 0x435,
+            vector: glyphDilationVector(for: glyph.foregroundColor),
+            scale: Float(font.pointSize)
+        )
+        return rect.insetBy(dx: -CGFloat(amount.x), dy: -CGFloat(2 * amount.y))
+    }
+
+    private func glyphDilationVector(for foreground: Color?) -> SIMD2<Float> {
+        let color = foreground?.resolve(
+            in: fontResolutionContext?.environment ?? EnvironmentValues()
+        )
+        let defaultForeground = color.map {
+            $0.linearRed == -1 && $0.linearGreen == -1 && $0.linearBlue == -1
+        } ?? true
+        // Keep the source coverage even if draw-time shading is replaced.
+        return SIMD2(repeating: defaultForeground ? 0.019333332777023315 : 0.027666665613651276)
     }
 
     final class Drawing {
@@ -1730,19 +1775,11 @@ struct ResolvedTextSource {
             decorations: decorations
         )
         for (key, run) in rawRuns {
-            let color = run.foregroundColor?.resolve(
-                in: fontResolutionContext?.environment ?? EnvironmentValues())
-            let defaultForeground = color.map {
-                $0.linearRed == -1 && $0.linearGreen == -1 && $0.linearBlue == -1
-            } ?? true
-            // Unstyled source text retains its black-source coverage even
-            // when the caller replaces its draw-time shading.
-            let dilation: Float = defaultForeground ? 0.019333332777023315 : 0.027666665613651276
             let source = RBGlyphSource(font: run.input.font, glyphs: run.ids,
                 positions: run.positions, transform: CGAffineTransform(
                     a: CGFloat(run.input.pixelsPerEm.x), b: 0, c: 0,
                     d: -CGFloat(run.input.pixelsPerEm.y), tx: run.anchor.x, ty: run.anchor.y),
-                dilationVector: SIMD2(repeating: dilation),
+                dilationVector: glyphDilationVector(for: run.foregroundColor),
                 shouldDrawBitmapRuns: run.input.shouldDrawBitmapRuns!)
             drawing.glyphRuns[key] = Drawing.GlyphRun(source: source, foregroundColor: run.foregroundColor)
         }

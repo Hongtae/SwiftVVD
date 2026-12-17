@@ -69,6 +69,19 @@ extension RBCoverage {
             return bounds
         }
 
+        // Splitting a run into animated glyphs disables subpixel quantization.
+        // Both forms keep the source dilation, only a quantized run needs
+        // the additional pixel of padding.
+        static func fontDilationParameters(
+            renderingStyle: UInt32,
+            vector: SIMD2<Float>,
+            scale: Float
+        ) -> SIMD2<Float> {
+            guard renderingStyle == 0x43d || renderingStyle == 0x435 else { return .zero }
+            let amount = (vector * Float(0.3)) * scale
+            return SIMD2(fminf(amount.x, 0.3), fminf(amount.y, 0.3))
+        }
+
         mutating func bounds(transform: CGAffineTransform, flags: RBDisplayList.BoundsFlags) -> RBRect {
             guard !glyphs.isEmpty, font != nil else { return RBRect(.zero) }
             var bounds = glyphBounds().applying(transform)
@@ -76,9 +89,11 @@ extension RBCoverage {
             let scale = RBAffineTransform(transform).scale()
             let margin: SIMD2<Float>
             if mode <= 2 {
-                let vector = renderingStyle == 0x43d ? dilationVector * Float(0.3) : .zero
-                let amount = vector * scale
-                let bounded = SIMD2(fminf(amount.x, 0.3), fminf(amount.y, 0.3))
+                let bounded = Self.fontDilationParameters(
+                    renderingStyle: renderingStyle,
+                    vector: dilationVector,
+                    scale: scale
+                )
                 let padding: Float = renderingStyle & 8 != 0 && flags.rawValue & 2 == 0 ? 1 : 0
                 margin = SIMD2(bounded.x + padding, (bounded.y + bounded.y) + padding)
             } else {

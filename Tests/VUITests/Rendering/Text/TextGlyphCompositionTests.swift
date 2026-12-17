@@ -4,6 +4,100 @@ import VVD
 @testable import VUI
 
 final class TextGlyphCompositionTests: XCTestCase {
+    func testNumericExitStaysCenteredWhenInterrupted() throws {
+        guard let device = makeGraphicsDeviceContext() else {
+            throw XCTSkip("Graphics device unavailable")
+        }
+        let previous = appContext
+        appContext = StyleTestAppContext(graphicsDeviceContext: device)
+        defer { appContext = previous }
+        let resources = SceneResources()
+        for vector in [false, true] {
+            for scale: CGFloat in [1, 2] {
+                var environment = EnvironmentValues()
+                environment.defaultFontRenderingMode = vector ? .vector() : .bitmap()
+                environment._contentScaleFactor = scale
+                environment.displayScale = scale
+                environment.font = .system(size: 48, weight: .bold, design: .rounded)
+
+                func endpoint(_ number: Int) throws -> DisplayList {
+                    let source = try XCTUnwrap(Text(verbatim: String(number))._resolve(
+                        context: GraphTextResolutionContext(environment: environment, sceneResources: resources),
+                        referenceDate: Date(timeIntervalSince1970: 0)))
+                    let styled = ResolvedStyledText.StringDrawing(resolvedText: source)
+                    let size = source.measure()
+                    let frame = styled.frame(in: size, renderer: nil).offsetBy(
+                        dx: 64 - size.width / 2, dy: 64 - size.height / 2)
+                    var list = DisplayList()
+                    list.appendTextItem(
+                        StyledTextContentView(text: styled, renderer: nil),
+                        size: size,
+                        foreground: .color(.black),
+                        bounds: frame,
+                        seed: DisplayList.Seed(decodedValue: UInt16(number))
+                    )
+                    list.numericValue = Float(number)
+                    return list
+                }
+
+                let middle = try endpoint(17)
+                let first = RBDisplayListInterpolator(
+                    from: try endpoint(0),
+                    to: middle,
+                    options: [.transition: ContentTransition.numericText(value: 17).rbTransition,
+                              .animation: Animation.spring(duration: 1.2, bounce: 0.2).rbAnimation])
+                let current = first.copyContents(withProgress: 0.21)
+                let second = RBDisplayListInterpolator(
+                    from: current.materializingInterpolationContents(),
+                    to: try endpoint(34),
+                    options: [.transition: ContentTransition.numericText(value: 34).rbTransition,
+                              .animation: Animation.spring(duration: 1.2, bounce: 0.2).rbAnimation],
+                    numericSource: middle
+                )
+                let sample = second.copyContents(withProgress: 0.11)
+                let exits = sample.items.filter(\.isTransitionRemoval)
+                XCTAssertEqual(exits.count, 3)
+                for (index, item) in exits.enumerated() {
+                    var single = DisplayList()
+                    single.items = [item]
+                    single.interpolationBounds = item.command.bounds
+                    let label = "vector=\(vector) scale=\(scale) exit=\(index)"
+                    func pixels(replay: Bool) throws -> [UInt8] {
+                        try render(single,
+                                   device: device,
+                                   resources: resources,
+                                   environment: environment,
+                                   replay: replay)
+                    }
+                    let bytes = try pixels(replay: false)
+                    compare(try pixels(replay: true), bytes, label: label)
+
+                    // Render each exit alone so a bright incoming digit cannot
+                    // conceal ink that has moved outside its reported bounds.
+                    let width = Int(128 * scale)
+                    var mass = 0
+                    var sx = 0
+                    var sy = 0
+                    for i in 0..<(width * width) {
+                        let alpha = Int(bytes[4 * i + 3])
+                        mass += alpha
+                        sx += alpha * (i % width)
+                        sy += alpha * (i / width)
+                    }
+                    XCTAssertGreaterThan(mass, 0, label)
+                    guard mass > 0 else { continue }
+                    let x = (CGFloat(sx) / CGFloat(mass) + 0.5) / scale
+                    let y = (CGFloat(sy) / CGFloat(mass) + 0.5) / scale
+                    let rect = try XCTUnwrap(item.command.bounds)
+                    // The digits have asymmetric ink. Their centers of mass
+                    // should still lie within the central half of each layer.
+                    XCTAssertEqual(x, rect.midX, accuracy: rect.width / 4, label)
+                    XCTAssertEqual(y, rect.midY, accuracy: rect.height / 4, label)
+                }
+            }
+        }
+    }
+
     func testGlyphPartitionsPreserveOpaqueOrderAndTranslucentCoverage() throws {
         guard let device = makeGraphicsDeviceContext() else { throw XCTSkip("Graphics device unavailable") }
         let previous = appContext

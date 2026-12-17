@@ -1290,14 +1290,20 @@ struct DisplayList: Equatable, CustomStringConvertible {
                                                                applyingMarginOffsets: true) else {
                     return nil
                 }
-                let atoms = prepared.layout?.glyphAtoms() ?? prepared.source.glyphAtoms(lineGlyphs: prepared.lines, in: size)
-                return atoms.map { atom in
-                    var atom = atom
-                    atom.bounds = atom.bounds
-                        .offsetBy(dx: prepared.bounds.origin.x,
-                                  dy: prepared.bounds.origin.y)
+                let atoms = prepared.layout?.glyphAtoms() ?? prepared.source.glyphAtoms(
+                    lineGlyphs: prepared.lines,
+                    in: size,
+                    includingInk: true
+                )
+                func placed(_ rect: CGRect) -> CGRect {
+                    rect.offsetBy(dx: prepared.bounds.origin.x, dy: prepared.bounds.origin.y)
                         .applying(transform)
                         .standardized
+                }
+                return atoms.map { atom in
+                    var atom = atom
+                    atom.bounds = placed(atom.bounds)
+                    atom.inkBounds = atom.inkBounds.map(placed)
                     return atom
                 }
             }
@@ -1706,6 +1712,9 @@ struct DisplayList: Equatable, CustomStringConvertible {
         var identity: _DisplayList_Identity
         var opacity: Float
         var styleChain = StyleChain()
+        // A later transition must replay this item's current exit without
+        // applying another set of removal effects to it.
+        var isTransitionRemoval = false
 
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.identity == rhs.identity && lhs.version == rhs.version
@@ -2396,14 +2405,10 @@ struct DisplayList: Equatable, CustomStringConvertible {
         }
         let transformedContent = content.transformed(by: affineTransform)
         let frame = transformedContent.command.bounds ?? item.frame.applying(affineTransform)
-        appendRecordedItem(Item(
-            content: transformedContent,
-            frame: frame,
-            identity: item.identity,
-            version: item.version,
-            opacity: item.opacity,
-            styleChain: item.styleChain
-        ))
+        var transformed = item
+        transformed.frame = frame
+        transformed.value = .content(transformedContent)
+        appendRecordedItem(transformed)
         recordInterpolationBounds(transformedContent.command.bounds)
     }
 
@@ -2421,14 +2426,10 @@ struct DisplayList: Equatable, CustomStringConvertible {
         }
         let transformedContent = content.transformed(by: affineTransform)
         let frame = transformedContent.command.bounds ?? item.frame.applying(affineTransform)
-        appendRecordedDebugItem(Item(
-            content: transformedContent,
-            frame: frame,
-            identity: item.identity,
-            version: item.version,
-            opacity: item.opacity,
-            styleChain: item.styleChain
-        ))
+        var transformed = item
+        transformed.frame = frame
+        transformed.value = .content(transformedContent)
+        appendRecordedDebugItem(transformed)
         recordInterpolationBounds(transformedContent.command.bounds)
     }
 
@@ -3854,6 +3855,7 @@ struct DisplayList: Equatable, CustomStringConvertible {
                   lhs.version.value == rhs.version.value,
                   lhs.identity == rhs.identity,
                   lhs.opacity == rhs.opacity,
+                  lhs.isTransitionRemoval == rhs.isTransitionRemoval,
                   lhs.styleChain == rhs.styleChain else {
                 return false
             }

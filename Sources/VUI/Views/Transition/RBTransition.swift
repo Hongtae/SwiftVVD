@@ -386,15 +386,14 @@ final class RBTransitionEffect: NSObject, NSCopying {
         event: UInt32,
         isFlipped: Bool
     ) {
-        var baseScale = CGFloat(argumentValue(atIndex: 0))
+        var baseScale = argumentValue(atIndex: 0)
         if shouldInvertDirection(for: event, isFlipped: isFlipped),
            baseScale.magnitude > .ulpOfOne {
             baseScale = 1 / baseScale
         }
 
-        let minimum = 1 - baseScale
-        let scale = max(baseScale + minimum * CGFloat(progress), minimum)
-        let anchor = CGPoint(x: bounds.maxX, y: bounds.maxY)
+        let scale = CGFloat(max(0, baseScale.addingProduct(1 - baseScale, progress)))
+        let anchor = CGPoint(x: bounds.midX, y: bounds.midY)
         let transform = CGAffineTransform(
             a: scale,
             b: 0,
@@ -448,9 +447,6 @@ final class RBTransitionEffect: NSObject, NSCopying {
         into results: inout RBTransitionEffectResults
     ) {
         results.transform = transform.concatenating(results.transform)
-        if let bounds = results.bounds {
-            results.bounds = bounds.applying(transform).standardized
-        }
     }
 
     private func shouldInvertDirection(for event: UInt32, isFlipped: Bool) -> Bool {
@@ -613,7 +609,6 @@ final class RBTransition: NSObject, NSCopying {
         animationContext: RBTransitionAnimationContext? = nil
     ) -> RBTransitionEffectResults? {
         var results = RBTransitionEffectResults()
-        results.bounds = bounds.standardized
         for effect in effects {
             guard effect.apply(
                 to: &results,
@@ -628,14 +623,15 @@ final class RBTransition: NSObject, NSCopying {
                 return nil
             }
         }
+        // Effects prepend to the drawing transform. Applying them separately
+        // to the rect would scale an earlier translation a second time.
         if results.alpha <= 0 {
             results.bounds = .zero
-        } else if results.hasBlur, let bounds = results.bounds {
-            results.bounds = Self.expandedBlurBounds(
-                bounds,
-                radius: results.blurRadius,
-                alpha: results.alpha
-            )
+        } else {
+            let drawn = bounds.applying(results.transform).standardized
+            results.bounds = results.hasBlur
+                ? Self.expandedBlurBounds(drawn, radius: results.blurRadius, alpha: results.alpha)
+                : drawn
         }
         return results
     }

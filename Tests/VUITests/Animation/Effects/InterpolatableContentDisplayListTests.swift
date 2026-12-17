@@ -4295,6 +4295,136 @@ final class InterpolatableContentDisplayListTests: XCTestCase {
         XCTAssertEqual(contents.itemRecords.map(\.kind), Array(repeating: .effect, count: 3))
     }
 
+    func testNumericTextRefreshingSettledSourceKeepsBothDigits() throws {
+        let group = DisplayList.UnaryInterpolatorGroup()
+        let from = try makeNumericTextDisplayList("17", numericValue: 17)
+        let to = try makeNumericTextDisplayList("34", numericValue: 34)
+        var state = ContentTransition.State(transition: .numericText(value: 34))
+        state.animation = .spring(duration: 1.2, bounce: 0.2)
+        _ = interpolationContext.transition(
+            group, seed: DisplayList.Seed(decodedValue: 1),
+            from: from, to: to, state: state, at: .zero)
+
+        for time in [0.0, 0.01, 0.02] {
+            interpolationContext.advance(group, to: Time(seconds: time))
+            let current = try XCTUnwrap(group.layer.removed.last?.interpolator)
+            let start = current.copyContents(withProgress: 0)
+            XCTAssertEqual(start.items.count, 2)
+            XCTAssertEqual(start.itemCommands.compactMap(\.bounds).map(\.midX), [5, 15])
+        }
+    }
+
+    func testNumericTextInterruptionKeepsPresentedCenters() throws {
+        let source = try makeNumericTextDisplayList("17", numericValue: 17)
+        let target = try makeNumericTextDisplayList("34", numericValue: 34)
+        // The outgoing digits still have different positions and scales
+        // when a second change arrives. Their layout cells remain fixed.
+        let first = RBDisplayListInterpolator(
+            from: try makeNumericTextDisplayList("0", numericValue: 0),
+            to: source,
+            options: [.transition: ContentTransition.numericText(value: 17).rbTransition])
+        let sample = first.copyContents(withProgress: 0.2).materializingInterpolationContents()
+        let previous = sample.items.compactMap { $0.command.bounds }
+        XCTAssertEqual(previous.count, 3)
+        let next = RBDisplayListInterpolator(
+            from: sample,
+            to: target,
+            options: [.transition: ContentTransition.numericText(value: 34).rbTransition],
+            numericSource: source
+        )
+        let start = next.copyContents(withProgress: 0)
+        let outgoing = start.items.compactMap { $0.command.bounds }
+        XCTAssertEqual(outgoing.sorted { $0.midY < $1.midY }, previous.sorted { $0.midY < $1.midY })
+        let olderExit = try XCTUnwrap(sample.items.first(where: \.isTransitionRemoval))
+        let moving = next.copyContents(withProgress: 0.16)
+        let exits = moving.items.filter(\.isTransitionRemoval)
+        XCTAssertEqual(exits.count, 3)
+        XCTAssertEqual(exits.last?.command, olderExit.command)
+        XCTAssertEqual(exits.last?.frame, olderExit.frame)
+        XCTAssertEqual(exits.last?.opacity, olderExit.opacity)
+        let centers = moving.items.compactMap { $0.command.bounds?.midX }
+        XCTAssertFalse(centers.isEmpty)
+        for x in centers {
+            XCTAssertTrue(abs(x - 5) < 0.0001 || abs(x - 15) < 0.0001, "Unexpected center \(x)")
+        }
+    }
+
+    func testNumericTextExitContinuesOnItsOriginalClockUntilSourceRefresh() throws {
+        let group = DisplayList.UnaryInterpolatorGroup()
+        let zero = try makeNumericTextDisplayList("0", numericValue: 0)
+        let first = try makeNumericTextDisplayList("17", numericValue: 17)
+        let second = try makeNumericTextDisplayList("34", numericValue: 34)
+        var state = ContentTransition.State(transition: .numericText(value: 17))
+        state.animation = .linear(duration: 1.2)
+        interpolationContext.transition(
+            group, seed: DisplayList.Seed(decodedValue: 1),
+            from: zero, to: first, state: state, at: .zero)
+        for time in [0.01, 0.02, 0.15] {
+            interpolationContext.advance(group, to: Time(seconds: time))
+        }
+        state.transition = .numericText(value: 34)
+        interpolationContext.transition(
+            group, seed: DisplayList.Seed(decodedValue: 2),
+            from: first, to: second, state: state, at: Time(seconds: 0.15))
+
+        var centers: [CGFloat] = []
+        for time in [0.16, 0.17, 0.24] {
+            interpolationContext.advance(group, to: Time(seconds: time))
+            XCTAssertEqual(group.layer.removedCount, 2)
+            let earlier = try XCTUnwrap(group.layer.removed.first)
+            let original = try XCTUnwrap(earlier.interpolator)
+                .copyContents(withProgress: Float(time - earlier.begin.seconds))
+                .materializingInterpolationContents()
+            let oldExit = try XCTUnwrap(original.items.first(where: \.isTransitionRemoval))
+            let latest = try XCTUnwrap(group.layer.removed.last)
+            let sample = try XCTUnwrap(latest.interpolator)
+                .copyContents(withProgress: Float(time - latest.begin.seconds))
+            let passed = try XCTUnwrap(sample.items.last(where: \.isTransitionRemoval))
+            XCTAssertEqual(passed.command, oldExit.command)
+            centers.append(passed.frame.midY)
+        }
+        XCTAssertLessThan(centers[2], centers[0])
+
+        let earlier = try XCTUnwrap(group.layer.removed.first)
+        let completion = earlier.begin.seconds + earlier.duration + 0.001
+        interpolationContext.advance(group, to: Time(seconds: completion))
+        XCTAssertEqual(group.layer.removedCount, 1)
+        let refreshed = try XCTUnwrap(group.layer.removed.last?.interpolator)
+        XCTAssertFalse(refreshed.from.items.contains(where: \.isTransitionRemoval))
+        let start = refreshed.copyContents(withProgress: 0)
+        XCTAssertEqual(start.itemCommands.compactMap(\.bounds).map(\.midX), [5, 15])
+        interpolationContext.advance(group, to: Time(seconds: completion + 2))
+        XCTAssertEqual(group.layer.removedCount, 0)
+    }
+
+    func testNumericRetargetWithOnlyAnEarlierExitRetainsItOnce() throws {
+        let zero = try makeNumericTextDisplayList("0", numericValue: 0)
+        let first = RBDisplayListInterpolator(
+            from: zero,
+            to: try makeNumericTextDisplayList("17", numericValue: 17),
+            options: [.transition: ContentTransition.numericText(value: 17).rbTransition]
+        )
+        let start = first.copyContents(withProgress: 0).materializingInterpolationContents()
+        XCTAssertEqual(start.items.count, 1)
+        let exit = try XCTUnwrap(start.items.first)
+        XCTAssertTrue(exit.isTransitionRemoval)
+
+        // A direct retarget can start before either new digit is visible.
+        // The entire input then consists of one already departing item.
+        let next = RBDisplayListInterpolator(
+            from: start,
+            to: try makeNumericTextDisplayList("34", numericValue: 34),
+            options: [.transition: ContentTransition.numericText(value: 34).rbTransition]
+        )
+        for time: Float in [0, 0.2] {
+            let sample = next.copyContents(withProgress: time)
+            let exits = sample.items.filter(\.isTransitionRemoval)
+            XCTAssertEqual(exits.count, 1)
+            XCTAssertEqual(exits.first?.command, exit.command)
+            XCTAssertEqual(exits.first?.frame, exit.frame)
+        }
+    }
+
     func testNumericTextCopiedRetargetPreservesGlyphTopology() throws {
         let source = try makeNumericTextDisplayList("1234", numericValue: 1234)
         let firstTarget = try makeNumericTextDisplayList("1254", numericValue: 1254)
@@ -4325,8 +4455,11 @@ final class InterpolatableContentDisplayListTests: XCTestCase {
         let retargetedPresentation = retargeted.copyContents(withProgress: 0.4)
         let operationBounds = retargetedPresentation.itemCommands.compactMap(\.bounds)
 
+        // The copy was created on the endpoint. Updating its input cannot
+        // add a second exit that was absent from its original operations.
         XCTAssertEqual(retargetedPresentation.items.count, 5)
         XCTAssertEqual(operationBounds.count, 5)
+        XCTAssertEqual(retargetedPresentation.items.filter(\.isTransitionRemoval).count, 1)
         XCTAssertLessThan(
             try XCTUnwrap(operationBounds.map(\.width).max()),
             100,
@@ -4372,8 +4505,12 @@ final class InterpolatableContentDisplayListTests: XCTestCase {
         XCTAssertNil(retargeted.from.numericValue)
         let presentation = retargeted.copyContents(withProgress: 0.4)
         let operationBounds = presentation.itemCommands.compactMap(\.bounds)
-        XCTAssertEqual(presentation.items.count, 5)
-        XCTAssertEqual(operationBounds.count, 5)
+        XCTAssertEqual(presentation.items.count, 6)
+        XCTAssertEqual(operationBounds.count, 6)
+        let exits = presentation.items.filter(\.isTransitionRemoval)
+        let original = try XCTUnwrap(retargeted.from.items.first(where: \.isTransitionRemoval))
+        XCTAssertEqual(exits.count, 2)
+        XCTAssertEqual(exits.last?.command, original.command)
         XCTAssertLessThan(
             try XCTUnwrap(operationBounds.map(\.width).max()),
             100,

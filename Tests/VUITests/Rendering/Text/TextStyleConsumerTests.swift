@@ -914,6 +914,63 @@ final class TextStyleConsumerTests {
     }
 
     @Test
+    func testNumericMotionUsesDrawnGlyphsAndKeepsAdvanceCells() throws {
+        for scale: CGFloat in [1, 2] {
+            for vector in [false, true] {
+                var environment = self.environment()
+                environment.defaultFontRenderingMode = vector ? .vector() : .bitmap()
+                environment._contentScaleFactor = scale
+                environment.displayScale = scale
+                environment.font = .system(size: 48, weight: .bold, design: .rounded)
+                func endpoint(_ number: Int) throws -> DisplayList {
+                    let source = try resolve(Text(verbatim: String(number)), environment: environment)
+                    let styled = ResolvedStyledText.StringDrawing(resolvedText: source)
+                    let size = source.measure()
+                    let frame = styled.frame(in: size, renderer: nil).offsetBy(dx: 7, dy: 11)
+                    var list = DisplayList()
+                    list.appendTextItem(
+                        StyledTextContentView(text: styled, renderer: nil),
+                        size: size,
+                        foreground: .color(.black),
+                        bounds: frame,
+                        seed: DisplayList.Seed(decodedValue: UInt16(number))
+                    )
+                    list.numericValue = Float(number)
+                    return list
+                }
+
+                let start = try endpoint(17)
+                let interpolator = RBDisplayListInterpolator(
+                    from: start,
+                    to: try endpoint(34),
+                    options: [.transition: ContentTransition.numericText(value: 34).rbTransition]
+                )
+                let outgoing = interpolator.copyContents(withProgress: 0)
+                #expect(outgoing.items.count == 2)
+                guard case let .content(content) = try #require(start.items.first).value,
+                      case let .text(text) = content.value else {
+                    Issue.record("Missing numeric text")
+                    return
+                }
+                let atoms = try #require(text.glyphAtoms())
+                #expect(atoms.count == 2)
+                for (atom, item) in zip(atoms, outgoing.items) {
+                    let ink = try #require(atom.inkBounds)
+                    #expect(ink.height > 0 && ink.height < atom.bounds.height)
+                    #expect(ink.width > 0 && ink.width < atom.bounds.width)
+                    #expect(item.command.bounds == ink)
+                    #expect(item.isTransitionRemoval)
+                    guard case let .content(output) = item.value else {
+                        Issue.record("Missing outgoing glyph")
+                        return
+                    }
+                    #expect(output.clipBounds == atom.bounds)
+                }
+            }
+        }
+    }
+
+    @Test
     func testDrawingOriginPreservesSelectionBackgroundAndDecorationPlacement() throws {
         var string = AttributedString("Hg\nHg")
         string._setCoreAttributes(_ResolvedTextRunAttributes(backgroundColor: .yellow, strikethroughStyle: .init(),

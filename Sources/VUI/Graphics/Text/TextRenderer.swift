@@ -318,7 +318,7 @@ extension Text {
                     glyphRange: storage.lines[index].glyphs.indices) else { return [] }
                 glyphs.originX = line.origin.x * storage.source.scaleFactor
                 glyphs.originY = (line.origin.y - storage.lines[index].ascent) * storage.source.scaleFactor
-                return storage.source.glyphAtoms(lineGlyphs: [glyphs], in: .zero)
+                return storage.source.glyphAtoms(lineGlyphs: [glyphs], in: .zero, includingInk: true)
             }
         }
 

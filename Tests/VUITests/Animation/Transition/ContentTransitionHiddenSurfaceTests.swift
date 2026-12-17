@@ -1240,6 +1240,37 @@ final class ContentTransitionHiddenSurfaceTests: XCTestCase {
         XCTAssertFalse(transition.isEmpty(for: 2))
     }
 
+    func testNumericTransitionScalesAroundTranslatedGlyphCenter() throws {
+        let transition = ContentTransition.numericText(value: 34).rbTransition
+        var table = RBAnimationTable()
+        let index = table.internAnimation(transition.animation)
+        let bounds = CGRect(x: 66.5, y: 40.25, width: 17, height: 34)
+        for event: UInt32 in [1, 2] {
+            for time: Float in [0, 0.05, 0.1, 0.2] {
+                let context = RBTransitionAnimationContext(
+                    animationTable: table,
+                    operation: .init(animationIndex: index, delay: 0),
+                    time: time)
+                let result = try XCTUnwrap(transition.effectResults(
+                    at: time, event: event, bounds: bounds, animationContext: context))
+                let center = CGPoint(x: bounds.midX, y: bounds.midY).applying(result.transform)
+                let progress = context.progress(sequence: 1, event: event)
+                let offset = bounds.height * 0.59375 * CGFloat(1 - progress)
+                XCTAssertEqual(center.x, bounds.midX, accuracy: 0.00001)
+                XCTAssertEqual(center.y, bounds.midY + (event == 1 ? offset : -offset),
+                               accuracy: 0.00001)
+                if event == 1 && time == 0 {
+                    XCTAssertEqual(result.transform.a, 0.3984375)
+                }
+                if result.alpha > 0 {
+                    let drawn = try XCTUnwrap(result.bounds)
+                    XCTAssertEqual(drawn.midX, center.x, accuracy: 0.00001)
+                    XCTAssertEqual(drawn.midY, center.y, accuracy: 0.00001)
+                }
+            }
+        }
+    }
+
     func testRBTransitionEffectResultSemantics() throws {
         let bounds = CGRect(x: 10, y: 20, width: 40, height: 10)
 
@@ -1270,11 +1301,11 @@ final class ContentTransitionHiddenSurfaceTests: XCTestCase {
         )
         XCTAssertEqual(scaleResults.transform.a, 0.75, accuracy: 0.000001)
         XCTAssertEqual(scaleResults.transform.d, 0.75, accuracy: 0.000001)
-        XCTAssertEqual(scaleResults.transform.tx, 12.5, accuracy: 0.000001)
-        XCTAssertEqual(scaleResults.transform.ty, 7.5, accuracy: 0.000001)
+        XCTAssertEqual(scaleResults.transform.tx, 7.5, accuracy: 0.000001)
+        XCTAssertEqual(scaleResults.transform.ty, 6.25, accuracy: 0.000001)
         XCTAssertEqual(
             try XCTUnwrap(scaleResults.bounds),
-            CGRect(x: 20, y: 22.5, width: 30, height: 7.5)
+            CGRect(x: 15, y: 21.25, width: 30, height: 7.5)
         )
 
         scale.flags = 1
@@ -1283,11 +1314,11 @@ final class ContentTransitionHiddenSurfaceTests: XCTestCase {
         )
         XCTAssertEqual(invertedScaleRemoval.transform.a, 1.25, accuracy: 0.000001)
         XCTAssertEqual(invertedScaleRemoval.transform.d, 1.25, accuracy: 0.000001)
-        XCTAssertEqual(invertedScaleRemoval.transform.tx, -12.5, accuracy: 0.000001)
-        XCTAssertEqual(invertedScaleRemoval.transform.ty, -7.5, accuracy: 0.000001)
+        XCTAssertEqual(invertedScaleRemoval.transform.tx, -7.5, accuracy: 0.000001)
+        XCTAssertEqual(invertedScaleRemoval.transform.ty, -6.25, accuracy: 0.000001)
         XCTAssertEqual(
             try XCTUnwrap(invertedScaleRemoval.bounds),
-            CGRect(x: 0, y: 17.5, width: 50, height: 12.5)
+            CGRect(x: 5, y: 18.75, width: 50, height: 12.5)
         )
         scale.flags = 0
 
@@ -1368,8 +1399,8 @@ final class ContentTransitionHiddenSurfaceTests: XCTestCase {
         )
         XCTAssertEqual(blurThenScaleResults.blurRadius, 4.5, accuracy: 0.000001)
         let blurThenScaleBounds = try XCTUnwrap(blurThenScaleResults.bounds)
-        XCTAssertEqual(blurThenScaleBounds.minX, 7.4, accuracy: 0.000001)
-        XCTAssertEqual(blurThenScaleBounds.minY, 9.9, accuracy: 0.000001)
+        XCTAssertEqual(blurThenScaleBounds.minX, 2.4, accuracy: 0.000001)
+        XCTAssertEqual(blurThenScaleBounds.minY, 8.65, accuracy: 0.000001)
         XCTAssertEqual(blurThenScaleBounds.width, 55.2, accuracy: 0.000001)
         XCTAssertEqual(blurThenScaleBounds.height, 32.7, accuracy: 0.000001)
 
