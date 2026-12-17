@@ -35,7 +35,7 @@ final class RenderDeviceResources: Sendable {
     let colorTransferBuffer: GPUBuffer?
     let srgbTransportBuffer: GPUBuffer?
     let imageTransferBindings: ShaderBindingSet?
-    let alphaTransferBindings: ShaderBindingSet?
+    let colorTransportBindings: ShaderBindingSet?
 
     private struct TaskDepthKey: Hashable {
         let depth: RBDepthState
@@ -285,9 +285,9 @@ final class RenderDeviceResources: Sendable {
                .init(binding: 1, type: .storageBuffer, arrayLength: 1)])) {
             bindings.setBuffer(colorTransferBuffer, offset: 0, length: colorTransferBuffer.length, binding: 0)
             bindings.setBuffer(srgbTransportBuffer, offset: 0, length: srgbTransportBuffer.length, binding: 1)
-            self.alphaTransferBindings = bindings
+            self.colorTransportBindings = bindings
         } else {
-            self.alphaTransferBindings = nil
+            self.colorTransportBindings = nil
         }
     }
 

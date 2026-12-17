@@ -15,7 +15,7 @@ GradientInput primitive_gradient_task(uint id : SV_VertexID) {
     float2 p = mad(uv.x, paint.axes.xy, mad(uv.y, paint.axes.zw, paint.origin));
     GradientInput result;
     float2 position = p;
-    if (paint.rasterWidth > 0 || ((paint.state >> 6) & 15) == 2 && paint.strokeRadius > 0)
+    if (paint.rasterWidth > 0 || (((paint.state >> 6) & 15) == 2 && paint.strokeRadius > 0))
         position = primitive_raster_position(p,
             float4(paint.viewportX, paint.viewportY, paint.viewportWidth, paint.viewportHeight),
             paint.rasterWidth > 0 ? float2(paint.rasterWidth, paint.rasterHeight)

@@ -34,16 +34,16 @@ extension RBFilter.BlurRenderer: RBFilter.MultipassRenderer {
             var sourceOptions: UInt32
         }
         let sourceOffset = SIMD2(Float(sourceOrigin.x), Float(sourceOrigin.y))
+        let storesUNorm8 = pass.colorFormat == .rgba8Unorm || pass.colorFormat == .bgra8Unorm
         let sourceOptions: UInt32 =
             ([.rgba8Unorm, .bgra8Unorm].contains(source.texture.pixelFormat) ? 1 :
                 [.rgba8Unorm_srgb, .bgra8Unorm_srgb].contains(source.texture.pixelFormat) ? 2 : 0) |
                 ([.rgba8Unorm_srgb, .bgra8Unorm_srgb].contains(pass.colorFormat) ? 4 : 0) |
-                (pass.colorFormat == .r16Float ? 16 : 0)
+                (pass.colorFormat == .r16Float ? 16 : 0) | (storesUNorm8 ? 32 : 0)
         let shader: _Shader
         let constants: Data
         let kind: UInt32
         if step.resampling == 0 {
-            let storesUNorm8 = pass.colorFormat == .rgba8Unorm || pass.colorFormat == .bgra8Unorm
             let globals = Globals(offsets0: step.kernel.offsets.lowHalf,
                 offsets1: step.kernel.offsets.highHalf, weights0: step.kernel.weights.lowHalf,
                 weights1: step.kernel.weights.highHalf,
@@ -54,7 +54,7 @@ extension RBFilter.BlurRenderer: RBFilter.MultipassRenderer {
                 pairCount: step.kernel.pairCount,
                 // Opaque normalization belongs to the final Y operation,
                 // before a remaining upscale samples its result.
-                sourceOptions: sourceOptions | (opaque && remaining == 0 ? 8 : 0) | (storesUNorm8 ? 32 : 0))
+                sourceOptions: sourceOptions | (opaque && remaining == 0 ? 8 : 0))
             constants = withUnsafeBytes(of: globals) { Data($0) }
             shader = .taskBlur
             kind = step.kernel.kind

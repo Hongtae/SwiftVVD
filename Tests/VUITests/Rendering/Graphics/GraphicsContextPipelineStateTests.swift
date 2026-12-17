@@ -636,6 +636,11 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
                         (.rgba8Unorm, 1, .premultipliedAlphaBlend),
                         (.rgba16Float, 1, .premultipliedAlphaBlend),
                         (.bgra8Unorm, 1, .premultipliedAlphaBlend),
+                        (.rgba8Unorm_srgb, 1, .premultipliedAlphaBlend),
+                        (.bgra8Unorm_srgb, 1, .premultipliedAlphaBlend),
+                        (.bgra8Unorm, 4, .premultipliedAlphaBlend),
+                        (.bgra8Unorm, 1, .opaque),
+                        (.bgra8Unorm, 1, .alphaBlend),
                         (.rgba8Unorm, 4, .premultipliedAlphaBlend),
                         (.rgba8Unorm, 1, .opaque),
                         (.rgba8Unorm, 1, .alphaBlend)
@@ -648,12 +653,14 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
                             colorOutput: output)
                         XCTAssertNotNil(state)
                         let request = try XCTUnwrap(device.renderRequests.last)
-                        let selected = programmable && format == .rgba8Unorm && samples == 1 &&
+                        let byteColor = format == .rgba8Unorm || format == .bgra8Unorm
+                        let selected = programmable && byteColor && samples == 1 &&
                             blend == .premultipliedAlphaBlend
                         let function = output == 0 ? (selected ? rootOver : root) : (selected ? layerOver : layer)
-                        XCTAssertTrue(request.fragmentFunction as? TestFunction === function)
+                        let label = "\(shader) \(output) \(format), samples \(samples), programmable \(programmable)"
+                        XCTAssertTrue(request.fragmentFunction as? TestFunction === function, label)
                         let targets = request.colorAttachments
-                        XCTAssertEqual(targets[output].blendState, selected ? .opaque : blend)
+                        XCTAssertEqual(targets[output].blendState, selected ? .opaque : blend, label)
                         XCTAssertEqual(targets[output].pixelFormat, format)
                         XCTAssertTrue(targets[2 - output].blendState.writeMask.isEmpty)
                         XCTAssertEqual(targets[1].blendState.writeMask, .green)

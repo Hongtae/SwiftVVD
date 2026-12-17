@@ -47,39 +47,65 @@ final class GraphicsContextImageFilteredLayerTests: XCTestCase {
         withExtendedLifetime((host, rendererHost, receiver)) {}
     }
 
-    func testHalfMaskProductUsesNearestEven() throws {
-        // A Half product can round up while the final RGBA8 value stays the same.
-        let device = try makeGraphicsTestDeviceContext()
+    private func maskedSource(_ device: GraphicsDeviceContext, format: PixelFormat,
+                              paint: [Double], coverage: Float16) throws -> Texture {
         let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
         let size = 4
         let viewport = CGRect(x: 0, y: 0, width: size, height: size)
         let context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(),
             environment: .init(), viewport: viewport, contentOffset: .zero,
             contentScaleFactor: 1, resolution: viewport.size, commandBuffer: commands,
-            colorFormat: .rgba16Float))
+            colorFormat: format))
         let backend = context.drawingBackend
         let source = backend.renderTargets.source
         let mask = try XCTUnwrap(device.device.makeTexture(descriptor: .init(textureType: .type2D,
             pixelFormat: .r16Float, width: size, height: size, usage: [.renderTarget, .sampled])))
-        let paint: [Float16] = [0.1611328125, 0.452880859375, 0.37109375, 0.65673828125]
-        let coverage = Float16(0.06494140625)
         let input = try XCTUnwrap(context.beginRenderPass(viewport: viewport, renderTarget: source,
-            loadAction: .clear, clearColor: .init(r: Double(paint[0]), g: Double(paint[1]),
-                b: Double(paint[2]), a: Double(paint[3])), useStencil: false, useMSAA: false))
+            loadAction: .clear, clearColor: .init(r: paint[0], g: paint[1],
+                b: paint[2], a: paint[3]), useStencil: false, useMSAA: false))
         input.end()
         let coveragePass = try XCTUnwrap(context.beginRenderPass(viewport: viewport, renderTarget: mask,
             loadAction: .clear, clearColor: .init(r: Double(coverage), g: 0, b: 0, a: 0),
             useStencil: false, useMSAA: false))
         coveragePass.end()
         XCTAssertTrue(backend.applyMask(to: source, mask: mask, viewport: viewport, clip: nil))
-        let done = expectation(description: "masked Half paint readback")
+        let done = expectation(description: "masked paint readback")
         commands.addCompletedHandler { _ in done.fulfill() }
         try commands.commit()
         wait(for: [done], timeout: 10)
-        let output = try XCTUnwrap(device.makeCPUAccessible(texture: backend.renderTargets.source))
+        return backend.renderTargets.source
+    }
+
+    func testMaskCoverageStaysUnquantizedUntilRGBA8Store() throws {
+        // These inputs distinguish a normalized blend factor, a Half
+        // product and a single conversion of the original product.
+        let device = try makeGraphicsTestDeviceContext()
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
+        let paint: [UInt8] = [41, 184, 102, 204]
+        let components = paint.map { Double($0) / 255 }
+        let masks: [Float16] = [0.0765380859375, 0.2181396484375, 0.256103515625, 0.258056640625]
+        for coverage in masks {
+            let source = try maskedSource(device, format: .rgba8Unorm,
+                                          paint: components, coverage: coverage)
+            let actual = try readGraphicsRGBA8(source, device: device, clampsRGBToAlpha: false)
+            let expected = paint.map { UInt8((Double($0) * Double(coverage)).rounded(.toNearestOrEven)) }
+            XCTAssertEqual(actual, Array(repeating: expected, count: 16).flatMap { $0 }, "mask=\(coverage)")
+        }
+    }
+
+    func testHalfMaskProductUsesNearestEven() throws {
+        // A Half product can round up while the final RGBA8 value stays the same.
+        let device = try makeGraphicsTestDeviceContext()
+        let paint: [Float16] = [0.1611328125, 0.452880859375, 0.37109375, 0.65673828125]
+        let coverage = Float16(0.06494140625)
+        let source = try maskedSource(device, format: .rgba16Float,
+                                      paint: paint.map(Double.init), coverage: coverage)
+        let output = try XCTUnwrap(device.makeCPUAccessible(texture: source))
         let elements = try XCTUnwrap(output.contents()).assumingMemoryBound(to: Float16.self)
         let expected = paint.map { Float16(Float($0) * Float(coverage)) }
-        for pixel in 0..<(size * size) {
+        for pixel in 0..<(source.width * source.height) {
             XCTAssertEqual(Array(UnsafeBufferPointer(start: elements.advanced(by: pixel * 4), count: 4)), expected)
         }
     }
@@ -455,6 +481,15 @@ final class GraphicsContextImageFilteredLayerTests: XCTestCase {
                 let copiedRoot = try XCTUnwrap(copied.contents.rootLayer)
                 let hasEllipse = scene % 4 >= 2
                 let retainedInverse = hasEllipse && scene >= 124
+                let installed = try XCTUnwrap(transform.transformClip(clip, tail: nil))
+                if hasEllipse && !retainedInverse {
+                    XCTAssertTrue(installed.clip is RBDisplayList.GenericClip<RBCoverage.Primitive>)
+                    XCTAssertTrue(installed.next?.clip is RBDisplayList.LayerClip)
+                    XCTAssertNil(installed.next?.next)
+                } else {
+                    XCTAssertTrue(installed.clip is RBDisplayList.LayerClip)
+                    XCTAssertNil(installed.next)
+                }
                 let layer: RBDisplayList.Layer
                 if retainedInverse {
                     XCTAssertNil(copiedList.next)

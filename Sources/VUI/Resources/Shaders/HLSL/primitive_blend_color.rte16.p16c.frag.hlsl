@@ -6,6 +6,10 @@
 //
 
 #define HARD_COVERAGE
+#ifdef COLOR_BLEND_MASKED
+// Use the same rounded derivative threshold as an unmasked hard stroke.
+#define COLOR_HARD_HALF_THRESHOLD
+#endif
 #define SEPARATE_COVERAGE_ALPHA
 #define COLOR_BLEND_FUNCTION
 #define primitive_color primitive_blend_shape
@@ -22,6 +26,9 @@
 
 [[vk::input_attachment_index(0)]] [[vk::binding(7, 0)]] SubpassInput<float4> colorInput;
 #ifdef COLOR_BLEND_MASKED
+#ifndef COLOR_BLEND_HALF
+#include "half_rounding.hlsli"
+#endif
 [[vk::input_attachment_index(1)]] [[vk::binding(8, 0)]] SubpassInput<float2> clipInput;
 #endif
 
@@ -36,5 +43,12 @@ float4 primitive_blend_color(FragmentInput input) : SV_Target0
     BLEND_VALUE4 source = BLEND_ROUND(BLEND_VALUE4(input.color));
     BLEND_VALUE4 target = BLEND_ROUND(BLEND_VALUE4(colorInput.SubpassLoad()));
     BLEND_VALUE4 blended = compose_color(constants.blendFunction, source, target);
+#if defined(COLOR_BLEND_MASKED) && !defined(COLOR_BLEND_HALF)
+    // Preserve both stores. A Half mix can land on the opposite side of
+    // an 8-bit midpoint from the Float value used to compute it.
+    float4 mixed = roundColorHalf(lerp(target, blended, coverage));
+    return round(saturate(mixed) * 255.0) / 255.0;
+#else
     return BLEND_ROUND(lerp(target, blended, BLEND_VALUE(coverage)));
+#endif
 }

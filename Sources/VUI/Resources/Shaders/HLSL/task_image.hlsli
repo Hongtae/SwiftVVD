@@ -10,9 +10,8 @@
 #endif
 
 #define HARD_COVERAGE
-#if defined(IMAGE_COVERAGE) && defined(AFFINE_IMAGE_COORDINATES)
+// Color and coverage passes share the same strict Half edge test.
 #define IMAGE_HARD_HALF_THRESHOLD
-#endif
 #define IMAGE_PAINT
 #if defined(RASTER_IMAGE_COORDINATES) || defined(IMAGE_PAINT_ONLY)
 #define IMAGE_TILE_COORDINATES

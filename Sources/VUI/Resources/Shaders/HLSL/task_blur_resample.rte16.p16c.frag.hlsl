@@ -53,9 +53,12 @@ float4 task_blur_resample(FragmentInput input, float4 position : SV_Position) : 
     {
         color = float4(round_to_half_rte(color.r), round_to_half_rte(color.g),
                        round_to_half_rte(color.b), round_to_half_rte(color.a));
-        return float4(srgb8Store(color.rgb), color.a);
+        // The sRGB transfer leaves the linear alpha byte untouched.
+        return float4(srgb8Store(color.rgb), round(saturate(color.a) * 255.0) / 255.0);
     }
-    // The ordinary attachment consumes the accumulation directly. An extra
-    // Half conversion before its UNORM store changes low-alpha color samples.
+    // Quantize the accumulation directly for normalized attachments.
+    // A separate Half conversion would change low-alpha color samples.
+    if ((constants.sourceOptions & 32u) != 0)
+        return round(saturate(color) * 255.0) / 255.0;
     return color;
 }

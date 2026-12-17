@@ -9,6 +9,13 @@
 #define COLOR_OUTPUT SV_Target0
 #endif
 
+// The direct Float receiver has no Half stage to preserve the
+// signed-distance ramp. The area and derived kernels have separate
+// rounding rules and keep their existing conversion sites.
+#if !defined(PRIMITIVE_OUTPUT_TYPE) && !defined(primitive_color)
+#define EXACT_DISTANCE_ROUNDING
+#endif
+
 #ifndef PRIMITIVE_OUTPUT_TYPE
 #define PRIMITIVE_OUTPUT_TYPE float4
 #endif
@@ -20,7 +27,13 @@ struct FragmentInput
     [[vk::location(1)]] noperspective float4 color : COLOR0;
 #else
     [[vk::location(0)]] float2 position : TEXCOORD0;
+#ifdef IMAGE_PAINT
     [[vk::location(1)]] float4 color : COLOR0;
+#else
+    // All vertices of a solid primitive carry the same paint. Interpolating
+    // a nonfinite channel can change its classification before coverage.
+    [[vk::location(1)]] nointerpolation float4 color : COLOR0;
+#endif
 #endif
 #if defined(AFFINE_IMAGE_COORDINATES) || defined(AXIS_CENTER_COVERAGE) || defined(STROKE_COVERAGE) || defined(STROKE_TILE_COORDINATES) || defined(IMAGE_TILE_COORDINATES)
     float4 rasterPosition : SV_Position;
@@ -92,7 +105,17 @@ float roundHalf(float x) { return round_to_half_rte(x); }
 #else
 float roundHalf(float x) { return f16tof32(f32tof16(x)); }
 #endif
-float cubic(float t) { return roundHalf(roundHalf(t * t) * roundHalf(mad(t, -2.0, 3.0))); }
+#ifdef EXACT_DISTANCE_ROUNDING
+#include "half_rounding.hlsli"
+float distanceHalf(float x) { return round_to_half_rte(x); }
+#else
+float distanceHalf(float x) { return roundHalf(x); }
+#endif
+
+float cubic(float t)
+{
+    return distanceHalf(distanceHalf(t * t) * distanceHalf(mad(t, -2.0, 3.0)));
+}
 
 #include "primitive_distance.hlsli"
 
@@ -100,7 +123,8 @@ float cubic(float t) { return roundHalf(roundHalf(t * t) * roundHalf(mad(t, -2.0
 #include "primitive_tile_center.hlsli"
 #endif
 
-#if defined(COVERAGE_INVERSE) || defined(IMAGE_HARD_HALF_THRESHOLD) || defined(COLOR_HARD_HALF_THRESHOLD)
+#if defined(COVERAGE_DEPTH) || defined(COVERAGE_INVERSE) || defined(IMAGE_HARD_HALF_THRESHOLD) || defined(COLOR_HARD_HALF_THRESHOLD)
+#define EXACT_HARD_THRESHOLD
 #include "half_rounding.hlsli"
 #endif
 
@@ -132,6 +156,18 @@ PRIMITIVE_OUTPUT_TYPE primitive_color(FragmentInput input) : COLOR_OUTPUT
     float2 delta = input.rasterPosition.xy - float2(constants.axisCenterX, constants.axisCenterY);
     position = (constants.axisSwapped ? delta.yx : delta) * float2(constants.axisScaleU, constants.axisScaleV);
 #endif
+#if !defined(IMAGE_PAINT) && !defined(STROKE_COVERAGE) && !defined(STROKE_TILE_COORDINATES) && !defined(AXIS_CENTER_COVERAGE)
+#define RECTANGLE_EDGE_CENTERS
+    // Only a prepared rectangle has a negative first corner coordinate.
+    // Select the nearest center within half a pixel of its boundary sample.
+    if (constants.kind == 2 && constants.mode == 0 && constants.cornerRadius0 < 0.0)
+    {
+        float2 lower = float2(constants.cornerRadius0, constants.cornerRadius1);
+        float2 upper = float2(constants.mixWeight0, constants.mixWeight1);
+        float2 boundary = select(position < 0.0, lower, upper);
+        position = select(abs(position - boundary) < 0.5 * fwidth(position), boundary, position);
+    }
+#endif
     float d = primitiveDistance(constants.kind, position, constants.edges,
         float4(constants.cornerRadius0, constants.cornerRadius1,
                constants.mixWeight0, constants.mixWeight1));
@@ -158,18 +194,18 @@ PRIMITIVE_OUTPUT_TYPE primitive_color(FragmentInput input) : COLOR_OUTPUT
     if (constants.mode == 2)
     {
         // The distance ramp is rounded once before the two Half cubics.
-        float t = saturate(roundHalf(mad(-d, constants.distanceScale, 0.5)));
+        float t = saturate(distanceHalf(mad(-d, constants.distanceScale, 0.5)));
         coverage = cubic(cubic(t));
     }
 #if defined(INVERTED_COVERAGE) || defined(HARD_COVERAGE)
     else if (constants.mode == 1)
     {
-#if defined(COVERAGE_INVERSE) || defined(IMAGE_HARD_HALF_THRESHOLD) || defined(COLOR_HARD_HALF_THRESHOLD)
+#ifdef EXACT_HARD_THRESHOLD
         // The hard edge decision uses the rounded Half derivative and
         // threshold. Preserve both conversions in a Float32 shader interface.
         float a = round_to_half_rte(round_to_half_rte(fwidth(d)) * 0.5);
 #else
-        float a = roundHalf(roundHalf(fwidth(d)) * 0.5);
+        float a = distanceHalf(distanceHalf(fwidth(d)) * 0.5);
 #endif
         coverage = d < a ? 1.0 : 0.0;
     }
@@ -178,22 +214,25 @@ PRIMITIVE_OUTPUT_TYPE primitive_color(FragmentInput input) : COLOR_OUTPUT
     {
 #ifdef STROKE_COVERAGE
         float width = abs(ddx_fine(d)) + abs(ddy_fine(d));
-        float a = roundHalf(roundHalf(width) * 0.5);
+        float a = distanceHalf(distanceHalf(width) * 0.5);
 #else
-        float a = roundHalf(roundHalf(fwidth(d)) * 0.5);
+        float a = distanceHalf(distanceHalf(fwidth(d)) * 0.5);
 #endif
         // Preserve the signed distance through division. Narrowing its
         // numerator early can move a filtered edge to the next UNORM code.
-        float t = saturate(roundHalf((a - d) / roundHalf(a + a)));
+        float t = saturate(distanceHalf((a - d) / distanceHalf(a + a)));
         coverage = cubic(t);
-#ifdef STROKE_COVERAGE
         // A constant-distance quad has no ramp. The boundary itself is outside.
+#ifdef STROKE_COVERAGE
         if (a == 0.0) coverage = d < 0.0 ? 1.0 : 0.0;
+#elif defined(RECTANGLE_EDGE_CENTERS)
+        if (constants.kind == 2 && constants.cornerRadius0 < 0.0 && a == 0.0)
+            coverage = d < 0.0 ? 1.0 : 0.0;
 #endif
     }
 #ifdef INVERTED_COVERAGE
-    coverage = roundHalf(1.0 - coverage);
+    coverage = distanceHalf(1.0 - coverage);
 #endif
-    return PRIMITIVE_OUTPUT_TYPE(roundHalf(input.color.r * coverage), roundHalf(input.color.g * coverage),
-                                 roundHalf(input.color.b * coverage), roundHalf(input.color.a * coverage));
+    return PRIMITIVE_OUTPUT_TYPE(distanceHalf(input.color.r * coverage), distanceHalf(input.color.g * coverage),
+                                 distanceHalf(input.color.b * coverage), distanceHalf(input.color.a * coverage));
 }

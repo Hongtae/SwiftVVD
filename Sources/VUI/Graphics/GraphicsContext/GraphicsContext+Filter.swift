@@ -109,11 +109,13 @@ extension GraphicsContext {
 
         public static func grayscale(_ amount: Double) -> Filter {
             let a = Float(amount)
-            let inverse = 1 - a
+            // Infinite amounts produce invalid sums on the diagonal and
+            // invalid products in the offsets. Their NaN sign varies by CPU.
+            let inverse: Float = a.isInfinite ? .nan : 1 - a
             let red = a * Float(0.2126)
             let green = a * Float(0.7152)
             let blue = a * Float(0.0722)
-            let offset = a * Float(0)
+            let offset: Float = a.isInfinite ? .nan : a * 0
             var cm = ColorMatrix.identity
             cm.r1 = inverse.addingProduct(a, 0.2126)
             cm.r2 = green
@@ -381,6 +383,9 @@ extension GraphicsContext {
                 options: chain.options,
                 normalized: !direct && !extendedColor && !drawingBackend.discardsColor,
                 layerInput: !colorOperations || combined.a5 != 0,
+                // A paint function and an existing texture have different
+                // inputs even when an alpha offset requires a layer.
+                layerFilter: colorOperations ? nil : chain,
                 isPremultiplied: chain.isPremultiplied,
                 preservesZeroAlphaColor: preservesZeroAlphaColor,
                 sourceBounds: combined.a5 == 0
@@ -406,8 +411,7 @@ extension GraphicsContext {
             ? deviceClipBoundingRect.intersectionBounds(style.clipBoundingRect) : style.clipBoundingRect
         guard let output = output.resolvingClips(style.clipValues,
             primitiveBounds: style.clipBoundingRect, solidFillCoverage: true,
-            rasterReceiver: style is RBDisplayList.ShadowStyle
-                ? drawingBackend.styleRasterReceiver : nil) else { return false }
+            rasterReceiver: drawingBackend.styleRasterReceiver) else { return false }
         // A prepared Layer filter can already have different radii per axis.
         // Preserve those operands while the command executor receives it.
         if let blur = style as? RBDisplayList.FilterStyle<RBFilter.GaussianBlur>,
@@ -818,6 +822,7 @@ extension GraphicsContext {
     @discardableResult
     func applyColorMatrixFilter(_ matrix: ColorMatrix, options: FilterOptions,
                                 normalized: Bool = false, layerInput: Bool = false,
+                                layerFilter: RBFilter.ColorMatrix? = nil,
                                 isPremultiplied: Bool = false,
                                 preservesZeroAlphaColor: Bool = false, sourceBounds: CGRect? = nil) -> Bool {
         let frame = CGRect(x: -contentOffset.x, y: -contentOffset.y,
@@ -829,7 +834,7 @@ extension GraphicsContext {
             scissor: sourceBounds.map { filterScissorRect(bounds: $0) },
             linearColor: options.contains(.linearColor), normalized: normalized,
             layerInput: layerInput, isPremultiplied: isPremultiplied,
-            preservesZeroAlphaColor: preservesZeroAlphaColor)
+            preservesZeroAlphaColor: preservesZeroAlphaColor, layerFilter: layerFilter)
     }
 
     func encodeColorMatrixFilter(renderPass: RenderCommandPass,

@@ -443,7 +443,23 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
                                 XCTAssertEqual(passes[index].colorAttachments.compactMap { $0.renderTarget?.pixelFormat },
                                                expected, key)
                             }
-                            let effects = commands.encoders.flatMap(\.drawFragmentConstantUpdates).compactMap { $0 }
+                            // Matrix and Effect packets both occupy 48 bytes. The
+                            // matrix runs in the color passes before the scalar
+                            // input. Only the final pass consumes that input.
+                            XCTAssertEqual(commands.encoders.count, commands.descriptors.count, key)
+                            let draws = commands.encoders.suffix(5)
+                            let matrices = draws.prefix(3).flatMap(\.drawFragmentConstantUpdates)
+                                .compactMap { $0 }.filter { data in
+                                    data.count == 48 && data.withUnsafeBytes {
+                                        $0.loadUnaligned(fromByteOffset: 40, as: UInt32.self) & 0xffff == 28
+                                    }
+                                }
+                            XCTAssertEqual(matrices.count, 1, key)
+                            XCTAssertEqual(matrices.first?.withUnsafeBytes {
+                                $0.loadUnaligned(fromByteOffset: 44, as: UInt32.self)
+                            }, 0, key)
+                            let final = try XCTUnwrap(draws.last)
+                            let effects = final.drawFragmentConstantUpdates.compactMap { $0 }
                                 .filter { $0.count == 48 }
                             XCTAssertEqual(effects.count, 1, key)
                             XCTAssertEqual(effects.first?.withUnsafeBytes {
@@ -498,7 +514,7 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
                                            (singleTask ? 2 : 3) + (replay ? 0 : 1) + clipPass, key)
                             let constants = commands.encoders.flatMap(\.drawFragmentConstantUpdates).compactMap { $0 }
                             let matrices = constants.filter { data in
-                                data.count == 44 && data.withUnsafeBytes {
+                                data.count == 48 && data.withUnsafeBytes {
                                     $0.loadUnaligned(fromByteOffset: 40, as: UInt32.self) == 0x88001c
                                 }
                             }
@@ -515,6 +531,9 @@ final class GraphicsContextLayerAdmissionTests: XCTestCase {
                                 }.count, 1, key)
                             }
                             if let matrix = matrices.first {
+                                XCTAssertEqual(matrix.withUnsafeBytes {
+                                    $0.loadUnaligned(fromByteOffset: 44, as: UInt32.self)
+                                }, 0, key)
                                 let words = matrix.withUnsafeBytes { bytes in
                                     (0..<20).map { bytes.loadUnaligned(fromByteOffset: $0 * 2, as: UInt16.self) }
                                 }

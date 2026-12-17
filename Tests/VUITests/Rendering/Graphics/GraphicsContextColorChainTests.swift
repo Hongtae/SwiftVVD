@@ -323,11 +323,14 @@ final class GraphicsContextColorChainTests: XCTestCase {
                            [.rgba8Unorm, .rg16Float, .rgba8Unorm], scene.name)
             let constants = commands.encoders.flatMap(\.drawFragmentConstantUpdates).compactMap { $0 }
             let matrices = constants.filter { data in
-                data.count == 44 && data.withUnsafeBytes {
+                data.count == 48 && data.withUnsafeBytes {
                     $0.loadUnaligned(fromByteOffset: 40, as: UInt32.self) == 0x88001c
                 }
             }
             XCTAssertEqual(matrices.count, 1, scene.name)
+            XCTAssertEqual(matrices.first?.withUnsafeBytes {
+                $0.loadUnaligned(fromByteOffset: 44, as: UInt32.self)
+            }, 0, scene.name)
         }
         let done = expectation(description: "Color chain readback")
         commands.addCompletedHandler { _ in done.fulfill() }

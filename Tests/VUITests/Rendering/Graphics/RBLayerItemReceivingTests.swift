@@ -47,8 +47,8 @@ final class RBLayerItemReceivingTests: XCTestCase {
     }
 
     private func resources(_ device: GraphicsDevice) throws -> RenderDeviceResources {
-        // Receiving uses these six real modules. Loading the complete catalog
-        // would also gate this component test on unrelated Path capabilities.
+        // Load only the receiving stages and their device-specific variants.
+        // The full catalog also depends on unrelated path capabilities.
         let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
             .appendingPathComponent("../../../../Sources/VUI/Resources/Shaders/SPIRV").standardized
         func function(_ name: String) throws -> VVD.ShaderFunction {
@@ -60,7 +60,14 @@ final class RBLayerItemReceivingTests: XCTestCase {
         let projective = try function("projective.vert")
         let color = try function("vertex_color.frag")
         let plane = try function("pass_plane.frag")
-        let point = try function("layer_image.rte16.p16c.frag")
+        var point = RBDefaultLibrary.ShaderFunctions(
+            vertexFunction: vertex,
+            fragmentFunction: try function("layer_image.rte16.p16c.frag"))
+        if device.features.contains(.colorAttachmentInput),
+           !device.features.isSuperset(of: [.float16Arithmetic, .float16InputOutput]) {
+            point.normalizedSourceOverFragmentFunction =
+                try function("layer_image_source_over.rte16.p16c.frag")
+        }
         let filtered = try function("layer_image_filtered.rte16.p16c.frag")
         let linear = try XCTUnwrap(device.makeSamplerState(descriptor: SamplerDescriptor(minFilter: .linear, magFilter: .linear)))
         let pixel = try XCTUnwrap(device.makeSamplerState(descriptor: SamplerDescriptor(
@@ -72,7 +79,7 @@ final class RBLayerItemReceivingTests: XCTestCase {
         return RenderDeviceResources(device: device, shaderFunctions: [
             .passPlane: .init(vertexFunction: vertex, fragmentFunction: plane),
             .projectiveImage: .init(vertexFunction: projective, fragmentFunction: color),
-            .layerImage: .init(vertexFunction: vertex, fragmentFunction: point),
+            .layerImage: point,
             .layerImageFiltered: .init(vertexFunction: vertex, fragmentFunction: filtered)
         ], bindingLayout1: .init(bindings: [.init(binding: 0, type: .textureSampler, arrayLength: 1)]),
             bindingLayout2: .init(bindings: []), defaultSampler: linear, pixelSampler: pixel,

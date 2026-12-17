@@ -41,6 +41,10 @@ half transferImageComponent(half input, bool toLinear)
 
 #ifdef QUADRATIC_IMAGE_SAMPLING
 #include "image_quadratic.hlsli"
+#else
+#define SRGB_TRANSPORT_SET 1
+#include "srgb8_transport.hlsli"
+#include "srgb8_sampling.hlsli"
 #endif
 
 #ifdef IMAGE_WIDE_SOURCE_OVER
@@ -54,19 +58,24 @@ half transferImageComponent(half input, bool toLinear)
 #ifdef IMAGE_TILE_PLANE
 #include "primitive_tile_center.hlsli"
 
-float2 tileCoordinate(float2 position)
+float2 tileValue(float2 position, int2 origin, int2 step, int2 exponent, bool transposed)
 {
     int2 center = (int2(position) & 31) * 2 + 1;
-    if ((constants.flags & (1u << 18)) != 0) center = center.yx;
-    int2 value = asint(constants.orientationX) + asint(constants.orientationY) * center;
-    int2 exponent = asint(constants.orientationOffset);
-    return imageCoordinate(float2(tileCenter(value.x, exponent.x), tileCenter(value.y, exponent.y)));
+    if (transposed) center = center.yx;
+    int2 value = origin + step * center;
+    return float2(tileCenter(value.x, exponent.x), tileCenter(value.y, exponent.y));
 }
 #endif
 
 IMAGE_COLOR_OUTPUT primitive_image(FragmentInput input, float4 position : SV_Position) : SV_Target0
 {
-    float2 distance = abs(input.textureCoordinate) - constants.edges;
+    float2 rectangle = input.textureCoordinate;
+#ifdef IMAGE_TILE_PLANE
+    if ((constants.flags & (1u << 19)) != 0)
+        rectangle = tileValue(position.xy, asint(constants.firstCaps), asint(constants.lastCaps),
+                              asint(constants.trailingOffset), (constants.flags & (1u << 20)) != 0);
+#endif
+    float2 distance = abs(rectangle) - constants.edges;
     float d = max(distance.x, distance.y);
     // Preserve the binary16 boundaries through driver optimization. The
     // distance and quotient still use Float32 before the ramp narrows.
@@ -92,11 +101,11 @@ IMAGE_COLOR_OUTPUT primitive_image(FragmentInput input, float4 position : SV_Pos
         ? mad(position.xy, constants.viewportToClip.xy, constants.viewportToClip.zw)
         : input.color.xy;
 #ifdef IMAGE_TILE_PLANE
-    float2 coordinate = (constants.flags & (1u << 17)) != 0
-        ? tileCoordinate(position.xy) : imageCoordinate(paintPosition);
-#else
-    float2 coordinate = imageCoordinate(paintPosition);
+    if ((constants.flags & (1u << 17)) != 0)
+        paintPosition = tileValue(position.xy, asint(constants.orientationX), asint(constants.orientationY),
+                                  asint(constants.orientationOffset), (constants.flags & (1u << 18)) != 0);
 #endif
+    float2 coordinate = imageCoordinate(paintPosition);
     half4 sampled;
 #ifdef QUADRATIC_IMAGE_SAMPLING
     uint imageWidth, imageHeight;
@@ -105,7 +114,13 @@ IMAGE_COLOR_OUTPUT primitive_image(FragmentInput input, float4 position : SV_Pos
     sampled = reconstructQuadraticImage(coordinate, size,
         float4(0.5, 0.5, size - 0.5), true, (constants.flags & 128u) != 0);
 #else
-    if ((constants.flags & 128u) != 0)
+    if ((constants.flags & 32u) != 0)
+    {
+        uint width, height;
+        imageTexture.GetDimensions(width, height);
+        sampled = half4(sampleSRGB8LinearPixel(coordinate * float2(width, height)));
+    }
+    else if ((constants.flags & 128u) != 0)
         sampled = half4(sampleRGBA8Linear(imageTexture, coordinate));
     else
         sampled = half4(sampleImage(coordinate));
@@ -114,7 +129,7 @@ IMAGE_COLOR_OUTPUT primitive_image(FragmentInput input, float4 position : SV_Pos
     {
         float alpha = halfValue(halfValue(sampled.a * constants.tint.a) * coverage);
         if ((constants.flags & 4) != 0) alpha = halfValue(1.0 - alpha);
-        return alpha.xxxx;
+        return IMAGE_COLOR_OUTPUT(alpha.xxxx);
     }
     if (constants.usesImageAlpha == 0 && (constants.flags & 8) != 0)
     {
@@ -147,7 +162,7 @@ IMAGE_COLOR_OUTPUT primitive_image(FragmentInput input, float4 position : SV_Pos
         case 27: result = compose_plus_lighter(src, dst); break;
         default: result = src + dst * (half(1.0) - src.a); break;
     }
-    return float4(lerp(dst, result, half(coverage)));
+    return lerp(dst, result, half(coverage));
 #elif defined(IMAGE_WIDE_SOURCE_OVER)
     return normalizedImageSourceOverWide(float4(color * half(coverage)), destinationInput.SubpassLoad());
 #else

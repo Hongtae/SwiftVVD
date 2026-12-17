@@ -89,6 +89,9 @@ final class GraphicsContextSolidColorTests: XCTestCase {
     }
 
     private func checkDirectTargetSelectionAndReplay(_ device: GraphicsDeviceContext) throws {
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         let output = ProcessInfo.processInfo.environment["VUI_SOLID_PLANE_CAPTURE"].map { URL(fileURLWithPath: $0) }
         if let output { try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true) }
         for name in cases {
@@ -106,7 +109,9 @@ final class GraphicsContextSolidColorTests: XCTestCase {
             let contents = try XCTUnwrap(recording.recording).moveContents()
             for density: CGFloat in [1, 2] {
                 let label = "\(name)-\(Int(density))"
-                let direct = !["multiply", "destination-in", "plus-lighter", "source-atop", "blur"].contains(name)
+                // Destination reads are available on the target attachment.
+                // Only the blur in this set needs a separate source.
+                let direct = name != "blur"
                 var scratch: Texture?
                 let pixels = try render(device, density: density) { context in
                     backdrop(context)
@@ -122,9 +127,6 @@ final class GraphicsContextSolidColorTests: XCTestCase {
                     if direct {
                         XCTAssertTrue((target as AnyObject) === (context.backdrop as AnyObject),
                             "Prepared drawing must use the current target: \(label)")
-                    } else if name != "blur" {
-                        XCTAssertFalse((target as AnyObject) === (context.backdrop as AnyObject),
-                            "Destination-dependent blending must switch targets: \(label)")
                     }
                 }
                 if let scratch {
@@ -143,6 +145,8 @@ final class GraphicsContextSolidColorTests: XCTestCase {
                     XCTAssertEqual(Array(pixels[index..<index + 4]), expected, label)
                 }
                 let composite: [String: [UInt8]] = [
+                    "multiply": [12, 143, 48, 207],
+                    "destination-in": [20, 40, 80, 80],
                     "plus-lighter": [32, 223, 128, 255],
                     "source-atop": [12, 104, 48, 128]
                 ]

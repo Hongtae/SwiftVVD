@@ -6,5 +6,6 @@
 //
 
 #define INVERTED_COVERAGE
+#define COLOR_HARD_HALF_THRESHOLD
 #define primitive_color primitive_color_inverse
 #include "primitive_color.rte16.p16c.frag.hlsl"

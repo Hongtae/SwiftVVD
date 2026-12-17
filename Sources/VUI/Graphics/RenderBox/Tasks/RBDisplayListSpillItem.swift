@@ -97,7 +97,7 @@ extension RBDisplayList {
                 context.pointee.bounds.intersect(bounds)
                 return true
             }
-            precondition((blend == .normal || blend.function == 0 && !masked) && pass.outputAttachment == 2)
+            precondition((blend == .normal || blend.isPublicColorBlend) && pass.outputAttachment == 2)
             if let filter {
                 guard let params = state.params else {
                     preconditionFailure("An inline filter requires receiving parameters.")
@@ -119,10 +119,18 @@ extension RBDisplayList {
             guard let scissor = pass.scissor else { return true }
             let rectangle = RBBounds(origin: bounds.origin &+ offset, size: bounds.size).rect.cgRect
             let blendBits = blend.function << 16 | (masked ? 1 << 14 : 0)
-            return pass.append(shader: masked ? .layerSpillMasked : .layerSpill,
+            let factors = blend.colorBlendState(partialCoverage: masked)
+            let shader: _Shader
+            if factors == nil {
+                shader = masked ? .layerSpillBlendMasked : .layerSpillBlend
+            } else {
+                shader = masked ? .layerSpillMasked : .layerSpill
+            }
+            let constants = factors == nil ? withUnsafeBytes(of: blend.function) { Data($0) } : nil
+            return pass.append(shader: shader,
                 vertices: pass.planeVertices(rectangle, transform: pass.pixelToClip,
                                              color: SIMD4(repeating: Float(alpha))),
-                blend: blend.colorBlendState(partialCoverage: masked)!, state: SIMD2(35, blendBits),
+                blend: factors ?? .opaque, constants: constants, state: SIMD2(35, blendBits),
                 bounds: rectangle, scissor: scissor,
                 read: masked ? 7 : blend.function == 0 ? 4 : 6, write: 2)
         }

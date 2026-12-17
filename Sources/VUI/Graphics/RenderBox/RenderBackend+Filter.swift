@@ -62,7 +62,8 @@ extension RenderBackend {
                                 scissor: ScissorRect?, linearColor: Bool,
                                 normalized: Bool, layerInput: Bool,
                                 isPremultiplied: Bool,
-                                preservesZeroAlphaColor: Bool) -> Bool {
+                                preservesZeroAlphaColor: Bool,
+                                layerFilter: RBFilter.ColorMatrix? = nil) -> Bool {
         // The next composition samples the full texture, including pixels
         // outside a bounded filter's selected input domain.
         guard let pass = beginRenderPass(viewport: viewport,
@@ -76,7 +77,8 @@ extension RenderBackend {
             blendState: .opaque, color: .white, linearColor: linearColor,
             normalized: normalized, layerInput: layerInput,
             isPremultiplied: isPremultiplied,
-            preservesZeroAlphaColor: preservesZeroAlphaColor)
+            preservesZeroAlphaColor: preservesZeroAlphaColor,
+            layerFilter: layerFilter)
         pass.end()
         guard encoded else { return false }
         renderTargets.switchSourceToComposited()
@@ -123,14 +125,24 @@ extension RenderBackend {
                                  preservesZeroAlphaColor: Bool = false,
                                  halfAlphaTransform: Bool = false,
                                  destinationIsClear: Bool = false,
+                                 layerFilter: RBFilter.ColorMatrix? = nil,
                                  sampler: SamplerState? = nil) -> Bool {
         let vertices = Self.textureQuad(texture, source: textureFrame, color: color.float4,
                                         destination: (frame, viewTransform))
+        if linearColor, normalized, layerInput,
+           let layerFilter, layerFilter.canRenderPrepared {
+            // Sampled layer pixels are encoded. The filter selects the
+            // operation space independently of the texture format.
+            return encodeFilterQuad(renderPass: renderPass, shader: .filterLayerColorMatrix,
+                                    vertices: vertices, texture: texture, blendState: blendState,
+                                    sampler: sampler, usesColorInfo: true,
+                                    constants: layerFilter.globals(in: .sRGB))
+        }
         let shader: _Shader = normalized
             ? (linearColor ? .filterColorMatrixLinearNormalized : .filterColorMatrixNormalized)
             : (linearColor ? .filterColorMatrixLinear : .filterColorMatrix)
         let needsStraightInput = linearColor || (!isPremultiplied && colorMatrix.filterUsesUnpremultipliedInput)
-        let roundOutput = halfAlphaTransform && !linearColor && !normalized &&
+        let roundOutput = !linearColor && !normalized &&
             Self.roundsRGBA8FilterOutput(format: renderPass.colorFormat, sampleCount: renderPass.sampleCount,
                                          blendState: blendState, destinationIsClear: destinationIsClear)
         let inputFlags: UInt32 = (layerInput ? 1 | (needsStraightInput ? 2 : 0) : 0)
@@ -177,6 +189,10 @@ extension RenderBackend {
         }
         bindings.setTexture(texture, binding: 0)
         renderPass.encoder.setResource(bindings, index: 0)
+        if shader == .filterLayerColorMatrix {
+            guard let transfer = deviceResources.imageTransferBindings else { return false }
+            renderPass.encoder.setResource(transfer, index: 1)
+        }
         withUnsafeBytes(of: constants) {
             renderPass.encoder.pushConstant(stages: .fragment, offset: 0, data: $0)
         }

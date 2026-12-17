@@ -131,8 +131,10 @@ BLEND_VALUE4 compose_hue(BLEND_VALUE4 src, BLEND_VALUE4 dst)
     BLEND_VALUE4 outside = BLEND_ROUND(mad(src, BLEND_ROUND(BLEND_VALUE(1.0) - dst.a),
         BLEND_ROUND(dst * BLEND_ROUND(BLEND_VALUE(1.0) - src.a))));
     BLEND_VALUE alphaProduct = BLEND_ROUND(src.a * dst.a);
-    BLEND_VALUE3 sourceColor = BLEND_ROUND(src.rgb / max(src.a, BLEND_VALUE(0.005001068115234375)));
-    BLEND_VALUE3 destinationColor = BLEND_ROUND(dst.rgb / max(dst.a, BLEND_VALUE(0.005001068115234375)));
+    // Narrow the quotients, not the reciprocal. An intermediate Half
+    // reciprocal can merge adjacent channels before saturation is set.
+    BLEND_VALUE3 sourceColor = BLEND_ROUND(BLEND_VALUE3(float3(src.rgb) / max(float(src.a), 0.005001068115234375)));
+    BLEND_VALUE3 destinationColor = BLEND_ROUND(BLEND_VALUE3(float3(dst.rgb) / max(float(dst.a), 0.005001068115234375)));
     BLEND_VALUE3 color = setLuminance(setSaturation(sourceColor, saturation(destinationColor)),
         luminance(destinationColor));
     return BLEND_VALUE4(BLEND_ROUND(mad(color, alphaProduct, outside.rgb)), BLEND_ROUND(outside.a + alphaProduct));

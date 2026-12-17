@@ -178,13 +178,23 @@ extension GraphicsContext {
 
         let hasUniformScale = abs(pixelTransform.a) + abs(pixelTransform.b) ==
             abs(pixelTransform.c) + abs(pixelTransform.d)
+        // Filter color texels in the decoded domain. The transfer into
+        // the destination color space occurs after interpolation.
+        let linearSRGB8 = RenderBackend.usesSRGB8LinearFiltering(
+            source.gpuTexture, interpolation: image.image.interpolation)
         let linearRGBA8 = RenderBackend.usesRGBA8LinearFiltering(
             source.gpuTexture, interpolation: image.image.interpolation)
         var tilePlanes: [RBPrimitiveRaster.ImageTilePlane]?
         let collapsedStretch = mapping.mode == 0 && !hasCenter
-        if clipOpacity == nil, mapping.mode == 1 || collapsedStretch, image.image.interpolation == .low,
+        if clipOpacity == nil, mapping.mode == 1 || mapping.mode == 2 || collapsedStretch,
+           image.image.interpolation == .low,
            isAxisAligned, !softwareCompositing {
-            if mapping.mode == 1, hasUniformScale, image.image.scale == 1 {
+            if mapping.mode == 2, vertices.count != 4, linearRGBA8 {
+                // Clipped strips preserve the original mesh. Evaluate each
+                // visible triangle before wrapping the paint coordinates.
+                rasterPaintPlanes = RBPrimitiveRaster.imagePaintPlanes(
+                    for: vertices, in: rasterViewport ?? viewport, origin: paintOrigin)
+            } else if mapping.mode == 1, hasUniformScale, image.image.scale == 1 {
                 rasterPaintPlanes = RBPrimitiveRaster.imagePaintPlanes(
                     for: vertices, in: rasterViewport ?? viewport, origin: paintOrigin)
             } else if linearRGBA8, authored.allSatisfy({ abs($0.position.0) <= 1 && abs($0.position.1) <= 1 }) {
@@ -196,7 +206,8 @@ extension GraphicsContext {
         let prepared = source
         guard prepared.gpuTexture != nil || deviceResources.device.features.contains(.nullResourceBindings),
               let sourceColorSpace = prepared.colorSpace,
-              let transferBindings = deviceResources.imageTransferBindings,
+              let transferBindings = quadraticSampling ? deviceResources.imageTransferBindings
+                                                       : deviceResources.colorTransportBindings,
               let state = drawingBackend.pipeline(for: renderPass,
                                                   shader: shader,
                                                   blendState: compositing == .normal ? .premultipliedAlphaBlend : .opaque),
@@ -241,10 +252,22 @@ extension GraphicsContext {
         let conversion: UInt32 = sourceColorSpace == renderTargets.colorSpace ? 0
             : (8 | (renderTargets.colorSpace == .linearSRGB ? 16 : 0))
         let tileFlags: UInt32 = tilePlanes.map { (1 << 17) | ($0[0].transposed ? 1 << 18 : 0) } ?? 0
-        let flags: UInt32 = tileFlags | (style.isAntialiased ? 1 : 0)
+        // At a shared corner the two lanes of the distance derivative can
+        // coincide. Evaluate both edge distances from the same snapped
+        // strip before taking the maximum. Plain images do not use caps.
+        var coverageFlags: UInt32 = 0
+        if mapping.mode == 3, lowering.kind == 2, style.isAntialiased,
+           image.image.interpolation == .low, !softwareCompositing,
+           let plane = RBPrimitiveRaster.coverageTilePlane(for: vertices, in: rasterViewport ?? viewport) {
+            mapping.firstCaps = unsafeBitCast(plane.origin, to: SIMD2<Float>.self)
+            mapping.lastCaps = unsafeBitCast(plane.step, to: SIMD2<Float>.self)
+            mapping.trailingOffset = unsafeBitCast(plane.exponent, to: SIMD2<Float>.self)
+            coverageFlags = (1 << 19) | (plane.transposed ? 1 << 20 : 0)
+        }
+        let flags: UInt32 = tileFlags | coverageFlags | (style.isAntialiased ? 1 : 0)
             | (clipOpacity != nil ? 2 : 0) | (inverse ? 4 : 0)
             | conversion
-            | (linearRGBA8 ? 128 : 0)
+            | (linearSRGB8 ? 32 : 0) | (linearRGBA8 ? 128 : 0)
             | (compositing.map { UInt32($0.rawValue) << 8 } ?? 0)
             | (evaluatesPaintPlane || rasterPaintPlanes != nil ? 1 << 16 : 0)
         let constants = (tint.float4, lowering.edges.x, lowering.edges.y,

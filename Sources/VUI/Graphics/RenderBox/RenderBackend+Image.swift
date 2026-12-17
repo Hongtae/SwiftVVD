@@ -10,10 +10,21 @@ import Synchronization
 import VVD
 
 extension RenderBackend {
+    private static func isSingleLevelImage(_ texture: Texture) -> Bool {
+        texture.type == .type2D && texture.mipmapCount == 1 &&
+            texture.arrayLength == 1 && texture.sampleCount == 1
+    }
+
     static func isSingleLevelRGBA8(_ texture: Texture?) -> Bool {
         guard let texture else { return false }
-        return texture.pixelFormat == .rgba8Unorm && texture.type == .type2D &&
-            texture.mipmapCount == 1 && texture.arrayLength == 1 && texture.sampleCount == 1
+        return texture.pixelFormat == .rgba8Unorm && isSingleLevelImage(texture)
+    }
+
+    static func usesSRGB8LinearFiltering(_ texture: Texture?,
+                                         interpolation: Image.Interpolation) -> Bool {
+        guard let texture, interpolation != .none else { return false }
+        return (texture.pixelFormat == .rgba8Unorm_srgb || texture.pixelFormat == .bgra8Unorm_srgb)
+            && isSingleLevelImage(texture)
     }
 
     static func usesRGBA8LinearFiltering(_ texture: Texture?,

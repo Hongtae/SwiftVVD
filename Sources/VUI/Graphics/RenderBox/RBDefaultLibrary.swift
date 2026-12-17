@@ -20,6 +20,7 @@ final class RBDefaultLibrary: Sendable {
         var unorm8FragmentFunction: VVD.ShaderFunction? = nil
         var layerUnorm8FragmentFunction: VVD.ShaderFunction? = nil
         var normalizedSourceOverFragmentFunction: VVD.ShaderFunction? = nil
+        var floatingSourceOverFragmentFunction: VVD.ShaderFunction? = nil
         var layerNormalizedSourceOverFragmentFunction: VVD.ShaderFunction? = nil
     }
 
@@ -31,7 +32,7 @@ final class RBDefaultLibrary: Sendable {
     }
 
     init(device: GraphicsDevice) throws {
-        let loadShader = { (name: String) throws -> VVD.ShaderFunction in
+        let loadModule = { (name: String) throws -> VVD.ShaderModule in
             if let url = Bundle.module.url(forResource: name,
                                            withExtension: "spv",
                                            subdirectory: "SPIRV") {
@@ -40,10 +41,7 @@ final class RBDefaultLibrary: Sendable {
                     if let shader = VVD.SPIRVModule(data: d, name: name), shader.validate() {
                         Log.debug("GraphicsPipeline Shader loaded: \(shader)")
                         if let module = device.makeShaderModule(from: shader) {
-                            if let entry = module.functionNames.first,
-                               let fn = module.makeFunction(name: entry.name, stage: entry.stage) {
-                                return fn
-                            }
+                            return module
                         }
                     } else {
                         throw LoadError(message: "Failed to load shader: \(name)")
@@ -54,6 +52,15 @@ final class RBDefaultLibrary: Sendable {
                 }
             }
             throw LoadError(message: "Unable to load shader: \(name)")
+        }
+
+        func loadShader(_ name: String) throws -> VVD.ShaderFunction {
+            let module = try loadModule(name)
+            guard let entry = module.functionNames.first,
+                  let function = module.makeFunction(name: entry.name, stage: entry.stage) else {
+                throw LoadError(message: "Unable to load shader: \(name)")
+            }
+            return function
         }
 
         let vertexFunction = try loadShader("default_vertex.vert")
@@ -162,13 +169,21 @@ final class RBDefaultLibrary: Sendable {
         shaderFunctions[.vertexColor] = try loadFragmentFunction("vertex_color.frag")
         shaderFunctions[.passPlane] = try loadFragmentFunction(primitiveOutputUsesFloat16
             ? "pass_plane.16.frag" : "pass_plane.frag")
-        let supportsProgrammableSourceOver = !primitiveOutputUsesFloat16 &&
-            device.features.contains(.colorAttachmentInput)
-        if supportsProgrammableSourceOver {
-            // The clear-store shader also blends over populated pixels.
-            // Keep the Half output when the device supports it.
-            shaderFunctions[.passPlane]?.clearStoreFragmentFunction = try loadShader("pass_plane_clear_store.frag")
-            shaderFunctions[.passPlaneSourceOver] = try loadFragmentFunction("pass_plane_source_over.frag")
+        shaderFunctions[.passPlane]?.unorm8FragmentFunction = try loadShader("pass_plane_unorm8.frag")
+        let readsColor = device.features.contains(.colorAttachmentInput)
+        let supportsWideSourceOver = readsColor && !primitiveOutputUsesFloat16
+        if supportsWideSourceOver {
+            // Threshold inputs can request this function directly. Other
+            // planes select it by the format and blend of the active target.
+            let plane = try loadFragmentFunction("pass_plane_source_over.frag")
+            shaderFunctions[.passPlaneSourceOver] = plane
+            shaderFunctions[.passPlane]?.normalizedSourceOverFragmentFunction = plane.fragmentFunction
+            // These paints write the coverage accumulator and a separate
+            // color output. Read the layer only when it is the destination.
+            shaderFunctions[.pathImageTask]?.layerNormalizedSourceOverFragmentFunction =
+                try loadShader("path_image_task_layer_source_over.rte16.frag")
+            shaderFunctions[.pathGradientTask]?.layerNormalizedSourceOverFragmentFunction =
+                try loadShader("path_gradient_task_layer_source_over.frag")
             for (shader, name): (_Shader, String) in [
                 (.pathColorTask, "path_color_task"),
                 (.pathEvenOddColorTask, "path_even_odd_color_task")
@@ -183,6 +198,8 @@ final class RBDefaultLibrary: Sendable {
         shaderFunctions[.solidColor] = ShaderFunctions(
             vertexFunction: try loadShader("solid_color.vert"),
             fragmentFunction: try loadShader("solid_color.frag"))
+        shaderFunctions[.solidColor]?.unorm8FragmentFunction =
+            try loadShader("solid_color_unorm8.frag")
         shaderFunctions[.linearGradient] = try loadFragmentFunction("draw_linear_gradient.frag")
         shaderFunctions[.radialGradient] = try loadFragmentFunction("draw_radial_gradient.frag")
         shaderFunctions[.radial2Gradient] = try loadFragmentFunction("draw_radial2_gradient.frag")
@@ -202,6 +219,8 @@ final class RBDefaultLibrary: Sendable {
                 vertexFunction: primitiveGradientVertex,
                 fragmentFunction: try loadShader(primitiveOutputUsesFloat16 ? halfName : name))
         }
+        shaderFunctions[.primitiveLinearGradient]?.unorm8FragmentFunction =
+            try loadShader("primitive_linear_gradient_unorm8.frag")
 #if os(Windows) || os(Linux) || os(Android)
         for (shader, name) in [(_Shader.primitiveRadial2GradientRaster, "primitive_radial2_gradient_raster"),
                                (.primitiveConicGradientRaster, "primitive_conic_gradient_raster")] {
@@ -212,7 +231,7 @@ final class RBDefaultLibrary: Sendable {
 #endif
         shaderFunctions[.planeColor] = try loadFragmentFunction(primitiveOutputUsesFloat16
             ? "plane_color.16.frag" : "plane_color.frag")
-        if supportsProgrammableSourceOver {
+        if supportsWideSourceOver {
             shaderFunctions[.planeColor]?.clearStoreFragmentFunction =
                 try loadShader("plane_color_clear_store.frag")
         }
@@ -234,6 +253,10 @@ final class RBDefaultLibrary: Sendable {
                 ? "path_blend_image_task_half.rte16.frag" : "path_blend_image_task.frag"))
         shaderFunctions[.primitiveColor] = try loadFragmentFunction(primitiveOutputUsesFloat16
             ? "primitive_color.16.rte16.p16c.frag" : "primitive_color.rte16.p16c.frag")
+        if !primitiveOutputUsesFloat16 {
+            shaderFunctions[.primitiveColor]?.unorm8FragmentFunction =
+                try loadShader("primitive_color_unorm8.rte16.p16c.frag")
+        }
         shaderFunctions[.primitiveColorHard] = try loadFragmentFunction(primitiveOutputUsesFloat16
             ? "primitive_color_hard.16.rte16.p16c.frag" : "primitive_color_hard.rte16.p16c.frag")
         shaderFunctions[.primitiveColorHardAxis] = try loadFragmentFunction(primitiveOutputUsesFloat16
@@ -294,15 +317,40 @@ final class RBDefaultLibrary: Sendable {
         }
         shaderFunctions[.primitiveGroup] = try loadFragmentFunction(primitiveOutputUsesFloat16
             ? "primitive_group.16.frag" : "primitive_group.frag")
-        shaderFunctions[.image] = try loadFragmentFunction("draw_image.frag")
+        if readsColor {
+            shaderFunctions[.primitiveGroup]?.normalizedSourceOverFragmentFunction =
+                try loadShader("primitive_group_source_over.frag")
+            shaderFunctions[.primitiveGradientTask]?.normalizedSourceOverFragmentFunction =
+                try loadShader("primitive_gradient_task_source_over.rte16.p16c.frag")
+            // A clip can replace an integral scissor with coverage. Blend
+            // both forms of the fill identically even with native half output.
+            shaderFunctions[.primitiveColor]?.normalizedSourceOverFragmentFunction =
+                try loadShader("primitive_color_source_over.rte16.p16c.frag")
+            shaderFunctions[.primitiveMaskedColor]?.normalizedSourceOverFragmentFunction =
+                try loadShader("primitive_masked_color_source_over.rte16.p16c.frag")
+        }
+        // Quantize only a single-sample UNORM8 replacement. Blending and
+        // floating-point targets still consume the original Half result.
+        let image = try loadModule("draw_image.frag")
+        let normalized = ShaderFunctionConstantValue(type: .uint,
+            data: withUnsafeBytes(of: UInt32(1)) { Data($0) }, index: 0, size: MemoryLayout<UInt32>.size)
+        guard let entry = image.functionNames.first,
+              let sample = image.makeFunction(name: entry.name, stage: entry.stage),
+              let store = image.makeFunction(name: entry.name, stage: entry.stage,
+                                             constantValues: [normalized]) else {
+            throw LoadError(message: "Unable to load shader: draw_image.frag")
+        }
+        shaderFunctions[.image] = ShaderFunctions(vertexFunction: vertexFunction,
+                                                   fragmentFunction: sample,
+                                                   unorm8FragmentFunction: store)
         shaderFunctions[.imageQuadratic] = try loadFragmentFunction("draw_image_quadratic.wout.frag")
         shaderFunctions[.imageAlpha] = try loadFragmentFunction("draw_image_alpha.frag")
         shaderFunctions[.imagePrimitive] = try loadFragmentFunction("primitive_image.rte16.wout.frag")
         shaderFunctions[.imagePrimitive]?.unorm8FragmentFunction =
             try loadShader("primitive_image_unorm8.rte16.frag")
-        if supportsProgrammableSourceOver {
-            shaderFunctions[.primitiveMaskedColor]?.normalizedSourceOverFragmentFunction =
-                try loadShader("primitive_masked_color_source_over.rte16.p16c.frag")
+        shaderFunctions[.taskImage]?.unorm8FragmentFunction =
+            try loadShader("task_image_unorm8.rte16.p16c.frag")
+        if supportsWideSourceOver {
             shaderFunctions[.taskImage]?.layerClearStoreFragmentFunction =
                 try loadShader("task_image_layer_clear_store.rte16.frag")
             shaderFunctions[.taskImage]?.normalizedSourceOverFragmentFunction =
@@ -335,7 +383,9 @@ final class RBDefaultLibrary: Sendable {
         shaderFunctions[.filterColorMatrix] = try loadFragmentFunction("filter_color_matrix.wout.frag")
         shaderFunctions[.filterColorMatrixLinear] = try loadFragmentFunction("filter_color_matrix_linear.wout.frag")
         shaderFunctions[.filterColorMatrixNormalized] = try loadFragmentFunction("filter_color_matrix_normalized.frag")
+        shaderFunctions[.filterLayerColorMatrix] = try loadFragmentFunction("filter_layer_color_matrix.rte16.frag")
         shaderFunctions[.filterColorMatrixLinearNormalized] = try loadFragmentFunction("filter_color_matrix_linear_normalized.frag")
+        shaderFunctions[.applyMaskUnorm8] = try loadFragmentFunction("apply_mask_unorm8.frag")
         shaderFunctions[.applyMaskHalf] = try loadFragmentFunction("apply_mask_half.frag")
         shaderFunctions[.filterAlphaThreshold] = try loadFragmentFunction("filter_alpha_threshold.p16c.frag")
         shaderFunctions[.filterBlur] = try loadFragmentFunction("filter_blur.frag")
@@ -355,7 +405,7 @@ final class RBDefaultLibrary: Sendable {
             try loadFragmentFunction("filter_resolve_linear.frag")
         shaderFunctions[.layerPlane] = try loadFragmentFunction(
             "layer_plane.frag")
-        if device.features.contains(.colorAttachmentInput) {
+        if readsColor {
             shaderFunctions[.layerPlane]?.clearStoreFragmentFunction =
                 try loadShader("layer_plane_clear_store.frag")
         }
@@ -363,13 +413,28 @@ final class RBDefaultLibrary: Sendable {
             "layer_threshold.p16c.frag")
         shaderFunctions[.layerSpill] = try loadFragmentFunction(primitiveOutputUsesFloat16
             ? "layer_spill.16.frag" : "layer_spill.frag")
-
+        if supportsWideSourceOver {
+            // A stored layer can return through a textured image or an
+            // inline spill. Both paths composite after applying opacity.
+            shaderFunctions[.layerImage]?.normalizedSourceOverFragmentFunction =
+                try loadShader("layer_image_source_over.rte16.p16c.frag")
+            shaderFunctions[.layerSpill]?.normalizedSourceOverFragmentFunction =
+                try loadShader("layer_spill_source_over.frag")
+            // A wide fragment output changes the precision of a blend
+            // into a floating attachment even for exact Half inputs.
+            shaderFunctions[.primitiveColor]?.floatingSourceOverFragmentFunction =
+                try loadShader("primitive_color_float_source_over.rte16.p16c.frag")
+            shaderFunctions[.layerSpill]?.floatingSourceOverFragmentFunction =
+                try loadShader("layer_spill_float_source_over.frag")
+        }
+        shaderFunctions[.layerSpillBlend] = try loadFragmentFunction("layer_spill_blend.rte16.frag")
+        shaderFunctions[.layerSpillBlendMasked] = try loadFragmentFunction("layer_spill_blend_masked.rte16.frag")
         shaderFunctions[.layerSpillMasked] = try loadFragmentFunction(primitiveOutputUsesFloat16
             ? "layer_spill_masked.16.frag" : "layer_spill_masked.frag")
 
         // Color output is part of the pipeline identity. Coverage-only
         // functions keep attachment one regardless of the current layer.
-        if supportsProgrammableSourceOver {
+        if supportsWideSourceOver {
             shaderFunctions[.primitiveEllipseLayer] = ShaderFunctions(
                 vertexFunction: vertexFunction, fragmentFunction: nil,
                 layerFragmentFunction: try loadShader("primitive_ellipse_layer.frag"))
@@ -418,9 +483,11 @@ final class RBDefaultLibrary: Sendable {
                 primitiveOutputUsesFloat16 ? halfName : name)
         }
 
-        if device.features.contains(.colorAttachmentInput) {
+        if readsColor {
             shaderFunctions[.primitiveMaskedColor]?.layerClearStoreFragmentFunction =
                 try loadShader("primitive_masked_color_layer_clear_store.rte16.p16c.frag")
+            shaderFunctions[.taskColorMatrix]?.unorm8FragmentFunction =
+                try loadShader("task_color_matrix_unorm8.rte16.frag")
             shaderFunctions[.taskColorMatrix]?.layerUnorm8FragmentFunction =
                 try loadShader("task_color_matrix_layer_unorm8.rte16.frag")
         }
@@ -442,6 +509,8 @@ final class RBDefaultLibrary: Sendable {
 
         // load blend functions
         shaderFunctions[.blendNormal] = try loadFragmentFunction("blend_normal.frag")
+        shaderFunctions[.blendNormal]?.unorm8FragmentFunction =
+            try loadShader("blend_normal_unorm8.frag")
         shaderFunctions[.blendNormalExtended] = try loadFragmentFunction("blend_normal_extended.frag")
         shaderFunctions[.blendNormalNormalized] = try loadFragmentFunction("blend_normal_normalized.frag")
         shaderFunctions[.blendNormalZeroAlpha] = try loadFragmentFunction("blend_normal_zero_alpha.frag")
@@ -464,6 +533,8 @@ final class RBDefaultLibrary: Sendable {
         shaderFunctions[.blendLuminosity] = try loadFragmentFunction("blend_luminosity.frag")
         shaderFunctions[.blendClear] = try loadFragmentFunction("blend_clear.frag")
         shaderFunctions[.blendCopy] = try loadFragmentFunction("blend_copy.frag")
+        shaderFunctions[.blendCopy]?.unorm8FragmentFunction =
+            try loadShader("blend_copy_unorm8.frag")
         shaderFunctions[.blendSourceIn] = try loadFragmentFunction("blend_source_in.frag")
         shaderFunctions[.blendSourceOut] = try loadFragmentFunction("blend_source_out.frag")
         shaderFunctions[.blendSourceAtop] = try loadFragmentFunction("blend_source_atop.wout.frag")

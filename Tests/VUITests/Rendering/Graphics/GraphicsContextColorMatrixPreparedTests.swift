@@ -78,7 +78,13 @@ final class GraphicsContextColorMatrixPreparedTests: XCTestCase {
         var matrices: [Data] = []
         for encoder in commands.encoders {
             for (data, bindings) in zip(encoder.drawFragmentConstantUpdates, encoder.drawBindings) {
-                if let data, data.count == 44 {
+                // Five Half4 values precede the draw state and pass space.
+                // Other fragment programs can also write 48 bytes.
+                guard let data, data.count == 48 else { continue }
+                let state = data.withUnsafeBytes {
+                    $0.loadUnaligned(fromByteOffset: 40, as: UInt32.self)
+                }
+                if state & 0xffff == 28 {
                     matrices.append(data)
                     XCTAssertEqual(bindings[0], table)
                 }
@@ -89,6 +95,10 @@ final class GraphicsContextColorMatrixPreparedTests: XCTestCase {
             XCTAssertEqual(constants.prefix(expectedMatrix.count), expectedMatrix)
             let state = constants.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 40, as: UInt32.self) }
             XCTAssertEqual(state, input.state)
+            // The operation can be linear while the receiver is encoded.
+            XCTAssertEqual(constants.withUnsafeBytes {
+                $0.loadUnaligned(fromByteOffset: 44, as: UInt32.self)
+            }, 0)
         }
     }
 

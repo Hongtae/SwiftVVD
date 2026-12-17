@@ -45,10 +45,13 @@ extension RenderDeviceResources.RenderStateDescriptor {
     }
 
     private func fragment(_ functions: RBDefaultLibrary.ShaderFunctions) -> Fragment? {
+        // Both byte layouts expose logical RGBA values to fragment stages.
+        // The transfer function and the active attachment still matter.
+        let normalized = colorFormat == .rgba8Unorm || colorFormat == .bgra8Unorm
         let sourceOver = sampleCount == 1 && blendState == .premultipliedAlphaBlend
         let opaque = sampleCount == 1 && blendState == .opaque
         if colorOutput == 2 {
-            if layerFormat == .rgba8Unorm {
+            if layerFormat == .rgba8Unorm || layerFormat == .bgra8Unorm {
                 if sourceOver {
                     if let over = functions.layerNormalizedSourceOverFragmentFunction {
                         return Fragment(function: over, readsTarget: true)
@@ -64,16 +67,24 @@ extension RenderDeviceResources.RenderStateDescriptor {
             return Fragment(function: layer)
         }
 
-        if sourceOver, colorFormat == .rgba8Unorm,
+        if sourceOver, colorFormat == .rgba16Float,
+           let over = functions.floatingSourceOverFragmentFunction {
+            return Fragment(function: over, readsTarget: true)
+        }
+        if sourceOver, normalized,
            let over = functions.normalizedSourceOverFragmentFunction {
             return Fragment(function: over, readsTarget: true)
         }
-        if opaque, colorFormat == .rgba8Unorm || colorFormat == .bgra8Unorm,
+        // A solid replacement has the same value for every covered sample.
+        // Round the source at the store, before a multisample resolve.
+        if blendState == .opaque, sampleCount == 1 || shader == .solidColor,
+           normalized,
            let store = functions.unorm8FragmentFunction {
             return Fragment(function: store)
         }
         let storeFormat = shader == .layerPlane ? layerFormat : colorFormat
-        if sourceOver, storeFormat == .rgba8Unorm, let clear = functions.clearStoreFragmentFunction {
+        if sourceOver, storeFormat == .rgba8Unorm || storeFormat == .bgra8Unorm,
+           let clear = functions.clearStoreFragmentFunction {
             return Fragment(function: clear)
         }
         // A stencil-only pipeline has no fragment stage.
@@ -82,7 +93,8 @@ extension RenderDeviceResources.RenderStateDescriptor {
 
     private func attachments(orderedPathAccumulation: Bool, readsTarget: Bool)
         -> [RenderPipelineColorAttachmentDescriptor] {
-        let spill = shader == .layerSpill || shader == .layerSpillMasked
+        let spill = shader == .layerSpill || shader == .layerSpillMasked ||
+            shader == .layerSpillBlend || shader == .layerSpillBlendMasked
         let writesLayer = colorOutput == 2 || shader == .layerPlane
         let needsPass = hasPassAttachments || shader == .passPlane || shader == .layerPlane ||
             shader == .layerThreshold || spill

@@ -6,7 +6,7 @@
 //
 
 #include "color_transfer.hlsli"
-#include "half_rounding.hlsli"
+#include "gradient_color.hlsli"
 
 struct FragmentInput
 {
@@ -113,19 +113,6 @@ float primitiveGradientCoverage(FragmentInput input)
 #define PRIMITIVE_GRADIENT_OUTPUT_TYPE float4
 #endif
 #endif
-
-// Gradient interpolation rounds each intermediate to binary16 nearest-even.
-// Implicit packing can instead round toward zero and change the later
-// perceptual conversion, especially where its color terms cancel.
-float halfColor(float value) { return round_to_half_rte(value); }
-float3 halfColor(float3 value)
-{
-    return float3(halfColor(value.x), halfColor(value.y), halfColor(value.z));
-}
-float4 halfColor(float4 value)
-{
-    return float4(halfColor(value.xyz), halfColor(value.w));
-}
 
 float halfFraction(float value)
 {

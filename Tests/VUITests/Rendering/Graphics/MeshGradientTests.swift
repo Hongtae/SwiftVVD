@@ -445,9 +445,7 @@ final class MeshGradientTests: XCTestCase {
     }
 
     func testMetalRendererLowersRetainedLinearPaintWithBoundsAndOpacity() throws {
-        guard let deviceContext = makeGraphicsDeviceContext(api: .metal) else {
-            throw XCTSkip("Metal graphics device unavailable")
-        }
+        let deviceContext = try makeGraphicsTestDeviceContext()
         let colors: [VUI.Color] = [
             .init(.sRGB, red: 1, green: 0, blue: 0),
             .init(.sRGB, red: 0, green: 0, blue: 1),
@@ -496,9 +494,7 @@ final class MeshGradientTests: XCTestCase {
     }
 
     func testRetainedMeshFillUsesShapeBoundsAndKeepsRoundedClip() throws {
-        guard let device = makeGraphicsDeviceContext(api: .metal) else {
-            throw XCTSkip("Metal graphics device unavailable")
-        }
+        let device = try makeGraphicsTestDeviceContext()
         let frame = CGRect(x: 6, y: 12, width: 52, height: 40)
         let path = RoundedRectangle(cornerRadius: 8).path(in: frame)
         let mesh = MeshGradient(
@@ -562,9 +558,7 @@ final class MeshGradientTests: XCTestCase {
     }
 
     func testMetalRendererProducesObservedDeviceAndInvalidLocationPixels() throws {
-        guard let deviceContext = makeGraphicsDeviceContext(api: .metal) else {
-            throw XCTSkip("Metal graphics device unavailable")
-        }
+        let deviceContext = try makeGraphicsTestDeviceContext()
         let resolved: [VUI.Color.Resolved] = [
             .init(colorSpace: .sRGB, red: 1, green: 0, blue: 0),
             .init(colorSpace: .sRGB, red: 0, green: 1, blue: 0),
@@ -694,6 +688,13 @@ final class MeshGradientTests: XCTestCase {
             ),
             deviceContext: deviceContext
         )
+        // Four samples of opaque white over clear yield five coverage
+        // levels. Encode the half-covered pixels with ties to even.
+        let levels: Set<UInt8> = [0, 64, 128, 191, 255]
+        let alpha = Set(stride(from: 3, to: curvedPixels.bytes.count, by: 4).map {
+            curvedPixels.bytes[$0]
+        })
+        XCTAssertTrue(alpha.isSubset(of: levels), "Unexpected mesh coverage: \(alpha)")
         let curved = curvedPixels.coverage(alphaThreshold: 128)
         XCTAssertEqual(curved.count, 1_072, accuracy: 96)
         XCTAssertEqual(curved.minX, 6, accuracy: 5)

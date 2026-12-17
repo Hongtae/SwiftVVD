@@ -91,10 +91,7 @@ final class GraphicsContextFilterGeometryTests: XCTestCase {
     }
 
     private func makeDeviceContext() throws -> GraphicsDeviceContext {
-        guard let context = makeGraphicsDeviceContext() else {
-            throw XCTSkip("Graphics device unavailable")
-        }
-        return context
+        try makeGraphicsTestDeviceContext()
     }
 
     private func makeContext(_ deviceContext: GraphicsDeviceContext) throws -> GraphicsContext {
@@ -303,8 +300,10 @@ final class GraphicsContextFilterGeometryTests: XCTestCase {
         matrix.g3 = 0.75
         matrix.b5 = -0.0
         matrix.a4 = 0.375
-        // The final word disables rasterized-layer input conversion.
-        let constants = withUnsafeBytes(of: matrix) { Array($0) } + [0, 0, 0, 0]
+        // The source is not a rasterized layer. This single-sample RGBA8
+        // replacement still requests rounding at the attachment store.
+        XCTAssertEqual(context.sourceTexture.pixelFormat, .rgba8Unorm)
+        let constants = withUnsafeBytes(of: matrix) { Array($0) } + [128, 0, 0, 0]
         XCTAssertEqual(constants.count, 84)
         for transform in transforms {
             context.viewTransform = transform
@@ -633,7 +632,11 @@ private extension GraphicsContext {
         self.bindingSet1.setTexture(texture, binding: 0)
         encoder.setResource(self.bindingSet1, index: 0)
 
-        let constants = withUnsafeBytes(of: colorMatrix) { Array($0) } + [0, 0, 0, 0]
+        let replace = renderPass.colorFormat == .rgba8Unorm && renderPass.sampleCount == 1 &&
+            blendState == .opaque
+        let flags: UInt32 = replace ? 128 : 0
+        let constants = withUnsafeBytes(of: colorMatrix) { Array($0) } +
+            withUnsafeBytes(of: flags) { Array($0) }
         encoder.pushConstant(stages: .fragment, offset: 0, data: constants)
         encoder.setCullMode(.none)
         encoder.setVertexBuffer(

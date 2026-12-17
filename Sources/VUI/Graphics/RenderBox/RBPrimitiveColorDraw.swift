@@ -16,23 +16,19 @@ struct RBPrimitiveColorDraw {
     let constants: Data
     let rasterViewport: CGRect?
     let hasInnerMesh: Bool
+    let usesClippedStrip: Bool
     private let isRectangleStroke: Bool
     let bounds: CGRect
 
     init(lowering: RBCoverage.Primitive.Lowering, color: SIMD4<Float>,
          transform matrix: CGAffineTransform, viewport: CGRect,
          inverted: Bool = false, coversMesh: Bool = false,
-         separateCoverageAlpha: Bool = false, rasterViewport: CGRect? = nil) {
+         separateCoverageAlpha: Bool = false, rasterViewport: CGRect? = nil,
+         clipCoverage: Bool = false) {
         // Float words keep the uniform layout portable without requiring
         // native 16-bit storage support from the graphics device.
         let hardCoverage = lowering.mode == 1 && !inverted
         let smoothStrokeCoverage = lowering.mode == 0 && lowering.strokeRadius > 0 && !inverted
-        let constants: (Float, Float, Float, Float, Float, Float, Float, UInt32, UInt32, Float) = (
-            lowering.edges.x, lowering.edges.y,
-            lowering.cornerRadii.x, lowering.cornerRadii.y,
-            lowering.cornerRadii.z, lowering.cornerRadii.w,
-            lowering.distanceScale, coversMesh ? 1 : lowering.kind, lowering.mode,
-            lowering.strokeRadius)
         // The plane payload contains only its transform and paint. Geometry
         // alpha belongs to the distance-coverage payload, not to plane paint.
         let alpha = coversMesh || lowering.kind == 1 ? 1 : lowering.alpha
@@ -58,7 +54,6 @@ struct RBPrimitiveColorDraw {
             axisX = (Float(lowering.frame.size.width * matrix.a), Float(lowering.frame.size.width * matrix.b))
             axisY = (Float(lowering.frame.size.height * matrix.c), Float(lowering.frame.size.height * matrix.d))
         }
-        self.rasterViewport = rasterViewport
         let makeVertex = { (x: Float, y: Float, u: Float, v: Float) in
             let position = (origin.0.addingProduct(y, axisY.0).addingProduct(x, axisX.0),
                             origin.1.addingProduct(y, axisY.1).addingProduct(x, axisX.1))
@@ -90,22 +85,52 @@ struct RBPrimitiveColorDraw {
                            -halfWidth + bottomLeft, 0.5 - bottomLeft),
             ]
         }
-        self.vertices = vertices
+        if clipCoverage, !coversMesh, rasterViewport == nil,
+           let clipped = RBPrimitiveRaster.guardClippedEllipse(vertices, for: lowering, in: viewport) {
+            self.vertices = clipped.vertices
+            self.rasterViewport = clipped.viewport
+            usesClippedStrip = true
+        } else {
+            self.vertices = vertices
+            self.rasterViewport = rasterViewport
+            usesClippedStrip = false
+        }
         self.isRectangleStroke = lowering.kind == 2 && lowering.strokeRadius > 0 && !coversMesh
         self.shader = inverted ? .primitiveColorInverse :
             hardCoverage ? .primitiveColorHard :
             smoothStrokeCoverage ? .primitiveColorStroke : .primitiveColor
-        var payload = withUnsafeBytes(of: constants) { bytes in
-            Data(hardCoverage || smoothStrokeCoverage || separateCoverageAlpha
-                 ? bytes : UnsafeRawBufferPointer(rebasing: bytes.prefix(36)))
-        }
-        if separateCoverageAlpha {
-            withUnsafeBytes(of: alpha) { payload.append(contentsOf: $0) }
-        }
-        self.constants = payload
+        let corners = coversMesh ? lowering.cornerRadii : RBPrimitiveRaster.cornerParameters(
+            lowering, vertices: vertices, halfWidth: halfWidth, viewport: rasterViewport ?? viewport)
+        self.constants = Self.coverageParameters(
+            edges: lowering.edges, corners: corners, distanceScale: lowering.distanceScale,
+            kind: coversMesh ? 1 : lowering.kind, mode: lowering.mode,
+            strokeRadius: hardCoverage || smoothStrokeCoverage || separateCoverageAlpha
+                ? lowering.strokeRadius : nil,
+            coverageAlpha: separateCoverageAlpha ? alpha : nil)
         self.hasInnerMesh = !lowering.extraIndices.isEmpty
         self.bounds = CGRect(x: Int(lowering.drawBounds.origin.x), y: Int(lowering.drawBounds.origin.y),
                              width: Int(lowering.drawBounds.size.x), height: Int(lowering.drawBounds.size.y))
+    }
+
+    // The primitive shader returns the vertex color immediately for a
+    // plane. Keep the full coverage payload before the optional depth word.
+    static let planeCoverage = coverageParameters(
+        edges: .zero, corners: .zero, distanceScale: 0, kind: 1,
+        mode: 1, strokeRadius: 0, coverageAlpha: nil)
+
+    private static func coverageParameters(
+        edges: SIMD2<Float>, corners: SIMD4<Float>, distanceScale: Float,
+        kind: UInt32, mode: UInt32, strokeRadius: Float?, coverageAlpha: Float?
+    ) -> Data {
+        let constants = (edges.x, edges.y, corners.x, corners.y, corners.z, corners.w,
+                         distanceScale, kind, mode, strokeRadius ?? 0)
+        var payload = withUnsafeBytes(of: constants) { bytes in
+            Data(bytes.prefix(strokeRadius == nil ? 36 : 40))
+        }
+        if let coverageAlpha {
+            withUnsafeBytes(of: coverageAlpha) { payload.append(contentsOf: $0) }
+        }
+        return payload
     }
 
     func axisCoverage(in viewport: CGRect) -> RBPrimitiveRaster.AxisCoverage? {
@@ -144,7 +169,10 @@ struct RBPrimitiveColorDraw {
         } else {
             appendCoverageCoordinates(to: &constants, shader: shader, viewport: pass.viewport)
         }
-        if clipsInverseRectangle, !hasInnerMesh, rasterViewport == nil,
+        if usesClippedStrip {
+            if vertices.isEmpty { return true }
+            indexDraws = [(frame.device.indexRegions[0], vertices.count)]
+        } else if clipsInverseRectangle, !hasInnerMesh, rasterViewport == nil,
            let clipped = RBPrimitiveRaster.guardClippedQuad(vertices, in: pass.viewport) {
             // Keep the hard-mask interpolants through guard clipping.
             // The original scissor continues to bound the inverse draw.

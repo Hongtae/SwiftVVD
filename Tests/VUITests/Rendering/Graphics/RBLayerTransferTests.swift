@@ -110,6 +110,27 @@ final class RBLayerTransferTests: XCTestCase {
             }
         }
         functions[.taskThreshold]?.layerFragmentFunction = try function("layer_threshold.p16c.frag")
+        // Keep the primitive and both matrix stores in this bounded catalog.
+        // The wide output path also receives a layer through a texture or a spill.
+        if device.features.contains(.colorAttachmentInput) {
+            functions[.primitiveColor]?.normalizedSourceOverFragmentFunction =
+                try function("primitive_color_source_over.rte16.p16c.frag")
+            functions[.taskColorMatrix]?.unorm8FragmentFunction =
+                try function("task_color_matrix_unorm8.rte16.frag")
+            functions[.taskColorMatrix]?.layerUnorm8FragmentFunction =
+                try function("task_color_matrix_layer_unorm8.rte16.frag")
+            if !halfOutput {
+                functions[.primitiveEllipseLayer] = .init(
+                    vertexFunction: vertex, fragmentFunction: nil,
+                    layerFragmentFunction: try function("primitive_ellipse_layer.frag"))
+                functions[.passPlane]?.normalizedSourceOverFragmentFunction =
+                    try function("pass_plane_source_over.frag")
+                functions[.layerImage]?.normalizedSourceOverFragmentFunction =
+                    try function("layer_image_source_over.rte16.p16c.frag")
+                functions[.layerSpill]?.normalizedSourceOverFragmentFunction =
+                    try function("layer_spill_source_over.frag")
+            }
+        }
         let sampler = try XCTUnwrap(device.makeSamplerState(descriptor: SamplerDescriptor(
             minFilter: .linear, magFilter: .linear)))
         let nearest = try XCTUnwrap(device.makeSamplerState(descriptor: SamplerDescriptor()))
@@ -886,9 +907,11 @@ final class RBLayerTransferTests: XCTestCase {
                     for format in [PixelFormat.rgba8Unorm, .bgra8Unorm] {
                         let ordinary = try renderConsumer(scene: scene, inline: false, packed: false,
                             format: format, device: device, resources: resources)
+                        if scene == 10 { checkFilteredEllipse(ordinary) }
                         for packed in [false, true] {
                             let inline = try renderConsumer(scene: scene, inline: true, packed: packed,
                                 format: format, device: device, resources: resources)
+                            if scene == 10 { checkFilteredEllipse(inline) }
                             let delta = zip(inline, ordinary).map { abs(Int($0) - Int($1)) }.max()!
                             XCTAssertLessThanOrEqual(delta, 1, "scene \(scene), \(format), packed \(packed), half \(halfOutput)")
                             XCTAssertGreaterThan(Set(inline).count, 4)
@@ -901,6 +924,26 @@ final class RBLayerTransferTests: XCTestCase {
                     }
                 }
             }
+        }
+    }
+
+    private func checkFilteredEllipse(_ pixels: [UInt8],
+                                      file: StaticString = #filePath, line: UInt = #line) {
+        // Both routes can lose the same small edge contribution before
+        // the alpha offset. Check the final color independently of the route.
+        let samples: [(Int, Int, [UInt8])] = [
+            (7, 7, [61, 58, 111, 255]),
+            (24, 19, [61, 58, 111, 255]),
+            (11, 6, [144, 67, 144, 255]),
+            (6, 21, [116, 65, 139, 255]),
+            (13, 25, [145, 65, 58, 255])
+        ]
+        for (x, y, expected) in samples {
+            let start = (y * 32 + x) * 4
+            let actual = pixels[start..<(start + 4)]
+            let delta = zip(actual, expected).map { abs(Int($0) - Int($1)) }.max()!
+            XCTAssertLessThanOrEqual(delta, 1, "(\(x), \(y)) \(Array(actual))",
+                                     file: file, line: line)
         }
     }
 

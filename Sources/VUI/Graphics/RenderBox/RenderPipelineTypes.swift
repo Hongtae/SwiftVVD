@@ -109,6 +109,8 @@ enum _Shader {
     case filterColorMatrixLinear
     case filterColorMatrixNormalized
     case filterColorMatrixLinearNormalized
+    case filterLayerColorMatrix
+    case applyMaskUnorm8
     case applyMaskHalf
     case filterAlphaThreshold
     case filterBlur
@@ -131,6 +133,8 @@ enum _Shader {
     case layerThreshold
     case layerSpill
     case layerSpillMasked
+    case layerSpillBlend
+    case layerSpillBlendMasked
 
     case blendNormal
     case blendNormalExtended
@@ -198,7 +202,7 @@ extension _Shader {
              .taskBlur, .taskBlurResample, .imageLevel, .textureCopy, .taskColorMatrix, .taskResolveAlpha,
              .taskThreshold, .taskThresholdNeighbors, .textureThreshold, .textureThresholdMasked,
              .imageCoverageMask, .tiledImagePrimitive, .tiledImageCapsule, .passPlane, .passPlaneSourceOver,
-             .layerPlane, .layerThreshold, .layerSpill, .layerSpillMasked,
+             .layerPlane, .layerThreshold, .layerSpill, .layerSpillMasked, .layerSpillBlend, .layerSpillBlendMasked,
              .strokeLines, .strokeJoins, .strokeLinesSmooth, .strokeJoinsSmooth, .pathExterior:
             return .triangleStrip
         default:
@@ -239,12 +243,17 @@ extension _Shader {
         let colorOffset = projected ? MemoryLayout<_ProjectiveVertex>.offset(of: \.color)!
                                     : MemoryLayout<_Vertex>.offset(of: \.color)!
         let stride = projected ? MemoryLayout<_ProjectiveVertex>.stride : MemoryLayout<_Vertex>.stride
+        let position = VertexAttributeDescriptor(format: projected ? .float4 : .float2,
+                                                 offset: 0, bufferIndex: 0, location: 0)
+        let texcoord = VertexAttributeDescriptor(format: .float2, offset: texcoordOffset,
+                                                 bufferIndex: 0, location: 1)
+        let color = VertexAttributeDescriptor(format: .float4, offset: colorOffset,
+                                              bufferIndex: 0, location: 2)
+        // The flat color vertex shader skips texture coordinates. Projected
+        // draws still use the shared vertex shader and its full input layout.
+        let solid = self == .solidColor && !projected
         return VertexDescriptor(
-            attributes: [
-                .init(format: projected ? .float4 : .float2, offset: 0, bufferIndex: 0, location: 0),
-                .init(format: .float2, offset: texcoordOffset, bufferIndex: 0, location: 1),
-                .init(format: .float4, offset: colorOffset, bufferIndex: 0, location: 2)
-            ],
+            attributes: solid ? [position, color] : [position, texcoord, color],
             layouts: [.init(stepRate: .vertex, stride: stride)])
     }
 }

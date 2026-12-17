@@ -12,7 +12,10 @@
 #ifndef SRGB_TRANSPORT_BINDING
 #define SRGB_TRANSPORT_BINDING 1
 #endif
-[[vk::binding(SRGB_TRANSPORT_BINDING, 0)]] ByteAddressBuffer srgbTransport;
+#ifndef SRGB_TRANSPORT_SET
+#define SRGB_TRANSPORT_SET 0
+#endif
+[[vk::binding(SRGB_TRANSPORT_BINDING, SRGB_TRANSPORT_SET)]] ByteAddressBuffer srgbTransport;
 
 uint srgb12Code(uint encoded)
 {

@@ -64,7 +64,8 @@ float4 task_blur(FragmentInput input, float4 position : SV_Position) : SV_Target
     {
         // The attachment consumes the accumulation directly. A separate Half
         // rounding here changes the following UNORM12 storage bucket.
-        return float4(srgb8Store(color.rgb), color.a);
+        // The sRGB transfer leaves the linear alpha byte untouched.
+        return float4(srgb8Store(color.rgb), round(saturate(color.a) * 255.0) / 255.0);
     }
     if ((constants.sourceOptions & 32u) != 0)
         return round(saturate(color) * 255.0) / 255.0;

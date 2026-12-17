@@ -56,7 +56,7 @@ struct ColorInfo { uint extendedRange; };
 [[vk::binding(1, 0)]] ConstantBuffer<ColorInfo> frameColorInfo;
 #endif
 
-half4 shadowOutput(float4 color)
+half4 matrixOutput(float4 color)
 {
 #if !defined(LINEAR_COLOR) && !defined(NORMALIZED_COLOR)
     if ((constants.inputFlags & 128u) != 0)
@@ -80,14 +80,14 @@ half4 filter_color_matrix(FragmentInput input) : SV_Target0
                 round_to_half_rte(constants.colorMatrixA[4]));
             float3 color = inverseRoundHalf3(float3(
                 constants.colorMatrixR[4], constants.colorMatrixG[4], constants.colorMatrixB[4]));
-            return shadowOutput(float4(inverseRoundHalf3(color * alpha), alpha));
+            return matrixOutput(float4(inverseRoundHalf3(color * alpha), alpha));
         }
         float4 paint = float4(constants.colorMatrixR[4], constants.colorMatrixG[4],
             constants.colorMatrixB[4], constants.colorMatrixA[3]);
         paint = matrixRoundHalf4(paint);
         paint.rgb = matrixRoundHalf3(paint.rgb * paint.a);
         float alpha = matrixRoundHalf(source.a);
-        return shadowOutput(matrixRoundHalf4(paint * alpha));
+        return matrixOutput(matrixRoundHalf4(paint * alpha));
     }
     bool premultiplied = (constants.inputFlags & 4) != 0;
     bool preservesPremultipliedInput = (constants.inputFlags & 8) != 0;
@@ -162,5 +162,11 @@ half4 filter_color_matrix(FragmentInput input) : SV_Target0
     if (frameColorInfo.extendedRange == 0)
         result = round(saturate(result) * 255.0) / 255.0;
 #endif
-    return result;
+#if !defined(LINEAR_COLOR) && !defined(NORMALIZED_COLOR)
+    // A replacement store converts the final Half fragment, including
+    // premultiplication. Blended draws leave conversion to the attachment.
+    if ((constants.inputFlags & 128u) != 0)
+        return matrixOutput(matrixRoundHalf4(result));
+#endif
+    return half4(result);
 }

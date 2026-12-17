@@ -456,7 +456,8 @@ extension GraphicsContext {
             case let .color(c):
                 shader = .solidColor
                 let color = solidShadingColor(c)
-                vertices = solidColorVertices(color, bounds: solidColorBounds)
+                vertices = solidColorVertices(color, bounds: solidColorBounds,
+                    opaqueTarget: blendState == .opaque ? renderPass.colorFormat : nil)
             case let .style(style):
                 Log.err("ShapeStyle:\(style) not supported.")
                 fatalError("ShapeStyle:\(style) should be resolved to GraphicsContext.Shading")
@@ -538,7 +539,16 @@ extension GraphicsContext {
         return result
     }
 
-    func solidColorVertices(_ color: Float4, bounds: CGRect?) -> [_Vertex] {
+    func solidColorVertices(_ color: Float4, bounds: CGRect?,
+                            opaqueTarget: PixelFormat? = nil) -> [_Vertex] {
+        var color = color
+        // A replacement stores the same paint at every covered sample.
+        // sRGB conversion affects only RGB. Choose the linear alpha byte
+        // before the multisample resolve, preserving the original RGB.
+        if (opaqueTarget == .bgra8Unorm_srgb || opaqueTarget == .rgba8Unorm_srgb),
+           color.3.isFinite, color.3 > 0, color.3 < 1 {
+            color.3 = (color.3 * 255).rounded(.toNearestOrEven) / 255
+        }
         let box = bounds ?? CGRect(x: -1, y: -1, width: 2, height: 2)
         let vertex = { (x: Scalar, y: Scalar) in
             _Vertex(position: Vector2(x, y).float2, texcoord: (0, 0), color: color)

@@ -24,7 +24,11 @@ struct Output {
 
 Output layer_spill(FragmentInput input) {
     Output output;
+#ifdef SPILL_ROUND_LAYER
+    float4 layer = SPILL_ROUND_LAYER(layerInput.SubpassLoad());
+#else
     float4 layer = f16tof32(f32tof16(layerInput.SubpassLoad()));
+#endif
     float4 color = f16tof32(f32tof16(layer * input.color));
 #ifdef SPILL_MASKED
     float coverage = f16tof32(f32tof16(clipInput.SubpassLoad().r));

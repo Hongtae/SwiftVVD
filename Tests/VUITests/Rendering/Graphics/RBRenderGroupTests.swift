@@ -21,8 +21,8 @@ final class RBRenderGroupTests: GraphicsDeviceTestCase {
     }
 
     private func resources(_ device: GraphicsDevice) throws -> RenderDeviceResources {
-        // These real pipelines need six modules. Loading unrelated Path or
-        // custom shaders would make their optional capabilities a test gate.
+        // Keep both store formats for each tested pipeline. Unrelated Path and
+        // custom shaders would make optional capabilities a test requirement.
         let root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
             .appendingPathComponent("../../../../Sources/VUI/Resources/Shaders/SPIRV").standardized
         func function(_ name: String) throws -> VVD.ShaderFunction {
@@ -34,8 +34,10 @@ final class RBRenderGroupTests: GraphicsDeviceTestCase {
         let projective = try function("projective.vert")
         let color = try function("vertex_color.frag")
         let plane = try function("pass_plane.frag")
+        let planeUnorm8 = try function("pass_plane_unorm8.frag")
         let blur = try function("task_blur.rte16.p16c.frag")
         let matrix = try function("task_color_matrix.rte16.frag")
+        let matrixUnorm8 = try function("task_color_matrix_unorm8.rte16.frag")
         let sampler = try XCTUnwrap(device.makeSamplerState(descriptor: SamplerDescriptor(minFilter: .linear, magFilter: .linear)))
         let pixel = try XCTUnwrap(device.makeSamplerState(descriptor: SamplerDescriptor(
             minFilter: .linear, magFilter: .linear, normalizedCoordinates: false)))
@@ -51,10 +53,14 @@ final class RBRenderGroupTests: GraphicsDeviceTestCase {
         }
         tables.flush()
         return RenderDeviceResources(device: device, shaderFunctions: [
-            .passPlane: .init(vertexFunction: vertex, fragmentFunction: plane),
+            .passPlane: .init(vertexFunction: vertex,
+                          fragmentFunction: plane,
+                          unorm8FragmentFunction: planeUnorm8),
             .projectiveImage: .init(vertexFunction: projective, fragmentFunction: color),
             .taskBlur: .init(vertexFunction: vertex, fragmentFunction: blur),
-            .taskColorMatrix: .init(vertexFunction: vertex, fragmentFunction: matrix)
+            .taskColorMatrix: .init(vertexFunction: vertex,
+                                fragmentFunction: matrix,
+                                unorm8FragmentFunction: matrixUnorm8)
         ], bindingLayout1: .init(bindings: [.init(binding: 0, type: .textureSampler, arrayLength: 1)]),
             bindingLayout2: .init(bindings: []), defaultSampler: sampler, pixelSampler: pixel,
             nearestSampler: sampler, defaultMaskTexture: texture, gradientNoiseBuffer: buffer, colorTransferBuffer: tables)
@@ -344,6 +350,34 @@ final class RBRenderGroupTests: GraphicsDeviceTestCase {
             XCTAssertFalse(state.addTexture(params: params, factory: { texture }, renderable: .init(
                 layer: task.layer, options: task.options, bounds: task.outputBounds, origin: .zero)))
             XCTAssertTrue(commands.descriptors.isEmpty)
+        }
+    }
+
+    func testPlaneStoresRoundAtEveryByteBoundary() throws {
+        // Check the nearest Half on each side of a byte transition. The
+        // floating attachment must preserve the exact submitted components.
+        let inputs = (0..<255).map { index -> SIMD4<Float16> in
+            let midpoint = Float16((Float(index) + 0.5) / 255)
+            return SIMD4(midpoint.nextDown, midpoint, midpoint.nextUp, 1)
+        }
+        for format in [PixelFormat.rgba8Unorm, .bgra8Unorm, .rgba16Float] {
+            let result = try withPass(format: format) { _, _, pass, _, _ in
+                for (index, value) in inputs.enumerated() {
+                    let bounds = RBBounds(origin: SIMD2(Int32(index % 80), Int32(index / 80)),
+                                          size: SIMD2(1, 1))
+                    XCTAssertTrue(pass.fill(SIMD4<Float>(value), bounds: bounds))
+                }
+            }
+            let expected: [UInt8]
+            if format == .rgba16Float {
+                expected = inputs.withUnsafeBytes { Array($0) }
+            } else {
+                let order = format == .bgra8Unorm ? [2, 1, 0, 3] : [0, 1, 2, 3]
+                expected = inputs.flatMap { value in
+                    order.map { UInt8((Float(value[$0]) * 255).rounded(.toNearestOrEven)) }
+                }
+            }
+            XCTAssertEqual(Array(result.prefix(expected.count)), expected, "\(format)")
         }
     }
 

@@ -20,6 +20,6 @@ half4 draw_image_quadratic(FragmentInput input) : SV_Target0
 {
     uint width, height;
     imageTexture.GetDimensions(width, height);
-    return reconstructQuadraticImage(input.textureCoordinate, float2(width, height), constants.samplingBounds,
-                                     false, (constants.samplingFlags & 128u) != 0) * half4(input.color);
+    return reconstructQuadraticPixels(input.textureCoordinate, float2(width, height), constants.samplingBounds,
+                                      (constants.samplingFlags & 128u) != 0) * half4(input.color);
 }

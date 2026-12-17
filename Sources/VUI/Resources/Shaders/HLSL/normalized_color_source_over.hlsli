@@ -10,12 +10,6 @@
 
 #include "half_rounding.hlsli"
 
-float4 roundColorHalf(float4 v)
-{
-    return float4(round_to_half_rte(v.r), round_to_half_rte(v.g),
-                  round_to_half_rte(v.b), round_to_half_rte(v.a));
-}
-
 // Fixed-function source-over with a Half output rounds the destination and
 // the inverse source alpha before the multiply-add, then rounds the sum.
 float4 normalizedColorSourceOver(float4 color, float4 inputColor)

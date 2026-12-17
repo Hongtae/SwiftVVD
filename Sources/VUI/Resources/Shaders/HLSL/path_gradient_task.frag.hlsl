@@ -34,20 +34,20 @@ GradientOutput path_gradient_task(GradientInput input) {
     if (((paint.state >> 6) & 3) == 0) {
         coverage = previous.y;
     } else if (((paint.state >> 6) & 31) == 17) {
-        float part = h(frac(winding));
-        float whole = h(winding - part);
-        coverage = uint(whole) & 1 ? h(1 - part) : part;
+        float part = halfColor(frac(winding));
+        float whole = halfColor(winding - part);
+        coverage = uint(whole) & 1 ? halfColor(1 - part) : part;
     } else coverage = saturate(winding);
     float4 color = gradientColor(gradientValue(input.coordinate, (fill >> 3) & 15), fill);
     uint2 pixel = uint2(input.position.xy) & 31u;
     uint noise = noiseSamples[pixel.y * 32 + pixel.x];
-    float3 n = h(float3((noise >> 16) & 255, (noise >> 8) & 255, noise & 255) / 255.0);
-    float3 offset = h(mad(n, f16tof32(0x2004), f16tof32(0x9c04)));
-    color.rgb = h(mad(offset, color.a, color.rgb));
+    float3 n = halfColor(float3((noise >> 16) & 255, (noise >> 8) & 255, noise & 255) / 255.0);
+    float3 offset = halfColor(mad(n, f16tof32(0x2004), f16tof32(0x9c04)));
+    color.rgb = halfColor(mad(offset, color.a, color.rgb));
     GradientOutput result;
 #ifdef GRADIENT_BLEND
     if (paint.flags & 1) {
-        coverage = h(coverage * previous.x);
+        coverage = halfColor(coverage * previous.x);
     }
     BLEND_VALUE4 source = BLEND_VALUE4(color);
     if (paint.flags & 4) {
@@ -58,7 +58,7 @@ GradientOutput path_gradient_task(GradientInput input) {
         result.color = BLEND_ROUND(source * BLEND_VALUE(coverage));
     }
 #else
-    result.color = h(color * coverage);
+    result.color = halfColor(color * coverage);
 #endif
     result.coverage = 0;
     return result;

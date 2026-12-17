@@ -76,7 +76,7 @@ extension RenderBackend {
         }
         let draw = RBPrimitiveColorDraw(lowering: lowering, color: primitive.color,
             transform: matrix, viewport: viewport, inverted: primitive.inverted,
-            coversMesh: coversMesh, rasterViewport: rasterViewport)
+            coversMesh: coversMesh, rasterViewport: rasterViewport, clipCoverage: requiresClipCoverage)
         let clipsInverseRectangle = requiresClipCoverage && primitive.inverted && !coversMesh &&
             lowering.kind == 2 && lowering.mode == 1
         return draw.encode(in: renderPass, backend: self, blendState: blendState,

@@ -36,6 +36,13 @@ extension RBRenderPass {
             self.depth = depth
         }
 
+        // Evaluate corners from the same rounded axes and origin as the
+        // encoded plane. Converting the far edge separately can change
+        // interpolated positions at a discontinuity in a sampled effect.
+        func position(_ u: Float, _ v: Float) -> SIMD2<Float> {
+            SIMD2(tx.addingProduct(u, width), ty.addingProduct(v, height))
+        }
+
         // The two trailing words belong to the coverage operand. Keep the
         // next command-specific payload at byte 36, including for solid paints.
         func data(coverage: SIMD2<UInt32> = .zero) -> Data {
@@ -46,7 +53,7 @@ extension RBRenderPass {
 
     func resolveSRGBAlpha() -> Bool {
         precondition(outputAttachment == 0)
-        guard let bindings = deviceResources.alphaTransferBindings else { return false }
+        guard let bindings = deviceResources.colorTransportBindings else { return false }
         guard let scissor else { return true }
         var firstBank: UInt32 = [.rgba8Unorm_srgb, .bgra8Unorm_srgb].contains(colorFormat) ? 0 : 1
         if colorFormat == .rgba16Float { firstBank = colorSpace == .sRGB ? 2 : 3 }

@@ -75,16 +75,19 @@ extension RenderBackend {
         if !hasMask && clip == nil {
             return true
         }
-        // Fixed-function blending can round a Half product differently.
-        // Preserve the shader multiplication before a later alpha amplification.
-        if hasMask, mask.pixelFormat == .r16Float,
-           texture === renderTargets.source, texture.pixelFormat == .rgba16Float {
+        // Keep the mask at its original precision through multiplication.
+        // A normalized attachment can quantize a blend factor before applying it.
+        let normalized = texture.pixelFormat == .rgba8Unorm &&
+            viewport == CGRect(x: 0, y: 0, width: texture.width, height: texture.height) &&
+            mask.dimensions == texture.dimensions
+        if hasMask, mask.pixelFormat == .r16Float, texture === renderTargets.source,
+           texture.pixelFormat == .rgba16Float || normalized {
             guard let pass = beginRenderPass(viewport: viewport,
                 renderTarget: renderTargets.composited, loadAction: .dontCare,
                 clearColor: .clear, useStencil: false, useMSAA: false) else { return false }
             let encoded = encodeBlendTexturesCommand(renderPass: pass,
                 source: texture, backdrop: mask, textureFrame: viewport,
-                shader: .applyMaskHalf, color: BackendColor.white.float4)
+                shader: normalized ? .applyMaskUnorm8 : .applyMaskHalf, color: BackendColor.white.float4)
             pass.end()
             guard encoded else { return false }
             renderTargets.switchSourceToComposited()
@@ -309,7 +312,7 @@ extension RenderBackend {
             ty: 1 + 2 * viewport.minY / viewport.height)
         let draw = RBPrimitiveColorDraw(lowering: lowering,
             color: SIMD4(repeating: Float(Float16(clip.alpha))),
-            transform: transform.concatenating(toClip), viewport: viewport)
+            transform: transform.concatenating(toClip), viewport: viewport, clipCoverage: true)
         let blend = clip.mode == 1 ? Self.maskIntersectionBlendState(inverse: true) : .opaque
         return draw.encode(in: pass, backend: self, blendState: blend) ? texture : nil
     }

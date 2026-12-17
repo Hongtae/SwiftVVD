@@ -32,4 +32,10 @@ float round_to_half_rte(float value) {
     return asfloat(sign | asuint(result));
 }
 
+float4 roundColorHalf(float4 v)
+{
+    return float4(round_to_half_rte(v.r), round_to_half_rte(v.g),
+                  round_to_half_rte(v.b), round_to_half_rte(v.a));
+}
+
 #endif
