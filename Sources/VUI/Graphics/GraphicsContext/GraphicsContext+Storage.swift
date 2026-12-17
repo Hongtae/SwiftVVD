@@ -53,14 +53,14 @@ extension GraphicsContext {
                                 colorSpace: .device, headroom: color.headroom)
                             return Shading(storage: .resolved(.gradient(resolved, geometry, options)))
                         }
-                        return fill.shading
+                        return fill.shading(in: colorSpace)
                     }
                     var gradient = value.resolve(in: context.environment)
                     if case .gradient = value {
                         gradient.colorSpace = .device
                     } else if gradient.stops.isEmpty {
                         // An empty provider does not invoke a paint setter.
-                        return fill.shading
+                        return fill.shading(in: colorSpace)
                     }
                     if gradient.stops.count <= 1, let color = gradient.constantColor {
                         setColor(color)
@@ -71,7 +71,7 @@ extension GraphicsContext {
                         fill.setGradient(gradient, geometry: geometry, options: options)
                         _fillStyle = nil
                     }
-                    return fill.shading
+                    return fill.shading(in: colorSpace)
                 case let .resolved(.gradient(gradient, geometry, options)):
                     if let color = gradient.constantColor {
                         setColor(color)
@@ -93,7 +93,7 @@ extension GraphicsContext {
                     fill.contents = shading.resolve(in: context.storage, levels: 1)
                     _fillStyle = nil
                 }
-                return fill.shading
+                return fill.shading(in: colorSpace)
             }
 
             func setColor(_ color: Color, in environment: EnvironmentValues) {
@@ -180,13 +180,14 @@ extension GraphicsContext {
         } else {
             shared = Storage.Shared(
                 list: state.pointee.list,
-                environment: original.environmentOverride ?? original.shared._environment
+                environment: original.shared._environment
             )
         }
-        // Overrides and shape distance are local to the current storage.
-        // A detached copy starts with fresh defaults for those fields.
+        // The override belongs to this value. Keep it separate from the
+        // base environment even if the new color space needs its own Shared.
         let copy = Storage(shared: shared, state: state, inputs: original.inputs,
                            backend: original.backend, stateSource: .copy)
+        copy.environmentOverride = original.environmentOverride
         copy.opacity = original.opacity
         copy.blendMode = original.blendMode
         storage = copy

@@ -4,8 +4,7 @@ import VVD
 
 final class GraphicsContextStorageTests: XCTestCase {
     private func makeContext() throws -> GraphicsContext {
-        #if canImport(Metal)
-        let device = try XCTUnwrap(makeGraphicsDeviceContext(api: .metal))
+        let device = try makeGraphicsTestDeviceContext()
         let queue = try XCTUnwrap(device.renderQueue())
         let commands = try XCTUnwrap(queue.makeCommandBuffer())
         var environment = EnvironmentValues()
@@ -16,9 +15,6 @@ final class GraphicsContextStorageTests: XCTestCase {
             contentOffset: .zero, contentScaleFactor: 1,
             resolution: CGSize(width: 32, height: 24), commandBuffer: commands
         ))
-        #else
-        throw XCTSkip("A Metal device is required for the current drawing backend")
-        #endif
     }
 
     func testValueCopiesShareDestinationAndDetachOnlyChangedState() throws {
@@ -56,7 +52,7 @@ final class GraphicsContextStorageTests: XCTestCase {
         XCTAssertTrue(copy.pathGeometryScratch === original.pathGeometryScratch)
     }
 
-    func testNonuniqueCopyResetsOverrideAndShapeDistanceButPreservesCompositing() throws {
+    func testNonuniqueCopyRetainsOverrideAndCompositingButResetsShapeDistance() throws {
         var original = try makeContext()
         original.opacity = 0.3
         original.blendMode = .multiply
@@ -65,8 +61,10 @@ final class GraphicsContextStorageTests: XCTestCase {
         var copy = original
         copy.translateBy(x: 1, y: 2)
         XCTAssertTrue(copy.storage.shared === original.storage.shared)
-        XCTAssertNil(copy.storage.environmentOverride)
+        XCTAssertNotNil(copy.storage.environmentOverride)
         XCTAssertTrue(copy.storage.shapeDistance.isNaN)
+        XCTAssertEqual(copy.environment.colorScheme, .dark)
+        copy.environment.colorScheme = .light
         XCTAssertEqual(copy.environment.colorScheme, .light)
         XCTAssertEqual(copy.opacity, original.opacity)
         XCTAssertEqual(copy.blendMode, .multiply)
@@ -74,7 +72,7 @@ final class GraphicsContextStorageTests: XCTestCase {
         XCTAssertEqual(original.storage.shapeDistance, 7)
     }
 
-    func testUniqueMutationKeepsOverrideAndEnvironmentSetterDoesNotDetach() throws {
+    func testUniqueMutationKeepsOverrideAndEnvironmentMutationDetachesAnAlias() throws {
         var context = try makeContext()
         context.environment.colorScheme = .dark
         context.storage.shapeDistance = 7
@@ -85,8 +83,16 @@ final class GraphicsContextStorageTests: XCTestCase {
         XCTAssertEqual(context.storage.shapeDistance, 7)
         let alias = context
         context.environment.colorScheme = .light
-        XCTAssertTrue(context.storage === alias.storage)
-        XCTAssertEqual(alias.environment.colorScheme, .light)
+        XCTAssertFalse(context.storage === alias.storage)
+        XCTAssertTrue(context.storage.shared === alias.storage.shared)
+        XCTAssertEqual(alias.environment.colorScheme, .dark)
+        XCTAssertEqual(context.environment.colorScheme, .light)
+
+        var assigned = alias
+        assigned.environment = context.environment
+        XCTAssertFalse(assigned.storage === alias.storage)
+        XCTAssertEqual(assigned.environment.colorScheme, .light)
+        XCTAssertEqual(alias.environment.colorScheme, .dark)
 
         var scopedEnvironment = context.environment
         scopedEnvironment.colorScheme = .dark
@@ -129,15 +135,16 @@ final class GraphicsContextStorageTests: XCTestCase {
                     } catch {
                         XCTAssertTrue(throwing)
                     }
-                    XCTAssertTrue(copy.storage === original.storage)
-                    XCTAssertEqual(original.environment.colorScheme, .dark)
+                    XCTAssertFalse(copy.storage === original.storage)
+                    XCTAssertTrue(copy.storage.shared === original.storage.shared)
+                    XCTAssertEqual(original.environment.colorScheme, .light)
                     XCTAssertEqual(copy.environment.colorScheme, .dark)
                 }
             }
         }
     }
 
-    func testChangedColorSpaceCreatesSharedWithEffectiveEnvironmentAndEmptyProvider() throws {
+    func testChangedColorSpacePreservesBaseAndOverrideInSeparateStorage() throws {
         var original = try makeContext()
         let provider = GraphicsContextSymbols()
         original.symbols = provider
@@ -148,11 +155,91 @@ final class GraphicsContextStorageTests: XCTestCase {
         XCTAssertFalse(copy.storage.shared === original.storage.shared)
         XCTAssertTrue(copy.storage.shared.list === original.storage.shared.list)
         XCTAssertEqual(copy.storage.shared.colorSpace, .linearSRGB)
+        XCTAssertEqual(copy.storage.shared._environment.colorScheme, .light)
         XCTAssertEqual(original.storage.shared.colorSpace, .sRGB)
         XCTAssertEqual(copy.environment.colorScheme, .dark)
-        XCTAssertNil(copy.storage.environmentOverride)
+        XCTAssertNotNil(copy.storage.environmentOverride)
         XCTAssertNil(copy.symbols)
         XCTAssertTrue(original.symbols === provider)
+    }
+
+    func testEnvironmentCopySeparatesStorageFromTrackedReads() {
+        let viewport = CGRect(x: 0, y: 0, width: 32, height: 16)
+        for writeback in [false, true] {
+            for changed in [false, true] {
+                var base = EnvironmentValues()
+                base[EnvironmentValues.PlatformColorSchemeKey.self] = .light
+                let context = GraphicsContext(
+                    recording: RBDisplayList(viewport: viewport),
+                    environment: .tracking(base._plist),
+                    inputs: .init(sceneResources: SceneResources(),
+                                  viewport: viewport,
+                                  contentScaleFactor: 1,
+                                  resourceCommandQueue: nil)
+                )
+                XCTAssertEqual(context.environment.colorScheme, .light)
+                var copy = context
+                if writeback {
+                    copy.environment.colorScheme = changed ? .dark : .light
+                } else {
+                    var environment = copy.environment
+                    environment.colorScheme = changed ? .dark : .light
+                    copy.environment = environment
+                }
+                XCTAssertFalse(context.storage === copy.storage)
+                XCTAssertTrue(context.storage.shared === copy.storage.shared)
+                XCTAssertTrue(copy.storage.ownsState)
+                XCTAssertNil(context.storage.environmentOverride)
+                XCTAssertNotNil(copy.storage.environmentOverride)
+                XCTAssertEqual(context.environment.colorScheme, .light)
+                XCTAssertEqual(copy.environment.colorScheme, .light)
+            }
+        }
+    }
+
+    func testLayerEnvironmentsPreserveLocalOverridesAndTheSharedBase() {
+        let viewport = CGRect(x: 0, y: 0, width: 24, height: 24)
+        for clips in [false, true] {
+            for changesSpace in [false, true] {
+                for overrides in [false, true] {
+                    var environment = EnvironmentValues()
+                    environment.colorScheme = .light
+                    environment.displayScale = 4
+                    let list = RBDisplayList(viewport: viewport)
+                    var context = GraphicsContext(recording: list, environment: environment,
+                        inputs: .init(sceneResources: SceneResources(), viewport: viewport,
+                                      contentScaleFactor: 1, resourceCommandQueue: nil))
+                    if overrides {
+                        context.environment.colorScheme = .dark
+                        context.environment.displayScale = 2
+                    }
+                    if changesSpace { list.defaultColorSpace = .linearSRGB }
+                    let parent = context.storage.shared
+                    let inspect: (inout GraphicsContext) -> Void = { child in
+                        XCTAssertEqual(child.storage.shared === parent, !changesSpace)
+                        XCTAssertEqual(child.storage.shared._environment.displayScale, 4)
+                        XCTAssertEqual(child.storage.shared._environment.colorScheme, .light)
+                        XCTAssertEqual(child.storage.environmentOverride != nil, overrides)
+                        XCTAssertEqual(child.environment.colorScheme, overrides ? .dark : .light)
+                        XCTAssertEqual(child.environment.displayScale, overrides ? 2 : 4)
+                        child.environment.displayScale = 3
+                        child.drawLayer { nested in
+                            XCTAssertEqual(nested.environment.displayScale, 3)
+                            XCTAssertEqual(nested.environment.colorScheme, overrides ? .dark : .light)
+                        }
+                    }
+                    if clips {
+                        context.clipToLayer(content: inspect)
+                    } else {
+                        context.drawLayer(content: inspect)
+                    }
+                    XCTAssertTrue(context.storage.shared === parent)
+                    XCTAssertEqual(context.storage.environmentOverride != nil, overrides)
+                    XCTAssertEqual(context.environment.displayScale, overrides ? 2 : 4)
+                    XCTAssertEqual(context.environment.colorScheme, overrides ? .dark : .light)
+                }
+            }
+        }
     }
 
     func testOwnedStatesAreDestroyedAndBorrowedRootLivesWithItsList() throws {

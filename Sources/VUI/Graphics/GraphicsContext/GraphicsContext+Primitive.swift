@@ -106,10 +106,15 @@ struct FilledPrimitive {
     }
 
     private static func premultiplied(_ color: Color.Resolved, alpha: Float, in space: RBColorSpace) -> SIMD4<Float> {
-        let linear = space == .linearSRGB
-        return SIMD4(half(half(linear ? color.linearRed : color.red) * alpha),
-                     half(half(linear ? color.linearGreen : color.green) * alpha),
-                     half(half(linear ? color.linearBlue : color.blue) * alpha), alpha)
+        if space == .linearSRGB {
+            // A solid paint records unassociated sRGB lanes. Transfer the
+            // Half bins before associating alpha in the receiving space.
+            let recorded = RecordedColor(SIMD4(color.red, color.green, color.blue, alpha), colorSpace: .sRGB)
+            return SIMD4<Float>(RBFill.Color(value: recorded).prepare(in: space))
+        }
+        return SIMD4(half(half(color.red) * alpha),
+                     half(half(color.green) * alpha),
+                     half(half(color.blue) * alpha), alpha)
     }
 
     private static func half(_ value: Float) -> Float { Float(Float16(value)) }

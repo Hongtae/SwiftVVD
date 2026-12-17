@@ -50,7 +50,7 @@ final class GraphicsContextLayerScopeTests: XCTestCase {
                 source = child.recording
                 XCTAssertTrue(child.storage.shared === shared)
                 XCTAssertEqual(child.opacity, 1)
-                XCTAssertEqual(child.environment.colorScheme, .light)
+                XCTAssertEqual(child.environment.colorScheme, .dark)
                 fill(&child)
                 if let replacement { child = replacement }
                 throw LayerScopeError.stop
@@ -437,8 +437,8 @@ private let scopeReferences: [String] = [
     "KLUv/WAAC0UAAAgAAQD884EQ",
     "KLUv/WAAC7UAACAAHzk5BQBswg8GB6YCABNwx2lQgSs=",
     "KLUv/WAAC7UAACAADx0dBQBgwg8GB6YCBhNwv8lQgSs=",
-    "KLUv/WAACx0BAEgAYBUXYABmv78IIKB07qQqyKHA3jHqCgwOVPDQS5wYVPcK",
-    "KLUv/WAAC7UAACAAHzk5BQBswg8GB6YCABNwx2lQgSs=",
+    "KLUv/WAACx0BAEgAYBkaYABtv78IIKB07qQqyKHA3jHqCgwOVPDQS5wYVPcK",
+    "KLUv/WAAC7UAACAAITk5BQBswg8GB6YCABNwx2lQgSs=",
     "KLUv/WAACx0BAEgAYBUXYABmv78IIKB07qQqyKHA3jHqCgwOVPDQS5wYVPcK",
     "KLUv/WAAC7UAACAAHzk5BQBswg8GB6YCABNwx2lQgSs=",
     "KLUv/WAACx0BAEgAYBUXYABmv78IIKB07qQqyKHA3jHqCgwOVPDQS5wYVPcK",

@@ -217,10 +217,12 @@ extension GraphicsContext {
         if storage.shared.colorSpace == state.pointee.defaultColorSpace {
             shared = storage.shared
         } else {
-            shared = Storage.Shared(list: storage.destinationList, environment: environment)
+            shared = Storage.Shared(list: storage.destinationList, environment: storage.shared._environment)
         }
-        return GraphicsContext(storage: Storage(shared: shared, state: state,
-            inputs: storage.inputs, backend: nil, stateSource: .layer))
+        let child = Storage(shared: shared, state: state, inputs: storage.inputs,
+                            backend: nil, stateSource: .layer)
+        child.environmentOverride = storage.environmentOverride
+        return GraphicsContext(storage: child)
     }
 
     func finishRecordingLayer() -> RBLayerExecutionView {

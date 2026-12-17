@@ -56,8 +56,15 @@ final class RBFill {
         }
     }
 
-    var shading: GraphicsContext.Shading {
-        contents.map { .init(storage: .resolved($0)) } ?? .init(palette: [])
+    func shading(in space: RBColorSpace) -> GraphicsContext.Shading {
+        guard let contents else { return .init(palette: []) }
+        // A resolved Color already carries linear components. Explicit
+        // sRGB components keep their source space until paint preparation.
+        if space == .linearSRGB, case let .color(color) = contents {
+            let paint = Color(value: RecordedColor(color, colorSpace: space))
+            return .init(storage: .resolved(.fillColor(paint)))
+        }
+        return .init(storage: .resolved(contents))
     }
 
     func setColor(_ color: VUI.Color.ResolvedHDR) {

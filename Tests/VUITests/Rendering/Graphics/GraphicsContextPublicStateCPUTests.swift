@@ -967,9 +967,9 @@ private let nativePublicStateReferences = #"""
     "kind" : "environment-copy",
     "original" : {
       "blend" : 0,
-      "locale" : "ko_KR",
+      "locale" : "en_US",
       "opacityBits" : "3ff0000000000000",
-      "scheme" : "dark",
+      "scheme" : "light",
       "transformBits" : [
         "3ff0000000000000",
         "0",
@@ -1016,9 +1016,9 @@ private let nativePublicStateReferences = #"""
     "case" : 1,
     "copy" : {
       "blend" : 0,
-      "locale" : "en_US",
+      "locale" : "ko_KR",
       "opacityBits" : "3fe0000000000000",
-      "scheme" : "light",
+      "scheme" : "dark",
       "transformBits" : [
         "3ff0000000000000",
         "0",
@@ -1031,9 +1031,9 @@ private let nativePublicStateReferences = #"""
     "kind" : "environment-copy",
     "original" : {
       "blend" : 0,
-      "locale" : "ko_KR",
+      "locale" : "en_US",
       "opacityBits" : "3ff0000000000000",
-      "scheme" : "dark",
+      "scheme" : "light",
       "transformBits" : [
         "3ff0000000000000",
         "0",
@@ -1048,9 +1048,9 @@ private let nativePublicStateReferences = #"""
     "case" : 1,
     "copy" : {
       "blend" : 0,
-      "locale" : "en_US",
+      "locale" : "ko_KR",
       "opacityBits" : "3fe0000000000000",
-      "scheme" : "light",
+      "scheme" : "dark",
       "transformBits" : [
         "3ff0000000000000",
         "0",
@@ -1063,9 +1063,9 @@ private let nativePublicStateReferences = #"""
     "kind" : "environment-original-detach",
     "original" : {
       "blend" : 0,
-      "locale" : "ko_KR",
+      "locale" : "en_US",
       "opacityBits" : "3fe8000000000000",
-      "scheme" : "dark",
+      "scheme" : "light",
       "transformBits" : [
         "3ff0000000000000",
         "0",

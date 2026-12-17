@@ -37,6 +37,7 @@ final class GraphicsContextFrameColorParamsTests: XCTestCase {
             guard case let .texture(originalBacking) = original.resolved.contents else {
                 return XCTFail("Expected a source image backing")
             }
+            try checkGeneratedColors(in: parent, device: device, owner: owner)
             for (mode, mixed, copied, opaqueCopy): (ColorRenderingMode, UInt8, UInt8, UInt8) in [
                 (.nonLinear, 128, 64, 64), (.linear, 223, 94, 137), (.extendedLinear, 188, 64, 92)] {
                 for opaque in [false, true] {
@@ -89,6 +90,99 @@ final class GraphicsContextFrameColorParamsTests: XCTestCase {
                             XCTAssertLessThanOrEqual(abs(Int(pixels[index + i]) - Int(expected[i])),
                                                      i == 3 ? 0 : 1, "\(key), x \(x), channel \(i)")
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // The same displayed byte can represent distinct linear Half values.
+    // Check both the recorded operands and the backing before parent sampling.
+    private func checkGeneratedColors(in parent: GraphicsContext,
+                                      device: GraphicsDeviceContext,
+                                      owner: RBDevice) throws {
+        let encoded = Color(.sRGB, red: 0.5, green: 0, blue: 0, opacity: 0.5)
+        let linear = encoded.resolve(in: parent.environment).linearRed
+        let colors = [
+            encoded,
+            Color(.sRGBLinear, red: Double(linear), green: 0, blue: 0, opacity: 0.5),
+            Color(.sRGBLinear, red: 0.5, green: 0, blue: 0, opacity: 0.5),
+            Color(.sRGB, red: 0.50048828125, green: 0, blue: 0, opacity: 0.3),
+        ]
+        let size = CGSize(width: colors.count, height: 2)
+        let resolvedWords: [UInt16] = [
+            0x2ed9, 0, 0, 0x3800, 0x2ed9, 0, 0, 0x3800,
+            0x3400, 0, 0, 0x3800, 0x2c1e, 0, 0, 0x34cd,
+        ]
+        let componentWords: [UInt16] = [
+            0x2ee8, 0, 0, 0x3800, 0x2ee8, 0, 0, 0x3800,
+            0x3403, 0, 0, 0x3800, 0x2c25, 0, 0, 0x34cd,
+        ]
+        enum Input: CaseIterable { case provider, resolved, components }
+
+        for mode in [ColorRenderingMode.nonLinear, .linear, .extendedLinear] {
+            let space: RBColorSpace = mode == .nonLinear ? .sRGB : .linearSRGB
+            for copy in [true, false] {
+                for input in Input.allCases {
+                    let image = VUI.Image(size: size, colorMode: mode) { child in
+                        XCTAssertEqual(child.recording?.defaultColorSpace, space)
+                        child.blendMode = copy ? .copy : .normal
+                        for (x, color) in colors.enumerated() {
+                            let rect = CGRect(x: x, y: 0, width: 1, height: 2)
+                            let value = color.resolve(in: child.environment)
+                            let shading: GraphicsContext.Shading
+                            switch input {
+                            case .provider:
+                                shading = .color(color)
+                            case .resolved:
+                                shading = child.resolve(.color(color))
+                            case .components:
+                                shading = .color(.sRGB, red: Double(value.red), green: 0,
+                                                 blue: 0, opacity: Double(value.opacity))
+                            }
+                            child.fill(Path(rect), with: shading)
+                            let item = child.recording?.items.last
+                            let paint = item?.color
+                            let source: RBColorSpace = input == .components ? .sRGB : space
+                            let red = source == .sRGB ? value.red : value.linearRed
+                            XCTAssertEqual(paint?.colorSpace, source)
+                            XCTAssertEqual(paint?.components.x, Float(Float16(red)))
+                            XCTAssertEqual(paint?.components.w, Float(Float16(value.opacity)))
+                            if !copy {
+                                // Standard components must reach the normal draw directly,
+                                // even in a linear list with an eight-bit attachment.
+                                let options = RBDisplayList.RenderingOptions(
+                                    transform: .identity,
+                                    pixels: .identity,
+                                    opacity: 1,
+                                    viewport: CGRect(origin: .zero, size: size))
+                                XCTAssertEqual(item?.canRenderPrepared(options: options), true)
+                            }
+                        }
+                    }
+                    let resolved = parent.resolve(image)
+                    guard case let .texture(resource) = resolved.resolved.contents else {
+                        return XCTFail("Missing generated colors")
+                    }
+                    owner.rbDevice.withQueueContext {}
+                    let texture = try XCTUnwrap(resource.texture)
+                    XCTAssertEqual(texture.width, colors.count)
+                    XCTAssertEqual(texture.height, 2)
+                    guard mode == .extendedLinear else { continue }
+                    guard texture.pixelFormat == .rgba16Float else {
+                        return XCTFail("Expected linear Half storage")
+                    }
+                    let row = input == .components ? componentWords : resolvedWords
+                    let staging = try XCTUnwrap(device.makeCPUAccessible(texture: texture))
+                    let length = row.count * 2
+                    guard staging.length >= length * MemoryLayout<UInt16>.stride else {
+                        return XCTFail("Incomplete generated image")
+                    }
+                    let bytes = try XCTUnwrap(staging.contents())
+                    let words = UnsafeBufferPointer(start: bytes.assumingMemoryBound(to: UInt16.self),
+                                                    count: length)
+                    withExtendedLifetime(staging) {
+                        XCTAssertEqual(Array(words), row + row, "\(input), copy \(copy)")
                     }
                 }
             }

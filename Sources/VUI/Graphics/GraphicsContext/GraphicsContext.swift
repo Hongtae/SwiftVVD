@@ -33,11 +33,17 @@ public struct GraphicsContext {
 
     public var environment: EnvironmentValues {
         get { storage.environmentOverride ?? storage.shared._environment }
-        set { storage.environmentOverride = newValue }
+        set {
+            copyOnWrite()
+            storage.environmentOverride = newValue
+        }
         _modify {
             var environment = self.environment
             // Publish after the inout access ends so aliases can read the prior value.
-            defer { storage.environmentOverride = environment }
+            defer {
+                copyOnWrite()
+                storage.environmentOverride = environment
+            }
             yield &environment
         }
     }
@@ -243,8 +249,8 @@ public struct GraphicsContext {
             destination = destination.intersectionBounds(clip)
         }
         if let clip = storage.state.pointee.clipScissorRect {
-            let normalize = CGAffineTransform(a: 2 / resolution.width, b: 0, c: 0,
-                d: -2 / resolution.height, tx: -1, ty: 1)
+            // The scissor is in attachment pixels, including the viewport origin.
+            let normalize = RBAffineTransform.clipToPixels(in: viewport).inverted()
             destination = destination.intersectionBounds(clip.applying(normalize))
         }
         return destination

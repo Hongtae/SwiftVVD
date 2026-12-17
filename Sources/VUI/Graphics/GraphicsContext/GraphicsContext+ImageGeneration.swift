@@ -53,7 +53,11 @@ extension GraphicsContext {
                                    contentScaleFactor: scale,
                                    resourceCommandQueue: queue,
                                    renderDevice: storage.inputs.renderDevice)
-        let displayList = RBDisplayList(viewport: viewport)
+        // Resolve solid colors in the callback's working space before
+        // reducing them to the precision of a recorded paint.
+        let mode = options?.colorMode ?? .nonLinear
+        let displayList = RBDisplayList(viewport: viewport,
+                                        colorSpace: mode == .nonLinear ? .sRGB : .linearSRGB)
         displayList.builder.setProfile(.init(rawValue: 1))
         var recording = GraphicsContext(recording: displayList,
                                         environment: environment,

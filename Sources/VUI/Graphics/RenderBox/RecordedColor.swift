@@ -24,10 +24,13 @@ struct RecordedColor {
         self.init(SIMD4(color.red, color.green, color.blue, color.opacity), colorSpace: .sRGB)
     }
 
-    init(_ color: Color.ResolvedHDR) {
+    init(_ color: Color.ResolvedHDR, colorSpace: RBColorSpace = .sRGB) {
         let base = color.base
-        self.init(SIMD4(base.red, base.green, base.blue, base.opacity),
-                  colorSpace: .sRGB, headroom: SIMD2(Float16(color.headroom ?? 0), 0))
+        let rgb = colorSpace == .linearSRGB
+            ? SIMD3(base.linearRed, base.linearGreen, base.linearBlue)
+            : SIMD3(base.red, base.green, base.blue)
+        self.init(SIMD4(rgb, base.opacity),
+                  colorSpace: colorSpace, headroom: SIMD2(Float16(color.headroom ?? 0), 0))
     }
 
     var resolved: Color.Resolved {
