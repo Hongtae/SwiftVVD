@@ -324,288 +324,60 @@ extension GraphicsContext {
         }
     }
 
-    func drawFilteredSource(
-        _ styles: ArraySlice<RBDisplayList.Style>,
-        blendMode: BlendMode,
-        coverage: Texture?,
-        primitive: FilledPrimitive? = nil,
-        pathSource: RenderBackend.PathSource? = nil,
-        colorOperations: Bool = false,
-        extendedColor: Bool = false,
-        colorInput: SIMD4<Float>? = nil,
-        colorInputLinear: Bool = false, sourceBounds: CGRect? = nil,
-        preservesZeroAlphaColor: Bool = false
-    ) -> Bool {
-        guard let style = styles.first else {
-            if let colorInput { drawingBackend.colorInfo.include(colorInput, linear: colorInputLinear) }
-            return applyBlendMode(blendMode: blendMode,
-                           applyMask: true,
-                           coverage: coverage,
-                           sourceIsMasked: true,
-                           preservesZeroAlphaColor: preservesZeroAlphaColor)
-        }
-        if let function = style.colorMatrixFunction {
-            let matrix = function.colorMatrix(options: style.filterOptions)
-            let direct = colorOperations && blendMode.mayDiscardAlpha && matrix.a5 == 0
-            var chain = RBFilter.ColorMatrix(options: style.filterOptions, function: function,
-                                            isPremultiplied: style.isPremultipliedColorFilter)
-            var remaining = styles.dropFirst()
-            var clips = style.clipValues
-            var bounds = style.clipBoundingRect
-            if blendMode.mayDiscardAlpha && function.colorMatrix(options: style.filterOptions).hasZeroAlpha { return true }
-            while let next = remaining.first, let function = next.colorMatrixFunction {
-                let matrix = function.colorMatrix(options: next.filterOptions)
-                let filter = RBFilter.ColorMatrix(options: next.filterOptions, function: function,
-                                                 isPremultiplied: next.isPremultipliedColorFilter)
-                if blendMode.mayDiscardAlpha && matrix.hasZeroAlpha { return true }
-                // An alpha offset needs a layer. Finish the preceding direct
-                // color functions before selecting that layer's precision.
-                if direct && matrix.a5 != 0 { break }
-                guard chain.append(filter) else { break }
-                clips += next.clipValues
-                bounds = bounds.intersectionBounds(next.clipBoundingRect)
-                remaining = remaining.dropFirst()
-            }
-            var output = self
-            output.deviceClipBoundingRect = bounds
-            guard let output = output.resolvingClips(clips,
-                primitiveBounds: bounds, solidFillCoverage: true) else { return false }
-            let combined = chain.function.colorMatrix(options: chain.options)
-            let color = direct ? colorInput.map {
-                combined.applying(to: $0, linear: chain.options.contains(.linearColor),
-                                  isPremultiplied: chain.isPremultiplied)
-            } : nil
-            if !direct, let colorInput { drawingBackend.colorInfo.include(colorInput, linear: colorInputLinear) }
-            // Color functions on compatible paint precede rasterization.
-            // An alpha offset instead consumes a rasterized layer input.
-            guard applyColorMatrixFilter(
-                combined,
-                options: chain.options,
-                normalized: !direct && !extendedColor && !drawingBackend.discardsColor,
-                layerInput: !colorOperations || combined.a5 != 0,
-                // A paint function and an existing texture have different
-                // inputs even when an alpha offset requires a layer.
-                layerFilter: colorOperations ? nil : chain,
-                isPremultiplied: chain.isPremultiplied,
-                preservesZeroAlphaColor: preservesZeroAlphaColor,
-                sourceBounds: combined.a5 == 0
-                    ? (!blendMode.mayDiscardAlpha && remaining.first?.colorMatrixFunction != nil
-                        ? bounds : sourceBounds) : nil) else { return false }
-            guard output.applyMaskToSource() else { return false }
-            return output.drawFilteredSource(
-                remaining, blendMode: blendMode, coverage: coverage,
-                colorOperations: direct, extendedColor: extendedColor,
-                colorInput: color,
-                colorInputLinear: chain.options.contains(.linearColor),
-                // An alpha offset creates coverage. Otherwise retain the paint
-                // domain, except for destructive multi-pass composition: its
-                // intermediate plane also carries RGB at zero alpha.
-                sourceBounds: combined.a5 > 0 || (!blendMode.mayDiscardAlpha && !direct &&
-                    (chain.isPremultiplied || remaining.first?.isPremultipliedColorFilter == true))
-                    ? bounds : sourceBounds,
-                preservesZeroAlphaColor: preservesZeroAlphaColor || chain.isPremultiplied)
-        }
-        let remaining = styles.dropFirst()
-        var output = self
-        output.deviceClipBoundingRect = style is RBDisplayList.AlphaThresholdStyle
-            ? deviceClipBoundingRect.intersectionBounds(style.clipBoundingRect) : style.clipBoundingRect
-        guard let output = output.resolvingClips(style.clipValues,
-            primitiveBounds: style.clipBoundingRect, solidFillCoverage: true,
-            rasterReceiver: drawingBackend.styleRasterReceiver) else { return false }
-        // A prepared Layer filter can already have different radii per axis.
-        // Preserve those operands while the command executor receives it.
-        if let blur = style as? RBDisplayList.FilterStyle<RBFilter.GaussianBlur>,
-           blur.filter.radii.x != blur.filter.radii.y {
-            let radii = blur.filter.radii * RBDisplayList.Style.axisScales(style.transform) *
-                Float(contentScaleFactor)
-            let noOp = blur.filter.radii.x <= 0 && blur.filter.radii.y <= 0
-            if !noOp, let colorInput { drawingBackend.colorInfo.include(colorInput, linear: colorInputLinear) }
-            if max(radii.x, radii.y) >= 0.25 {
-                let bounds = sourceBounds.map {
-                    Self.filterInputBounds($0.applying(style.transform.inverted()), style: style)
-                        .applying(style.transform)
-                }
-                guard applyBlur(radii: radii, options: blur.filter.options, outputBounds: bounds,
-                                linearColor: style.filterOptions.contains(.linearColor)) else { return false }
-            }
-            guard output.applyMaskToSource() else { return false }
-            return output.drawFilteredSource(remaining, blendMode: blendMode, coverage: coverage,
-                colorOperations: noOp && colorOperations, extendedColor: extendedColor,
-                colorInput: noOp ? colorInput : nil, colorInputLinear: colorInputLinear,
-                sourceBounds: sourceBounds.map {
-                    Self.filteredContentBounds($0, styles: [style], limit: style.clipBoundingRect)
-                }, preservesZeroAlphaColor: preservesZeroAlphaColor || style.filterOptions.contains(.linearColor))
-        }
-        let filter = style.executionFilter
-        let noOp: Bool
-        switch filter.style {
-        case let .blur(radius, _): noOp = radius <= 0
-        case let .projectionTransform(matrix): noOp = matrix.isIdentity && blendMode.mayDiscardAlpha
-        default: noOp = false
-        }
-        if !noOp, let colorInput { drawingBackend.colorInfo.include(colorInput, linear: colorInputLinear) }
-        if let threshold = style as? RBDisplayList.AlphaThresholdStyle {
-            // Derivative neighbors outside the clipped layer read transparent
-            // input. The fractional coverage itself only masks the result.
-            if let clip = output.storage.state.pointee.clipScissorRect, clip != viewport {
-                guard drawingBackend.applyMask(to: sourceTexture, mask: deviceResources.defaultMaskTexture,
-                                               viewport: viewport, clip: clip) else { return false }
-            }
-            let inputBounds = sourceBounds.map { Self.filteredContentBounds($0,
-                styles: Array(remaining), limit: output.deviceClipBoundingRect) }
-            guard output.applyAlphaThresholdFilter(threshold.effect, sourceBounds: inputBounds,
-                                                    normalized: !extendedColor),
-                  output.applyMaskToSource() else { return false }
-            return output.drawFilteredSource(remaining, blendMode: blendMode, coverage: coverage,
-                extendedColor: extendedColor, sourceBounds: threshold.effect.bounds(sourceBounds ?? .infinite))
-        }
-        func invocationBounds(_ bounds: CGRect, renderBounds: Bool = false) -> CGRect {
-            guard renderBounds || storage.state.pointee.clipScissorRect != nil,
-                  storage.state.pointee.maskTexture == nil,
-                  !bounds.isNull, !bounds.isEmpty, !bounds.isInfinite else { return bounds }
-            let pixels = viewTransform.concatenating(RBAffineTransform.clipToPixels(in: viewport))
-            guard RBDisplayList.Style.isFiniteInvertible(pixels),
-                  pixels.b == 0, pixels.c == 0 else { return bounds }
-            return bounds.applying(pixels).integral.applying(pixels.inverted())
-        }
-        if let custom = style as? RBDisplayList.FilterStyle<RBFilter.Custom> {
-            let bounds = sourceBounds.map {
-                invocationBounds($0.intersectionBounds(deviceClipBoundingRect))
-            }
-            guard applyCustomShaderFilter(custom.filter.closure, options: custom.filter.options, styleTransform: style.transform,
-                                          inputBounds: bounds, outputBounds: bounds),
-                  output.applyMaskToSource() else { return false }
-            return output.drawFilteredSource(remaining, blendMode: blendMode, coverage: coverage,
-                extendedColor: extendedColor, sourceBounds: bounds)
-        }
-        if let effect = style as? RBDisplayList.CustomEffectStyle {
-            let input = sourceBounds.map {
-                invocationBounds($0.intersectionBounds(deviceClipBoundingRect), renderBounds: true)
-            }
-            let bounds = input.map {
-                Self.filteredContentBounds($0,
-                    styles: [style], limit: style.clipBoundingRect)
-            }
-            guard applyCustomShaderFilter(effect.closure, options: effect.options, styleTransform: style.transform,
-                                          inputBounds: input, outputBounds: bounds),
-                  output.applyMaskToSource() else { return false }
-            return output.drawFilteredSource(remaining, blendMode: blendMode, coverage: coverage,
-                extendedColor: extendedColor, sourceBounds: bounds)
-        }
-        if case let .shadow(_, _, _, shadowBlend, options) = filter.style,
-           !options.intersection([.shadowOnly, .disablesGroup]).isEmpty {
-            let foreground = sourceTexture
-            guard applyFilter(
-                filter: filter, options: style.filterOptions,
-                sourceDiscarded: false, styleTransform: style.transform,
-                primitive: primitive, shadowSourceOnly: true,
-                primitiveClipBounds: style.clipBoundingRect,
-                sourceBounds: sourceBounds) else { return false }
-            guard sourceTexture !== foreground else { return false }
-            let shadow = sourceTexture
-            if options.contains(.shadowOnly) {
-                guard output.applyMaskToSource() else { return false }
-                return output.drawFilteredSource(remaining,
-                                          blendMode: shadowBlend,
-                                          coverage: nil,
-                                          extendedColor: extendedColor)
-            }
-            if !remaining.isEmpty, !drawingBackend.isolateFilterBranchInputs() { return false }
-            let branches: [(Texture, BlendMode, Texture?)] = options.contains(.shadowAbove)
-                ? [(foreground, blendMode, coverage), (shadow, shadowBlend, nil)]
-                : [(shadow, shadowBlend, nil), (foreground, blendMode, coverage)]
-            var composed = false
-            for (source, mode, coverage) in branches {
-                drawingBackend.selectFilterSource(source)
-                guard output.applyMaskToSource() else { return composed }
-                let branch = output.drawFilteredSource(remaining,
-                                          blendMode: mode,
-                                          coverage: coverage,
-                                          extendedColor: extendedColor)
-                composed = composed || branch
-            }
-            return composed
-        } else {
-            guard applyFilter(
-                filter: filter, options: style.filterOptions,
-                sourceDiscarded: false, styleTransform: style.transform,
-                primitive: primitive, pathSource: pathSource,
-                primitiveClipBounds: style.clipBoundingRect,
-                sourceBounds: sourceBounds) else { return false }
-            guard output.applyMaskToSource() else { return false }
-            return output.drawFilteredSource(
-                remaining, blendMode: blendMode, coverage: coverage,
-                colorOperations: noOp && colorOperations,
-                extendedColor: extendedColor,
-                colorInput: noOp ? colorInput : nil,
-                colorInputLinear: colorInputLinear,
-                sourceBounds: sourceBounds.map {
-                    Self.filteredContentBounds(
-                        $0, styles: [style], limit: style.clipBoundingRect)
-                },
-                preservesZeroAlphaColor: preservesZeroAlphaColor
-                    || {
-                        if case .blur = filter.style {
-                            return style.filterOptions.contains(.linearColor)
-                        }
-                        return false
-                    }())
-        }
-    }
-
     // Content bounds follow the effect output before intersecting the final
     // clip. In particular, a shadow-only mask can be disjoint from its source.
     static func filteredContentBounds(_ bounds: CGRect,
-                                      styles: [RBDisplayList.Style],
+                                      styles: some Sequence<RBDisplayList.Style>,
                                       limit: CGRect) -> CGRect {
-        var bounds = bounds
-        for style in styles {
-            if style.isIdentityColorFilter { continue }
-            guard !bounds.isNull, !bounds.isEmpty,
-                  RBDisplayList.Style.isFiniteInvertible(style.transform) else { continue }
-            let local = bounds.applying(style.transform.inverted())
-            let outputLimit = style.clipBoundingRect.isInfinite ? limit : style.clipBoundingRect
-            if style is RBDisplayList.FilterStyle<RBFilter.GaussianBlur> {
-                bounds = filterInputBounds(local, style: style).applying(style.transform)
-                    .intersectionBounds(style.clipBoundingRect)
-                continue
-            }
-            switch style.executionFilter.style {
-            case let .shadow(_, radius, offset, _, options):
-                if options.contains(.invertsAlpha) {
-                    bounds = outputLimit
-                } else {
-                    let amount = max(0, Float(radius) * 2.8)
-                    let shadow = RBDisplayList.Style.outset(local, by: amount, offset: offset)
-                        .applying(style.transform)
-                    bounds = options.contains(.shadowOnly) ? shadow : bounds.union(shadow)
-                }
-            case let .blur(radius, _):
-                let amount = max(0, RBFilter.GaussianBlur.pixelMargin(Float(radius)))
-                bounds = RBDisplayList.Style.outset(local, by: amount).applying(style.transform)
-            case let .projectionTransform(matrix):
-                bounds = projectiveBounds(local, applying: matrix)?.applying(style.transform) ?? limit
-            case let .colorMatrix(matrix):
-                if matrix.a5 > 0 { bounds = outputLimit }
-            case let .alphaThreshold(minimum, maximum, _):
-                if minimum >= maximum { bounds = .null }
-                else if minimum < 0 { bounds = outputLimit }
-            case .colorMultiply, .alphaMultiply, .brightness, .contrast, .saturate, .hueRotate:
-                break
-            case let .shader(shader, border):
-                if !shader.options.contains(.colorFilter) {
-                    bounds = RBDisplayList.CustomEffectStyle.outset(local, border: border)
-                        .applying(style.transform)
-                }
-            case let .resolvedShader(_, options, border):
-                if !options.contains(.colorFilter) {
-                    bounds = RBDisplayList.CustomEffectStyle.outset(local, border: border)
-                        .applying(style.transform)
-                }
-            }
-            bounds = bounds.intersectionBounds(style.clipBoundingRect)
+        styles.reduce(bounds) { filteredContentBounds($0, style: $1, limit: limit) }
+    }
+
+    static func filteredContentBounds(_ bounds: CGRect,
+                                      style: RBDisplayList.Style,
+                                      limit: CGRect) -> CGRect {
+        guard !style.isIdentityColorFilter, !bounds.isNull, !bounds.isEmpty,
+              RBDisplayList.Style.isFiniteInvertible(style.transform) else { return bounds }
+        let local = bounds.applying(style.transform.inverted())
+        let outputLimit = style.clipBoundingRect.isInfinite ? limit : style.clipBoundingRect
+        if style is RBDisplayList.FilterStyle<RBFilter.GaussianBlur> {
+            return filterInputBounds(local, style: style).applying(style.transform)
+                .intersectionBounds(style.clipBoundingRect)
         }
-        return bounds
+        var bounds = bounds
+        switch style.executionFilter.style {
+        case let .shadow(_, radius, offset, _, options):
+            if options.contains(.invertsAlpha) {
+                bounds = outputLimit
+            } else {
+                let amount = max(0, Float(radius) * 2.8)
+                let shadow = RBDisplayList.Style.outset(local, by: amount, offset: offset)
+                    .applying(style.transform)
+                bounds = options.contains(.shadowOnly) ? shadow : bounds.union(shadow)
+            }
+        case let .blur(radius, _):
+            let amount = max(0, RBFilter.GaussianBlur.pixelMargin(Float(radius)))
+            bounds = RBDisplayList.Style.outset(local, by: amount).applying(style.transform)
+        case let .projectionTransform(matrix):
+            bounds = projectiveBounds(local, applying: matrix)?.applying(style.transform) ?? limit
+        case let .colorMatrix(matrix):
+            if matrix.a5 > 0 { bounds = outputLimit }
+        case let .alphaThreshold(minimum, maximum, _):
+            if minimum >= maximum { bounds = .null }
+            else if minimum < 0 { bounds = outputLimit }
+        case .colorMultiply, .alphaMultiply, .brightness, .contrast, .saturate, .hueRotate:
+            break
+        case let .shader(shader, border):
+            if !shader.options.contains(.colorFilter) {
+                bounds = RBDisplayList.CustomEffectStyle.outset(local, border: border)
+                    .applying(style.transform)
+            }
+        case let .resolvedShader(_, options, border):
+            if !options.contains(.colorFilter) {
+                bounds = RBDisplayList.CustomEffectStyle.outset(local, border: border)
+                    .applying(style.transform)
+            }
+        }
+        return bounds.intersectionBounds(style.clipBoundingRect)
     }
 
     @discardableResult

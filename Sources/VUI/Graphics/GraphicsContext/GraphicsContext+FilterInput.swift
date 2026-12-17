@@ -204,8 +204,7 @@ extension GraphicsContext {
             for input in inputs { required = required.union(input) }
         }
         for index in styles.indices {
-            filtered = Self.filteredContentBounds(filtered,
-                styles: [styles[index]], limit: limit)
+            filtered = Self.filteredContentBounds(filtered, style: styles[index], limit: limit)
             let receiving = index + 1 < inputs.count ? inputs[index + 1] : limit
             filtered = filtered.intersectionBounds(receiving)
             required = required.union(filtered)

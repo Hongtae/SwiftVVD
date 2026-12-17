@@ -369,11 +369,14 @@ extension GraphicsContext {
         } else {
             guard applyMaskToSource() else { return false }
         }
-        return drawFilteredSource(styles[...], blendMode: blendMode, coverage: sourceCoverage,
-                           primitive: recordedClips.isEmpty ? primitive : nil,
-                           pathSource: pathSource,
-                           colorOperations: colorOperations, extendedColor: extendedColor,
-                           colorInput: colorInput,
-                           sourceBounds: bounds)
+        let source = FilteredSource(blendMode: blendMode,
+                                    coverage: sourceCoverage,
+                                    extendedColor: extendedColor,
+                                    bounds: bounds,
+                                    colorOperations: colorOperations,
+                                    colorInput: colorInput)
+        return drawFilteredSource(styles[...], source: source,
+                                  primitive: recordedClips.isEmpty ? primitive : nil,
+                                  pathSource: pathSource)
     }
 }
