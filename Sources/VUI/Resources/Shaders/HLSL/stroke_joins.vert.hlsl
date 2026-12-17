@@ -14,6 +14,9 @@ struct StrokeJoinsVertex {
     float2 stroke_position : TEXCOORD2;
     float4 stroke_line2 : TEXCOORD3;
     float stroke_join : TEXCOORD4;
+#ifdef STROKE_TASK
+    nointerpolation float2 anchor : TEXCOORD5;
+#endif
 };
 
 #ifndef STROKE_VERTEX_ENTRY
@@ -32,6 +35,9 @@ StrokeJoinsVertex STROKE_VERTEX_ENTRY(StrokeInput input, uint vid : SV_VertexID)
     StrokeJoinsVertex result = (StrokeJoinsVertex)0;
     result.position = float4(-1, -1, 0, 1);
     result.stroke_join = input.anchor.w;
+#ifdef STROKE_TASK
+    result.anchor = input.anchor.xy;
+#endif
     if (input.anchor.w != 0 && input.anchor.w != 2 && input.anchor.w != -2) return result;
     float2 incoming = normalize(input.anchor.xy - input.previous.xy);
     float2 outgoing = normalize(input.next.xy - input.anchor.xy);

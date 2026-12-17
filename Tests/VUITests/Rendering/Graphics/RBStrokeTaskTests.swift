@@ -20,6 +20,59 @@ final class RBStrokeTaskTests: XCTestCase {
         return try JSONDecoder().decode([Fixture].self, from: Data(contentsOf: url))
     }
 
+    func testProjectedAxisUsesTheRoundedSquaredLength() {
+        // Adjacent binary32 results can produce different cap lengths
+        // and can also move a normalized direction away from one.
+        let inputs: [(UInt32, UInt32, UInt32)] = [
+            (0x3f62e480, 0x3f906bb7, 0x3f62e480),
+            (0x3df40000, 0x41064b8b, 0x3df40001),
+            (0x404805f8, 0x3ea3d227, 0x404805f9),
+            (0x3f800000, 0x3f800000, 0x3f800000)
+        ]
+        for (word, inverse, projected) in inputs {
+            for scale: Float in [-64, -1, 0.25, 1, 16] {
+                let length = Float(bitPattern: word) * scale
+                let squared = length * length
+                let actual = RBRasterAxis.inverseAxisLength(length, squared: squared)
+                XCTAssertEqual(actual * abs(scale), Float(bitPattern: inverse))
+                XCTAssertEqual(squared * actual, Float(bitPattern: projected) * abs(scale))
+            }
+        }
+    }
+
+    func testMixedJoinSamplesOnlyUseAGridWithinOneTile() {
+        let bounds = CGRect(x: 0, y: 0, width: 64, height: 64)
+        let info = RBCoverage.StrokeInfo(kind: 0, cap: .butt, join: .miter,
+                                         flags: 0, mode: 1, miterLimit: 10, alpha: 1)
+        let length = Float(bitPattern: 0x3f62e480)
+        let inverse = RBRasterAxis.inverseAxisLength(length, squared: length * length)
+        XCTAssertNotEqual(length * inverse, 1)
+
+        func bytes(vertical: Bool, end: Float, bothCaps: Bool) -> Int {
+            func point(_ x: Float, _ join: Int16) -> RBStroke.LinePoint {
+                let position = vertical ? SIMD2(16, x) : SIMD2(x, 16)
+                return .init(position: position, radius: 3, alpha: 1, join: join)
+            }
+            let points = [point(end - 2, bothCaps ? -3 : 1), point(end - length, 1),
+                          point(end, 1), point(end + 2, -3)]
+            return RBStroke.Raster(points, info: info, basis: .identity,
+                                   viewport: bounds, clip: bounds).additionalByteCount
+        }
+        for vertical in [false, true] {
+            // One record, two direction words, six longitudinal centers
+            // and a 6 by 8 grid for the differing transverse endpoints.
+            XCTAssertEqual(bytes(vertical: vertical, end: 24, bothCaps: false),
+                           16 + (2 + 6 + 6 * 8) * 4)
+            // A grid must never reuse the rounded origin of another tile.
+            XCTAssertEqual(bytes(vertical: vertical, end: 32, bothCaps: false), 16)
+            for end: Float in [24, 32] {
+                // Equal cap widths only need nine plus eight samples.
+                XCTAssertEqual(bytes(vertical: vertical, end: end, bothCaps: true),
+                               16 + (2 + 9 + 8) * 4)
+            }
+        }
+    }
+
     func testAxisSamplesStayBoundedByStrokeWidth() {
         func bytes(width: Int, smooth: Bool = false, diagonal: Bool = false) -> Int {
             let bounds = CGRect(x: 0, y: 0, width: width, height: 32)

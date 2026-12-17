@@ -40,7 +40,8 @@ float4 STROKE_LINES_ENTRY(
 #if defined(STROKE_TASK) && !defined(STROKE_SMOOTH)
     if (raster.x != 0) {
         uint2 pixel = (raster.x >> 31) != 0 ? uint2(screen.yx) : uint2(screen.xy);
-        uint start = raster.x & 0x7fffffff;
+        bool hasDirection = (raster.x & STROKE_DIRECTION) != 0;
+        uint start = (raster.x & STROKE_WORD_MASK) + (hasDirection ? 2u : 0u);
         uint count = raster.y - start;
         uint span = (raster.z >> 16) - (raster.z & 0xffff) + 1;
         uint lane = center_index(raster.z, pixel.x);
@@ -51,7 +52,9 @@ float4 STROKE_LINES_ENTRY(
         } else if (lane >= span - count / 2) {
             position.x = center_value(start, lane - (span - count));
         }
-        position.y = center_value(raster.y, center_index(raster.w, pixel.y));
+        bool grid = (raster.w & STROKE_GRID) != 0;
+        uint row = center_index(raster.w & ~STROKE_GRID, pixel.y);
+        position.y = center_value(raster.y, grid ? row * span + lane : row);
     }
 #endif
     float along = position.x;

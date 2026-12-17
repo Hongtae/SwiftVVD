@@ -7,6 +7,12 @@
 
 #include "raster_grid.hlsli"
 
+// For line tasks, word offsets and pixel ranges share their high
+// bits with the vertical-axis, direction and transverse-grid flags.
+#define STROKE_WORD_MASK 0x3fffffffu
+#define STROKE_DIRECTION 0x40000000u
+#define STROKE_GRID 0x80000000u
+
 struct StrokeGlobals {
     float2 view_matrix0;
     float2 view_matrix1;

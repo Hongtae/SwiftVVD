@@ -19,7 +19,19 @@
 
 float4 STROKE_JOINS_ENTRY(float4 line0 : TEXCOORD0, float4 line1 : TEXCOORD1,
                     float2 position : TEXCOORD2, float4 line2 : TEXCOORD3,
-                    float join : TEXCOORD4) : STROKE_TARGET {
+                    float join : TEXCOORD4
+#if defined(STROKE_TASK) && !defined(STROKE_SMOOTH)
+                    , nointerpolation float2 anchor : TEXCOORD5, float4 screen : SV_Position
+#endif
+                    ) : STROKE_TARGET {
+#if defined(STROKE_TASK) && !defined(STROKE_SMOOTH)
+    // Hard axis tables are installed only in the identity pixel basis.
+    // Evaluate the bevel at the same center as its two adjoining edges.
+    if (globals.raster_offset != 0 && join == 2 &&
+        (line0.z == 0 || line0.w == 0) && (line1.z == 0 || line1.w == 0)) {
+        position = screen.xy - anchor;
+    }
+#endif
     float d0 = dot(perpendicular(line0.zw), line0.xy - position);
     float d1 = dot(perpendicular(line1.zw), line1.xy - position);
     float distance_value = max(d0, d1);
