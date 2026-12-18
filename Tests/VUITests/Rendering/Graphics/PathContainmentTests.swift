@@ -604,6 +604,54 @@ final class PathContainmentTests: XCTestCase {
         }
     }
 
+    func testRetracedCurvesCancelLikeReversedLines() {
+        let a = CGPoint.zero
+        let b = CGPoint(x: 3, y: 3)
+        let points = [a, CGPoint(x: 1, y: 1), CGPoint(x: 2, y: 2), b,
+                      CGPoint(x: 1, y: 1.125), CGPoint(x: 2, y: 1.75)]
+        for reverse in [false, true] {
+            let start = reverse ? b : a
+            let end = reverse ? a : b
+            var base = Path()
+            base.move(to: start)
+            var quad = base
+            quad.addQuadCurve(to: end, control: CGPoint(x: 1.5, y: 1.5))
+            var cubic = base
+            cubic.addCurve(to: end,
+                           control1: points[reverse ? 2 : 1],
+                           control2: points[reverse ? 1 : 2])
+            var folded = base
+            folded.addCurve(to: start,
+                            control1: CGPoint(x: -3, y: -3),
+                            control2: CGPoint(x: 6, y: 6))
+            for var path in [quad, cubic, folded] {
+                path.closeSubpath()
+                for even in [false, true] {
+                    XCTAssertEqual(publicContainsMask(path, points, eoFill: even), 0)
+                    XCTAssertEqual(batchContains(path, points, eoFill: even), 0)
+                }
+            }
+        }
+    }
+
+    func testCoincidentEndpointsAndShallowArcsCanEncloseArea() {
+        var loop = Path()
+        loop.move(to: .zero)
+        loop.addCurve(to: .zero,
+                      control1: CGPoint(x: 12, y: 0),
+                      control2: CGPoint(x: 0, y: 12))
+        var shallow = Path()
+        shallow.move(to: .zero)
+        let height: CGFloat = 1.0 / 65536
+        shallow.addQuadCurve(to: CGPoint(x: 4, y: 0), control: CGPoint(x: 2, y: height))
+        for even in [false, true] {
+            XCTAssertTrue(loop.contains(CGPoint(x: 2, y: 2), eoFill: even))
+            XCTAssertFalse(loop.contains(CGPoint(x: 5, y: 5), eoFill: even))
+            XCTAssertTrue(shallow.contains(CGPoint(x: 2, y: height / 4), eoFill: even))
+            XCTAssertFalse(shallow.contains(CGPoint(x: 2, y: height), eoFill: even))
+        }
+    }
+
     private func publicContainsMask(
         _ path: Path,
         _ points: [CGPoint],

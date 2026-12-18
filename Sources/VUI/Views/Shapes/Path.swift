@@ -502,6 +502,17 @@ public struct Path: Equatable {
     }
 
     @inline(__always)
+    private static func edgeDeterminant(_ p0: CGPoint, _ p1: CGPoint, at point: CGPoint) -> CGFloat {
+        // Test the side of the directed edge before rounding its x
+        // coordinate. Recover the low bits of the subtracted product.
+        let x0 = p0.x - point.x, x1 = p1.x - point.x
+        let y0 = p0.y - point.y, y1 = p1.y - point.y
+        let second = x1 * y0
+        let error = (-second).addingProduct(x1, y0)
+        return (-second).addingProduct(x0, y1) - error
+    }
+
+    @inline(__always)
     private static func accumulateLineWinding(
         from p0: CGPoint,
         to p1: CGPoint,
@@ -516,13 +527,7 @@ public struct Path: Equatable {
             if max(p0.x, p1.x) <= point.x {
                 crosses = true
             } else {
-                // Test the side of the directed edge before rounding its x
-                // coordinate. Recover the low bits of the subtracted product.
-                let x0 = p0.x - point.x, x1 = p1.x - point.x
-                let y0 = p0.y - point.y, y1 = p1.y - point.y
-                let second = x1 * y0
-                let error = (-second).addingProduct(x1, y0)
-                let determinant = (-second).addingProduct(x0, y1) - error
+                let determinant = edgeDeterminant(p0, p1, at: point)
                 crosses = dy > 0 ? determinant <= 0 : determinant >= 0
             }
             if crosses {
@@ -718,6 +723,31 @@ public struct Path: Equatable {
         }
     }
 
+    // A curve confined to a line has the same signed crossings as its
+    // directed edge. Excursions beyond either endpoint cancel on return.
+    // Test the controls separately when the endpoints coincide, since a
+    // cubic can still enclose a loop.
+    @inline(__always)
+    private static func windingElement(_ element: Element, from start: CGPoint?) -> Element {
+        guard let start else { return element }
+        switch element {
+        case .quadCurve(let end, let control):
+            if edgeDeterminant(start, end, at: control) == 0 {
+                return .line(to: end)
+            }
+        case .curve(let end, let a, let b):
+            if start == end {
+                if edgeDeterminant(a, b, at: start) == 0 { return .line(to: end) }
+            } else if edgeDeterminant(start, end, at: a) == 0,
+                      edgeDeterminant(start, end, at: b) == 0 {
+                return .line(to: end)
+            }
+        default:
+            break
+        }
+        return element
+    }
+
     // Bounds and crossings must use the same expansion of retained commands.
     // Keep every emitted element, including closes between nested subpaths.
     private func withWindingElements<Result>(
@@ -745,8 +775,8 @@ public struct Path: Equatable {
         }
         forEach { element in
             if case .move = element { closeOpenContour(projection, in: &elements) }
+            elements.append(Self.windingElement(element, from: projection.currentPoint))
             projection.append(element)
-            elements.append(element)
         }
         closeOpenContour(projection, in: &elements)
         return elements.withUnsafeBufferPointer { body(projection.boundingBoxOfPath, $0) }
