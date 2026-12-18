@@ -701,6 +701,7 @@ final class WindowCommandMenuPresenterTests: XCTestCase {
 
     @MainActor
     func testRendererSubmenuReturnKeepsPopupContentAndChildIdentity() throws {
+        var nestedActions = 0
         let previousAppContext = appContext
         appContext = WindowCommandMenuTestAppContext()
         defer { appContext = previousAppContext }
@@ -718,7 +719,7 @@ final class WindowCommandMenuPresenterTests: XCTestCase {
                         CommandAccumulator.Result(
                             viewContent: AnyView(
                                 Menu("Nested Commands") {
-                                    Button("Nested Action") {}
+                                    Button("Nested Action") { nestedActions += 1 }
                                 }
                             )
                         ),
@@ -830,7 +831,32 @@ final class WindowCommandMenuPresenterTests: XCTestCase {
         XCTAssertTrue(try popupHasDrawContent(submenu))
         XCTAssertTrue(firstMenuPopup(in: popup) === submenu)
 
-        controller.dismissAllPresentationChildren()
+        // A row outside the parent popup still belongs to this menu tree.
+        // Route the press and release from the window, just like the hover.
+        XCTAssertFalse(popup.overlayHitTest(submenuPointInPopup))
+        let point = popup.presentationPointInParent(forLocalPoint: submenuPointInPopup)
+        func sendPointer(_ type: MouseEventType, at seconds: Double) {
+            controller.enqueueMouseInputEvent(MouseEvent(
+                type: type,
+                window: nil,
+                device: .genericMouse,
+                deviceID: 19,
+                buttonID: 0,
+                location: point,
+                timestamp: seconds
+            ), at: Time(seconds: seconds))
+            updateController(controller, tick: &tick, turns: 1)
+        }
+        sendPointer(.move, at: 4)
+        XCTAssertTrue(submenu.isActivated)
+        sendPointer(.buttonDown, at: 4.1)
+        XCTAssertTrue(menuResponder.menuIsOpen)
+        XCTAssertEqual(nestedActions, 0)
+        sendPointer(.buttonUp, at: 4.2)
+        XCTAssertEqual(nestedActions, 1)
+        XCTAssertFalse(menuResponder.menuIsOpen)
+        XCTAssertNil(firstMenuPopup(in: controller))
+        XCTAssertNil(firstMenuPopup(in: popup))
     }
 
     private func responderTree(_ responder: ViewResponder) -> [ViewResponder] {

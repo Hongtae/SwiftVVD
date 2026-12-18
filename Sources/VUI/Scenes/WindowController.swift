@@ -2369,7 +2369,10 @@ class WindowController: WindowDelegate,
                     let loc = child.presentationPointInLocal(
                         fromParentPoint: event.location
                     )
-                    if child.overlayHitTest(loc) {
+                    // A submenu can extend beyond its parent's bounds.
+                    // Keep that branch eligible for the press and release.
+                    if child.overlayHitTest(loc) ||
+                        child.containsOverlayPresentation(at: loc) {
                         var e = event
                         e.location = loc
                         child.handleMouseEvent(event: e, at: time)
