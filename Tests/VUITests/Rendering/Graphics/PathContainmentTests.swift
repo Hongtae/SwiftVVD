@@ -86,10 +86,43 @@ final class PathContainmentTests: XCTestCase {
         let ellipse = Path(ellipseIn: CGRect(x: 0, y: 0, width: 10, height: 10))
         XCTAssertTrue(ellipse.contains(CGPoint(x: 5, y: 5)))
         XCTAssertFalse(ellipse.contains(CGPoint(x: 10, y: 5)))
-        XCTAssertFalse(
-            Path(ellipseIn: CGRect(x: 10, y: 20, width: -3, height: -4))
-                .contains(CGPoint(x: 8.5, y: 18))
-        )
+        XCTAssertFalse(Path(ellipseIn: .zero).contains(.zero))
+    }
+
+    func testSignedEllipseFramesUseTheDrawnCenter() {
+        let points = [CGPoint(x: 8.5, y: 18), CGPoint(x: 11.5, y: 22),
+                      CGPoint(x: 8.5, y: 22), CGPoint(x: 11.5, y: 18)]
+        let origin = CGPoint(x: -17.5, y: 29.75)
+        let shifted = points.map { CGPoint(x: $0.x + origin.x, y: $0.y + origin.y) }
+        let sizes = [(-3, -4), (3, 4), (-3, 4), (3, -4)]
+        for (index, size) in sizes.enumerated() {
+            let rect = CGRect(x: 10, y: 20, width: size.0, height: size.1)
+            let path = Path(ellipseIn: rect)
+            var buffer = Path()
+            buffer.move(to: rect.origin)
+            buffer.addEllipse(in: rect)
+            let center = points[index]
+            let right = CGPoint(x: center.x + 1.5, y: center.y)
+            let top = CGPoint(x: center.x, y: center.y - 2)
+            XCTAssertEqual(path.currentPoint, right)
+            let expected = UInt64(1) << index
+            for even in [false, true] {
+                XCTAssertEqual(publicContainsMask(path, points, eoFill: even), expected)
+                XCTAssertEqual(publicContainsMask(buffer, points, eoFill: even), expected)
+                XCTAssertEqual(batchContains(path, shifted, eoFill: even, origin: origin),
+                               expected)
+                XCTAssertFalse(path.contains(right, eoFill: even))
+                XCTAssertFalse(path.contains(top, eoFill: even))
+                XCTAssertTrue(path.contains(CGPoint(x: center.x + 1, y: center.y + 1),
+                                            eoFill: even))
+            }
+        }
+        for (w, h) in [(0, -4), (-3, 0), (0, 4), (3, 0)] {
+            let rect = CGRect(x: 10, y: 20, width: w, height: h)
+            let path = Path(ellipseIn: rect)
+            XCTAssertFalse(path.contains(CGPoint(x: rect.midX, y: rect.midY)))
+            XCTAssertEqual(batchContains(path, points), 0)
+        }
     }
 
     func testRoundedRectBatchGateRejectsOneAxisPointClouds() {
@@ -649,6 +682,54 @@ final class PathContainmentTests: XCTestCase {
             XCTAssertFalse(loop.contains(CGPoint(x: 5, y: 5), eoFill: even))
             XCTAssertTrue(shallow.contains(CGPoint(x: 2, y: height / 4), eoFill: even))
             XCTAssertFalse(shallow.contains(CGPoint(x: 2, y: height), eoFill: even))
+        }
+    }
+
+    func testEllipseBoundaryDistinguishesAdjacentPoints() {
+        // All four frames have center (6, 11) and radii (5, 10).
+        // The third boundary point has normalized coordinates (-3/5, -4/5).
+        let one: CGFloat = 1
+        let three: CGFloat = 3
+        let points = [
+            CGPoint(x: one.nextDown, y: 11),
+            CGPoint(x: one, y: 11),
+            CGPoint(x: one.nextUp, y: 11),
+            CGPoint(x: 6, y: one.nextDown),
+            CGPoint(x: 6, y: one),
+            CGPoint(x: 6, y: one.nextUp),
+            CGPoint(x: three.nextDown, y: 3),
+            CGPoint(x: three, y: 3),
+            CGPoint(x: three.nextUp, y: 3)
+        ]
+        let expected: UInt64 = 0b100_100_100
+        for width in [CGFloat(10), -10] {
+            for height in [CGFloat(20), -20] {
+                let rect = CGRect(x: 6 - width / 2,
+                                  y: 11 - height / 2,
+                                  width: width,
+                                  height: height)
+                let path = Path(ellipseIn: rect)
+                for even in [false, true] {
+                    XCTAssertEqual(publicContainsMask(path, points, eoFill: even), expected)
+                    XCTAssertEqual(batchContains(path, points, eoFill: even), expected)
+                }
+            }
+        }
+    }
+
+    func testEllipseBoundaryPreservesSmallOffsetsAcrossScales() {
+        let step = CGFloat.greatestFiniteMagnitude.exponent / 2
+        for exponent in [-step, 0, step] {
+            let scale = CGFloat(sign: .plus, exponent: exponent, significand: 1)
+            let path = Path(ellipseIn: CGRect(x: -5 * scale,
+                                              y: -5 * scale,
+                                              width: 10 * scale,
+                                              height: 10 * scale))
+            let x = 3 * scale
+            let y = 4 * scale
+            XCTAssertTrue(path.contains(CGPoint(x: x.nextDown, y: y)))
+            XCTAssertFalse(path.contains(CGPoint(x: x, y: y)))
+            XCTAssertFalse(path.contains(CGPoint(x: x.nextUp, y: y)))
         }
     }
 

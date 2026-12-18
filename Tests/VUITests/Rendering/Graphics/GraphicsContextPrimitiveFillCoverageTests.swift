@@ -51,6 +51,48 @@ final class GraphicsContextPrimitiveFillCoverageTests: GraphicsDeviceTestCase {
         try checkScenes([0, 1, 2, 3])
     }
 
+    func testNegativeEllipseSelectsThePaintedSideOfTheOrigin() throws {
+        let frames = [(-3, -4, CGPoint(x: 8.5, y: 18)),
+                      (3, 4, CGPoint(x: 11.5, y: 22)),
+                      (-3, 4, CGPoint(x: 8.5, y: 22)),
+                      (3, -4, CGPoint(x: 11.5, y: 18))]
+        let size = CGSize(width: 40, height: 60)
+        let scale: CGFloat = 2
+        for (width, height, center) in frames {
+            let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+            let context = try XCTUnwrap(GraphicsContext(
+                sceneResources: SceneResources(),
+                environment: .init(),
+                viewport: CGRect(origin: .zero, size: size),
+                contentOffset: .zero,
+                contentScaleFactor: scale,
+                resolution: size,
+                commandBuffer: commands
+            ))
+            let resources = context.deviceResources
+            defer { withExtendedLifetime(resources) {} }
+            context.clear(with: .clear)
+            let frame = CGRect(x: 10, y: 20, width: width, height: height)
+            let path = Path(ellipseIn: frame)
+            context.fill(path, with: .color(.white))
+            let done = expectation(description: "signed ellipse readback")
+            commands.addCompletedHandler { _ in done.fulfill() }
+            try commands.commit()
+            wait(for: [done], timeout: 10)
+            let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
+            for (_, _, point) in frames {
+                let x = Int(point.x * scale)
+                let y = Int(point.y * scale)
+                let alpha = pixels[(y * Int(size.width) + x) * 4 + 3]
+                let sample = CGPoint(x: (CGFloat(x) + 0.5) / scale,
+                                     y: (CGFloat(y) + 0.5) / scale)
+                XCTAssertEqual(alpha, point == center ? 255 : 0, "\(frame) at \(point)")
+                XCTAssertEqual(path.contains(point), point == center, "\(frame) at \(point)")
+                XCTAssertEqual(path.contains(sample), alpha == 255, "\(frame) at \(sample)")
+            }
+        }
+    }
+
     func testCompoundShadowAndRoundedBlurCoverage() throws {
         try checkScenes([4, 5])
     }

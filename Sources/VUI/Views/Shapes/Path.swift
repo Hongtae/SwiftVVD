@@ -492,13 +492,64 @@ public struct Path: Equatable {
     }
 
     private static func ellipseContains(_ rect: CGRect, point: CGPoint) -> Bool {
-        guard !rect.isNull else { return false }
-        let radiusX = rect.size.width * 0.5
-        let radiusY = rect.size.height * 0.5
-        guard radiusX > 0, radiusY > 0 else { return false }
-        let x = (point.x - rect.midX) / radiusX
-        let y = (point.y - rect.midY) / radiusY
-        return x * x + y * y < 1.0
+        // Signed half-extents carry the center toward the opposite corner.
+        let rx = rect.size.width * 0.5
+        let ry = rect.size.height * 0.5
+        guard !rect.isNull, rx != 0, ry != 0 else { return false }
+        let x = (point.x - rect.origin.x - rx) / rx
+        let y = (point.y - rect.origin.y - ry) / ry
+        let distance = x * x + y * y
+        // Two differences, division and squaring can each lose bits near
+        // the rim. This bound selects the calculation, never the hit.
+        guard abs(distance - 1) <= 16 * CGFloat.ulpOfOne else { return distance < 1 }
+        return ellipseBoundaryContains(point, origin: rect.origin, rx: rx, ry: ry)
+    }
+
+    private static func ellipseBoundaryContains(
+        _ point: CGPoint,
+        origin: CGPoint,
+        rx: CGFloat,
+        ry: CGFloat
+    ) -> Bool {
+        typealias Pair = (high: CGFloat, low: CGFloat)
+
+        // Recover the part of a subtraction that rounded away.
+        func difference(_ a: CGFloat, _ b: CGFloat) -> Pair {
+            let high = a - b
+            let delta = high - a
+            return (high, (a - (high - delta)) - (b + delta))
+        }
+
+        func axis(_ value: CGFloat, _ start: CGFloat, _ radius: CGFloat) -> (Pair, CGFloat) {
+            let offset = difference(value, start)
+            let centered = difference(offset.high, radius)
+            // Keep the fourth-degree terms in range and leave room
+            // for small residuals when the sample is next to zero.
+            let limit = CGFloat.greatestFiniteMagnitude.exponent
+            let exponent = min(limit, limit / 8 - radius.exponent)
+            let scale = CGFloat(sign: .plus, exponent: exponent, significand: 1)
+            let delta = (centered.high * scale, (offset.low + centered.low) * scale)
+            return (delta, radius * scale)
+        }
+
+        func squaredProduct(_ a: Pair, _ b: CGFloat) -> Pair {
+            let product = a.high * b
+            let residual = (-product).addingProduct(a.high, b) + a.low * b
+            let square = product * product
+            let error = (-square).addingProduct(product, product)
+            return (square, error + 2 * product * residual)
+        }
+
+        // Compare (dx * ry)² + (dy * rx)² < (rx * ry)² without division.
+        let (dx, sx) = axis(point.x, origin.x, rx)
+        let (dy, sy) = axis(point.y, origin.y, ry)
+        let limit = squaredProduct((sx, 0), sy)
+        let xx = squaredProduct(dx, sy)
+        let yy = squaredProduct(dy, sx)
+        let first = difference(limit.high, xx.high)
+        let second = difference(first.high, yy.high)
+        let residual = first.low + second.low + limit.low - xx.low - yy.low
+        return second.high + residual > 0
     }
 
     @inline(__always)
