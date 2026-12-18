@@ -492,6 +492,15 @@ struct CubicBezier {
         c: CGFloat,
         d: CGFloat
     ) -> BezierIntersections {
+        if a == 0 {
+            let candidates = BezierIntersections.quadraticRoots(a: b, b: c, c: d)
+            var roots = BezierIntersections()
+            for index in 0..<candidates.count {
+                let t = candidates[index]
+                if t >= 0 && t <= 1 { roots.append(t) }
+            }
+            return roots
+        }
         let invA = 1.0 / a
         let A = b * invA
         let B = c * invA
@@ -541,20 +550,48 @@ struct CubicBezier {
         _ begin: CGPoint,
         _ end: CGPoint
     ) -> BezierIntersections {
-        let A = end.y - begin.y     // A = y2 - y1
-        let B = begin.x - end.x     // B = x1 - x2
-        let C = begin.x * (begin.y - end.y) + begin.y * (end.x - begin.x)   // C = x1 * (y1 - y2) + y1 * (x2 - x1)
+        let dx = end.x - begin.x, dy = end.y - begin.y
+        guard dx != 0 || dy != 0 else { return BezierIntersections() }
+        // Only the line determines the roots. In particular, sliding the
+        // endpoint of a horizontal ray must not rescale its polynomial.
+        let nx = dx == 0 ? 1 : dy
+        let ny = dy == 0 ? 1 : -dx
+        func project(_ point: CGPoint, from origin: CGPoint) -> CGFloat {
+            nx * (point.x - origin.x) + ny * (point.y - origin.y)
+        }
+        let firstEdge = project(p1, from: p0)
+        let secondEdge = project(p2, from: p1)
+        let lastEdge = project(p3, from: p2)
+        let P0 = (lastEdge - secondEdge) - (secondEdge - firstEdge)
+        let P1 = 3 * (secondEdge - firstEdge)
+        let P2 = 3 * firstEdge
+        let P3 = project(p0, from: begin)
 
-        let b0 = -p0 + 3 * p1 - 3 * p2 + p3
-        let b1 = 3 * p0 - 6 * p1 + 3 * p2
-        let b2 = -3 * p0 + 3 * p1
-        let b3 = p0
-        let P0 = A * b0.x + B * b0.y        // t^3
-        let P1 = A * b1.x + B * b1.y        // t^2
-        let P2 = A * b2.x + B * b2.y        // t
-        let P3 = A * b3.x + B * b3.y + C    // 1
-
-        let roots = Self.unitPolynomialRoots(a: P0, b: P1, c: P2, d: P3)
+        // Factor an exact endpoint before solving. A root rounded just
+        // inside or outside the interval changes which edge owns a join.
+        let atStart = P3 == 0
+        let atEnd = project(p3, from: begin) == 0
+        var roots: BezierIntersections
+        if atStart && atEnd {
+            let first = project(p1, from: begin)
+            let second = project(p2, from: begin)
+            guard first != 0 || second != 0 else { return BezierIntersections() }
+            roots = BezierIntersections()
+            roots.append(0)
+            roots.append(1)
+            if first != second {
+                let t = first / (first - second)
+                if t >= 0 && t <= 1 { roots.append(t) }
+            }
+        } else if atStart {
+            roots = Self.unitPolynomialRoots(a: 0, b: P0, c: P1, d: P2)
+            roots.append(0)
+        } else if atEnd {
+            roots = Self.unitPolynomialRoots(a: 0, b: P0, c: P0 + P1, d: -P3)
+            roots.append(1)
+        } else {
+            roots = Self.unitPolynomialRoots(a: P0, b: P1, c: P2, d: P3)
+        }
         var intersections = BezierIntersections()
         var index = 0
         while index < roots.count {

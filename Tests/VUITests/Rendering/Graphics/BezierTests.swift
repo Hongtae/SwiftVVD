@@ -254,6 +254,30 @@ final class BezierTests: XCTestCase {
         assertIntersections(line.intersectLineSegment(start, end), equal: [])
     }
 
+    func testCubicIntersectionHandlesLowerDegreeProjections() {
+        let arch = CubicBezier(p0: .zero,
+                               p1: CGPoint(x: 0, y: 12),
+                               p2: CGPoint(x: 12, y: 12),
+                               p3: CGPoint(x: 12, y: 0))
+        let linear = CubicBezier(p0: .zero,
+                                 p1: CGPoint(x: 12, y: 4),
+                                 p2: CGPoint(x: 12, y: 8),
+                                 p3: CGPoint(x: 12, y: 12))
+        let a = CGPoint(x: 0, y: 6.75), b = CGPoint(x: 12, y: 6.75)
+        for curve in [arch, arch.reversed()] {
+            assertIntersections(curve.intersectLineSegment(a, b), equal: [0.25, 0.75])
+            assertIntersections(curve.intersectLineSegment(b, a), equal: [0.25, 0.75])
+            assertIntersections(curve.intersectLineSegment(.zero, arch.p3),
+                                equal: [0, 1])
+            assertIntersections(curve.intersectLineSegment(a, a), equal: [])
+        }
+        let end = CGPoint(x: 10.5, y: 6)
+        let start = CGPoint(x: 0, y: 6)
+        assertIntersections(linear.intersectLineSegment(start, end), equal: [0.5])
+        let short = CGPoint(x: end.x.nextDown, y: end.y)
+        assertIntersections(linear.intersectLineSegment(start, short), equal: [])
+    }
+
     func testCubicIntersectionKeepsTheSegmentEndpointWithoutExtendingIt() {
         // y(t) = t³ reaches the segment at t = 1, exactly at its left end.
         let curve = CubicBezier(
@@ -602,25 +626,23 @@ final class BezierTests: XCTestCase {
             return roots.filter { $0 >= 0 && $0 <= 1 }
         }
 
-        let b0 = -bezier.p0 + 3 * bezier.p1 - 3 * bezier.p2 + bezier.p3
-        let b1 = 3 * bezier.p0 - 6 * bezier.p1 + 3 * bezier.p2
-        let b2 = -3 * bezier.p0 + 3 * bezier.p1
-        let b3 = bezier.p0
-
-        let A = end.y - begin.y
-        let B = begin.x - end.x
-        let C = begin.x * (begin.y - end.y)
-            + begin.y * (end.x - begin.x)
-        let P0 = A * b0.x + B * b0.y
-        let P1 = A * b1.x + B * b1.y
-        let P2 = A * b2.x + B * b2.y
-        let P3 = A * b3.x + B * b3.y + C
+        let direction = end - begin
+        guard direction != .zero else { return [] }
+        func project(_ v: CGPoint) -> CGFloat {
+            if direction.y == 0 { return v.y }
+            if direction.x == 0 { return v.x }
+            return direction.y * v.x - direction.x * v.y
+        }
+        let first = project(bezier.p1 - bezier.p0)
+        let second = project(bezier.p2 - bezier.p1)
+        let last = project(bezier.p3 - bezier.p2)
+        let P0 = (last - second) - (second - first)
+        let P1 = 3 * (second - first)
+        let P2 = 3 * first
+        let P3 = project(bezier.p0 - begin)
 
         return cubicRoots(P0, P1, P2, P3).filter { t in
-            let t2 = t * t
-            let t3 = t2 * t
-            let point = b0 * t3 + b1 * t2 + b2 * t + b3
-
+            let point = bezier.interpolate(t)
             let s: CGFloat
             if end.x - begin.x != 0 {
                 s = (point.x - begin.x) / (end.x - begin.x)

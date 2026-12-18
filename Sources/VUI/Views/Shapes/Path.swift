@@ -502,33 +502,6 @@ public struct Path: Equatable {
     }
 
     @inline(__always)
-    private static func controlBounds(
-        _ p0: CGPoint,
-        _ p1: CGPoint,
-        _ p2: CGPoint
-    ) -> CGRect {
-        let minX = min(min(p0.x, p1.x), p2.x)
-        let minY = min(min(p0.y, p1.y), p2.y)
-        let maxX = max(max(p0.x, p1.x), p2.x)
-        let maxY = max(max(p0.y, p1.y), p2.y)
-        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
-    }
-
-    @inline(__always)
-    private static func controlBounds(
-        _ p0: CGPoint,
-        _ p1: CGPoint,
-        _ p2: CGPoint,
-        _ p3: CGPoint
-    ) -> CGRect {
-        let minX = min(min(min(p0.x, p1.x), p2.x), p3.x)
-        let minY = min(min(min(p0.y, p1.y), p2.y), p3.y)
-        let maxX = max(max(max(p0.x, p1.x), p2.x), p3.x)
-        let maxY = max(max(max(p0.y, p1.y), p2.y), p3.y)
-        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
-    }
-
-    @inline(__always)
     private static func accumulateLineWinding(
         from p0: CGPoint,
         to p1: CGPoint,
@@ -539,19 +512,106 @@ public struct Path: Equatable {
             && max(p0.y, p1.y) > point.y
             && min(p0.x, p1.x) < point.x {
             let dy = p1.y - p0.y
-            let dx = p1.x - p0.x
             let crosses: Bool
-            if max(p0.x, p1.x) <= point.x || abs(dx) < .ulpOfOne {
-                crosses = p0.x <= point.x
+            if max(p0.x, p1.x) <= point.x {
+                crosses = true
             } else {
-                let x = (point.y - p1.y) * (dx / dy) + p1.x
-                crosses = x <= point.x
+                // Test the side of the directed edge before rounding its x
+                // coordinate. Recover the low bits of the subtracted product.
+                let x0 = p0.x - point.x, x1 = p1.x - point.x
+                let y0 = p0.y - point.y, y1 = p1.y - point.y
+                let second = x1 * y0
+                let error = (-second).addingProduct(x1, y0)
+                let determinant = (-second).addingProduct(x0, y1) - error
+                crosses = dy > 0 ? determinant <= 0 : determinant >= 0
             }
             if crosses {
                 // Reversing an edge reverses its crossing sign but preserves its slope.
                 winding += dy > 0 ? -1 : 1
             }
         }
+    }
+
+    // Evaluate each subcurve relative to the sample. When the ray covers
+    // the whole control hull, its signed crossings reduce to the change of
+    // side between endpoints. This also counts a stationary crossing once.
+    @inline(__always)
+    private static func boundedCurveWinding(
+        _ a: SIMD2<Double>,
+        _ b: SIMD2<Double>,
+        _ c: SIMD2<Double>,
+        _ d: SIMD2<Double>,
+        quadratic: Bool,
+        remaining: Int
+    ) -> Int? {
+        let minY = min(min(a.y, b.y), min(c.y, d.y))
+        guard minY <= 0 && max(max(a.y, b.y), max(c.y, d.y)) > 0,
+              min(min(a.x, b.x), min(c.x, d.x)) <= 0 else { return 0 }
+        if minY == 0 {
+            // Only endpoints on the lower side contribute, including a
+            // stationary endpoint shared with the adjacent edge.
+            let start = a.y == 0 && a.x <= 0
+            let end = d.y == 0 && d.x <= 0
+            return (end ? 1 : 0) - (start ? 1 : 0)
+        }
+        if max(max(a.x, b.x), max(c.x, d.x)) <= 0 {
+            return (d.y <= 0 ? 1 : 0) - (a.y <= 0 ? 1 : 0)
+        }
+        return splitCurveWinding(a, b, c, d, quadratic: quadratic, remaining: remaining)
+    }
+
+    // Bisect only ambiguous hulls. Retain the original segment solver for
+    // boundary cases that remain undecided at the subdivision limit.
+    private static func splitCurveWinding(
+        _ a: SIMD2<Double>,
+        _ b: SIMD2<Double>,
+        _ c: SIMD2<Double>,
+        _ d: SIMD2<Double>,
+        quadratic: Bool,
+        remaining: Int
+    ) -> Int? {
+        guard remaining > 0 else { return nil }
+        let ab = (a + b) * 0.5
+        let cd = (c + d) * 0.5
+        let left: SIMD2<Double>, right: SIMD2<Double>
+        if quadratic {
+            left = ab
+            right = cd
+        } else {
+            let bc = (b + c) * 0.5
+            left = (ab + bc) * 0.5
+            right = (bc + cd) * 0.5
+        }
+        let mid = (left + right) * 0.5
+        guard let first = boundedCurveWinding(a, ab, left, mid,
+                                              quadratic: quadratic,
+                                              remaining: remaining - 1),
+              let second = boundedCurveWinding(mid, right, cd, d,
+                                               quadratic: quadratic,
+                                               remaining: remaining - 1) else { return nil }
+        return first + second
+    }
+
+    @inline(__always)
+    private static func curveWinding(
+        from p0: CGPoint,
+        control1 p1: CGPoint,
+        control2: CGPoint? = nil,
+        to p3: CGPoint,
+        at point: CGPoint
+    ) -> Int? {
+        func relative(_ p: CGPoint) -> SIMD2<Double> {
+            SIMD2(Double(p.x - point.x), Double(p.y - point.y))
+        }
+        // A single parameter-width budget can still straddle a sample
+        // one coordinate step from a tangent. Allow a second width while
+        // keeping the recursion bounded for exact contacts.
+        return boundedCurveWinding(relative(p0),
+                                   relative(p1),
+                                   relative(control2 ?? p1),
+                                   relative(p3),
+                                   quadratic: control2 == nil,
+                                   remaining: 2 * Double.significandBitCount)
     }
 
     @inline(__always)
@@ -562,37 +622,31 @@ public struct Path: Equatable {
         at point: CGPoint,
         into winding: inout Int
     ) {
-        let bbox = controlBounds(p0, p1, p2)
-        if bbox.minX <= point.x && bbox.minY <= point.y && bbox.maxY > point.y {
-            // A curve whose control hull is entirely above the ray only
-            // crosses it at a minimum-height endpoint. Use the half-open
-            // endpoint rule even when its first derivative is zero.
-            if point.y == bbox.minY {
-                if p0.y == point.y && p0.x <= point.x { winding -= 1 }
-                if p2.y == point.y && p2.x <= point.x { winding += 1 }
-                return
-            }
-            let curve = QuadraticBezier(p0: p0, p1: p1, p2: p2)
-            let intersections = curve.intersectLineSegment(
-                CGPoint(x: bbox.minX, y: point.y),
-                point
-            )
-            // A double root touches the row without crossing it.
-            if intersections.count == 2 && intersections[0] == intersections[1] { return }
-            var index = 0
-            while index < intersections.count {
-                let t = intersections[index]
-                if curve.interpolate(t).x <= point.x {
-                    // The lower y endpoint is inclusive in either direction.
-                    let tangent = curve.tangent(t).y
-                    if tangent > 0 && t < 1 {
-                        winding -= 1
-                    } else if tangent < 0 && t > 0 {
-                        winding += 1
-                    }
+        if let count = curveWinding(from: p0, control1: p1, to: p2, at: point) {
+            winding += count
+            return
+        }
+        let minX = min(min(p0.x, p1.x), p2.x)
+        let curve = QuadraticBezier(p0: p0, p1: p1, p2: p2)
+        let intersections = curve.intersectLineSegment(
+            CGPoint(x: minX, y: point.y),
+            point
+        )
+        // A double root touches the row without crossing it.
+        if intersections.count == 2 && intersections[0] == intersections[1] { return }
+        var index = 0
+        while index < intersections.count {
+            let t = intersections[index]
+            if curve.interpolate(t).x <= point.x {
+                // The lower y endpoint is inclusive in either direction.
+                let tangent = curve.tangent(t).y
+                if tangent > 0 && t < 1 {
+                    winding -= 1
+                } else if tangent < 0 && t > 0 {
+                    winding += 1
                 }
-                index += 1
             }
+            index += 1
         }
     }
 
@@ -605,30 +659,44 @@ public struct Path: Equatable {
         at point: CGPoint,
         into winding: inout Int
     ) {
-        let bbox = controlBounds(p0, p1, p2, p3)
-        if bbox.minX <= point.x && bbox.minY <= point.y && bbox.maxY > point.y {
-            if point.y == bbox.minY {
-                if p0.y == point.y && p0.x <= point.x { winding -= 1 }
-                if p3.y == point.y && p3.x <= point.x { winding += 1 }
-                return
-            }
-            let curve = CubicBezier(p0: p0, p1: p1, p2: p2, p3: p3)
-            let intersections = curve.intersectLineSegment(
-                CGPoint(x: bbox.minX, y: point.y),
-                point
-            )
-            var index = 0
-            while index < intersections.count {
-                let t = intersections[index]
-                if t < 1 && curve.interpolate(t).x <= point.x {
-                    let tangent = curve.tangent(t).y
-                    if tangent > 0 {
-                        winding -= 1
-                    } else if tangent < 0 {
-                        winding += 1
-                    }
-                }
+        if let count = curveWinding(from: p0, control1: p1, control2: p2, to: p3, at: point) {
+            winding += count
+            return
+        }
+        let minX = min(min(p0.x, p1.x), min(p2.x, p3.x))
+        let curve = CubicBezier(p0: p0, p1: p1, p2: p2, p3: p3)
+        let intersections = curve.intersectLineSegment(
+            CGPoint(x: minX, y: point.y),
+            point
+        )
+        var index = 0
+        while index < intersections.count {
+            let t = intersections[index]
+            // Interior double roots touch the row and turn back.
+            let first = index
+            repeat {
                 index += 1
+            } while index < intersections.count && intersections[index] == t
+            guard curve.interpolate(t).x <= point.x else { continue }
+
+            // At a join, inspect the first control off the row. The
+            // endpoint counts once only on its increasing-y side.
+            if t == 0 {
+                let y = p1.y == p0.y ? p2.y : p1.y
+                if y > p0.y { winding -= 1 }
+            } else if t == 1 {
+                let y = p2.y == p3.y ? p1.y : p2.y
+                if y > p3.y { winding += 1 }
+            } else if index - first == 3 {
+                // An interior triple root crosses with a zero tangent.
+                winding += p3.y > p0.y ? -1 : 1
+            } else if index - first == 1 {
+                let tangent = curve.tangent(t).y
+                if tangent > 0 {
+                    winding -= 1
+                } else if tangent < 0 {
+                    winding += 1
+                }
             }
         }
     }

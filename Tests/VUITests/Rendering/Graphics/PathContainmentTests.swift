@@ -394,6 +394,162 @@ final class PathContainmentTests: XCTestCase {
         }
     }
 
+    func testCubicContainmentHandlesReducedDegreeAndStationaryCrossings() {
+        for reverse in [false, true] {
+            for offset in [CGPoint.zero, CGPoint(x: -7, y: 10)] {
+                func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                    CGPoint(x: x + offset.x, y: y + offset.y)
+                }
+                let a = point(0, 0), b = point(12, 0)
+                let c = point(12, 12), d = point(0, 12)
+                func check(_ first: CGPoint, _ second: CGPoint, end: CGPoint,
+                           points: [CGPoint], mask: UInt64) {
+                    var path = Path()
+                    path.move(to: reverse ? end : a)
+                    path.addCurve(to: reverse ? a : end,
+                                  control1: reverse ? second : first,
+                                  control2: reverse ? first : second)
+                    if end == c { path.addLine(to: d) }
+                    path.closeSubpath()
+                    for even in [false, true] {
+                        XCTAssertEqual(publicContainsMask(path, points, eoFill: even), mask)
+                        XCTAssertEqual(batchContains(path, points, eoFill: even), mask)
+                    }
+                }
+                // y = 36t(1 - t), then y = 12t.
+                check(d, c, end: b,
+                      points: [point(2, 2), point(10, 2), point(6, 8),
+                               point(2, 8), point(10, 8), point(6, 9.1)],
+                      mask: 0x07)
+                check(point(12, 4), point(12, 8), end: c,
+                      points: [point(2, 6), point(11.5, 6), point(7, 1),
+                               point(6, 11), point(11, 2)],
+                      mask: 0x09)
+                // The horizontal tangent at t = 1/2 still crosses y = 6.
+                check(point(4, 12), point(8, 0), end: c,
+                      points: [point(2, 6), point(10, 6), point(10, 5),
+                               point(2, 7), point(2, 5.99), point(10, 6.01),
+                               point(7.75, 6), point(8.75, 6)],
+                      mask: 0x19)
+            }
+        }
+    }
+
+    func testCubicJoinsAndTangentsAgreeWithIntegerOrdinates() {
+        // Uniformly spaced x controls make t = x / 12. Evaluate the
+        // ordinate with integer weights, independently of the root solver.
+        let controls = [(0, 6, 8, 6), (1, 0, 0, 3), (0, 6, 0, 6),
+                        (4, 3, 0, 4), (0, 0, 1, 3), (3, 3, 0, 6)]
+        for (y0, y1, y2, y3) in controls {
+            var points: [CGPoint] = []
+            var expected: UInt64 = 0
+            for x in [1, 4, 6, 7, 8, 11] {
+                let u = 12 - x
+                let value = y0 * u * u * u + 3 * y1 * u * u * x
+                    + 3 * y2 * u * x * x + y3 * x * x * x
+                for y in 0...9 where y * 1728 != value {
+                    if y * 1728 > value { expected |= 1 << points.count }
+                    points.append(CGPoint(x: x, y: y))
+                }
+            }
+            for reverse in [false, true] {
+                let a = CGPoint(x: 0, y: y0), b = CGPoint(x: 4, y: y1)
+                let c = CGPoint(x: 8, y: y2), d = CGPoint(x: 12, y: y3)
+                var path = Path()
+                path.move(to: reverse ? d : a)
+                path.addCurve(to: reverse ? a : d,
+                              control1: reverse ? c : b,
+                              control2: reverse ? b : c)
+                path.addLine(to: CGPoint(x: reverse ? 0 : 12, y: 12))
+                path.addLine(to: CGPoint(x: reverse ? 12 : 0, y: 12))
+                path.closeSubpath()
+                for even in [false, true] {
+                    XCTAssertEqual(publicContainsMask(path, points, eoFill: even), expected)
+                    XCTAssertEqual(batchContains(path, points, eoFill: even), expected)
+                }
+            }
+        }
+    }
+
+    func testCurvedCapsContainPointsOneStepInsideTheJoin() {
+        // Just below the join's y, the entry x changes quadratically.
+        // Its displacement is smaller than one representable x step.
+        for y: CGFloat in [-3, 0.125, 1, 11.5] {
+            let a = CGPoint(x: 1, y: y), b = CGPoint(x: 4, y: y)
+            let left = CGPoint(x: 1, y: y - 0.5), right = CGPoint(x: 4, y: y - 0.5)
+            for reverse in [false, true] {
+                for quadratic in [false, true] {
+                    let start = reverse ? b : a, end = reverse ? a : b
+                    var path = Path()
+                    path.move(to: start)
+                    var points = [CGPoint(x: a.x.nextUp, y: y.nextDown),
+                                  CGPoint(x: 2.5, y: y.nextDown)]
+                    if quadratic {
+                        path.addQuadCurve(to: end, control: left)
+                    } else {
+                        path.addCurve(to: end,
+                                      control1: reverse ? right : left,
+                                      control2: reverse ? left : right)
+                        points.append(CGPoint(x: b.x.nextDown, y: y.nextDown))
+                    }
+                    path.addLine(to: CGPoint(x: end.x, y: y + 1))
+                    path.addLine(to: CGPoint(x: start.x, y: y + 1))
+                    path.closeSubpath()
+                    points.append(CGPoint(x: 2.5, y: y + 0.5))
+                    let expected: UInt64 = (1 << points.count) - 1
+                    for even in [false, true] {
+                        XCTAssertEqual(publicContainsMask(path, points, eoFill: even), expected)
+                        XCTAssertEqual(batchContains(path, points, eoFill: even), expected)
+                    }
+                }
+            }
+        }
+    }
+
+    func testTurningCurvesDistinguishAdjacentPointsOnOppositeSides() {
+        var quad = Path()
+        quad.move(to: CGPoint(x: 4, y: 3))
+        quad.addQuadCurve(to: CGPoint(x: 12, y: 10), control: CGPoint(x: 13, y: 1))
+        quad.closeSubpath()
+
+        var cubic = Path()
+        cubic.move(to: CGPoint(x: 8, y: 13))
+        cubic.addCurve(to: CGPoint(x: 16, y: 3),
+                       control1: CGPoint(x: 4, y: 6),
+                       control2: CGPoint(x: 4, y: 0))
+        cubic.closeSubpath()
+
+        // Exact points at t = 1/2. Each curve turns on both axes.
+        let pairs = [(quad, CGPoint(x: 10.5, y: 3.75), UInt64(0b1001)),
+                     (cubic, CGPoint(x: 6, y: 4.25), UInt64(0b1010))]
+        for (path, point, expected) in pairs {
+            let points = [CGPoint(x: point.x.nextDown, y: point.y),
+                          CGPoint(x: point.x.nextUp, y: point.y),
+                          CGPoint(x: point.x, y: point.y.nextDown),
+                          CGPoint(x: point.x, y: point.y.nextUp)]
+            for even in [false, true] {
+                let mask = publicContainsMask(path, points, eoFill: even)
+                XCTAssertEqual(mask, expected)
+            }
+        }
+    }
+
+    func testRetracedDiagonalHasNoAreaBesideTheCurve() {
+        let a = CGPoint(x: 6, y: 3), b = CGPoint(x: 9, y: 11)
+        for reverse in [false, true] {
+            var path = Path()
+            path.move(to: reverse ? b : a)
+            path.addQuadCurve(to: reverse ? a : b, control: b)
+            path.closeSubpath()
+            let middle = CGPoint(x: 7.3125, y: 6.5)
+            let points = [CGPoint(x: middle.x, y: middle.y.nextDown),
+                          CGPoint(x: middle.x, y: middle.y.nextUp)]
+            for even in [false, true] {
+                XCTAssertEqual(publicContainsMask(path, points, eoFill: even), 0)
+            }
+        }
+    }
+
     private func publicContainsMask(
         _ path: Path,
         _ points: [CGPoint],
