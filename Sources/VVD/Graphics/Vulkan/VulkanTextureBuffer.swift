@@ -6,13 +6,21 @@
 //
 
 #if ENABLE_VULKAN
+import Synchronization
 import Vulkan
 
 final class VulkanTextureBuffer: VulkanBufferView, TextureBuffer, @unchecked Sendable {
+    private let contentRevision = Mutex(TextureRevision(textureID: TextureID()))
     let pixelFormat: PixelFormat
     let width: Int
     let height: Int
     let bytesPerRow: Int
+
+    var revision: TextureRevision { contentRevision.withLock { $0 } }
+
+    func markContentChanged() {
+        contentRevision.withLock { $0 = $0.nextRevision() }
+    }
 
     init(buffer: VulkanBuffer, pixelFormat: PixelFormat, width: Int, height: Int,
          bytesPerRow: Int) {

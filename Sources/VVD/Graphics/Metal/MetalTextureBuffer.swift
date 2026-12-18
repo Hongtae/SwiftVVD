@@ -7,12 +7,20 @@
 
 #if ENABLE_METAL
 import Metal
+import Synchronization
 
 final class MetalTextureBuffer: MetalBuffer, TextureBuffer, @unchecked Sendable {
+    private let contentRevision = Mutex(TextureRevision(textureID: TextureID()))
     let pixelFormat: PixelFormat
     let width: Int
     let height: Int
     let bytesPerRow: Int
+
+    var revision: TextureRevision { contentRevision.withLock { $0 } }
+
+    func markContentChanged() {
+        contentRevision.withLock { $0 = $0.nextRevision() }
+    }
 
     init(device: MetalGraphicsDevice, buffer: MTLBuffer, pixelFormat: PixelFormat,
          width: Int, height: Int, bytesPerRow: Int) {

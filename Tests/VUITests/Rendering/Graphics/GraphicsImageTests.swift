@@ -4,6 +4,10 @@ import VVD
 
 final class GraphicsImageTests: XCTestCase {
     private final class SampleTexture: Texture {
+        private let currentRevision = TestTextureRevision()
+        var revision: Revision { currentRevision.value }
+        func markContentChanged() { currentRevision.advance() }
+
         let allocatedSize = 0
         let width = 4
         let height = 2
@@ -38,7 +42,7 @@ final class GraphicsImageTests: XCTestCase {
         }
     }
 
-    func testCopiesShareOnlyContentsAndKeepResizingAndMaskValuesIndependent() {
+    func testCopiesShareOnlyContentsAndKeepResizingAndMaskValuesIndependent() throws {
         let source = GraphicsImage(texture: SampleTexture(), scale: 2)
         var copy = source
         copy.resizingInfo = Image.ResizingInfo(
@@ -64,6 +68,10 @@ final class GraphicsImageTests: XCTestCase {
             return XCTFail("Texture contents missing")
         }
         XCTAssertTrue(lhs === rhs)
+        let texture = try XCTUnwrap(lhs.texture)
+        let previous = texture.revision
+        texture.markContentChanged()
+        XCTAssertEqual(rhs.texture?.revision, previous.nextRevision())
 
         var drawing = ImageDrawing(GraphicsContext.ResolvedImage(resolved: source, baseline: 1))
         let saved = drawing

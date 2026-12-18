@@ -8,19 +8,42 @@
 #if ENABLE_METAL
 import Foundation
 import Metal
+import Synchronization
 
 final class MetalTexture: Texture, @unchecked Sendable {
     let device: GraphicsDevice
-    let parent: Texture?
+    let parent: MetalTexture?
     let heap: MetalTextureHeap?
-    private let bufferParent: GPUBuffer?
+    private let bufferParent: MetalTextureBuffer?
+
+    private let textureID: TextureID
+    private let contentRevision: Mutex<Revision>
+
+    // Views keep their identity outside the lock. Only the original texture
+    // or buffer needs to lock its current snapshot, even for nested views.
+    var revision: Revision {
+        if let source = parent?.revision ?? bufferParent?.revision {
+            return Revision(textureID: textureID, sharingGenerationOf: source)
+        }
+        return contentRevision.withLock { $0 }
+    }
+
+    func markContentChanged() {
+        if let parent {
+            parent.markContentChanged()
+        } else if let bufferParent {
+            bufferParent.markContentChanged()
+        } else {
+            contentRevision.withLock { $0 = $0.nextRevision() }
+        }
+    }
 
     let texture: MTLTexture
     private let swizzle: TextureSwizzle
     private let allowsPurgeability: Bool
 
     private var componentSource: MTLTexture {
-        (parent as? MetalTexture)?.componentSource ?? texture
+        parent?.componentSource ?? texture
     }
 
     var width: Int       { texture.width }
@@ -123,9 +146,12 @@ final class MetalTexture: Texture, @unchecked Sendable {
     }
 
     init(device: MetalGraphicsDevice, texture: MTLTexture,
-         parent: Texture? = nil, heap: MetalTextureHeap? = nil,
-         bufferParent: GPUBuffer? = nil,
+         parent: MetalTexture? = nil, heap: MetalTextureHeap? = nil,
+         bufferParent: MetalTextureBuffer? = nil,
          allowsPurgeability: Bool = false, swizzle: TextureSwizzle = .identity) {
+        let initial = Revision(textureID: TextureID())
+        self.textureID = initial.textureID
+        self.contentRevision = Mutex(initial)
         self.device = device
         self.texture = texture
         self.swizzle = swizzle

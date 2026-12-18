@@ -5,6 +5,8 @@
 //  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
+import Synchronization
+
 public enum TextureType: Sendable {
     case unknown
     case type1D
@@ -36,7 +38,63 @@ public enum TexturePurgeableState: Equatable, Sendable {
     case empty
 }
 
+/// A process-local identity for a texture or view. Allocate one per object
+/// and keep it across content changes, even when its storage is restored.
+public struct TextureID: Equatable, Sendable {
+    private static let counter = Atomic<UInt64>(0)
+    private let value: UInt64
+
+    /// Creates a fresh identity. Copying an existing ID preserves its identity.
+    public init() {
+        value = Self.counter.wrappingAdd(1, ordering: .relaxed).oldValue
+    }
+}
+
+/// An opaque snapshot of a texture's identity and published contents.
+/// Compare snapshots for equality. They retain no GPU resources.
+public struct TextureRevision: Equatable, Sendable {
+    /// Identifies the texture or view independently of content changes.
+    /// Views that share storage still have distinct identities.
+    public let textureID: TextureID
+    private let generation: UInt64
+
+    private init(textureID: TextureID, generation: UInt64) {
+        self.textureID = textureID
+        self.generation = generation
+    }
+
+    /// Creates the initial revision for this identity.
+    public init(textureID: TextureID) {
+        self.init(textureID: textureID, generation: 0)
+    }
+
+    /// Copies the source's current generation under a view's own identity.
+    /// Read the source revision again each time the view's revision is queried.
+    public init(textureID: TextureID, sharingGenerationOf source: Self) {
+        self.init(textureID: textureID, generation: source.generation)
+    }
+
+    /// Returns the successor of this snapshot without publishing a change.
+    /// Concurrent publishers must synchronize the entire read-modify-write.
+    public func nextRevision() -> Self {
+        Self(textureID: textureID, generation: generation &+ 1)
+    }
+}
+
 public protocol Texture: AnyObject, Sendable {
+    typealias Revision = TextureRevision
+
+    /// A stable snapshot until a content change is published. Distinct views
+    /// have distinct identities, even when they share the same storage.
+    var revision: Revision { get }
+
+    /// Publishes one content change to this texture and all views of its storage.
+    /// Call once per result, including after reinitializing discarded contents.
+    /// GPU writes and buffer flushes do not advance the revision automatically.
+    /// The caller must order writes and subsequent reads separately. This call
+    /// neither synchronizes GPU work nor requests a redraw.
+    func markContentChanged()
+
     var width: Int { get }
     var height: Int { get }
     var depth: Int { get }

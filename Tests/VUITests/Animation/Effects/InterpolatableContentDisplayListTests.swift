@@ -10,6 +10,10 @@ private func effectForInspection(
 }
 
 private final class ProbeTexture: Texture {
+    private let currentRevision = TestTextureRevision()
+    var revision: Revision { currentRevision.value }
+    func markContentChanged() { currentRevision.advance() }
+
     let allocatedSize = 0
     var width: Int { 1 }
     var height: Int { 1 }

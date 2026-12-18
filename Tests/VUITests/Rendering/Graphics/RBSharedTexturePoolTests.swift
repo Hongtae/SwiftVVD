@@ -83,6 +83,10 @@ final class RBSharedTexturePoolTests: GraphicsDeviceTestCase {
     }
 
     private final class MetadataTexture: Texture, @unchecked Sendable {
+        private let currentRevision = TestTextureRevision()
+        var revision: Revision { currentRevision.value }
+        func markContentChanged() { currentRevision.advance() }
+
         var device: GraphicsDevice { preconditionFailure("No GPU use in a metadata control") }
         let width: Int
         let height: Int

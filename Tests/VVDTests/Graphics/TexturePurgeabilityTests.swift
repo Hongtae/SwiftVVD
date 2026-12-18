@@ -107,6 +107,8 @@ final class TexturePurgeabilityTests: XCTestCase {
                         storageMode: .shared, cpuCacheMode: .defaultCache))
                     let bytes = try XCTUnwrap(readback.contents())
                     for (index, state) in [TexturePurgeableState.volatile, .empty, .volatile, .empty].enumerated() {
+                        let previousTexture = texture.revision
+                        let previousView = view.revision
                         XCTAssertEqual(texture.setPurgeableState(.keepCurrent), .nonVolatile)
                         XCTAssertEqual(view.setPurgeableState(state), .nonVolatile)
                         let current = texture.setPurgeableState(.keepCurrent)
@@ -130,6 +132,11 @@ final class TexturePurgeabilityTests: XCTestCase {
                         try encodeClearAndRead(view, from: texture, color: color, commands: commands, readback: readback)
                         try submitAndWait(commands)
                         try check(readback, width: width, rgba: rgba, name: "restore_\(width)_\(index)")
+                        XCTAssertEqual(texture.revision, previousTexture)
+                        XCTAssertEqual(view.revision, previousView)
+                        view.markContentChanged()
+                        XCTAssertEqual(texture.revision, previousTexture.nextRevision())
+                        XCTAssertEqual(view.revision, previousView.nextRevision())
                     }
                 }
             }

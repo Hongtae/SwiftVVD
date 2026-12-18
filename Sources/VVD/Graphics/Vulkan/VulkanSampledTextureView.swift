@@ -17,6 +17,15 @@ final class VulkanSampledTextureView: Texture, @unchecked Sendable {
     let converter: Converter
     let swizzle: TextureSwizzle
     private let relativeSwizzle: TextureSwizzle
+    private let textureID = TextureID()
+
+    var revision: Revision {
+        Revision(textureID: textureID, sharingGenerationOf: parent.revision)
+    }
+
+    func markContentChanged() {
+        parent.markContentChanged()
+    }
 
     var device: GraphicsDevice { parent.device }
     var width: Int { parent.width }

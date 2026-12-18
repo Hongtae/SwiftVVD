@@ -327,6 +327,8 @@ class GraphicsDeviceFeatureMask: GraphicsDevice, @unchecked Sendable {
     private final class MaskedTexture: Texture {
         let base: Texture
         let owner: GraphicsDeviceFeatureMask
+        var revision: Revision { base.revision }
+        func markContentChanged() { base.markContentChanged() }
         var device: GraphicsDevice { owner }
         var width: Int { base.width }
         var height: Int { base.height }

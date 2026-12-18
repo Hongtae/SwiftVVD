@@ -147,6 +147,10 @@ final class GraphicsContextPipelineStateTests: XCTestCase {
     }
 
     private final class TestTexture: Texture {
+        private let currentRevision = TestTextureRevision()
+        var revision: Revision { currentRevision.value }
+        func markContentChanged() { currentRevision.advance() }
+
         let allocatedSize = 0
         let device: GraphicsDevice
         init(device: GraphicsDevice) { self.device = device }

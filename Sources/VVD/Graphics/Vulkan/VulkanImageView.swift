@@ -14,6 +14,17 @@ final class VulkanImageView: Texture, @unchecked Sendable {
     let parent: Texture?
     private let storage: VulkanTextureStorage
     private let view: VulkanTextureStorage.View
+    private let viewID: TextureID?
+
+    var revision: Revision {
+        let source = storage.revision
+        guard let viewID else { return source }
+        return Revision(textureID: viewID, sharingGenerationOf: source)
+    }
+
+    func markContentChanged() {
+        storage.markContentChanged()
+    }
 
     let width: Int
     let height: Int
@@ -38,6 +49,7 @@ final class VulkanImageView: Texture, @unchecked Sendable {
         self.storage = storage
         self.view = view
         self.parent = parent
+        self.viewID = parent == nil ? nil : TextureID()
         self.device = image.device
         self.width = image.width
         self.height = image.height

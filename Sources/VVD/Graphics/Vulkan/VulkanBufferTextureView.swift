@@ -15,6 +15,16 @@ final class VulkanBufferTextureView: Texture, @unchecked Sendable {
     let pixelFormat: PixelFormat
     let swizzle: TextureSwizzle
     private let converter: VulkanSampledTextureView.Converter?
+    private let textureID = TextureID()
+
+    var revision: Revision {
+        Revision(textureID: textureID, sharingGenerationOf: source.revision)
+    }
+
+    func markContentChanged() {
+        source.markContentChanged()
+    }
+
     var device: GraphicsDevice { source.device }
     var width: Int { source.width }
     var height: Int { source.height }

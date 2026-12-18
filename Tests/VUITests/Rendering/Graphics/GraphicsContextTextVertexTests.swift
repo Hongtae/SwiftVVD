@@ -8,6 +8,10 @@ final class GraphicsContextTextVertexTests: XCTestCase {
     private typealias Vertex = ResolvedTextSource.Drawing.Vertex
 
     private final class GeometryTexture: Texture {
+        private let currentRevision = TestTextureRevision()
+        var revision: Revision { currentRevision.value }
+        func markContentChanged() { currentRevision.advance() }
+
         let allocatedSize = 0
         let width = 8, height = 8, depth = 1, mipmapCount = 1, arrayLength = 1, sampleCount = 1
         let type = TextureType.type2D

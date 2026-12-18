@@ -1,6 +1,20 @@
 import Foundation
+import Synchronization
 import VVD
 @testable import VUI
+
+// Standalone texture fixtures keep a stable identity across content changes.
+struct TestTextureRevision: ~Copyable, Sendable {
+    private let current = Mutex(TextureRevision(textureID: TextureID()))
+
+    var value: TextureRevision {
+        current.withLock { $0 }
+    }
+
+    func advance() {
+        current.withLock { $0 = $0.nextRevision() }
+    }
+}
 
 extension GraphicsContext {
     init?(sceneResources: SceneResources,

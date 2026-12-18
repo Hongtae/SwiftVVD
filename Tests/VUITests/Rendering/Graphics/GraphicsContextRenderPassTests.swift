@@ -68,6 +68,10 @@ final class GraphicsContextRenderPassTests: XCTestCase {
     }
 
     private final class TestTexture: Texture, @unchecked Sendable {
+        private let currentRevision = TestTextureRevision()
+        var revision: Revision { currentRevision.value }
+        func markContentChanged() { currentRevision.advance() }
+
         let allocatedSize = 0
         let format: PixelFormat
         var formatReads = 0

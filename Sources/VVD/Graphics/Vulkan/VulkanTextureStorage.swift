@@ -7,6 +7,7 @@
 
 #if ENABLE_VULKAN
 import Foundation
+import Synchronization
 import Vulkan
 
 // The root texture and its views share one purgeability state. Weak view
@@ -30,12 +31,21 @@ final class VulkanTextureStorage {
         weak var value: View?
     }
 
+    // The root snapshot survives backing replacement. Reading it does not
+    // need to wait for image allocation or restoration of the native views.
+    private let contentRevision = Mutex(TextureRevision(textureID: TextureID()))
     private let lock = NSLock()
     private let device: VulkanGraphicsDevice
     private let descriptor: TextureDescriptor?
     private var image: VulkanImage?
     private var state: TexturePurgeableState = .nonVolatile
     private var views: [WeakView] = []
+
+    var revision: TextureRevision { contentRevision.withLock { $0 } }
+
+    func markContentChanged() {
+        contentRevision.withLock { $0 = $0.nextRevision() }
+    }
 
     init(image: VulkanImage, descriptor: TextureDescriptor?) {
         self.device = image.device as! VulkanGraphicsDevice

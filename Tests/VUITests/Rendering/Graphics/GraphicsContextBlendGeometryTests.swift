@@ -82,6 +82,10 @@ final class GraphicsContextBlendGeometryTests: GraphicsDeviceTestCase {
 
 
     private final class DimensionTexture: Texture, @unchecked Sendable {
+        private let currentRevision = TestTextureRevision()
+        var revision: Revision { currentRevision.value }
+        func markContentChanged() { currentRevision.advance() }
+
         let allocatedSize = 0
         let base: Texture
         let size: (Int, Int, Int)

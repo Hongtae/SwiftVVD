@@ -5,6 +5,10 @@ import VVD
 
 final class RBImageOwnershipTests: XCTestCase {
     private final class TestTexture: Texture {
+        private let currentRevision = TestTextureRevision()
+        var revision: Revision { currentRevision.value }
+        func markContentChanged() { currentRevision.advance() }
+
         let allocatedSize = 0
         let width = 4
         let height = 4

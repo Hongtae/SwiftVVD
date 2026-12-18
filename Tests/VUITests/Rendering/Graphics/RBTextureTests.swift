@@ -47,6 +47,10 @@ final class RBTextureTests: GraphicsDeviceTestCase {
 
     func testCopyTextureFastReturnsPreserveMipsSwizzleAndParentOwners() throws {
         final class MetadataTexture: Texture {
+            private let currentRevision = TestTextureRevision()
+            var revision: Revision { currentRevision.value }
+            func markContentChanged() { currentRevision.advance() }
+
             let device: GraphicsDevice
             let width: Int
             let height: Int
@@ -126,6 +130,10 @@ final class RBTextureTests: GraphicsDeviceTestCase {
 
     func testTextureAllocationMetadataPreservesTheReportedLowWord() {
         final class MetadataTexture: Texture {
+            private let currentRevision = TestTextureRevision()
+            var revision: Revision { currentRevision.value }
+            func markContentChanged() { currentRevision.advance() }
+
             let allocatedSize: Int
             let isTransient: Bool
             let width = 1
