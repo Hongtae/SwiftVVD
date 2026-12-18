@@ -499,6 +499,87 @@ final class WindowCommandMenuPresenterTests: XCTestCase {
     }
 
     @MainActor
+    func testCommandMenuPressTakesPrecedenceOverCoveredToolbarButton() throws {
+        let previousAppContext = appContext
+        appContext = WindowCommandMenuTestAppContext()
+        defer { appContext = previousAppContext }
+
+        var commands = 0
+        var toolbarActions = 0
+        var environment = EnvironmentValues()
+        environment.defaultPresentationHostMode = .overlay
+        environment.defaultFontRenderingMode = .vector()
+        let presenter = WindowCommandMenuPresenter()
+        presenter.update(
+            items: [
+                MainMenuItem(
+                    name: "App",
+                    id: .app,
+                    groups: [CommandAccumulator.Result(
+                        viewContent: AnyView(Button("About") { commands += 1 })
+                    )]
+                )
+            ],
+            environment: environment,
+            hostEnvironment: environment,
+            sceneResources: SceneResources()
+        )
+        let controller = WindowController(
+            content: Text("Scene").toolbar(id: "root") {
+                ToolbarItem(id: "run") {
+                    Button("Run Toolbar Action") { toolbarActions += 1 }
+                }
+            },
+            environment: environment,
+            scene: WindowKey(namespace: .app, sceneID: SceneID(Self.self))
+        )
+        controller.setWindowCommandMenuPresenter(presenter)
+        defer { controller.dismissAllPresentationChildren() }
+        var tick: UInt64 = 0
+        updateController(controller, tick: &tick, turns: 5)
+        let responder = try XCTUnwrap(menuResponders(in: controller)[.app])
+        let frame = globalFrame(responder)
+        let title = CGPoint(x: frame.midX, y: frame.midY)
+
+        func send(_ type: MouseEventType, at point: CGPoint) {
+            let time = Double(tick) / 60
+            controller.enqueueMouseInputEvent(MouseEvent(
+                type: type,
+                window: nil,
+                device: .genericMouse,
+                deviceID: 7,
+                buttonID: 0,
+                location: point,
+                timestamp: time
+            ), at: Time(seconds: time))
+            updateController(controller, tick: &tick)
+        }
+        send(.buttonDown, at: title)
+        send(.buttonUp, at: title)
+        XCTAssertTrue(responder.menuIsOpen)
+        let popup = try XCTUnwrap(firstMenuPopup(in: controller))
+        let local = try popupRowHoverPoint(in: popup)
+        let row = popup.presentationPointInParent(forLocalPoint: local)
+        XCTAssertTrue(popup.overlayHitTest(local))
+
+        // A second press needs a fresh hit test even without an intervening move.
+        send(.buttonDown, at: row)
+        XCTAssertTrue(responder.menuIsOpen)
+        XCTAssertEqual(toolbarActions, 0)
+        send(.buttonUp, at: row)
+        XCTAssertEqual(commands, 1)
+        XCTAssertEqual(toolbarActions, 0)
+        XCTAssertFalse(responder.menuIsOpen)
+        XCTAssertNil(firstMenuPopup(in: controller))
+
+        // Prove that the very same point hits a live button under the menu.
+        send(.buttonDown, at: row)
+        send(.buttonUp, at: row)
+        XCTAssertEqual(toolbarActions, 1)
+        XCTAssertEqual(commands, 1)
+    }
+
+    @MainActor
     func testOnDemandDismissalRedrawsTheMenuOwner() throws {
         let previousAppContext = appContext
         appContext = WindowCommandMenuTestAppContext()

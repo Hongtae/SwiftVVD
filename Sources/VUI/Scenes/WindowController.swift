@@ -2390,7 +2390,10 @@ class WindowController: WindowDelegate,
             ? self.presentationChildren.withLock { $0.map(\.controller) }
             : []
 
-        if let _lastMouseEventHandler,
+        // Start each press in front-to-back order. The previous release
+        // may belong to the window that just opened an overlay.
+        if event.type != .buttonDown,
+           let _lastMouseEventHandler,
            let index = handlers.firstIndex(where: {
                _lastMouseEventHandler == ObjectIdentifier($0.target)
            }) {
