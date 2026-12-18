@@ -215,6 +215,21 @@ final class BezierTests: XCTestCase {
         }
     }
 
+    func testCubicIntersectionKeepsTheSegmentEndpointWithoutExtendingIt() {
+        // y(t) = t³ reaches the segment at t = 1, exactly at its left end.
+        let curve = CubicBezier(
+            p0: CGPoint(x: 4, y: 0),
+            p1: CGPoint(x: 3, y: 0),
+            p2: CGPoint(x: 0.1, y: 0),
+            p3: CGPoint(x: 0.1, y: 1)
+        )
+        let end = CGPoint(x: 1.1, y: 1)
+        assertIntersections(curve.intersectLineSegment(curve.p3, end), equal: [1])
+
+        let beyond = CGPoint(x: curve.p3.x.nextUp, y: 1)
+        XCTAssertEqual(curve.intersectLineSegment(beyond, end).count, 0)
+    }
+
     func testLineSegmentIntersectionsMatchAllocationBasedReference() {
         let segments = [
             (CGPoint(x: -30, y: 0), CGPoint(x: 30, y: 0)),

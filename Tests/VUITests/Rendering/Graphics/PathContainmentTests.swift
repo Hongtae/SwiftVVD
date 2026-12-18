@@ -2,6 +2,29 @@ import XCTest
 @testable import VUI
 
 final class PathContainmentTests: XCTestCase {
+    func testInsetRoundedRectangleContainsItsHorizontalCenterline() {
+        let path = RoundedRectangle(cornerRadius: 4, style: .circular)
+            .inset(by: 0.1)
+            .path(in: CGRect(x: 0, y: 0, width: 8, height: 8))
+        let xs = (0...32).map { CGFloat($0) / 4 }
+        let interior = Array(xs.dropFirst().dropLast())
+
+        let ys: [CGFloat] = [4, 4 - 0.000_001, 4 + 0.000_001]
+        for y in ys {
+            for eoFill in [false, true] {
+                let scalar = xs.filter {
+                    path.contains(CGPoint(x: $0, y: y), eoFill: eoFill)
+                }
+                // A pointer supplies one point. Collinear batches use a different bounds gate.
+                let single = xs.filter {
+                    batchContains(path, [CGPoint(x: $0, y: y)], eoFill: eoFill) == 1
+                }
+                XCTAssertEqual(scalar, interior, "y=\(y), eoFill=\(eoFill)")
+                XCTAssertEqual(single, interior, "y=\(y), eoFill=\(eoFill)")
+            }
+        }
+    }
+
     func testMaximumRoundedCornersIncludeStationaryEndpointCrossings() {
         for size in [CGSize(width: 8, height: 8), CGSize(width: 20, height: 8), CGSize(width: 8, height: 20)] {
             for style in [RoundedCornerStyle.circular, .continuous] {

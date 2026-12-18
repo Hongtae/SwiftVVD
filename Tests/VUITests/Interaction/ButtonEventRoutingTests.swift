@@ -123,14 +123,15 @@ final class ButtonEventRoutingTests: XCTestCase {
         let controller = makeButtonController(counter: counter)
         let inside = CGPoint(x: 210, y: 120)
         let outside = CGPoint(x: 20, y: 20)
-        controller.onMouseEvent(event: MouseEvent(
+        // A missed press would also leave the action count at zero.
+        XCTAssertTrue(controller.handleMouseEvent(event: MouseEvent(
             type: .buttonDown,
             device: .genericMouse,
             deviceID: 0,
             buttonID: 0,
             location: inside,
             timestamp: 0
-        ))
+        )))
         controller.onMouseEvent(event: MouseEvent(
             type: .move,
             device: .genericMouse,

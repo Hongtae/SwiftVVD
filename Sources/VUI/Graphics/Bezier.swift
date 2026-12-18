@@ -539,11 +539,9 @@ struct CubicBezier {
         var index = 0
         while index < roots.count {
             let t = roots[index]
-            let t2 = t * t
-            let t3 = t2 * t
-
-            // pt: intersection point with infinite line
-            let pt = b0 * t3 + b1 * t2 + b2 * t + b3
+            // Cancellation in the expanded polynomial can move a shared
+            // endpoint just outside the segment.
+            let pt = interpolate(t)
 
             // line segment bound check.
             let s: CGFloat
