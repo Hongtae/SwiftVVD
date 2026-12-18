@@ -2608,6 +2608,48 @@ final class WindowControllerLayoutSchedulingTests: XCTestCase {
         )
     }
 
+    func testOnDemandOverlayRemovalDuringInputDoesNotNeedAContentChange() {
+        let controller = WindowController(
+            content: Color.white,
+            scene: WindowKey(namespace: .app, sceneID: SceneID(Self.self))
+        )
+        let popup = PopupWindowController(
+            content: Color.red.frame(width: 100, height: 60),
+            scene: controller.scene,
+            usesPlatformWindow: false,
+            frameInParent: CGRect(x: 10, y: 10, width: 100, height: 60)
+        )
+        func advance(_ tick: UInt64) -> Int {
+            var draws = 0
+            let interval = 1.0 / 60.0
+            controller.updateFrame(
+                tick: tick,
+                delta: interval,
+                date: controller.date.addingTimeInterval(interval),
+                contentSize: CGSize(width: 320, height: 208),
+                shouldDrawFrame: tick == 0
+            ) { request, _ in
+                if case .drawing = request { draws += 1 }
+            }
+            return draws
+        }
+
+        controller.addPresentationChild(child: popup)
+        XCTAssertEqual(advance(0), 1)
+        for tick: UInt64 in 1...4 { _ = advance(tick) }
+        XCTAssertEqual(advance(5), 0)
+        XCTAssertTrue(popup.parentWindow === controller)
+
+        // Once detached, this popup cannot request a draw during the
+        // subsequent traversal of the remaining children.
+        controller.enqueueInputAction { popup.dismiss() }
+        XCTAssertEqual(advance(6), 1)
+        XCTAssertNil(popup.parentWindow)
+        XCTAssertEqual(advance(7), 0)
+        controller.enqueueInputAction {}
+        XCTAssertEqual(advance(8), 0)
+    }
+
     func testOnDemandFramesResumeForAnimationAndSettleAfterCompletion() throws {
         let probe = LayoutSchedulingAnimationProbe()
         let controller = WindowController(

@@ -1459,7 +1459,6 @@ class WindowController: WindowDelegate,
             viewGraph.data.graph.inbox.hasPendingWork ||
             !viewGraph.data.graph.pendingActions.isEmpty ||
             !viewGraph.data.graph.actionOutbox.isEmpty
-        let hadViewChangedWhileDrawing = self.viewChangedWhileDrawing
         let hadCrossGraphWork: Bool
         if window == nil, let sourceGraph = crossGraphSourceGraph {
             hadCrossGraphWork =
@@ -1477,7 +1476,7 @@ class WindowController: WindowDelegate,
             sizeChanged ||
             hadRootValueUpdates ||
             hadGraphWork ||
-            hadViewChangedWhileDrawing
+            viewChangedWhileDrawing
 
         // The backend may present cached contents continuously, but graph
         // output evaluation is event-driven. Avoid advancing the graph's time
@@ -1714,8 +1713,8 @@ class WindowController: WindowDelegate,
         if needsLayoutPass {
             layoutChanged = runRootLayoutPass(notifiesLayoutUpdate: true)
         }
-        // Preserve redraw requests raised earlier in this frame, including
-        // child modal input handled during the parent event pass.
+        // Read the current redraw request after input and layout. An overlay
+        // dismissed during input is no longer in the child pass below.
         let shouldRedrawFrame = redraw ||
             hadScheduledViewUpdate ||
             meaningfulUpdateChange ||
@@ -1724,7 +1723,7 @@ class WindowController: WindowDelegate,
             drainedGestureOutbox ||
             drainedViewOutbox ||
             loadedResources ||
-            hadViewChangedWhileDrawing
+            viewChangedWhileDrawing
         if shouldRedrawFrame, let rootDisplayList = viewGraph.rootDisplayList {
             var displayListChanged = false
             viewGraph.data.withCurrent {

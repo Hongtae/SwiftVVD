@@ -499,6 +499,116 @@ final class WindowCommandMenuPresenterTests: XCTestCase {
     }
 
     @MainActor
+    func testOnDemandDismissalRedrawsTheMenuOwner() throws {
+        let previousAppContext = appContext
+        appContext = WindowCommandMenuTestAppContext()
+        defer { appContext = previousAppContext }
+
+        var invocations = 0
+        var environment = EnvironmentValues()
+        environment.defaultPresentationHostMode = .overlay
+        environment.defaultFontRenderingMode = .vector()
+        let presenter = WindowCommandMenuPresenter()
+        presenter.update(
+            items: [
+                MainMenuItem(
+                    name: "File",
+                    id: .file,
+                    groups: [CommandAccumulator.Result(
+                        viewContent: AnyView(Button("Run") { invocations += 1 })
+                    )]
+                )
+            ],
+            environment: environment,
+            hostEnvironment: environment,
+            sceneResources: SceneResources()
+        )
+        let controller = WindowController(
+            content: EmptyView(),
+            environment: environment,
+            scene: WindowKey(namespace: .app, sceneID: SceneID(Self.self))
+        )
+        controller.setWindowCommandMenuPresenter(presenter)
+        defer { controller.dismissAllPresentationChildren() }
+
+        let size = CGSize(width: 320, height: 208)
+        let interval = 1.0 / 60.0
+        var tick: UInt64 = 0
+        func advance() -> Int {
+            var drawings = 0
+            controller.updateFrame(
+                tick: tick,
+                delta: interval,
+                date: controller.date.addingTimeInterval(interval),
+                contentSize: size,
+                shouldDrawFrame: tick == 0
+            ) { request, _ in
+                if case .drawing = request { drawings += 1 }
+            }
+            tick += 1
+            return drawings
+        }
+        XCTAssertEqual(advance(), 1)
+        _ = advance()
+        XCTAssertEqual(advance(), 0)
+        let responder = try XCTUnwrap(menuResponders(in: controller)[.file])
+
+        // The command has no visible side effect. Dismissing the menu must
+        // replace the last composed frame even when the scene stays idle.
+        enum Dismissal: CaseIterable {
+            case deactivate, outsideClick, command
+        }
+        for dismissal in Dismissal.allCases {
+            let reason = String(describing: dismissal)
+            controller.viewGraph.data.withCurrent {
+                responder.present(from: controller,
+                                  selectsFirstItem: dismissal == .command)
+            }
+            XCTAssertEqual(advance(), 1)
+            for _ in 0..<4 { _ = advance() }
+            XCTAssertEqual(advance(), 0, reason)
+            XCTAssertTrue(responder.menuIsOpen)
+            XCTAssertNotNil(firstMenuPopup(in: controller))
+
+            switch dismissal {
+            case .deactivate:
+                controller.handleWindowEvent(event: WindowEvent(
+                    type: .inactivated,
+                    window: nil,
+                    windowFrame: CGRect(origin: .zero, size: size),
+                    contentBounds: CGRect(origin: .zero, size: size),
+                    contentScaleFactor: 1
+                ))
+            case .outsideClick:
+                for type in [MouseEventType.buttonDown, .buttonUp] {
+                    controller.enqueueMouseInputEvent(MouseEvent(
+                        type: type,
+                        window: nil,
+                        device: .genericMouse,
+                        deviceID: 7,
+                        buttonID: 0,
+                        location: CGPoint(x: 310, y: 198),
+                        timestamp: Double(tick) * interval
+                    ))
+                }
+            case .command:
+                controller.enqueueInputAction {
+                    controller.onKeyboardEvent(event: KeyboardEvent(
+                        type: .keyDown, window: nil, deviceID: 7, key: .return, text: ""
+                    ))
+                }
+            }
+            let closing = advance()
+            XCTAssertFalse(responder.menuIsOpen, reason)
+            XCTAssertNil(firstMenuPopup(in: controller), reason)
+            XCTAssertEqual(closing, 1, reason)
+            XCTAssertEqual(invocations, dismissal == .command ? 1 : 0, reason)
+            _ = advance()
+            XCTAssertEqual(advance(), 0, reason)
+        }
+    }
+
+    @MainActor
     func testPointerHoverSwitchesTheOpenTopLevelMenu() throws {
         let previousAppContext = appContext
         appContext = WindowCommandMenuTestAppContext()
