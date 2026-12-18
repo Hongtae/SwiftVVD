@@ -231,7 +231,7 @@ final class PathContainmentTests: XCTestCase {
         let transform = CGAffineTransform(a: 0.875, b: 0.125, c: -0.125, d: 1, tx: 2.5, ty: -1.25)
         let stroke = StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round)
         let cases: [(Path, UInt64, UInt64)] = [
-            (open, 0x227, 0x227),
+            (open, 0x0c8, 0x0c8),
             (path, 0x0c9, 0x0c9),
             (path.applying(transform), 0x048, 0x048),
             (path.trimmedPath(from: 0.1, to: 0.91), 0x0c8, 0x0c8),
@@ -547,6 +547,60 @@ final class PathContainmentTests: XCTestCase {
             for even in [false, true] {
                 XCTAssertEqual(publicContainsMask(path, points, eoFill: even), 0)
             }
+        }
+    }
+
+    func testOpenContoursCloseOnlyForContainment() {
+        let a = CGPoint.zero
+        let b = CGPoint(x: 12, y: 0)
+        let c = CGPoint(x: 12, y: 12)
+        let d = CGPoint(x: 0, y: 12)
+        let points = [CGPoint(x: 2, y: 1), CGPoint(x: 3, y: 9),
+                      CGPoint(x: 11, y: 3), CGPoint(x: 5, y: 7),
+                      CGPoint(x: 7, y: 5)]
+        let translated = points.map { CGPoint(x: $0.x + 16, y: $0.y) }
+
+        func check(_ path: Path, _ samples: [CGPoint], _ expected: UInt64,
+                   line: UInt = #line) {
+            let origin = CGPoint(x: 27.125, y: -7.625)
+            let shifted = samples.map { CGPoint(x: $0.x + origin.x, y: $0.y + origin.y) }
+            for even in [false, true] {
+                XCTAssertEqual(publicContainsMask(path, samples, eoFill: even),
+                               expected, line: line)
+                XCTAssertEqual(batchContains(path, shifted, eoFill: even, origin: origin),
+                               expected, line: line)
+            }
+        }
+
+        for reverse in [false, true] {
+            let start = reverse ? c : a
+            let end = reverse ? a : c
+            var edge = Path()
+            edge.move(to: start)
+            edge.addLine(to: end)
+            check(edge, points, 0)
+
+            var triangle = Path()
+            triangle.move(to: start)
+            triangle.addLine(to: b)
+            triangle.addLine(to: end)
+            check(triangle, points, 0x15)
+            XCTAssertEqual(triangle.currentPoint, end)
+            var elements: [Path.Element] = []
+            triangle.forEach { elements.append($0) }
+            XCTAssertEqual(elements, [.move(to: start), .line(to: b), .line(to: end)])
+
+            var pair = triangle
+            pair.move(to: CGPoint(x: 16, y: 0))
+            pair.addLine(to: CGPoint(x: 28, y: 0))
+            pair.addLine(to: CGPoint(x: 28, y: 12))
+            check(pair, points + translated, 0x2b5)
+
+            triangle.closeSubpath()
+            check(triangle, points, 0x15)
+            triangle.addLine(to: d)
+            triangle.addLine(to: end)
+            check(triangle, points, 0x1f)
         }
     }
 

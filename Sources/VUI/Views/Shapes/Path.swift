@@ -734,10 +734,21 @@ public struct Path: Equatable {
         default:
             break
         }
+        // A fill closes each contour at the next move and at the end.
+        // Both endpoints are already in the bounds. Keep these closes
+        // local to the query so enumeration and stroking see the open path.
+        @inline(__always)
+        func closeOpenContour(_ projection: Projection, in elements: inout [Element]) {
+            if projection.currentPoint != projection.initialPoint {
+                elements.append(.closeSubpath)
+            }
+        }
         forEach { element in
+            if case .move = element { closeOpenContour(projection, in: &elements) }
             projection.append(element)
             elements.append(element)
         }
+        closeOpenContour(projection, in: &elements)
         return elements.withUnsafeBufferPointer { body(projection.boundingBoxOfPath, $0) }
     }
 
