@@ -232,9 +232,9 @@ final class PathContainmentTests: XCTestCase {
         let stroke = StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round)
         let cases: [(Path, UInt64, UInt64)] = [
             (open, 0x227, 0x227),
-            (path, 0x2c9, 0x0c9),
-            (path.applying(transform), 0x081, 0x001),
-            (path.trimmedPath(from: 0.1, to: 0.91), 0x248, 0x048),
+            (path, 0x0c9, 0x0c9),
+            (path.applying(transform), 0x001, 0x001),
+            (path.trimmedPath(from: 0.1, to: 0.91), 0x048, 0x048),
             (open.strokedPath(stroke), 0x2c2, 0x082)
         ]
         let points = [
@@ -286,6 +286,61 @@ final class PathContainmentTests: XCTestCase {
         XCTAssertEqual(batchContains(path, points), 0)
         points[0] = .zero
         XCTAssertEqual(batchContains(path, points), UInt64.max - 1)
+    }
+
+    func testDiagonalWindingUsesVerticalDirectionForEachCrossing() {
+        // At y = 1 and y = 3 the right edge of the diamond is at x = 3.
+        // Reversing the contour preserves the slope and reverses each crossing.
+        let vertices = [CGPoint(x: 0, y: 2), CGPoint(x: 2, y: 0),
+                        CGPoint(x: 4, y: 2), CGPoint(x: 2, y: 4)]
+        let points = [CGPoint(x: 3.5, y: 1), CGPoint(x: 3.5, y: 3),
+                      CGPoint(x: 2, y: 3), CGPoint(x: 1, y: 1.5),
+                      CGPoint(x: 2, y: 1)]
+        let origin = CGPoint(x: 16.25, y: -7.75)
+        let translated = points.map { CGPoint(x: $0.x + origin.x, y: $0.y + origin.y) }
+
+        func check(_ path: Path, nonzero: UInt64, evenOdd: UInt64) {
+            for eoFill in [false, true] {
+                let expected = eoFill ? evenOdd : nonzero
+                XCTAssertEqual(publicContainsMask(path, points, eoFill: eoFill), expected)
+                XCTAssertEqual(batchContains(path, translated, eoFill: eoFill, origin: origin),
+                               expected)
+            }
+        }
+
+        for order in [vertices, Array(vertices.reversed())] {
+            func append(_ contour: [CGPoint], to path: inout Path) {
+                path.move(to: contour[0])
+                for point in contour.dropFirst() { path.addLine(to: point) }
+                path.closeSubpath()
+            }
+            var once = Path()
+            append(order, to: &once)
+            check(once, nonzero: 0x1c, evenOdd: 0x1c)
+            var twice = once
+            append(order, to: &twice)
+            check(twice, nonzero: 0x1c, evenOdd: 0)
+            var cancelled = once
+            append(Array(order.reversed()), to: &cancelled)
+            check(cancelled, nonzero: 0, evenOdd: 0)
+        }
+    }
+
+    func testStarCenterHasTwoCrossingsWithTheSameSign() {
+        let star = [CGPoint(x: 8, y: 0), CGPoint(x: 12, y: 14),
+                    CGPoint(x: 0, y: 6), CGPoint(x: 16, y: 6), CGPoint(x: 4, y: 14)]
+        let points = [CGPoint(x: 6, y: 8), CGPoint(x: 8, y: 7),
+                      CGPoint(x: 8, y: 2), CGPoint(x: 1, y: 2)]
+        for order in [star, Array(star.reversed())] {
+            var path = Path()
+            path.move(to: order[0])
+            for point in order.dropFirst() { path.addLine(to: point) }
+            path.closeSubpath()
+            XCTAssertEqual(publicContainsMask(path, points, eoFill: false), 0b0111)
+            XCTAssertEqual(publicContainsMask(path, points, eoFill: true), 0b0100)
+            XCTAssertEqual(batchContains(path, points), 0b0111)
+            XCTAssertEqual(batchContains(path, points, eoFill: true), 0b0100)
+        }
     }
 
     private func publicContainsMask(

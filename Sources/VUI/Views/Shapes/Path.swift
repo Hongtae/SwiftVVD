@@ -540,24 +540,16 @@ public struct Path: Equatable {
             && min(p0.x, p1.x) < point.x {
             let dy = p1.y - p0.y
             let dx = p1.x - p0.x
+            let crosses: Bool
             if max(p0.x, p1.x) <= point.x || abs(dx) < .ulpOfOne {
-                if p0.x <= point.x {
-                    if dy > 0 {
-                        winding -= 1
-                    } else {
-                        winding += 1
-                    }
-                }
+                crosses = p0.x <= point.x
             } else {
-                let a = dx / dy
-                let x = (point.y - p1.y) * a + p1.x
-                if x <= point.x {
-                    if a < 0 {
-                        winding -= 1
-                    } else {
-                        winding += 1
-                    }
-                }
+                let x = (point.y - p1.y) * (dx / dy) + p1.x
+                crosses = x <= point.x
+            }
+            if crosses {
+                // Reversing an edge reverses its crossing sign but preserves its slope.
+                winding += dy > 0 ? -1 : 1
             }
         }
     }
