@@ -577,14 +577,17 @@ public struct Path: Equatable {
                 CGPoint(x: bbox.minX, y: point.y),
                 point
             )
+            // A double root touches the row without crossing it.
+            if intersections.count == 2 && intersections[0] == intersections[1] { return }
             var index = 0
             while index < intersections.count {
                 let t = intersections[index]
-                if t < 1 && curve.interpolate(t).x <= point.x {
+                if curve.interpolate(t).x <= point.x {
+                    // The lower y endpoint is inclusive in either direction.
                     let tangent = curve.tangent(t).y
-                    if tangent > 0 {
+                    if tangent > 0 && t < 1 {
                         winding -= 1
-                    } else if tangent < 0 {
+                    } else if tangent < 0 && t > 0 {
                         winding += 1
                     }
                 }

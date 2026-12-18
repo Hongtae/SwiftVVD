@@ -215,6 +215,45 @@ final class BezierTests: XCTestCase {
         }
     }
 
+    func testQuadraticIntersectionsPreserveRootsAcrossTranslations() {
+        for origin in [CGPoint.zero, CGPoint(x: -11, y: 10),
+                       CGPoint(x: 131_072, y: -262_144)] {
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: x + origin.x, y: y + origin.y)
+            }
+            let arch = QuadraticBezier(p0: origin, p1: point(4, 8), p2: point(8, 0))
+            let linear = QuadraticBezier(p0: origin, p1: point(8, 4), p2: point(8, 8))
+            for reverse in [false, true] {
+                let a = point(reverse ? 8 : 0, 3)
+                let b = point(reverse ? 0 : 8, 3)
+                assertIntersections(arch.intersectLineSegment(a, b), equal: [0.25, 0.75])
+                assertIntersections(arch.intersectLineSegment(point(0, 4), point(8, 4)),
+                                    equal: [0.5, 0.5])
+                assertIntersections(arch.intersectLineSegment(point(4, 6), point(4, 2)),
+                                    equal: [0.5])
+                assertIntersections(arch.intersectLineSegment(a, a), equal: [])
+                let curve = reverse ? linear.reversed() : linear
+                let end = point(6, 4)
+                let short = CGPoint(x: end.x.nextDown, y: end.y)
+                assertIntersections(curve.intersectLineSegment(point(0, 4), end), equal: [0.5])
+                assertIntersections(curve.intersectLineSegment(point(0, 4), short), equal: [])
+            }
+        }
+    }
+
+    func testQuadraticIntersectionWithObliqueLineAndCoincidentSegment() {
+        // Shearing the arch by y += x takes its two y = 3 crossings
+        // to the diagonal through (0, 3) and (8, 11).
+        let arch = QuadraticBezier(p0: .zero,
+                                   p1: CGPoint(x: 4, y: 12),
+                                   p2: CGPoint(x: 8, y: 8))
+        let start = CGPoint(x: 0, y: 3), end = CGPoint(x: 8, y: 11)
+        assertIntersections(arch.intersectLineSegment(start, end), equal: [0.25, 0.75])
+        assertIntersections(arch.intersectLineSegment(end, start), equal: [0.25, 0.75])
+        let line = QuadraticBezier(p0: start, p1: CGPoint(x: 4, y: 7), p2: end)
+        assertIntersections(line.intersectLineSegment(start, end), equal: [])
+    }
+
     func testCubicIntersectionKeepsTheSegmentEndpointWithoutExtendingIt() {
         // y(t) = t³ reaches the segment at t = 1, exactly at its left end.
         let curve = CubicBezier(
@@ -466,7 +505,7 @@ final class BezierTests: XCTestCase {
         line: UInt = #line
     ) {
         XCTAssertEqual(actual.count, expected.count, file: file, line: line)
-        for index in 0..<actual.count {
+        for index in 0..<min(actual.count, expected.count) {
             XCTAssertEqual(actual[index], expected[index], file: file, line: line)
         }
     }
@@ -476,28 +515,32 @@ final class BezierTests: XCTestCase {
         begin: CGPoint,
         end: CGPoint
     ) -> [CGFloat] {
-        let Q = end.y * (bezier.p0.x - 2 * bezier.p1.x + bezier.p2.x)
-            - begin.y * (bezier.p0.x - 2 * bezier.p1.x + bezier.p2.x)
-        let S = begin.x * (bezier.p0.y - 2 * bezier.p1.y + bezier.p2.y)
-            - end.x * (bezier.p0.y - 2 * bezier.p1.y + bezier.p2.y)
-        let R = end.y * 2 * (bezier.p1.x - bezier.p0.x)
-            - begin.y * 2 * (bezier.p1.x - bezier.p0.x)
-        let T = begin.x * 2 * (bezier.p1.y - bezier.p0.y)
-            - end.x * 2 * (bezier.p1.y - bezier.p0.y)
+        // Keep the allocation-based control independent of the fixed-size
+        // result carrier. The normal is (direction.y, -direction.x).
+        let direction = end - begin
+        func project(_ vector: CGPoint) -> CGFloat {
+            vector.x * direction.y - vector.y * direction.x
+        }
+        let first = bezier.p1 - bezier.p0
+        let second = bezier.p2 - bezier.p1
+        let a = project(second - first)
+        let b = project(first) * 2
+        let c = project(bezier.p0 - begin)
 
-        let A = S + Q
-        let B = R + T
-        let C = (end.y - begin.y) * bezier.p0.x
-            + (begin.x + end.x) * bezier.p0.y
-            + begin.x * (begin.y - end.y)
-            + begin.y * (end.x - begin.x)
-
-        let discriminant = sqrt(B * B - (4 * A * C))
-        let inverseA2 = 1.0 / (2 * A)
-        let roots = [
-            (-B + discriminant) * inverseA2,
-            (-B - discriminant) * inverseA2,
-        ]
+        let roots: [CGFloat]
+        if a == 0 {
+            roots = b == 0 ? [] : [-c / b]
+        } else {
+            let determinant = b * b - 4 * a * c
+            guard determinant >= 0 else { return [] }
+            if determinant == 0 {
+                roots = Array(repeating: -b / (2 * a), count: 2)
+            } else {
+                let d = sqrt(determinant)
+                let numerator = (b < 0 ? d - b : -b - d) / 2
+                roots = [numerator / a, c / numerator]
+            }
+        }
 
         return roots.filter { t in
             if t >= 0 && t <= 1 {

@@ -55,6 +55,32 @@ struct BezierIntersections {
         default: preconditionFailure("Bezier intersection index out of range")
         }
     }
+
+    // Retain multiplicity for a tangent. A constant equation has no
+    // isolated roots, including a segment coincident with the curve.
+    fileprivate static func quadraticRoots(a: CGFloat, b: CGFloat, c: CGFloat) -> Self {
+        var roots = Self()
+        if a == 0 {
+            if b != 0 { roots.append(-c / b) }
+            return roots
+        }
+
+        let discriminant = b * b - 4 * a * c
+        guard discriminant >= 0 else { return roots }
+        if discriminant == 0 {
+            let t = -b / (2 * a)
+            roots.append(t)
+            roots.append(t)
+        } else {
+            // Recover the smaller root from the product of the roots.
+            // This also handles a nearly linear projection without a cutoff.
+            let d = sqrt(discriminant)
+            let q = -0.5 * (b + (b < 0 ? -d : d))
+            roots.append(q / a)
+            roots.append(c / q)
+        }
+        return roots
+    }
 }
 
 struct QuadraticBezier {
@@ -208,26 +234,20 @@ struct QuadraticBezier {
         _ begin: CGPoint,
         _ end: CGPoint
     ) -> BezierIntersections {
-        let Q = end.y * (p0.x - 2 * p1.x + p2.x) - begin.y * (p0.x - 2 * p1.x + p2.x)
-        let S = begin.x * (p0.y - 2 * p1.y + p2.y) - end.x * (p0.y - 2 * p1.y + p2.y)
-        let R = end.y * 2 * (p1.x - p0.x) - begin.y * 2 * (p1.x - p0.x)
-        let T = begin.x * 2 * (p1.y - p0.y) - end.x * 2 * (p1.y - p0.y)
-
-        let A = S + Q
-        let B = R + T
-        let C = (end.y - begin.y) * p0.x + (begin.x + end.x) * p0.y + begin.x * (begin.y - end.y) + begin.y * (end.x - begin.x)
-
-        let B2_4AC = sqrt( B * B - (4 * A * C))
-        let InvA2 = 1.0 / (2 * A)
-        let t1 = (-B + B2_4AC) * InvA2
-        let t2 = (-B - B2_4AC) * InvA2
-
+        // Project the curve onto the segment normal in local coordinates.
+        // Translating the curve and line together preserves all three terms.
+        let nx = end.y - begin.y, ny = begin.x - end.x
+        let dx = p1.x - p0.x, dy = p1.y - p0.y
+        let a = nx * (p2.x - p1.x - dx) + ny * (p2.y - p1.y - dy)
+        let b = 2 * (nx * dx + ny * dy)
+        let c = nx * (p0.x - begin.x) + ny * (p0.y - begin.y)
+        let roots = BezierIntersections.quadraticRoots(a: a, b: b, c: c)
         var intersections = BezierIntersections()
-        if isLineSegmentIntersection(t1, begin: begin, end: end) {
-            intersections.append(t1)
-        }
-        if isLineSegmentIntersection(t2, begin: begin, end: end) {
-            intersections.append(t2)
+        for index in 0..<roots.count {
+            let t = roots[index]
+            if isLineSegmentIntersection(t, begin: begin, end: end) {
+                intersections.append(t)
+            }
         }
         intersections.sort()
         return intersections

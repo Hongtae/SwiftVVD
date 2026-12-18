@@ -179,7 +179,7 @@ final class PathContainmentTests: XCTestCase {
         for eoFill in [false, true] {
             XCTAssertEqual(
                 publicContainsMask(quadratic, points, eoFill: eoFill),
-                0x538
+                0x2b8
             )
             XCTAssertEqual(
                 publicContainsMask(cubic, points, eoFill: eoFill),
@@ -187,7 +187,7 @@ final class PathContainmentTests: XCTestCase {
             )
             XCTAssertEqual(
                 batchContains(quadratic, points, eoFill: eoFill),
-                0x538
+                0x2b8
             )
             XCTAssertEqual(
                 batchContains(cubic, points, eoFill: eoFill),
@@ -233,8 +233,8 @@ final class PathContainmentTests: XCTestCase {
         let cases: [(Path, UInt64, UInt64)] = [
             (open, 0x227, 0x227),
             (path, 0x0c9, 0x0c9),
-            (path.applying(transform), 0x001, 0x001),
-            (path.trimmedPath(from: 0.1, to: 0.91), 0x048, 0x048),
+            (path.applying(transform), 0x048, 0x048),
+            (path.trimmedPath(from: 0.1, to: 0.91), 0x0c8, 0x0c8),
             (open.strokedPath(stroke), 0x2c2, 0x082)
         ]
         let points = [
@@ -340,6 +340,57 @@ final class PathContainmentTests: XCTestCase {
             XCTAssertEqual(publicContainsMask(path, points, eoFill: true), 0b0100)
             XCTAssertEqual(batchContains(path, points), 0b0111)
             XCTAssertEqual(batchContains(path, points, eoFill: true), 0b0100)
+        }
+    }
+
+    func testQuadraticContainmentSurvivesTranslationAndReversal() {
+        for offset in [CGPoint.zero, CGPoint(x: 0, y: 10),
+                       CGPoint(x: 0, y: -4), CGPoint(x: -11, y: 7)] {
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: offset.x + x, y: offset.y + y)
+            }
+            for reverse in [false, true] {
+                for linearY in [false, true] {
+                    var path = Path()
+                    let control = linearY ? point(8, 4) : point(4, 8)
+                    let end = linearY ? point(8, 8) : point(8, 0)
+                    path.move(to: reverse ? end : offset)
+                    path.addQuadCurve(to: reverse ? offset : end, control: control)
+                    if linearY { path.addLine(to: point(0, 8)) }
+                    path.closeSubpath()
+
+                    let points = linearY
+                        ? [point(2, 4), point(7, 4), point(3, 1)]
+                        : [point(4, 2), point(2, 2), point(1, 3.5)]
+                    let expected: UInt64 = linearY ? 1 : 3
+                    for even in [false, true] {
+                        XCTAssertEqual(publicContainsMask(path, points, eoFill: even), expected)
+                        XCTAssertEqual(batchContains(path, points, eoFill: even), expected)
+                    }
+                }
+            }
+        }
+    }
+
+    func testQuadraticJoinsCountOnlyTheLowerEndpointOfEachEdge() {
+        let left = CGPoint(x: 0, y: 4), right = CGPoint(x: 12, y: 4)
+        let row = [CGPoint(x: 1, y: 4), CGPoint(x: 6, y: 4), CGPoint(x: 11, y: 4),
+                   CGPoint(x: 6, y: 4.001), CGPoint(x: 6, y: 3.999)]
+        for reverse in [false, true] {
+            for y: CGFloat in [0, 12] {
+                let start = reverse ? right : left, end = reverse ? left : right
+                var path = Path()
+                path.move(to: start)
+                path.addQuadCurve(to: end, control: CGPoint(x: 6, y: 0))
+                path.addLine(to: CGPoint(x: end.x, y: y))
+                path.addLine(to: CGPoint(x: start.x, y: y))
+                path.closeSubpath()
+                let expected: UInt64 = y == 0 ? 0 : 0x1f
+                for even in [false, true] {
+                    XCTAssertEqual(publicContainsMask(path, row, eoFill: even), expected)
+                    XCTAssertEqual(batchContains(path, row, eoFill: even), expected)
+                }
+            }
         }
     }
 
