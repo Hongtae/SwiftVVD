@@ -61,6 +61,32 @@ final class RBRenderFrame {
         }
     }
 
+    // An on-demand window keeps the first observation of each supplied
+    // image in the frame. Later uses must not hide a mid-frame publication.
+    struct ImageRevisions {
+        private struct Entry {
+            weak var texture: (any Texture)?
+            let revision: Texture.Revision
+        }
+
+        private var entries: [ObjectIdentifier: Entry] = [:]
+
+        mutating func record(_ texture: Texture) {
+            let key = ObjectIdentifier(texture)
+            guard entries[key]?.texture !== texture else { return }
+            entries[key] = Entry(texture: texture, revision: texture.revision)
+        }
+
+        var hasChanges: Bool {
+            entries.values.contains { entry in
+                guard let texture = entry.texture else { return false }
+                return texture.revision != entry.revision
+            }
+        }
+    }
+
+    var imageRevisions: ImageRevisions?
+
     enum RegionType: UInt32 {
         case glyphBitmap = 1
     }

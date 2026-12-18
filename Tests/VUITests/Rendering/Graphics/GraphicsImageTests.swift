@@ -22,6 +22,23 @@ final class GraphicsImageTests: XCTestCase {
         func makeTextureView(pixelFormat: PixelFormat) -> Texture? { nil }
     }
 
+    func testFrameKeepsFirstImageRevisionWithoutRetainingItsSource() {
+        var images = RBRenderFrame.ImageRevisions()
+        weak var observed: SampleTexture?
+        do {
+            let texture = SampleTexture()
+            observed = texture
+            images.record(texture)
+            XCTAssertFalse(images.hasChanges)
+            texture.markContentChanged()
+            images.record(texture)
+            XCTAssertTrue(images.hasChanges, "A second draw cannot consume a mid-frame publication")
+            withExtendedLifetime(texture) {}
+        }
+        XCTAssertNil(observed)
+        XCTAssertFalse(images.hasChanges)
+    }
+
     func testOrientedSizeUsesSourceScaleAndCanvasKeepsSeparateValue() {
         let texture = SampleTexture()
         for orientation in Image.Orientation.allCases {

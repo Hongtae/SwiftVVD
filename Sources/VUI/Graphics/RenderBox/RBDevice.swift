@@ -316,7 +316,8 @@ final class RBDevice: @unchecked Sendable {
             let key = TextureCacheKey(source: UInt64(UInt(bitPattern: ObjectIdentifier(source))),
                                       type: ImageTexture.SourceKind.gpuTexture.rawValue,
                                       colorSpace: colorSpace.rawValue)
-            if let cache = textureCaches[key] { return cache }
+            // A new texture can reuse an expired source's address before pruning.
+            if let cache = textureCaches[key], cache.source === source { return cache }
             guard create else { return nil }
             let cache = RBTextureCache(source: source, device: self, colorSpace: colorSpace)
             textureCaches[key] = cache

@@ -264,6 +264,7 @@ class WindowContext: @unchecked Sendable {
             var additionalDeltaNanoseconds: UInt64 = 0
             var displaySyncEnabled = true
             var wasDrawingContinuously = false
+            var presentedImages: RBRenderFrame.ImageRevisions?
 
             var debugFrameCount: UInt64 = 1
             var updateTiming = PeriodicFrameTiming()
@@ -314,6 +315,9 @@ class WindowContext: @unchecked Sendable {
                 // Present the new policy once when continuous drawing stops.
                 // The last continuous frame can still contain an FPS label.
                 if config.drawEveryFrames || wasDrawingContinuously {
+                    shouldDrawFrame = true
+                    presentedImages = nil
+                } else if !shouldDrawFrame, presentedImages?.hasChanges == true {
                     shouldDrawFrame = true
                 }
                 wasDrawingContinuously = config.drawEveryFrames
@@ -420,6 +424,9 @@ class WindowContext: @unchecked Sendable {
                                     guard let backend = RenderBackend.makeRoot(renderTargets: renderTargets,
                                                                                 commandBuffer: commandBuffer) else {
                                         fatalError("Failed to create drawing backend.")
+                                    }
+                                    if !config.drawEveryFrames {
+                                        backend.renderFrame.imageRevisions = .init()
                                     }
                                     graphicsContext = GraphicsContext(
                                         sceneResources: sceneResources,
@@ -578,6 +585,7 @@ class WindowContext: @unchecked Sendable {
                             }
                         }
                         
+                        var nextImages: RBRenderFrame.ImageRevisions?
                         if present {
                             // Acquire outside the graph update lock. A resize
                             // can race an update that started with cached bounds.
@@ -589,7 +597,7 @@ class WindowContext: @unchecked Sendable {
                                 if let rp = context.beginRenderPass(descriptor: renderPass,
                                                                     viewport: CGRect(origin: .zero,
                                                                                      size: deviceResolution)) {
-                                    context.encodeDrawTextureCommand(
+                                    let encoded = context.encodeDrawTextureCommand(
                                         renderPass: rp,
                                         texture: context.backdrop,
                                         frame: state.bounds,
@@ -597,6 +605,9 @@ class WindowContext: @unchecked Sendable {
                                         blendState: .opaque,
                                         color: .white)
                                     rp.end()
+                                    if encoded {
+                                        nextImages = context.drawingBackend.renderFrame.imageRevisions
+                                    }
                                 } else {
                                     Log.error("beginRenderPass failed.")
                                 }  
@@ -610,6 +621,7 @@ class WindowContext: @unchecked Sendable {
                             do {
                                 try commandBuffer.commit()
                             } catch {
+                                nextImages = nil
                                 Log.error("Command submission failed: \(error)")
                             }
                             if present {
@@ -628,6 +640,9 @@ class WindowContext: @unchecked Sendable {
 
                                 if didPresent {
                                     debugFrameCount += 1
+                                    // Only an accepted presentation replaces the
+                                    // previous window-local set, including removal.
+                                    if let nextImages { presentedImages = nextImages }
                                 }
                             }
                         }

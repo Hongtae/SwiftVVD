@@ -33,6 +33,7 @@ final class RBTextureCache {
     let size: SIMD2<Int32>
     private var entries = RBVector<1, Entry>()
     private var deferred = RBVector<1, RBTexture.Owner>()
+    private var preparedRevision: Texture.Revision?
 
     var resource: RBTexture? {
         for index in 0..<entries.count where entries[index].retained {
@@ -189,7 +190,27 @@ final class RBTextureCache {
         return nil
     }
 
+    private func refreshPreparedEntries(for texture: Texture, request: Params) {
+        // Plain sampling needs no snapshot until the cache can contain a
+        // rendered copy or reduced level.
+        guard preparedRevision != nil || request.level != 0 || request.flags != 0 else { return }
+        let revision = texture.revision
+        guard revision != preparedRevision else { return }
+
+        // The source and its sampled views still see the new bytes. Release
+        // only the cache's ownership of copies. Earlier frames may still use them.
+        for index in (0..<entries.count).reversed() {
+            let entry = entries[index]
+            if entry.retained { continue }
+            if let parent = entry.owner.resource.parent as? RBTexture,
+               parent.gpuTexture === texture { continue }
+            _ = removeEntry(at: index)
+        }
+        preparedRevision = revision
+    }
+
     func prepare(_ texture: Texture, request: Params, params: RBRenderParams) -> RBTexture? {
+        refreshPreparedEntries(for: texture, request: request)
         var dependencyFailed = false
         if let selected = prepareFromCache(request, params: params, dependencyFailed: &dependencyFailed) {
             return selected.prepareForSampling(on: params.commandBuffer) ? selected : nil

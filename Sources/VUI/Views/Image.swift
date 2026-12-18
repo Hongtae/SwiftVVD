@@ -2589,9 +2589,20 @@ extension Image {
 }
 
 extension Image {
+    /// Displays a texture from the window's graphics device.
+    ///
+    /// After updating the same texture, call `texture.markContentChanged()`
+    /// once the result is ready to sample. An on-demand window checks the
+    /// revision on its next update. The producer must synchronize GPU access.
     public init(_ texture: Texture, scale: CGFloat, orientation: Image.Orientation = .up, label: Text) {
         self.provider = TextureImageProvider(texture: texture, scale: scale, orientation: orientation, label: label)
     }
+
+    /// Displays a decorative texture from the window's graphics device.
+    ///
+    /// Call `texture.markContentChanged()` to publish new contents after
+    /// synchronizing GPU access. On-demand windows that displayed the texture
+    /// pick up the change at their next update.
     public init(decorative texture: Texture, scale: CGFloat, orientation: Image.Orientation = .up) {
         self.provider = TextureImageProvider(texture: texture, scale: scale, orientation: orientation, label: nil)
     }

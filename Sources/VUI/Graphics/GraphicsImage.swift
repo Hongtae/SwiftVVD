@@ -295,8 +295,14 @@ final class ImageTexture: AppLifetimeResource, @unchecked Sendable, Equatable {
     func texture(for commandBuffer: CommandBuffer) -> Texture? {
         let state = storage.withLock { $0 }
         if let provider = state.provider { return provider.texture(for: commandBuffer) }
-        return Self.texture(state.texture, ready: state.ready, producer: state.producer,
-                            for: commandBuffer)
+        let texture = Self.texture(state.texture, ready: state.ready, producer: state.producer,
+                                    for: commandBuffer)
+        // Observe the supplied input before preparation can substitute a
+        // reduced texture. Merely resolving or measuring an image is inert.
+        if sourceKind == .gpuTexture, let texture {
+            RBRenderFrame.current?.imageRevisions?.record(texture)
+        }
+        return texture
     }
 
     static func texture(_ texture: Texture?, ready: GPUSemaphore?, producer: CommandQueue?,
