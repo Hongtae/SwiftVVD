@@ -150,107 +150,167 @@ final class RBPathMapper: RBPathConsumer {
         return values
     }
 
-    private static func concatenate(_ a: [Double], _ b: [Double]) -> [Double] {
-        [(b[2] * a[1]).addingProduct(b[0], a[0]),
-         (b[3] * a[1]).addingProduct(b[1], a[0]),
-         (b[2] * a[3]).addingProduct(b[0], a[2]),
-         (b[3] * a[3]).addingProduct(b[1], a[2]),
-         b[4] + (b[2] * a[5]).addingProduct(b[0], a[4]),
-         b[5] + (b[3] * a[5]).addingProduct(b[1], a[4])]
+    // Preserve the fused product order used for transformed ellipse controls.
+    private static func concatenate(
+        _ first: CGAffineTransform,
+        _ second: CGAffineTransform
+    ) -> CGAffineTransform {
+        let a = Double(first.a), b = Double(first.b)
+        let c = Double(first.c), d = Double(first.d)
+        let tx = Double(first.tx), ty = Double(first.ty)
+        let x = Double(second.a), y = Double(second.b)
+        let z = Double(second.c), w = Double(second.d)
+        return CGAffineTransform(
+            a: (z * b).addingProduct(x, a),
+            b: (w * b).addingProduct(y, a),
+            c: (z * d).addingProduct(x, c),
+            d: (w * d).addingProduct(y, c),
+            tx: Double(second.tx) + (z * ty).addingProduct(x, tx),
+            ty: Double(second.ty) + (w * ty).addingProduct(y, tx)
+        )
     }
 
-    private static func primitive(kind: UInt8, arguments args: [Double],
-                                  matrix transform: CGAffineTransform?,
-                                  _ body: (Path.Element) -> Void) {
-        let matrix = transform.map { [Double($0.a), Double($0.b), Double($0.c),
-                                      Double($0.d), Double($0.tx), Double($0.ty)] } ?? []
-        let x0 = min(args[0], args[0] + args[2])
-        let y0 = min(args[1], args[1] + args[3])
-        let x1 = max(args[0], args[0] + args[2])
-        let y1 = max(args[1], args[1] + args[3])
-        func emit(_ kind: String, _ points: Point..., transform: [Double]? = nil) {
-            let m = transform ?? matrix
-            let points = points.map { point -> CGPoint in
-                if m.isEmpty { return CGPoint(x: point.x, y: point.y) }
-                return CGPoint(x: m[4].addingProduct(m[0], point.x).addingProduct(m[2], point.y),
-                               y: m[5].addingProduct(m[1], point.x).addingProduct(m[3], point.y))
-            }
-            switch kind {
-            case "move": body(.move(to: points[0]))
-            case "line": body(.line(to: points[0]))
-            case "cubic": body(.curve(to: points[2], control1: points[0], control2: points[1]))
-            default: preconditionFailure("Invalid primitive element")
-            }
-        }
-        if kind == 5 {
-            emit("move", Point(x0, y0))
-            emit("line", Point(x1, y0))
-            emit("line", Point(x1, y1))
-            emit("line", Point(x0, y1))
-            body(.closeSubpath)
-            return
-        }
-        if kind == 7 {
-            let width = abs(args[2])
-            let height = abs(args[3])
-            var prepared = [width * 0.5, 0, 0, height * 0.5,
-                            x0 + width * 0.5, y0.addingProduct(height, 0.5)]
-            if !matrix.isEmpty { prepared = concatenate(prepared, matrix) }
-            let k = 0.5522847498
-            emit("move", Point(1, 0), transform: prepared)
-            emit("cubic", Point(1, k), Point(k, 1), Point(0, 1), transform: prepared)
-            emit("cubic", Point(-k, 1), Point(-1, k), Point(-1, 0), transform: prepared)
-            emit("cubic", Point(-1, -k), Point(-k, -1), Point(0, -1), transform: prepared)
-            emit("cubic", Point(k, -1), Point(1, -k), Point(1, 0), transform: prepared)
-            body(.closeSubpath)
-            return
-        }
-        precondition((8...11).contains(kind))
+    private static func primitive(
+        kind: UInt8,
+        arguments args: [Double],
+        matrix: CGAffineTransform?,
+        _ body: (Path.Element) -> Void
+    ) {
         let rect = CGRect(x: args[0], y: args[1], width: args[2], height: args[3])
+        switch kind {
+        case 5:
+            apply(rect: rect, matrix: matrix, body)
+        case 7:
+            apply(ellipseIn: rect, matrix: matrix, body)
+        case 8, 9, 10, 11:
+            let radii: FixedRoundedRect.Radii
+            if kind < 10 {
+                radii = .elliptic(width: args[4], height: args[5])
+            } else {
+                radii = .uneven(topLeft: args[4], topRight: args[5],
+                                bottomRight: args[6], bottomLeft: args[7])
+            }
+            let style: RoundedCornerStyle = kind == 8 || kind == 10 ? .circular : .continuous
+            apply(FixedRoundedRect(rect: rect, radii: radii, style: style), matrix: matrix, body)
+        default:
+            preconditionFailure("Invalid primitive")
+        }
+    }
+
+    private static func bounds(of rect: CGRect) -> (Double, Double, Double, Double) {
+        let x = Double(rect.origin.x), y = Double(rect.origin.y)
+        let endX = x + Double(rect.size.width), endY = y + Double(rect.size.height)
+        return (min(x, endX), min(y, endY), max(x, endX), max(y, endY))
+    }
+
+    private static func point(_ p: Point, _ matrix: CGAffineTransform?) -> CGPoint {
+        guard let m = matrix else { return CGPoint(x: p.x, y: p.y) }
+        return CGPoint(
+            x: Double(m.tx).addingProduct(Double(m.a), p.x).addingProduct(Double(m.c), p.y),
+            y: Double(m.ty).addingProduct(Double(m.b), p.x).addingProduct(Double(m.d), p.y)
+        )
+    }
+
+    static func apply(
+        rect: CGRect,
+        matrix: CGAffineTransform? = nil,
+        _ body: (Path.Element) -> Void
+    ) {
+        let (x0, y0, x1, y1) = bounds(of: rect)
+        body(.move(to: point(Point(x0, y0), matrix)))
+        body(.line(to: point(Point(x1, y0), matrix)))
+        body(.line(to: point(Point(x1, y1), matrix)))
+        body(.line(to: point(Point(x0, y1), matrix)))
+        body(.closeSubpath)
+    }
+
+    static func apply(
+        ellipseIn rect: CGRect,
+        matrix transform: CGAffineTransform? = nil,
+        _ body: (Path.Element) -> Void
+    ) {
+        let (x0, y0, _, _) = bounds(of: rect)
+        let width = abs(Double(rect.size.width))
+        let height = abs(Double(rect.size.height))
+        let ellipse = CGAffineTransform(
+            a: width * 0.5, b: 0, c: 0, d: height * 0.5,
+            tx: x0 + width * 0.5, ty: y0.addingProduct(height, 0.5)
+        )
+        let matrix = transform.map { concatenate(ellipse, $0) } ?? ellipse
+        let k = 0.5522847498
+        func cubic(_ first: Point, _ second: Point, _ end: Point) {
+            body(.curve(to: point(end, matrix),
+                        control1: point(first, matrix),
+                        control2: point(second, matrix)))
+        }
+        body(.move(to: point(Point(1, 0), matrix)))
+        cubic(Point(1, k), Point(k, 1), Point(0, 1))
+        cubic(Point(-k, 1), Point(-1, k), Point(-1, 0))
+        cubic(Point(-1, -k), Point(-k, -1), Point(0, -1))
+        cubic(Point(k, -1), Point(1, -k), Point(1, 0))
+        body(.closeSubpath)
+    }
+
+    static func apply(
+        _ rounded: FixedRoundedRect,
+        matrix: CGAffineTransform? = nil,
+        _ body: (Path.Element) -> Void
+    ) {
+        let rect = rounded.rect
+        let (x0, y0, x1, y1) = bounds(of: rect)
+        func move(_ p: Point) { body(.move(to: point(p, matrix))) }
+        func line(_ p: Point) { body(.line(to: point(p, matrix))) }
+        func cubic(_ first: Point, _ second: Point, _ end: Point) {
+            body(.curve(to: point(end, matrix),
+                        control1: point(first, matrix),
+                        control2: point(second, matrix)))
+        }
+
         let radiiX: SIMD4<Double>, radiiY: SIMD4<Double>
-        if kind >= 10 {
-            radiiX = clampedCornerRadii(SIMD4(args[4], args[5], args[6], args[7]), in: rect)
+        switch rounded.radii {
+        case let .uneven(topLeft, topRight, bottomRight, bottomLeft):
+            radiiX = clampedCornerRadii(SIMD4(topLeft, topRight, bottomRight, bottomLeft), in: rect)
             radiiY = radiiX
-        } else {
-            let corner = clampedCornerSize(CGSize(width: args[4], height: args[5]), in: rect)
+        case .uniform, .elliptic:
+            let corner = clampedCornerSize(rounded.radii.cornerSize!, in: rect)
             radiiX = SIMD4(repeating: Double(corner.width))
             radiiY = SIMD4(repeating: Double(corner.height))
         }
         var rx = radiiX[2], ry = radiiY[2]
         if radiiX == .zero && radiiY == .zero {
-            emit("move", Point(x1, (y1 + y0) * 0.5))
-            emit("line", Point(x1, y1))
-            emit("line", Point(x0, y1))
-            emit("line", Point(x0, y0))
-            emit("line", Point(x1, y0))
+            move(Point(x1, (y1 + y0) * 0.5))
+            line(Point(x1, y1))
+            line(Point(x0, y1))
+            line(Point(x0, y0))
+            line(Point(x1, y0))
             body(.closeSubpath)
             return
         }
-        emit("move", Point(x1, ((y0 + radiiY[1]) + (y1 - radiiY[2])) * 0.5))
-        if kind == 8 || kind == 10 {
+        move(Point(x1, ((y0 + radiiY[1]) + (y1 - radiiY[2])) * 0.5))
+        if rounded.style == .circular {
             let k = 0.4477152502
-            emit("line", Point(x1, y1 - ry))
-            emit("cubic", Point(x1, y1.addingProduct(-ry, k)),
-                 Point(x1.addingProduct(-rx, k), y1), Point(x1 - rx, y1))
+            line(Point(x1, y1 - ry))
+            cubic(Point(x1, y1.addingProduct(-ry, k)),
+                  Point(x1.addingProduct(-rx, k), y1), Point(x1 - rx, y1))
             rx = radiiX[3]
             ry = radiiY[3]
-            emit("line", Point(x0 + rx, y1))
-            emit("cubic", Point(x0.addingProduct(rx, k), y1),
-                 Point(x0, y1.addingProduct(-ry, k)), Point(x0, y1 - ry))
+            line(Point(x0 + rx, y1))
+            cubic(Point(x0.addingProduct(rx, k), y1),
+                  Point(x0, y1.addingProduct(-ry, k)), Point(x0, y1 - ry))
             rx = radiiX[0]
             ry = radiiY[0]
-            emit("line", Point(x0, y0 + ry))
-            emit("cubic", Point(x0, y0.addingProduct(ry, k)),
-                 Point(x0.addingProduct(rx, k), y0), Point(x0 + rx, y0))
+            line(Point(x0, y0 + ry))
+            cubic(Point(x0, y0.addingProduct(ry, k)),
+                  Point(x0.addingProduct(rx, k), y0), Point(x0 + rx, y0))
             rx = radiiX[1]
             ry = radiiY[1]
-            emit("line", Point(x1 - rx, y0))
-            emit("cubic", Point(x1.addingProduct(-rx, k), y0),
-                 Point(x1, y0.addingProduct(ry, k)), Point(x1, y0 + ry))
+            line(Point(x1 - rx, y0))
+            cubic(Point(x1.addingProduct(-rx, k), y0),
+                  Point(x1, y0.addingProduct(ry, k)), Point(x1, y0 + ry))
             body(.closeSubpath)
             return
         }
-        func edge(_ length: Double, _ first: Double, _ second: Double) -> [Double] {
+        func edge(_ length: Double, _ first: Double, _ second: Double) -> SIMD3<Double> {
             let sum = Float(first) + Float(second)
             let factor = (abs(Float(length)) - sum) / (sum * Float(0.528665))
             if factor >= 1 {
@@ -261,54 +321,54 @@ final class RBPathMapper: RBPathConsumer {
                     Double(Float(0.96).addingProduct(Float(0.12849003076553345), t)),
                     Double(Float(0.82).addingProduct(Float(0.048407018184661865), t))]
         }
-        var ex = edge(args[2], radiiX[3], radiiX[2])
-        var ey = edge(args[3], radiiY[1], radiiY[2])
+        var ex = edge(rect.size.width, radiiX[3], radiiX[2])
+        var ey = edge(rect.size.height, radiiY[1], radiiY[2])
         let a = Double(Float(0.0749114))
         let b = Double(Float(0.631494))
         let c = Double(Float(0.16906))
         let d = Double(Float(0.372824))
-        emit("line", Point(x1, y1.addingProduct(-ry, ey[0])))
-        emit("cubic", Point(x1, y1.addingProduct(-ry, ey[1])),
-             Point(x1, y1.addingProduct(-ry, ey[2])),
-             Point(x1.addingProduct(-rx, a), y1.addingProduct(-ry, b)))
-        emit("cubic", Point(x1.addingProduct(-rx, c), y1.addingProduct(-ry, d)),
-             Point(x1.addingProduct(-rx, d), y1.addingProduct(-ry, c)),
-             Point(x1.addingProduct(-rx, b), y1.addingProduct(-ry, a)))
-        emit("cubic", Point(x1.addingProduct(-rx, ex[2]), y1),
-             Point(x1.addingProduct(-rx, ex[1]), y1),
-             Point(x1.addingProduct(-rx, ex[0]), y1))
+        line(Point(x1, y1.addingProduct(-ry, ey[0])))
+        cubic(Point(x1, y1.addingProduct(-ry, ey[1])),
+              Point(x1, y1.addingProduct(-ry, ey[2])),
+              Point(x1.addingProduct(-rx, a), y1.addingProduct(-ry, b)))
+        cubic(Point(x1.addingProduct(-rx, c), y1.addingProduct(-ry, d)),
+              Point(x1.addingProduct(-rx, d), y1.addingProduct(-ry, c)),
+              Point(x1.addingProduct(-rx, b), y1.addingProduct(-ry, a)))
+        cubic(Point(x1.addingProduct(-rx, ex[2]), y1),
+              Point(x1.addingProduct(-rx, ex[1]), y1),
+              Point(x1.addingProduct(-rx, ex[0]), y1))
         rx = radiiX[3]
         ry = radiiY[3]
-        ey = edge(args[3], radiiY[0], radiiY[3])
-        emit("line", Point(x0.addingProduct(rx, ex[0]), y1))
-        emit("cubic", Point(x0.addingProduct(rx, ex[1]), y1),
-             Point(x0.addingProduct(rx, ex[2]), y1), Point(x0 + rx * b, y1 - ry * a))
-        emit("cubic", Point(x0 + rx * d, y1 - ry * c), Point(x0 + rx * c, y1 - ry * d),
-             Point(x0 + rx * a, y1 - ry * b))
-        emit("cubic", Point(x0, y1.addingProduct(-ry, ey[2])),
-             Point(x0, y1.addingProduct(-ry, ey[1])), Point(x0, y1.addingProduct(-ry, ey[0])))
+        ey = edge(rect.size.height, radiiY[0], radiiY[3])
+        line(Point(x0.addingProduct(rx, ex[0]), y1))
+        cubic(Point(x0.addingProduct(rx, ex[1]), y1),
+              Point(x0.addingProduct(rx, ex[2]), y1), Point(x0 + rx * b, y1 - ry * a))
+        cubic(Point(x0 + rx * d, y1 - ry * c), Point(x0 + rx * c, y1 - ry * d),
+              Point(x0 + rx * a, y1 - ry * b))
+        cubic(Point(x0, y1.addingProduct(-ry, ey[2])),
+              Point(x0, y1.addingProduct(-ry, ey[1])), Point(x0, y1.addingProduct(-ry, ey[0])))
         rx = radiiX[0]
         ry = radiiY[0]
-        ex = edge(args[2], radiiX[0], radiiX[1])
-        emit("line", Point(x0, y0.addingProduct(ry, ey[0])))
-        emit("cubic", Point(x0, y0.addingProduct(ry, ey[1])),
-             Point(x0, y0.addingProduct(ry, ey[2])),
-             Point(x0.addingProduct(rx, a), y0.addingProduct(ry, b)))
-        emit("cubic", Point(x0.addingProduct(rx, c), y0.addingProduct(ry, d)),
-             Point(x0.addingProduct(rx, d), y0.addingProduct(ry, c)),
-             Point(x0.addingProduct(rx, b), y0.addingProduct(ry, a)))
-        emit("cubic", Point(x0.addingProduct(rx, ex[2]), y0),
-             Point(x0.addingProduct(rx, ex[1]), y0), Point(x0.addingProduct(rx, ex[0]), y0))
+        ex = edge(rect.size.width, radiiX[0], radiiX[1])
+        line(Point(x0, y0.addingProduct(ry, ey[0])))
+        cubic(Point(x0, y0.addingProduct(ry, ey[1])),
+              Point(x0, y0.addingProduct(ry, ey[2])),
+              Point(x0.addingProduct(rx, a), y0.addingProduct(ry, b)))
+        cubic(Point(x0.addingProduct(rx, c), y0.addingProduct(ry, d)),
+              Point(x0.addingProduct(rx, d), y0.addingProduct(ry, c)),
+              Point(x0.addingProduct(rx, b), y0.addingProduct(ry, a)))
+        cubic(Point(x0.addingProduct(rx, ex[2]), y0),
+              Point(x0.addingProduct(rx, ex[1]), y0), Point(x0.addingProduct(rx, ex[0]), y0))
         rx = radiiX[1]
         ry = radiiY[1]
-        ey = edge(args[3], radiiY[1], radiiY[2])
-        emit("line", Point(x1.addingProduct(-rx, ex[0]), y0))
-        emit("cubic", Point(x1.addingProduct(-rx, ex[1]), y0),
-             Point(x1.addingProduct(-rx, ex[2]), y0), Point(x1 - rx * b, y0 + ry * a))
-        emit("cubic", Point(x1 - rx * d, y0 + ry * c), Point(x1 - rx * c, y0 + ry * d),
-             Point(x1 - rx * a, y0 + ry * b))
-        emit("cubic", Point(x1, y0.addingProduct(ry, ey[2])),
-             Point(x1, y0.addingProduct(ry, ey[1])), Point(x1, y0.addingProduct(ry, ey[0])))
+        ey = edge(rect.size.height, radiiY[1], radiiY[2])
+        line(Point(x1.addingProduct(-rx, ex[0]), y0))
+        cubic(Point(x1.addingProduct(-rx, ex[1]), y0),
+              Point(x1.addingProduct(-rx, ex[2]), y0), Point(x1 - rx * b, y0 + ry * a))
+        cubic(Point(x1 - rx * d, y0 + ry * c), Point(x1 - rx * c, y0 + ry * d),
+              Point(x1 - rx * a, y0 + ry * b))
+        cubic(Point(x1, y0.addingProduct(ry, ey[2])),
+              Point(x1, y0.addingProduct(ry, ey[1])), Point(x1, y0.addingProduct(ry, ey[0])))
         body(.closeSubpath)
     }
 }

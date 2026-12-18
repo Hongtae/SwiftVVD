@@ -3,6 +3,33 @@ import XCTest
 @testable import VUI
 
 final class RBPathViewTests: XCTestCase {
+    func testStandaloneShapesEmitTheSameElementsAsBorrowedCommands() {
+        let radii = RectangleCornerRadii(topLeading: 1.2, bottomLeading: 11,
+                                         bottomTrailing: 0, topTrailing: 18.125)
+        let size = CGSize(width: 3.75, height: 1.1)
+        for width: CGFloat in [17.125, -17.125] {
+            for height: CGFloat in [9.25, -9.25] {
+                let rect = CGRect(x: 0.1, y: -3.2, width: width, height: height)
+                var paths = [Path(rect), Path(ellipseIn: rect)]
+                for style in [RoundedCornerStyle.circular, .continuous] {
+                    paths.append(Path(roundedRect: rect, cornerRadius: 2.1, style: style))
+                    paths.append(Path(roundedRect: rect, cornerSize: size, style: style))
+                    paths.append(Path(roundedRect: rect, cornerRadii: radii, style: style))
+                }
+                for path in paths {
+                    var emitted: [Path.Element] = []
+                    var mapped: [Path.Element] = []
+                    path.forEach { emitted.append($0) }
+                    path.withRBPath { source in
+                        source.forEach { mapped.append($0) }
+                    }
+                    XCTAssertFalse(mapped.isEmpty)
+                    XCTAssertEqual(emitted, mapped)
+                }
+            }
+        }
+    }
+
     func testSingleElementEllipseOwnsPrimitiveArgumentsAndSharesCallbacks() throws {
         let empty = RBPath.ellipse(.null)
         XCTAssertNil(empty.context)

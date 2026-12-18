@@ -196,6 +196,98 @@ final class PathContainmentTests: XCTestCase {
         }
     }
 
+    func testInsetRoundedCornersKeepInteriorPointsNearEachArc() {
+        let path = RoundedRectangle(cornerRadius: 4, style: .circular)
+            .inset(by: 0.1)
+            .path(in: CGRect(x: 0, y: 0, width: 8, height: 8))
+        // The first four points are just inside the curves. Moving each
+        // one an additional eighth of a point toward the edge puts it outside.
+        let points = [
+            CGPoint(x: 3, y: 0.25), CGPoint(x: 7.75, y: 3),
+            CGPoint(x: 5, y: 7.75), CGPoint(x: 0.25, y: 5),
+            CGPoint(x: 3, y: 0.125), CGPoint(x: 7.875, y: 3),
+            CGPoint(x: 5, y: 7.875), CGPoint(x: 0.125, y: 5)
+        ]
+        for eoFill in [false, true] {
+            XCTAssertEqual(publicContainsMask(path, points, eoFill: eoFill), 0x0f)
+            XCTAssertEqual(batchContains(path, points, eoFill: eoFill), 0x0f)
+        }
+    }
+
+    func testMixedSubpathsPreserveCrossingsAfterCloseAndTransform() {
+        var path = Path()
+        path.move(to: .zero)
+        path.addQuadCurve(to: CGPoint(x: 14, y: 1), control: CGPoint(x: 4, y: 21))
+        path.addLine(to: CGPoint(x: 19, y: 14))
+        path.addCurve(to: CGPoint(x: 1, y: 14),
+                      control1: CGPoint(x: 18, y: 3),
+                      control2: CGPoint(x: 2, y: 20))
+        let open = path
+        path.closeSubpath()
+        path.addLine(to: CGPoint(x: 15, y: -4))
+        path.addLine(to: CGPoint(x: 6, y: 4))
+        path.closeSubpath()
+
+        let transform = CGAffineTransform(a: 0.875, b: 0.125, c: -0.125, d: 1, tx: 2.5, ty: -1.25)
+        let stroke = StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round)
+        let cases: [(Path, UInt64, UInt64)] = [
+            (open, 0x227, 0x227),
+            (path, 0x2c9, 0x0c9),
+            (path.applying(transform), 0x081, 0x001),
+            (path.trimmedPath(from: 0.1, to: 0.91), 0x248, 0x048),
+            (open.strokedPath(stroke), 0x2c2, 0x082)
+        ]
+        let points = [
+            CGPoint(x: 3, y: 0.25), CGPoint(x: 1, y: 1),
+            CGPoint(x: 5, y: 5), CGPoint(x: 10, y: 10),
+            CGPoint(x: 20, y: 20), CGPoint(x: 10, y: 4),
+            CGPoint(x: 7, y: 12), CGPoint(x: 16, y: 8),
+            CGPoint(x: 12, y: 17), CGPoint(x: 18, y: 11)
+        ]
+        let origin = CGPoint(x: 27.125, y: -7.625)
+        let shifted = points.map { CGPoint(x: $0.x + origin.x, y: $0.y + origin.y) }
+        for (index, item) in cases.enumerated() {
+            let (value, nonzero, evenOdd) = item
+            for eoFill in [false, true] {
+                let expected = eoFill ? evenOdd : nonzero
+                let message = "path \(index), eoFill=\(eoFill)"
+                XCTAssertEqual(publicContainsMask(value, points, eoFill: eoFill), expected, message)
+                XCTAssertEqual(batchContains(value, shifted, eoFill: eoFill, origin: origin),
+                               expected, message)
+            }
+        }
+    }
+
+    func testContentShapeKeepsIndependentHitsForCollinearPoints() {
+        let rect = CGRect(x: 0, y: 0, width: 20, height: 20)
+        var path = Path(roundedRect: rect, cornerRadius: 5, style: .circular)
+        path.addEllipse(in: CGRect(x: 5, y: 5, width: 10, height: 10))
+        let fill = _ContentShapeModifier(shape: path, eoFill: false)
+        let hole = _ContentShapeKindModifier(shape: path, eoFill: true, kind: .interaction)
+        let preview = _ContentShapeKindModifier(shape: path, eoFill: false, kind: .dragPreview)
+        let row = [CGPoint(x: 1, y: 10), CGPoint(x: 10, y: 10),
+                   CGPoint(x: 19, y: 10), CGPoint(x: 21, y: 10)]
+        XCTAssertEqual(batchContains(path, row), 0)
+        row.withUnsafeBufferPointer { points in
+            XCTAssertEqual(fill.contains(points: points, size: rect.size).rawValue, 0b0111)
+            XCTAssertEqual(hole.contains(points: points, size: rect.size).rawValue, 0b0101)
+            XCTAssertEqual(preview.contains(points: points, size: rect.size).rawValue, 0)
+        }
+    }
+
+    func testRoundedPointCloudStopsAt64WithoutReadingLaterPointsForBounds() {
+        let path = Path(roundedRect: CGRect(x: 0, y: 0, width: 20, height: 20), cornerRadius: 5)
+        let center = CGPoint(x: 10, y: 10)
+        var points = Array(repeating: center, count: 65)
+        XCTAssertEqual(batchContains(path, []), 0)
+        XCTAssertEqual(batchContains(path, points), .max)
+        points[0] = CGPoint(x: 1, y: 10)
+        points[64] = CGPoint(x: 10, y: 11)
+        XCTAssertEqual(batchContains(path, points), 0)
+        points[0] = .zero
+        XCTAssertEqual(batchContains(path, points), UInt64.max - 1)
+    }
+
     private func publicContainsMask(
         _ path: Path,
         _ points: [CGPoint],

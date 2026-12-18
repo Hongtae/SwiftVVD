@@ -52,12 +52,7 @@ extension ContentResponder {
     }
 
     func contains(points: UnsafeBufferPointer<CGPoint>, size: CGSize) -> BitVector64 {
-        let path = contentPath(size: size)
-        var result = BitVector64()
-        for (index, point) in points.prefix(64).enumerated() {
-            result[index] = path.contains(point)
-        }
-        return result
+        contentPath(size: size).contains(independentPoints: points, eoFill: false)
     }
 
     func contentPath(size: CGSize, kind: ContentShapeKinds) -> Path {
@@ -396,12 +391,7 @@ public struct _ContentShapeModifier<S: Shape>: MultiViewModifier, PrimitiveViewM
     public typealias Body = Never
 
     func contains(points: UnsafeBufferPointer<CGPoint>, size: CGSize) -> BitVector64 {
-        let path = contentPath(size: size)
-        var result = BitVector64()
-        for (index, point) in points.prefix(64).enumerated() {
-            result[index] = path.contains(point, eoFill: eoFill)
-        }
-        return result
+        contentPath(size: size).contains(independentPoints: points, eoFill: eoFill)
     }
 
     func contentPath(size: CGSize) -> Path {
@@ -482,12 +472,7 @@ public struct _ContentShapeKindModifier<S: Shape>: MultiViewModifier, PrimitiveV
 
     func contains(points: UnsafeBufferPointer<CGPoint>, size: CGSize) -> BitVector64 {
         guard kind.contains(.interaction) else { return [] }
-        let path = contentPath(size: size)
-        var result = BitVector64()
-        for (index, point) in points.prefix(64).enumerated() {
-            result[index] = path.contains(point, eoFill: eoFill)
-        }
-        return result
+        return contentPath(size: size).contains(independentPoints: points, eoFill: eoFill)
     }
 
     func contentPath(size: CGSize) -> Path {

@@ -81,7 +81,6 @@ public struct Path: Equatable {
     }
 
     private struct Projection {
-        var elements: [Element] = []
         var boundingBox: CGRect = .null
         var boundingBoxOfPath: CGRect = .null
         var initialPoint: CGPoint?
@@ -152,7 +151,6 @@ public struct Path: Equatable {
         }
 
         mutating func move(to point: CGPoint) {
-            elements.append(.move(to: point))
             initialPoint = point
             currentPoint = point
             Self.expand(&boundingBox, minimum: point, maximum: point)
@@ -160,8 +158,6 @@ public struct Path: Equatable {
         }
 
         mutating func addLine(to point: CGPoint) {
-            elements.append(.line(to: point))
-
             if let currentPoint {
                 self.currentPoint = point
                 let bounds = Self.pointBounds(currentPoint, point)
@@ -179,8 +175,6 @@ public struct Path: Equatable {
         }
 
         mutating func addQuadCurve(to point: CGPoint, control: CGPoint) {
-            elements.append(.quadCurve(to: point, control: control))
-
             if let currentPoint {
                 self.currentPoint = point
                 let bounds = Self.pointBounds(currentPoint, control, point)
@@ -204,14 +198,6 @@ public struct Path: Equatable {
             control1: CGPoint,
             control2: CGPoint
         ) {
-            elements.append(
-                .curve(
-                    to: point,
-                    control1: control1,
-                    control2: control2
-                )
-            )
-
             if let currentPoint {
                 self.currentPoint = point
                 let bounds = Self.pointBounds(
@@ -237,12 +223,8 @@ public struct Path: Equatable {
         }
 
         mutating func closeSubpath() {
-            if let last = elements.last, last != .closeSubpath {
-                elements.append(.closeSubpath)
-            }
             currentPoint = initialPoint
         }
-
     }
 
     struct PathData: Equatable {
@@ -668,15 +650,40 @@ public struct Path: Equatable {
             break
         }
 
-        return contains(p, eoFill: eoFill, data: materializedData())
+        return withWindingElements { bounds, elements in
+            Self.contains(p, eoFill: eoFill, bounds: bounds, elements: elements)
+        }
     }
 
-    private func contains(
+    // Bounds and crossings must use the same expansion of retained commands.
+    // Keep every emitted element, including closes between nested subpaths.
+    private func withWindingElements<Result>(
+        _ body: (CGRect, UnsafeBufferPointer<Element>) -> Result
+    ) -> Result {
+        var projection = Projection()
+        var elements: [Element] = []
+        switch storage {
+        case .roundedRect(let rounded):
+            // One move, four lines, one or three cubic arcs per corner and a close.
+            elements.reserveCapacity(rounded.style == .circular ? 10 : 18)
+        case .path(let box):
+            elements.reserveCapacity(box.data.commands.count)
+        default:
+            break
+        }
+        forEach { element in
+            projection.append(element)
+            elements.append(element)
+        }
+        return elements.withUnsafeBufferPointer { body(projection.boundingBoxOfPath, $0) }
+    }
+
+    private static func contains(
         _ p: CGPoint,
         eoFill: Bool,
-        data: PathData
+        bounds: CGRect,
+        elements: UnsafeBufferPointer<Element>
     ) -> Bool {
-        let bounds = data.boundingBoxOfPath
         guard !bounds.isNull,
               p.x >= bounds.minX, p.x <= bounds.maxX,
               p.y >= bounds.minY, p.y <= bounds.maxY else {
@@ -687,58 +694,54 @@ public struct Path: Equatable {
 
         var startPoint: CGPoint? = nil
         var currentPoint: CGPoint? = nil
-        data.elements.withUnsafeBufferPointer { elements in
-            var index = 0
-            while index < elements.count {
-                switch elements[index] {
-                case .move(let to):
-                    startPoint = to
-                    currentPoint = to
-                case .line(let p1):
-                    if let p0 = currentPoint {
-                        Self.accumulateLineWinding(
-                            from: p0,
-                            to: p1,
-                            at: p,
-                            into: &winding
-                        )
-                        currentPoint = p1
-                    }
-                case .quadCurve(let p2, let p1):
-                    if let p0 = currentPoint {
-                        Self.accumulateQuadraticWinding(
-                            from: p0,
-                            control: p1,
-                            to: p2,
-                            at: p,
-                            into: &winding
-                        )
-                        currentPoint = p2
-                    }
-                case .curve(let p3, let p1, let p2):
-                    if let p0 = currentPoint {
-                        Self.accumulateCubicWinding(
-                            from: p0,
-                            control1: p1,
-                            control2: p2,
-                            to: p3,
-                            at: p,
-                            into: &winding
-                        )
-                        currentPoint = p3
-                    }
-                case .closeSubpath:
-                    if let p0 = currentPoint, let p1 = startPoint {
-                        Self.accumulateLineWinding(
-                            from: p0,
-                            to: p1,
-                            at: p,
-                            into: &winding
-                        )
-                    }
-                    currentPoint = startPoint
+        for element in elements {
+            switch element {
+            case .move(let to):
+                startPoint = to
+                currentPoint = to
+            case .line(let p1):
+                if let p0 = currentPoint {
+                    Self.accumulateLineWinding(
+                        from: p0,
+                        to: p1,
+                        at: p,
+                        into: &winding
+                    )
+                    currentPoint = p1
                 }
-                index += 1
+            case .quadCurve(let p2, let p1):
+                if let p0 = currentPoint {
+                    Self.accumulateQuadraticWinding(
+                        from: p0,
+                        control: p1,
+                        to: p2,
+                        at: p,
+                        into: &winding
+                    )
+                    currentPoint = p2
+                }
+            case .curve(let p3, let p1, let p2):
+                if let p0 = currentPoint {
+                    Self.accumulateCubicWinding(
+                        from: p0,
+                        control1: p1,
+                        control2: p2,
+                        to: p3,
+                        at: p,
+                        into: &winding
+                    )
+                    currentPoint = p3
+                }
+            case .closeSubpath:
+                if let p0 = currentPoint, let p1 = startPoint {
+                    Self.accumulateLineWinding(
+                        from: p0,
+                        to: p1,
+                        at: p,
+                        into: &winding
+                    )
+                }
+                currentPoint = startPoint
             }
         }
 
@@ -750,6 +753,24 @@ public struct Path: Equatable {
         points: UnsafeBufferPointer<CGPoint>,
         eoFill: Bool,
         origin: CGPoint
+    ) -> BitVector64 {
+        contains(points: points, eoFill: eoFill, origin: origin, checkCloudBounds: true)
+    }
+
+    // Content shapes evaluate each local point independently. A collinear
+    // group can contain hits even when its enclosing rectangle is empty.
+    func contains(
+        independentPoints points: UnsafeBufferPointer<CGPoint>,
+        eoFill: Bool
+    ) -> BitVector64 {
+        contains(points: points, eoFill: eoFill, origin: .zero, checkCloudBounds: false)
+    }
+
+    private func contains(
+        points: UnsafeBufferPointer<CGPoint>,
+        eoFill: Bool,
+        origin: CGPoint,
+        checkCloudBounds: Bool
     ) -> BitVector64 {
         let pointCount = min(points.count, 64)
         guard pointCount > 0 else { return BitVector64() }
@@ -778,7 +799,7 @@ public struct Path: Equatable {
             }
             return result
         case .roundedRect, .path:
-            guard pointCloudIntersectsPathBounds(
+            guard !checkCloudBounds || pointCloudIntersectsPathBounds(
                 points: points,
                 count: pointCount,
                 origin: origin
@@ -787,20 +808,15 @@ public struct Path: Equatable {
             }
         }
 
-        let data = materializedData()
-        var result = BitVector64()
-        for index in 0..<pointCount {
-            let point = points[index]
-            result[index] = contains(
-                CGPoint(
-                    x: point.x - origin.x,
-                    y: point.y - origin.y
-                ),
-                eoFill: eoFill,
-                data: data
-            )
+        return withWindingElements { bounds, elements in
+            var result = BitVector64()
+            for index in 0..<pointCount {
+                let point = points[index]
+                let local = CGPoint(x: point.x - origin.x, y: point.y - origin.y)
+                result[index] = Self.contains(local, eoFill: eoFill, bounds: bounds, elements: elements)
+            }
+            return result
         }
-        return result
     }
 
     private func pointCloudIntersectsPathBounds(
@@ -980,7 +996,15 @@ public struct Path: Equatable {
     }
 
     public func forEach(_ body: (Path.Element) -> Void) {
-        PathData.Mapper.apply(materializedData().commands, body)
+        // Standalone shapes are unencoded. Feed the same mapper directly
+        // without creating a command buffer just to read it back.
+        switch storage {
+        case .empty: break
+        case .rect(let rect): PathData.Mapper.apply(rect: rect, body)
+        case .ellipse(let rect): PathData.Mapper.apply(ellipseIn: rect, body)
+        case .roundedRect(let rounded): PathData.Mapper.apply(rounded, body)
+        case .path(let box): PathData.Mapper.apply(box.data.commands, body)
+        }
     }
 
     func withRBPath<Result>(_ body: (RBPath) throws -> Result) rethrows -> Result {
