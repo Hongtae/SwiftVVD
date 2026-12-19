@@ -8,9 +8,7 @@ import VVD
 final class ViewportSurfaceTests: XCTestCase {
     @MainActor
     func testOnlyReplacementInvalidatesObservedImage() async throws {
-        guard let context = GraphicsDeviceContext.makeDefault() else {
-            throw XCTSkip("A graphics device is required to render the viewport.")
-        }
+        let context = try await makeViewportDevice()
         let surface = ViewportSurface(context: context)
         let size = try XCTUnwrap(ViewportSize(points: CGSize(width: 320, height: 240),
                                              displayScale: 1))

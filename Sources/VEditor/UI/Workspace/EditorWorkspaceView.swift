@@ -24,7 +24,7 @@ struct EditorWorkspaceView: View {
             .frame(
                 minWidth: 180,
                 idealWidth: 240,
-                maxWidth: 360,
+                maxWidth: 240,
                 maxHeight: .infinity
             )
 
@@ -41,7 +41,7 @@ struct EditorWorkspaceView: View {
                         .frame(
                             minWidth: 220,
                             idealWidth: 280,
-                            maxWidth: 420,
+                            maxWidth: 288,
                             maxHeight: .infinity
                         )
                 }
@@ -57,11 +57,11 @@ struct EditorWorkspaceView: View {
                         maxWidth: .infinity,
                         minHeight: 100,
                         idealHeight: 180,
-                        maxHeight: 320
+                        maxHeight: 200
                     )
             }
             .frame(
-                minWidth: 520,
+                minWidth: 420 + 1 + 220,
                 maxWidth: .infinity,
                 maxHeight: .infinity
             )

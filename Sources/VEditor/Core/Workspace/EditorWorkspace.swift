@@ -129,7 +129,7 @@ extension EditorWorkspace {
             EditorLogEntry(
                 id: 3,
                 level: .warning,
-                message: "Scene preview and build pipeline are placeholders."
+                message: "Build pipeline is not configured."
             ),
         ],
         initialSelectedFileID: "Sources/Game.swift"

@@ -26,7 +26,9 @@ struct EditorPaneView: View {
 
             Divider()
 
-            if let file {
+            if let file, file.kind == .scene {
+                SceneViewport().id(file.id)
+            } else if let file {
                 ScrollView([.horizontal, .vertical]) {
                     VStack(alignment: .leading, spacing: 5) {
                         ForEach(file.previewLines.indices, id: \.self) { index in

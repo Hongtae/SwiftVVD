@@ -28,10 +28,20 @@ struct InspectorPaneView: View {
                         }
                     }
 
-                    GroupBox("Editor") {
-                        Text("Type-specific properties will appear here.")
-                            .font(.system(.caption))
-                            .foregroundColor(.secondary)
+                    if file.kind == .scene {
+                        GroupBox("Camera") {
+                            VStack(alignment: .leading, spacing: 10) {
+                                LabeledContent("Orbit", value: "Right drag")
+                                LabeledContent("Pan", value: "Middle drag")
+                                LabeledContent("Zoom", value: "Wheel")
+                            }
+                        }
+                    } else {
+                        GroupBox("Editor") {
+                            Text("Type-specific properties will appear here.")
+                                .font(.system(.caption))
+                                .foregroundColor(.secondary)
+                        }
                     }
 
                     Spacer()

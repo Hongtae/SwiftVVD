@@ -202,7 +202,8 @@ let package = Package(
                 .target(name: "VUI"),
                 .target(name: "VGame"),
                 .target(name: "VVD"),
-            ]),
+            ],
+            cSettings: vulkanPlatformCSettings),
         .executableTarget(
             name: "TestApp1",
             dependencies: [

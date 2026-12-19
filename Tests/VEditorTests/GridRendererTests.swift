@@ -6,9 +6,7 @@ import VVD
 final class GridRendererTests: XCTestCase {
     @MainActor
     func testProjectedGridAndTexturePublication() async throws {
-        guard let context = GraphicsDeviceContext.makeDefault() else {
-            throw XCTSkip("A graphics device is required to render the viewport.")
-        }
+        let context = try await makeViewportDevice()
         var renderer = try GridRenderer(context: context)
         var camera = ViewportCamera()
         let size = try XCTUnwrap(ViewportSize(points: CGSize(width: 640, height: 480),
