@@ -3,6 +3,10 @@
 
 import PackageDescription
 
+let zlibPOSIX = BuildSettingCondition.when(platforms: [
+    .macOS, .iOS, .macCatalyst, .tvOS, .watchOS, .visionOS, .linux, .android
+])
+
 let package = Package(
     name: "VVDSupport",
     products: [
@@ -54,6 +58,7 @@ let package = Package(
             ],
             cxxSettings: [
                 .headerSearchPath("../libogg/include"),
+                .headerSearchPath("../../Config/jpeg"),
                 .define("_CRT_SECURE_NO_WARNINGS", .when(platforms: [.windows])),
                 .define("_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH", .when(platforms:[.windows])),
                 .unsafeFlags([
@@ -114,6 +119,7 @@ let package = Package(
             ],
             publicHeadersPath: ".",
             cSettings: [
+                .headerSearchPath("../../Config/jpeg"),
                 .define("_CRT_SECURE_NO_WARNINGS", .when(platforms: [.windows])),
             ]),
         .target(
@@ -295,6 +301,10 @@ let package = Package(
                 "zutil.c"],
             publicHeadersPath: ".",
             cSettings: [
+                .define("HAVE_UNISTD_H", zlibPOSIX),
+                // Keep the default public header type. Enabling unistd.h alone
+                // selects off_t, which is long long on Darwin.
+                .define("z_off_t", to: "long", zlibPOSIX),
                 .define("_CRT_SECURE_NO_WARNINGS", .when(platforms: [.windows])),
                 .define("_CRT_NONSTDC_NO_WARNINGS", .when(platforms: [.windows])),
                 .unsafeFlags([

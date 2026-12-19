@@ -32,8 +32,6 @@
 
 #ifdef _WIN32
 #  include <stddef.h>
-#else
-#  include <unistd.h>         // 2015.11.06 by tiff. (Fixed file I/O error in iOS)
 #endif
 
 #if defined(__TURBOC__) || defined(_MSC_VER) || defined(_WIN32)
