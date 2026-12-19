@@ -490,9 +490,24 @@ private struct TableRenderedHeaderCell: View {
     var sortOrder: Binding<[_UIAnySortComparator]>?
 
     private func selectComparator() {
-        guard var comparator = column.comparator else { return }
-        comparator.order = .forward
-        sortOrder?.wrappedValue = [comparator]
+        guard var comparator = column.comparator, let sortOrder else { return }
+        var order = sortOrder.wrappedValue
+        // Match the comparison independently of direction. Only the primary
+        // column reverses when selected again. Secondary columns keep their order.
+        if let index = order.firstIndex(where: { current in
+            var candidate = comparator
+            if candidate.order != current.order {
+                candidate.order = current.order
+            }
+            return candidate == current
+        }) {
+            comparator = order.remove(at: index)
+            if index == 0 {
+                comparator.order = comparator.order == .forward ? .reverse : .forward
+            }
+        }
+        order.insert(comparator, at: 0)
+        sortOrder.wrappedValue = order
     }
 
     @ViewBuilder

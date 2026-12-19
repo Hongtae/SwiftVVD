@@ -225,6 +225,30 @@ final class TableSurfaceTests: XCTestCase {
         }
     }
 
+    func testErasedComparatorCopiesKeepTheirOwnOrderAndIdentity() {
+        let forward = KeyPathComparator(\Row.score)
+        let original = _UIAnySortComparator(forward)
+        var copy = original
+        var reverse = forward
+        reverse.order = .reverse
+
+        copy.order = .reverse
+        XCTAssertEqual(copy.order, .reverse)
+        XCTAssertEqual(copy.compare(rows[0], rows[1]), .orderedDescending)
+        XCTAssertEqual(copy.compare(rows[1], rows[0]), .orderedAscending)
+        XCTAssertEqual(copy.compare(rows[0], rows[0]), .orderedSame)
+        XCTAssertEqual(copy.hashableBase, AnyHashable(reverse))
+        XCTAssertEqual(original.hashableBase, AnyHashable(forward))
+        XCTAssertEqual(Set([copy, original]).count, 2)
+        XCTAssertEqual(original.order, .forward)
+        XCTAssertEqual(original.compare(rows[0], rows[1]), .orderedAscending)
+
+        copy.order = .forward
+        XCTAssertEqual(copy.hashableBase, original.hashableBase)
+        XCTAssertEqual(Set([copy, original]).count, 1)
+        XCTAssertEqual(copy.compare(rows[0], rows[1]), .orderedAscending)
+    }
+
     func testExplicitLexicalStringComparisonAcrossColumnLabelFamilies() throws {
         typealias Column = TableColumn<Row, KeyPathComparator<Row>, Text, Text>
         let columns: [Column] = [
@@ -302,6 +326,77 @@ final class TableSurfaceTests: XCTestCase {
         XCTAssertEqual(sortStore.sortOrder.count, 1)
         XCTAssertEqual(sortStore.sortOrder[0].order, .forward)
         XCTAssertEqual(sortStore.writes, [[.forward]])
+    }
+
+    @MainActor
+    func testMountedHeaderCyclesAndPromotesSortDescriptors() throws {
+        let size = CGSize(width: 480, height: 260)
+        let store = SortStore(rows: [
+            Row(id: 1, name: "file2", score: 2),
+            Row(id: 2, name: "file10", score: 10),
+        ])
+        let table = Table(
+            store.rows,
+            sortOrder: Binding(
+                get: { store.sortOrder },
+                set: {
+                    store.sortOrder = $0
+                    store.writes.append($0.map(\.order))
+                }
+            )
+        ) {
+            TableColumn("Name", value: \.name).width(140)
+            TableColumn("Score", value: \.score) { Text("\($0.score)") }.width(100)
+            TableColumn("ID", sortUsing: KeyPathComparator(\Row.id, order: .reverse)) {
+                Text("\($0.id)")
+            }.width(100)
+        }
+        let controller = WindowController(
+            content: table,
+            scene: WindowKey(namespace: .app, sceneID: SceneID(type(of: table)))
+        )
+        mount(controller, size: size)
+        let header = try XCTUnwrap(firstSingleTapPoint(in: controller, size: size))
+        let ranges = try XCTUnwrap(
+            firstSingleTapHorizontalRanges(in: controller, size: size, count: 3)
+        )
+        func click(_ column: Int,
+                   _ expected: [PartialKeyPath<Row>],
+                   _ orders: [SortOrder],
+                   line: UInt = #line) {
+            let range = ranges[column]
+            let point = CGPoint(x: (range.lowerBound + range.upperBound) / 2, y: header.y)
+            let count = store.writes.count
+            XCTAssertTrue(pointerClick(controller, at: point), line: line)
+            Update.dispatchActions()
+            XCTAssertEqual(store.writes.count, count + 1, line: line)
+            XCTAssertEqual(store.writes.last, orders, line: line)
+            XCTAssertEqual(store.sortOrder.map { $0.keyPath }, expected, line: line)
+        }
+
+        click(0, [\.name], [.forward])
+        click(0, [\.name], [.reverse])
+        click(0, [\.name], [.forward])
+        click(1, [\.score, \.name], [.forward, .forward])
+        click(1, [\.score, \.name], [.reverse, .forward])
+        click(2, [\.id, \.score, \.name], [.reverse, .reverse, .forward])
+        click(0, [\.name, \.id, \.score], [.forward, .reverse, .reverse])
+        click(1, [\.score, \.name, \.id], [.reverse, .forward, .reverse])
+
+        // A different comparison on the same key path remains a separate sort.
+        let lexical = String.StandardComparator.lexical
+        store.sortOrder = [KeyPathComparator(\Row.name, comparator: lexical)]
+        click(0, [\.name, \.name], [.forward, .forward])
+        XCTAssertEqual(store.sortOrder.map { $0.compare(store.rows[0], store.rows[1]) },
+                       [.orderedAscending, .orderedDescending])
+        click(0, [\.name, \.name], [.reverse, .forward])
+
+        #if canImport(Darwin)
+        // The framework's default String ordering is localized and numeric.
+        store.sortOrder = [KeyPathComparator(\Row.name, order: .reverse)]
+        click(0, [\.name], [.forward])
+        click(0, [\.name], [.reverse])
+        #endif
     }
 
     @MainActor
@@ -571,7 +666,8 @@ final class TableSurfaceTests: XCTestCase {
     @MainActor
     private func firstSingleTapHorizontalRanges(
         in controller: WindowController,
-        size: CGSize
+        size: CGSize,
+        count: Int = 2
     ) -> [ClosedRange<CGFloat>]? {
         controller.viewGraph.data.withCurrent {
             guard let root = controller.viewGraph.responderNode
@@ -600,7 +696,7 @@ final class TableSurfaceTests: XCTestCase {
                         }
                     }
                 }
-                if ranges.count == 2 {
+                if ranges.count == count {
                     return ranges.values
                         .map { $0.0...$0.1 }
                         .sorted { $0.lowerBound < $1.lowerBound }

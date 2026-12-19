@@ -213,43 +213,50 @@ where ID: Hashable {
     }
 }
 
-struct _UIAnySortComparator {
-    var _base: Any
-    var hashableBase: AnyHashable
-    var _compare: (Any, Any) -> ComparisonResult
-    var setOrder: (inout Any, SortOrder) -> Void
-    var getOrder: (Any) -> SortOrder
+// Both erased fields hold the same Sendable comparator. Only the typed
+// initializer and order setter can replace them.
+struct _UIAnySortComparator: SortComparator, @unchecked Sendable {
+    private(set) var _base: Any
+    private(set) var hashableBase: AnyHashable
+    private let _compare: @Sendable (Any, Any, Any) -> ComparisonResult
+    private let setOrder: @Sendable (inout Any, SortOrder) -> AnyHashable
+    private let getOrder: @Sendable (Any) -> SortOrder
 
     init<Comparator>(_ comparator: Comparator)
     where Comparator: SortComparator {
         _base = comparator
-        hashableBase = AnyHashable(
-            "\(String(reflecting: Comparator.self)):\(String(reflecting: comparator))"
-        )
-        _compare = { lhs, rhs in
-            guard let lhs = lhs as? Comparator.Compared,
-                  let rhs = rhs as? Comparator.Compared else {
-                return .orderedSame
-            }
-            return comparator.compare(lhs, rhs)
+        hashableBase = AnyHashable(comparator)
+        _compare = { base, lhs, rhs in
+            let current = base as! Comparator
+            return current.compare(lhs as! Comparator.Compared,
+                                   rhs as! Comparator.Compared)
         }
         setOrder = { base, order in
-            guard var comparator = base as? Comparator else { return }
-            comparator.order = order
-            base = comparator
+            var current = base as! Comparator
+            current.order = order
+            base = current
+            return AnyHashable(current)
         }
         getOrder = { base in
-            (base as? Comparator)?.order ?? .forward
+            (base as! Comparator).order
         }
     }
 
     var order: SortOrder {
         get { getOrder(_base) }
-        set { setOrder(&_base, newValue) }
+        set { hashableBase = setOrder(&_base, newValue) }
     }
 
     func compare(_ lhs: Any, _ rhs: Any) -> ComparisonResult {
-        _compare(lhs, rhs)
+        _compare(_base, lhs, rhs)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.hashableBase == rhs.hashableBase
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hashableBase.hash(into: &hasher)
     }
 }
 
@@ -273,6 +280,7 @@ private func sendableTableKeyPath<Root, Value>(
     )
 }
 
+#if !canImport(Darwin)
 private struct LocalizedStandardStringComparator: SortComparator {
     var order: SortOrder = .forward
 
@@ -281,17 +289,21 @@ private struct LocalizedStandardStringComparator: SortComparator {
         return order == .forward ? result : ComparisonResult(rawValue: -result.rawValue)!
     }
 }
+#endif
 
 private func defaultTableKeyPathComparator<Root, Value: Comparable>(
     _ keyPath: KeyPath<Root, Value>
 ) -> KeyPathComparator<Root> {
-    // The default String ordering must include localization and numeric comparison.
+    #if !canImport(Darwin)
+    // Corelibs uses lexical String ordering by default. Supply the localized
+    // numeric ordering there and preserve the native comparator identity elsewhere.
     if Value.self is String.Type {
         return KeyPathComparator(
             sendableTableKeyPath(keyPath as! KeyPath<Root, String>),
             comparator: LocalizedStandardStringComparator()
         )
     }
+    #endif
     return KeyPathComparator(sendableTableKeyPath(keyPath))
 }
 
