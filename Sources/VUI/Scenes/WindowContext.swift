@@ -142,7 +142,7 @@ class WindowContext: @unchecked Sendable {
                         }
 
                         self.swapChain = swapChain
-                        self.task = self.runUpdateTask(uuid: UUID(),
+                        self.task = self.runUpdateTask(
                             pendingResourceCache: resourcesReady ? nil : graphicsDevice)
                     } else {
                         Log.error("Failed to create swapChain.")
@@ -192,7 +192,7 @@ class WindowContext: @unchecked Sendable {
     }
 
     @MainActor
-    private func runUpdateTask(uuid: UUID, pendingResourceCache: GraphicsDeviceContext?) -> Task<Void, Never> {
+    private func runUpdateTask(pendingResourceCache: GraphicsDeviceContext?) -> Task<Void, Never> {
         struct PeriodicFrameTiming {
             struct Summary {
                 var minimum = 0.0
@@ -706,12 +706,7 @@ class WindowContext: @unchecked Sendable {
             }
         }
 
-        Self.runningUpdateTasks[uuid] = task
-
-        Task { @MainActor in
-            await task.value
-            Self.runningUpdateTasks.removeValue(forKey: uuid)
-        }
+        Self.registerUpdateTask(task)
         return task
     }
 
@@ -800,19 +795,38 @@ class WindowContext: @unchecked Sendable {
     private static var runningUpdateTasks: [UUID: Task<Void, Never>] = [:]
 
     @MainActor
-    static func cancelAndWaitForAllUpdateTasks() async {
-        while runningUpdateTasks.isEmpty == false {
-            let tasks = runningUpdateTasks
-            runningUpdateTasks.removeAll()
+    static func registerUpdateTask(_ task: Task<Void, Never>) {
+        let id = UUID()
+        runningUpdateTasks[id] = task
+        Task { @MainActor in
+            await task.value
+            runningUpdateTasks.removeValue(forKey: id)
+        }
+    }
 
-            await withTaskGroup(of: Void.self) { group in
-                for task in tasks.values {
-                    group.addTask {
-                        task.cancel()
-                        await task.value
-                    }
-                }
+    @MainActor
+    static func cancelAndWaitForAllUpdateTasks() async {
+        while !runningUpdateTasks.isEmpty {
+            let tasks = runningUpdateTasks
+            for task in tasks.values { task.cancel() }
+            // Keep cancelled tasks visible to platform termination until
+            // they finish their last frame and finalization callbacks.
+            for (id, task) in tasks {
+                await task.value
+                runningUpdateTasks.removeValue(forKey: id)
             }
+        }
+    }
+
+    @MainActor
+    static func finishUpdateTasksForAppTermination() {
+        // A platform can terminate with open windows. Its delegate callback
+        // is synchronous, but a frame can still need the main queue to finish.
+        // The completion observer of each task removes it from the registry.
+        while !runningUpdateTasks.isEmpty {
+            for task in runningUpdateTasks.values { task.cancel() }
+            _ = RunLoop.main.limitDate(forMode: .default)
+            Platform.threadYield()
         }
     }
 }

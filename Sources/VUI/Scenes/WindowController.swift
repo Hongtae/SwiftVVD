@@ -1875,7 +1875,11 @@ class WindowController: WindowDelegate,
         }
     }
 
+    @MainActor
     func invalidateForAppTermination() {
+        // Closing a platform window can still dispatch focus and visibility
+        // changes after the session has scheduled its close on the main actor.
+        window?.removeEventObserver(self)
         guard viewGraph.isValid else { return }
 
         let presentationControllers = presentationChildren.withLock {

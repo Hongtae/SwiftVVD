@@ -22,6 +22,20 @@ public protocol App {
     @SceneBuilder var body: Self.Body { get }
 
     init()
+
+    /// Called once after app construction. The host creates any omitted
+    /// contexts. Throw if a specific device is required but unavailable.
+    @MainActor
+    func provideSharedDevices() throws -> SharedDeviceContexts
+
+    /// Called with the published contexts before the first evaluation of body.
+    /// Throw to abort startup and clean up through willReleaseSharedDevices().
+    @MainActor
+    mutating func didInitializeSharedDevices(_ devices: SharedDeviceContexts) throws
+
+    /// Stop using the devices and release app-owned resources before shutdown.
+    @MainActor
+    mutating func willReleaseSharedDevices()
 }
 
 public extension App {
@@ -30,6 +44,17 @@ public extension App {
     static var clipboard: (any Clipboard)? {
         sharedApplication()?.clipboard
     }
+
+    @MainActor
+    func provideSharedDevices() throws -> SharedDeviceContexts {
+        .init()
+    }
+
+    @MainActor
+    mutating func didInitializeSharedDevices(_ devices: SharedDeviceContexts) throws {}
+
+    @MainActor
+    mutating func willReleaseSharedDevices() {}
 }
 
 protocol AppContext: AnyObject {
@@ -91,7 +116,15 @@ class AppMain<A>: ApplicationDelegate, AppContext where A: App {
         resourceLock.withLock { swap(&resources[url], &previous) }
     }
 
-    let app: A
+    // The platform can retain this delegate while waiting for device services
+    // to exit. Release the app itself before returning from finalization.
+    private var app: A?
+    private enum DevicePhase {
+        case pending, preparing, callingApp, published, ready, finished
+    }
+
+    @MainActor
+    private var devicePhase = DevicePhase.pending
     var appGraph: AppGraph<A>?
     var windowsController: AppWindowsController?
     var appWindowsController: AppWindowsController? { windowsController }
@@ -109,35 +142,74 @@ class AppMain<A>: ApplicationDelegate, AppContext where A: App {
 
     @MainActor
     func checkWindowStates() {
-        if self.activeWindows.isEmpty {
-            if self.terminateAfterLastWindowClosed {
-                guard !isTerminating else { return }
-                isTerminating = true
-
-                Task { @MainActor in
-                    await WindowContext.cancelAndWaitForAllUpdateTasks()
-
-                    let app = sharedApplication()
-                    app!.terminate(exitCode: 0)
-                    Log.debug("window closed, request app exit!")
-                }
-            }
+        guard devicePhase == .ready, !isTerminating,
+              terminateAfterLastWindowClosed, activeWindows.isEmpty else { return }
+        isTerminating = true
+        Task { @MainActor [weak self] in
+            await WindowContext.cancelAndWaitForAllUpdateTasks()
+            guard self?.devicePhase == .ready else { return }
+            sharedApplication()?.terminate(exitCode: 0)
+            Log.debug("window closed, request app exit!")
         }
     }
 
+    @MainActor
     func initialize(application: Application) {
-        let cache = FilePipelineCache(appID: A.appID)
-        guard let graphics = makeGraphicsDeviceContext(required: .colorAttachmentInput,
-                                                       optional: .rasterOrderColorAttachmentAccess,
-                                                       pipelineCache: cache) else {
-            Log.error("VUI requires a graphics device with single-sample color attachment input support.")
+        initialize(application: application, makeGraphics: {
+            makeGraphicsDeviceContext(required: .colorAttachmentInput,
+                                      optional: .rasterOrderColorAttachmentAccess,
+                                      pipelineCache: FilePipelineCache(appID: A.appID))
+        }, makeAudio: makeAudioDeviceContext)
+    }
+
+    @MainActor
+    func initialize(application: Application,
+                    makeGraphics: () -> GraphicsDeviceContext?,
+                    makeAudio: () -> AudioDeviceContext?) {
+        guard devicePhase == .pending, var app else { return }
+        devicePhase = .preparing
+        let devices: SharedDeviceContexts
+        do {
+            let supplied = try app.provideSharedDevices()
+            guard devicePhase == .preparing else { return }
+            guard let graphics = supplied.graphics ?? makeGraphics(),
+                  graphics.device.features.contains(.colorAttachmentInput) else {
+                Log.error("VUI requires a graphics device with single-sample color attachment input support.")
+                finalize(application: application)
+                application.terminate(exitCode: 1)
+                return
+            }
+            devices = SharedDeviceContexts(graphics: graphics,
+                                           audio: supplied.audio ?? makeAudio())
+            guard devicePhase == .preparing else { return }
+            graphicsDeviceContext = devices.graphics
+            audioDeviceContext = devices.audio
+            devicePhase = .callingApp
+            SharedDeviceContexts.publish(devices)
+            // Even a throwing hook can have installed app-owned resources.
+            // Restore the mutated value before handling a pending shutdown.
+            defer {
+                self.app = app
+                devicePhase = .published
+            }
+            try app.didInitializeSharedDevices(devices)
+        } catch {
+            guard devicePhase != .finished else { return }
+            Log.error("App device initialization failed: \(error)")
+            finalize(application: application)
             application.terminate(exitCode: 1)
             return
         }
-        self.graphicsDeviceContext = graphics
-        self.audioDeviceContext = makeAudioDeviceContext()
+        if isTerminating {
+            finalize(application: application)
+            return
+        }
+        devicePhase = .ready
+        NotificationCenter.default.post(name: appDidInitializeSharedDevicesNotification, object: nil)
+        guard devicePhase == .ready else { return }
 
-        let graph = AppGraph(app: app)
+        let graph = AppGraph(app: app, devices: devices)
+        guard devicePhase == .ready else { return }
         let wc = AppWindowsController()
         wc.syncWindowControllers(sceneListAttr: graph.sceneListAttr,
                                  commandsListAttr: graph.commandsListAttr,
@@ -147,13 +219,13 @@ class AppMain<A>: ApplicationDelegate, AppContext where A: App {
                                  in: graph.graph)
         self.appGraph = graph
         self.windowsController = wc
-        
-        let primaryWindows = wc.allWindowControllers
-        if primaryWindows.isEmpty == false {
+
+        if wc.allWindowControllers.isEmpty == false {
             application.activationPolicy = .regular
         }
-        Task { @MainActor in
-            for window in primaryWindows {
+        Task { @MainActor [weak self] in
+            guard let self, devicePhase == .ready else { return }
+            for window in windowsController?.allWindowControllers ?? [] {
                 if let win = window.makeWindow() {
                     win.activate()
                 }
@@ -161,20 +233,38 @@ class AppMain<A>: ApplicationDelegate, AppContext where A: App {
         }
     }
 
+    @MainActor
     func finalize(application: Application) {
+        isTerminating = true
+        let phase = devicePhase
+        guard phase != .finished, phase != .callingApp else { return }
+        devicePhase = .finished
+        let hasPublishedDevices = phase == .ready || phase == .published
+        WindowContext.finishUpdateTasksForAppTermination()
+        if hasPublishedDevices {
+            app?.willReleaseSharedDevices()
+            if phase == .ready {
+                NotificationCenter.default.post(name: appWillReleaseSharedDevicesNotification,
+                                                object: nil)
+            }
+        }
         windowsController?.invalidateForAppTermination()
         AppLifetimeResource.purgeAllResources(reason: .appTermination)
         RBDevice.purgeSharedDevices()
         self.appGraph = nil
         self.windowsController = nil
+        self.app = nil
+        if hasPublishedDevices {
+            SharedDeviceContexts.publish(.init())
+        }
         self.graphicsDeviceContext = nil
         self.audioDeviceContext = nil
         var retired: [URL: any DataProtocol] = [:]
         resourceLock.withLock { swap(&resources, &retired) }
     }
 
-    init() {
-        self.app = A()
+    init(app: A = A()) {
+        self.app = app
     }
 }
 
@@ -216,6 +306,7 @@ extension App {
     public static func main() {
         let app = AppMain<Self>()
         appContext = app
+        defer { appContext = nil }
         _ = runApplication(delegate: app)
     }
 }

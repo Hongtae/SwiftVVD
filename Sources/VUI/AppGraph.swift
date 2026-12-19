@@ -42,7 +42,7 @@ class AppGraph<A: App>: @unchecked Sendable {
     // applied to all live WindowControllers.
     let windowConfigurationOverrideAttr: Attribute<WindowConfiguration.Override>?
 
-    init(app: A) {
+    init(app: A, devices: SharedDeviceContexts = .init()) {
         let graph = _AGGraph()
         let time = Time(seconds: 0)
         var sceneList: Attribute<[SceneList.Item]>? = nil
@@ -60,7 +60,14 @@ class AppGraph<A: App>: @unchecked Sendable {
                 let timeAttr        = graph.makeInput(value: time)
                 let phaseAttr       = graph.makeInput(value: _GraphInputs.Phase())
                 let transactionAttr = graph.makeInput(value: Transaction())
-                let envAttr         = graph.makeInput(value: EnvironmentValues.tracking())
+                var environment = EnvironmentValues()
+                if let graphics = devices.graphics {
+                    environment.graphicsDeviceContext = graphics
+                }
+                if let audio = devices.audio {
+                    environment.audioDeviceContext = audio
+                }
+                let envAttr = graph.makeInput(value: environment.trackingCopy())
                 let focusedAttr     = graph.makeInput(value: FocusedValues())
                 rootEnvironment = envAttr
                 focusedValues = focusedAttr

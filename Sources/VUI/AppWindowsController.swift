@@ -78,6 +78,7 @@ class AppWindowsController: @unchecked Sendable {
         }
     }
 
+    @MainActor
     func invalidateForAppTermination() {
         // Dynamic presentation controllers leave their parent's active child
         // list when dismissed. Keep only weak app-lifetime records so terminal
