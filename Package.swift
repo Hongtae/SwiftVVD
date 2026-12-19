@@ -199,6 +199,7 @@ let package = Package(
             name: "VEditorTests",
             dependencies: [
                 .target(name: "VEditor"),
+                .target(name: "VUI"),
                 .target(name: "VGame"),
                 .target(name: "VVD"),
             ]),
