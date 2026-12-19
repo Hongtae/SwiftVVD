@@ -5,6 +5,29 @@ import VVD
 
 final class ResourceResolutionLifetimeTests: XCTestCase {
     @MainActor
+    func testWindowTasksShareAppResourceStorageUntilFinalization() {
+        // Only the shared resource operations can run on multiple lanes.
+        nonisolated(unsafe) let app = AppMain<RenderDeviceLifetimeApp>()
+        let urls = (0..<32).map { URL(fileURLWithPath: "/resource/\($0)") }
+        DispatchQueue.concurrentPerform(iterations: 32) { worker in
+            for offset in 0..<urls.count {
+                let index = (worker + offset) % urls.count
+                let url = urls[index]
+                let data = Data([UInt8(index), 0xFF])
+                app.setResource(data: data.makeFixedAddressStorage(), forURL: url)
+                XCTAssertEqual(app.resourceData(forURL: url).map { Data($0) }, data)
+            }
+        }
+        app.setResource(data: nil, forURL: urls[0])
+        XCTAssertNil(app.resourceData(forURL: urls[0]))
+        XCTAssertNotNil(app.resourceData(forURL: urls[1]))
+        app.finalize(application: RenderDeviceLifetimeApplication())
+        for url in urls {
+            XCTAssertNil(app.resourceData(forURL: url))
+        }
+    }
+
+    @MainActor
     func testAppFinalizationReleasesTheSharedRenderDevice() throws {
         try checkSharedRenderDeviceRetirement(retainingLogicalDevice: false)
     }

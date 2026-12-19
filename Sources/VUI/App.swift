@@ -78,13 +78,17 @@ class AppMain<A>: ApplicationDelegate, AppContext where A: App {
 
     var graphicsDeviceContext: GraphicsDeviceContext?
     var audioDeviceContext: AudioDeviceContext?
-    var resources: [URL: (any DataProtocol)] = [:]
+    // Independent windows load bundled fonts on their own update lanes.
+    // Protect the index only. File I/O and resource destruction stay outside.
+    private let resourceLock = NSLock()
+    private var resources: [URL: any DataProtocol] = [:]
 
     func resourceData(forURL url: URL) -> (any DataProtocol)? {
-        resources[url]
+        resourceLock.withLock { resources[url] }
     }
     func setResource(data: (any DataProtocol)?, forURL url: URL) {
-        resources[url] = data
+        var previous = data
+        resourceLock.withLock { swap(&resources[url], &previous) }
     }
 
     let app: A
@@ -165,7 +169,8 @@ class AppMain<A>: ApplicationDelegate, AppContext where A: App {
         self.windowsController = nil
         self.graphicsDeviceContext = nil
         self.audioDeviceContext = nil
-        self.resources = [:]
+        var retired: [URL: any DataProtocol] = [:]
+        resourceLock.withLock { swap(&resources, &retired) }
     }
 
     init() {

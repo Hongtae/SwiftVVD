@@ -5,13 +5,14 @@
 //  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
-// Caches DynamicProperty field offsets per type so _makeView/_makeViewList
-// avoids repeated _forEachField scans for the same modifier type.
-// The current cache is single-threaded.
+import Synchronization
 
+// Independent window graphs can discover the same modifier concurrently.
 struct DynamicPropertyCache {
-    struct Fields {
-        struct Entry {
+    struct Fields: Sendable {
+        // Only immutable reflection metadata crosses windows. Each graph
+        // installs and updates the property instances in its own buffer.
+        struct Entry: @unchecked Sendable {
             let offset: Int
             let type: any DynamicProperty.Type
         }
@@ -19,11 +20,14 @@ struct DynamicPropertyCache {
         var isEmpty: Bool { entries.isEmpty }
     }
 
-    nonisolated(unsafe) private static var cache: [ObjectIdentifier: Fields] = [:]
+    private static let cache = Mutex<[ObjectIdentifier: Fields]>([:])
 
     static func fields(of type: Any.Type) -> Fields {
         let key = ObjectIdentifier(type)
-        if let cached = cache[key] { return cached }
+        if let cached = cache.withLock({ $0[key] }) { return cached }
+
+        // Reflect outside the lock. Concurrent misses produce the same
+        // immutable layout, so either result can populate the cache.
         var entries: [Fields.Entry] = []
         _forEachField(of: type) { _, offset, fieldType in
             if let dpType = fieldType as? any DynamicProperty.Type {
@@ -32,7 +36,7 @@ struct DynamicPropertyCache {
             return true
         }
         let result = Fields(entries: entries)
-        cache[key] = result
+        cache.withLock { $0[key] = result }
         return result
     }
 }
