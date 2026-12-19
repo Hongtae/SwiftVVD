@@ -262,13 +262,10 @@ final class AppKitWindow: Window {
                 window.orderFront(nil)
             }
             if let view {
-                view.visible = true
-                view.activated = true
-            }
-
-            if window.isKeyWindow == false {
-                if window.isVisible {
-                    // failed to become key window, but displayed.
+                // Ordering a window front can leave it visible without key focus.
+                view.visible = window.isVisible
+                view.activated = window.isKeyWindow
+                if view.visible && !view.activated {
                     self.postWindowEvent(type: .shown)
                 }
             }
