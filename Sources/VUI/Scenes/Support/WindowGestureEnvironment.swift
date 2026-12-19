@@ -531,6 +531,14 @@ final class WindowGestureEnvironment {
             // recognition cohort for the same responder.
             for member in cohort.members.values
             where !member.disposition.isTerminal {
+                // A terminal sample only retires its own serial. Another
+                // contact may still be captured by this same recognizer.
+                if let responder = member.responder,
+                   activeGestureResponders.values.contains(where: { candidates in
+                       candidates.contains { $0 === responder }
+                   }) {
+                    continue
+                }
                 reject(member)
             }
             finalizeTerminalMembers(in: cohortID)

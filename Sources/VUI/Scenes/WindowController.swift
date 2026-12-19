@@ -192,10 +192,29 @@ class WindowController: WindowDelegate,
     // WindowController maps backend device identifiers before forwarding events
     // to the gesture graph.
     private let _nextEventSerial: Atomic<Int> = Atomic(1)
-    private var _touchEventIDs: [Int: EventID] = [:]    // deviceID to EventID (touch/stylus)
-    private var _mouseEventID: EventID?                   // single mouse pointer EventID
-    private var _spatialEventIDs: [Int: EventID] = [:]   // deviceID to spatial EventID (touch)
-    private var _mouseSpatialEventID: EventID? = nil      // single mouse pointer spatial EventID
+    private struct PointerKey: Hashable {
+        let device: MouseEventDevice
+        let deviceID: Int
+        let buttonID: Int
+
+        init(_ event: PlatformMouseEvent) {
+            device = event.device
+            deviceID = event.deviceID
+            buttonID = event.buttonID
+        }
+
+        func belongs(to event: PlatformMouseEvent) -> Bool {
+            device == event.device && deviceID == event.deviceID
+        }
+    }
+
+    private struct PointerContact {
+        let eventID: EventID
+        var latest: PlatformMouseEvent
+        var translation: CGSize = .zero
+    }
+
+    private var pointerContacts: [PointerKey: PointerContact] = [:]
     private var _scrollEventID: EventID?
     private var _scrollTranslation: CGSize = .zero
     private var _wheelScrollEventID: EventID?
@@ -203,25 +222,12 @@ class WindowController: WindowDelegate,
     private var _wheelScrollLastTime: Time?
     private var _wheelScrollVelocity = _Velocity<CGSize>(valuePerSecond: .zero)
 
-    // Pointer scrolling shares the pointer lifetime but keeps its own EventID so
-    // tap and pan recognizers can resolve the same physical interaction independently.
-    private struct PointerScrollKey: Hashable {
-        var isTouch: Bool
-        var deviceID: Int
-    }
-    private struct PointerScrollState {
-        var eventID: EventID
-        var translation: CGSize
-        var previousLocation: CGPoint
-    }
-    private var _pointerScrollStates: [PointerScrollKey: PointerScrollState] = [:]
     private var _keyEventIDs: [KeyEventStreamKey: EventID] = [:]
     private var _hoverEventIDs: [Int: EventID] = [:]
     private var _magnifyEventID: EventID?
     private var _magnification: CGFloat = 1.0
     private var _rotateEventID: EventID?
     private var _rotation: Angle = .zero
-    private var _activeEvents: [EventID: any EventType] = [:]  // current live event dict
     private var _hostTrackedEventIDs: Set<EventID> = []
     private var _hostForwardedEventIDs: Set<EventID> = []
     private var _lastHoverRefresh: (location: CGPoint, deviceID: Int, isTopMost: Bool)?
@@ -564,7 +570,7 @@ class WindowController: WindowDelegate,
     }
     private struct InputEventStorage {
         var events: [InputEvent] = []
-        var pressedMouseButtons: Set<Int> = []
+        var pressedMouseButtons: [Int: Set<Int>] = [:]
     }
     private let inputEvents = Mutex(InputEventStorage())
     private struct InputTimeReference {
@@ -616,7 +622,7 @@ class WindowController: WindowDelegate,
             // Press streams and every non-move boundary remain lossless.
             let isUnpressedMouseMove = event.type == .move &&
                 event.device == .genericMouse &&
-                storage.pressedMouseButtons.isEmpty
+                storage.pressedMouseButtons[event.deviceID] == nil
 
             if isUnpressedMouseMove,
                let index = storage.events.indices.last,
@@ -641,13 +647,15 @@ class WindowController: WindowDelegate,
             }
 
             storage.events.append(.mouse(event, time))
+            guard event.device == .genericMouse else { return }
             switch event.type {
             case .buttonDown:
-                storage.pressedMouseButtons.insert(event.buttonID)
-            case .buttonUp:
-                storage.pressedMouseButtons.remove(event.buttonID)
-            case .cancelled:
-                storage.pressedMouseButtons.removeAll()
+                storage.pressedMouseButtons[event.deviceID, default: []].insert(event.buttonID)
+            case .buttonUp, .cancelled:
+                storage.pressedMouseButtons[event.deviceID]?.remove(event.buttonID)
+                if storage.pressedMouseButtons[event.deviceID]?.isEmpty == true {
+                    storage.pressedMouseButtons[event.deviceID] = nil
+                }
             default:
                 break
             }
@@ -2037,20 +2045,20 @@ class WindowController: WindowDelegate,
             )
             // Direct touch has no hover phase independent of contact.
             if event.device != .touch {
-                let hasActivePointerGesture = event.device == .stylus
-                    ? _touchEventIDs[event.deviceID] != nil
-                    : _mouseEventID != nil
+                let hasActivePointerGesture = pointerContacts.keys.contains {
+                    $0.belongs(to: event)
+                }
                 // Movement owned by an active press is a drag sample. Keep it
                 // on the recognizer stream; release publishes the final hover.
-                if event.type == .pointing || event.type == .buttonUp ||
-                    (event.type == .move && !hasActivePointerGesture) {
+                if event.type == .pointing ||
+                    (!hasActivePointerGesture && (event.type == .buttonUp || event.type == .move)) {
                     self.handleMouseHover(
                         at: event.location,
                         deviceID: event.deviceID,
                         isTopMost: true,
                         at: eventTime
                     )
-                } else if event.type == .cancelled {
+                } else if event.type == .cancelled && !hasActivePointerGesture {
                     self.handleMouseHover(
                         at: event.location,
                         deviceID: event.deviceID,
@@ -2184,6 +2192,81 @@ class WindowController: WindowDelegate,
         return false
     }
 
+    private func dispatchPointer(_ event: PlatformMouseEvent, at time: Time) -> Bool {
+        let key = PointerKey(event)
+        switch event.type {
+        case .buttonDown:
+            guard pointerContacts[key] == nil else { return false }
+            let isTouch = event.device == .touch ||
+                (event.device == .stylus && event.buttonID == 0)
+            let id = EventID(type: isTouch ? TouchEvent.self : MouseEvent.self,
+                             serial: nextEventSerial())
+            let contact = PointerContact(eventID: id, latest: event)
+            pointerContacts[key] = contact
+            return sendPointer(contact, phase: .began, at: time)
+
+        case .move, .buttonUp, .cancelled:
+            let phase: EventPhase = switch event.type {
+            case .buttonUp: .ended
+            case .cancelled: .failed
+            default: .active
+            }
+            // Some hosts report zero on every move. Keep the initiating
+            // button for each captured stream, even during a chord.
+            if phase == .active && event.buttonID == 0 && event.device == .genericMouse {
+                let keys = pointerContacts.keys.filter { $0.belongs(to: event) }
+                var handled = false
+                for key in keys {
+                    if updatePointer(key, event: event, phase: phase, at: time) {
+                        handled = true
+                    }
+                }
+                return handled
+            }
+            return updatePointer(key, event: event, phase: phase, at: time)
+
+        default:
+            return false
+        }
+    }
+
+    private func updatePointer(
+        _ key: PointerKey,
+        event: PlatformMouseEvent,
+        phase: EventPhase,
+        at time: Time
+    ) -> Bool {
+        guard var contact = pointerContacts[key] else { return false }
+        // Use positions for pan translation even when a host coalesces deltas.
+        contact.translation.width += event.location.x - contact.latest.location.x
+        contact.translation.height += event.location.y - contact.latest.location.y
+        contact.latest = event
+        contact.latest.buttonID = key.buttonID
+        pointerContacts[key] = phase.isTerminal ? nil : contact
+        return sendPointer(contact, phase: phase, at: time)
+    }
+
+    private func sendPointer(
+        _ contact: PointerContact,
+        phase: EventPhase,
+        at time: Time
+    ) -> Bool {
+        let event = contact.latest
+        // Send only the changed contact. Replaying another contact's initial
+        // sample would bind it again, possibly to a different responder.
+        var events = [contact.eventID: pointerEvent(from: event, phase: phase, at: time)]
+        if event.buttonID == 0 {
+            let scrollID = EventID(type: ScrollEvent.self, serial: contact.eventID.serial)
+            events[scrollID] = ScrollEvent(timestamp: time,
+                                           phase: phase,
+                                           binding: nil,
+                                           translation: contact.translation,
+                                           modifiers: [],
+                                           hitTestLocation: event.location)
+        }
+        return sendRecognizerOwnedEvents(events, at: time).handlesPlatformEvent
+    }
+
     @discardableResult
     func handleMouseEvent(event: PlatformMouseEvent) -> Bool {
         handleMouseEvent(event: event, at: currentTimestamp)
@@ -2228,139 +2311,7 @@ class WindowController: WindowDelegate,
             if contextMenuConsumed {
                 return true
             }
-            // Map backend device IDs to EventID values before forwarding to GestureGraph.
-            let hasIndependentPointerIdentity = event.device == .touch ||
-                event.device == .stylus
-            let usesTouchPayload = event.device == .touch ||
-                (event.device == .stylus && event.buttonID == 0)
-            let pointerScrollKey = PointerScrollKey(
-                isTouch: hasIndependentPointerIdentity,
-                deviceID: hasIndependentPointerIdentity ? event.deviceID : 0
-            )
-
-            let dispatchResult: WindowGestureDispatchResult
-            switch event.type {
-            case .buttonDown:
-                let serial = self.nextEventSerial()
-                let eventType: Any.Type = usesTouchPayload
-                    ? TouchEvent.self
-                    : MouseEvent.self
-                let pointerEventID = EventID(type: eventType, serial: serial)
-                if hasIndependentPointerIdentity {
-                    self._touchEventIDs[event.deviceID] = pointerEventID
-                } else {
-                    self._mouseEventID = pointerEventID
-                }
-                self._activeEvents[pointerEventID] = self.pointerEvent(
-                    from: event,
-                    phase: .began,
-                    at: time
-                )
-                if event.buttonID == 0 {
-                    // Keep the scroll stream in the same batch as the tap/spatial
-                    // streams so recognizers see one coherent pointer update.
-                    let scrollEventID = EventID(type: ScrollEvent.self, serial: serial)
-                    self._pointerScrollStates[pointerScrollKey] = PointerScrollState(
-                        eventID: scrollEventID,
-                        translation: .zero,
-                        previousLocation: event.location
-                    )
-                    self._activeEvents[scrollEventID] = ScrollEvent(
-                        timestamp: time,
-                        phase: .began,
-                        binding: nil,
-                        translation: .zero,
-                        modifiers: [],
-                        hitTestLocation: event.location
-                    )
-                }
-                dispatchResult = self.sendRecognizerOwnedEvents(
-                    self._activeEvents,
-                    at: time
-                )
-
-            case .move:
-                let pointerEventID = hasIndependentPointerIdentity
-                    ? self._touchEventIDs[event.deviceID]
-                    : self._mouseEventID
-                guard let pointerEventID else { return false }
-                self._activeEvents[pointerEventID] = self.pointerEvent(
-                    from: event,
-                    phase: .active,
-                    at: time
-                )
-                if var scrollState = self._pointerScrollStates[pointerScrollKey] {
-                    // Accumulate from raw locations instead of backend deltas;
-                    // some backends omit or coalesce the latter during a drag.
-                    let delta = CGSize(
-                        width: event.location.x - scrollState.previousLocation.x,
-                        height: event.location.y - scrollState.previousLocation.y
-                    )
-                    scrollState.translation.width += delta.width
-                    scrollState.translation.height += delta.height
-                    scrollState.previousLocation = event.location
-                    self._pointerScrollStates[pointerScrollKey] = scrollState
-                    self._activeEvents[scrollState.eventID] = ScrollEvent(
-                        timestamp: time,
-                        phase: .active,
-                        binding: nil,
-                        translation: scrollState.translation,
-                        modifiers: [],
-                        hitTestLocation: event.location
-                    )
-                }
-                dispatchResult = self.sendRecognizerOwnedEvents(
-                    self._activeEvents,
-                    at: time
-                )
-
-            case .buttonUp, .cancelled:
-                let terminalPhase: EventPhase = event.type == .cancelled
-                    ? .failed
-                    : .ended
-                let pointerEventID: EventID?
-                if hasIndependentPointerIdentity {
-                    pointerEventID = self._touchEventIDs.removeValue(forKey: event.deviceID)
-                } else {
-                    pointerEventID = self._mouseEventID
-                    self._mouseEventID = nil
-                }
-                guard let pointerEventID else { return false }
-                self._activeEvents[pointerEventID] = self.pointerEvent(
-                    from: event,
-                    phase: terminalPhase,
-                    at: time
-                )
-                let scrollState = self._pointerScrollStates.removeValue(forKey: pointerScrollKey)
-                if let scrollState {
-                    let delta = CGSize(
-                        width: event.location.x - scrollState.previousLocation.x,
-                        height: event.location.y - scrollState.previousLocation.y
-                    )
-                    let translation = CGSize(
-                        width: scrollState.translation.width + delta.width,
-                        height: scrollState.translation.height + delta.height
-                    )
-                    self._activeEvents[scrollState.eventID] = ScrollEvent(
-                        timestamp: time,
-                        phase: terminalPhase,
-                        binding: nil,
-                        translation: translation,
-                        modifiers: [],
-                        hitTestLocation: event.location
-                    )
-                }
-                dispatchResult = self.sendRecognizerOwnedEvents(
-                    self._activeEvents,
-                    at: time
-                )
-                self._activeEvents.removeValue(forKey: pointerEventID)
-                if let scrollState { self._activeEvents.removeValue(forKey: scrollState.eventID) }
-
-            default:
-                return false
-            }
-            return dispatchResult.handlesPlatformEvent
+            return self.dispatchPointer(event, at: time)
         }
 
         // Build handler list: presentation children (reversed = top-first) then self.
@@ -2907,22 +2858,24 @@ class WindowController: WindowDelegate,
     }
 
     private func resetGestureHandlers(reason: String) {
+        // End captured contacts before the binding bridges are torn down.
+        // A late platform release must not terminate the next interaction.
+        let contacts = pointerContacts
+        pointerContacts.removeAll()
+        for contact in contacts.values {
+            _ = sendPointer(contact, phase: .failed, at: currentTimestamp)
+        }
         gestureEnvironment.reset()
         eventBindingManager.reset(
             resetForwardedEventDispatchers: true
         )
         contextMenuRecognizer.reset()
-        _touchEventIDs.removeAll()
-        _mouseEventID = nil
-        _spatialEventIDs.removeAll()
-        _mouseSpatialEventID = nil
         _scrollEventID = nil
         _scrollTranslation = .zero
         _wheelScrollEventID = nil
         _wheelScrollBinding = nil
         _wheelScrollLastTime = nil
         _wheelScrollVelocity = _Velocity(valuePerSecond: .zero)
-        _pointerScrollStates.removeAll()
         _keyEventIDs.removeAll()
         _hoverEventIDs.removeAll()
         _magnifyEventID = nil
@@ -2932,7 +2885,6 @@ class WindowController: WindowDelegate,
         _hostTrackedEventIDs.removeAll()
         _hostForwardedEventIDs.removeAll()
         _lastHoverRefresh = nil
-        _activeEvents.removeAll()
     }
 
     // MARK: - ViewGraphRenderDelegate
