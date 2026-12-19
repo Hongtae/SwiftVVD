@@ -308,6 +308,10 @@ final class DynamicContainerRetainedRemovalTests: XCTestCase {
             XCTAssertEqual(finalized.removedCount, 0)
             XCTAssertEqual(finalized.unusedCount, 0)
             XCTAssertTrue(finalized.items.isEmpty)
+            // Pulling the list retires the item. Its storage is reclaimed at
+            // the next subgraph update even when no flags are selected.
+            XCTAssertFalse(retainedItem.subgraph.isValid)
+            graphHost.data.rootSubgraph.update(flags: 0)
             XCTAssertEqual(retainedItem.subgraph.nodes.count, 0)
         }
     }
@@ -522,6 +526,8 @@ final class DynamicContainerRetainedRemovalTests: XCTestCase {
             let finalized = infoAttr.value
             XCTAssertEqual(finalized.removedCount, 0)
             XCTAssertTrue(finalized.items.isEmpty)
+            XCTAssertFalse(retainedItem.subgraph.isValid)
+            graphHost.data.rootSubgraph.update(flags: 0)
             XCTAssertEqual(retainedItem.subgraph.nodes.count, 0)
             XCTAssertEqual(recorder.events, ["identity", "didDisappear"])
         }
@@ -2725,6 +2731,8 @@ final class DynamicContainerRetainedRemovalTests: XCTestCase {
             XCTAssertEqual(finalized.removedCount, 0)
             XCTAssertEqual(finalized.unusedCount, 0)
             XCTAssertTrue(finalized.items.isEmpty)
+            XCTAssertTrue(retainedItems.allSatisfy { !$0.subgraph.isValid })
+            graphHost.data.rootSubgraph.update(flags: 0)
             for item in retainedItems {
                 XCTAssertEqual(item.subgraph.nodes.count, 0)
             }
@@ -3077,7 +3085,10 @@ final class DynamicContainerRetainedRemovalTests: XCTestCase {
             XCTAssertNil(newestUnused.phase)
             XCTAssertNil(newestUnused.listener)
             XCTAssertGreaterThan(newestUnused.subgraph.nodes.count, 0)
+            XCTAssertFalse(firstUnused.subgraph.isValid)
+            graphHost.data.rootSubgraph.update(flags: 0)
             XCTAssertEqual(firstUnused.subgraph.nodes.count, 0)
+            XCTAssertGreaterThan(newestUnused.subgraph.nodes.count, 0)
         }
     }
 
@@ -3132,6 +3143,8 @@ final class DynamicContainerRetainedRemovalTests: XCTestCase {
             XCTAssertEqual(finalized.removedCount, 0)
             XCTAssertEqual(finalized.unusedCount, 0)
             XCTAssertTrue(finalized.items.isEmpty)
+            XCTAssertFalse(initialItem.subgraph.isValid)
+            graphHost.data.rootSubgraph.update(flags: 0)
             XCTAssertEqual(initialItem.subgraph.nodes.count, 0)
         }
     }

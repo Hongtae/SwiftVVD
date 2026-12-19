@@ -159,9 +159,6 @@ final class AGSubgraphRef: @unchecked Sendable {
         guard isValid else { return false }
         isValid = false
         invalidationPending = true
-        for child in children {
-            _ = child._beginInvalidation()
-        }
         return true
     }
 
@@ -170,16 +167,15 @@ final class AGSubgraphRef: @unchecked Sendable {
 
         var work: [AGSubgraphRef] = [self]
         var ordered: [AGSubgraphRef] = []
-        var visited: Set<ObjectIdentifier> = []
+        // Resolve descendants at the drain boundary. A pending root can
+        // acquire or release children while a rule is still being evaluated.
         while let subgraph = work.popLast() {
-            guard subgraph.invalidationPending,
-                  visited.insert(ObjectIdentifier(subgraph)).inserted else {
+            guard subgraph.invalidationPending || subgraph._beginInvalidation() else {
                 continue
             }
+            subgraph.invalidationPending = false
             ordered.append(subgraph)
-            for child in subgraph.children where child.invalidationPending {
-                work.append(child)
-            }
+            work.append(contentsOf: subgraph.children)
         }
 
         if removingNodes, let graph {
@@ -194,17 +190,14 @@ final class AGSubgraphRef: @unchecked Sendable {
             }
         }
 
+        // Clear the internal edges in bulk before unlinking surviving
+        // parents. A shared descendant can have parents outside this tree.
         for subgraph in ordered {
-            for child in subgraph.children {
-                if child.parent === subgraph {
-                    child.parent = nil
-                }
-                child.removeSecondaryAncestor(subgraph)
-            }
             subgraph.children.removeAll()
             subgraph.nodes.removeAll()
-            subgraph.isValid = false
-            subgraph.invalidationPending = false
+        }
+        for subgraph in ordered {
+            subgraph.removeFromParent()
         }
     }
 
@@ -219,7 +212,7 @@ final class AGSubgraphRef: @unchecked Sendable {
 
     /// Reattaches a valid child to this subgraph's primary ownership tree.
     func addChild(_ child: AGSubgraphRef) {
-        guard isValid, child.isValid else { return }
+        guard isValid || invalidationPending, child.isValid else { return }
         guard graph === child.graph else {
             fatalError("AGSubgraph.addChild(_:) cannot attach a subgraph owned by a different graph.")
         }
@@ -245,7 +238,7 @@ final class AGSubgraphRef: @unchecked Sendable {
     }
 
     func addSecondaryChild(_ child: AGSubgraphRef) {
-        guard isValid, child.isValid else { return }
+        guard isValid || invalidationPending, child.isValid else { return }
         guard graph === child.graph else {
             fatalError("AGSubgraph.addSecondaryChild(_:) cannot attach a subgraph owned by a different graph.")
         }
@@ -267,12 +260,6 @@ final class AGSubgraphRef: @unchecked Sendable {
                     pendingFlags | descendantPendingFlags
                 )
             }
-        }
-    }
-
-    private func removeSecondaryAncestor(_ ancestor: AGSubgraphRef) {
-        secondaryAncestors.removeAll { edge in
-            edge.value == nil || edge.value === ancestor
         }
     }
 

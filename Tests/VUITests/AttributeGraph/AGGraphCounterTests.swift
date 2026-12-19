@@ -2218,12 +2218,13 @@ final class AGGraphCounterTests: XCTestCase {
         }
     }
 
-    func testSubgraphInvalidationDefersNodeDestructionUntilGraphUpdateCompletes() {
+    func testSubgraphInvalidationDuringAReadWaitsForSubgraphUpdate() {
         let graph = _AGGraph()
         let ref = _AGGraphContext(graph: graph)
         let recorder = DeferredSubgraphInvalidationRecorder()
 
         ref.withCurrent {
+            let owner = AGSubgraph()
             let subgraph = AGSubgraph()
             let source = AGSubgraph.withCurrent(subgraph) {
                 graph.makeInput(value: 42)
@@ -2240,7 +2241,123 @@ final class AGGraphCounterTests: XCTestCase {
             XCTAssertEqual(output.value, 42)
             XCTAssertFalse(subgraph.isValid)
             XCTAssertEqual(recorder.nodeWasPresentAfterInvalidation, [true])
+            XCTAssertTrue(graph.hasNode(source.identifier))
+            owner.update(flags: 0)
             XCTAssertFalse(graph.hasNode(source.identifier))
+        }
+    }
+
+    func testPendingInvalidationUsesTheChildTreeAtTheDrainBoundary() {
+        for detach in [false, true] {
+            let graph = _AGGraph()
+            _AGGraph.withCurrent(graph) {
+                let owner = AGSubgraph()
+                let root = AGSubgraph(parent: owner)
+                let early = AGSubgraph(parent: root)
+                let late = AGSubgraph(parent: nil)
+                let groups = [root, early, late]
+                let ids = groups.map { group in
+                    AGSubgraph.withCurrent(group) {
+                        graph.makeInput(value: 42).identifier
+                    }
+                }
+                let trigger = graph.makeInput(value: 1)
+                let output = graph.makeRule {
+                    root.invalidate()
+                    XCTAssertFalse(root.isValid)
+                    XCTAssertTrue(early.isValid)
+                    root.addChild(late)
+                    let nested = AGSubgraph(parent: early)
+                    let value = AGSubgraph.withCurrent(nested) {
+                        graph.makeInput(value: 17)
+                    }
+                    if detach { early.removeFromParent() }
+                    return (trigger.value, nested, value.identifier)
+                }
+                let (_, nested, nestedID) = output.value
+                let all = groups + [nested]
+                let nodes = ids + [nestedID]
+                XCTAssertEqual(all.map(\.isValid), [false, true, true, true])
+                XCTAssertTrue(nodes.allSatisfy { graph.hasNode($0) })
+                trigger.setValue(2)
+                XCTAssertTrue(nodes.allSatisfy { graph.hasNode($0) })
+                owner.update()
+                let expected = [false, detach, false, detach]
+                XCTAssertEqual(all.map(\.isValid), expected)
+                XCTAssertEqual(nodes.map { graph.hasNode($0) }, expected)
+                XCTAssertTrue(owner.children.isEmpty)
+                if detach { early.invalidate() }
+                XCTAssertFalse(graph.hasNode(nestedID))
+            }
+        }
+    }
+
+    func testInvalidatingSharedDescendantsUnlinksSurvivingParents() {
+        for deferred in [false, true] {
+            for target in 0..<3 {
+                let graph = _AGGraph()
+                _AGGraph.withCurrent(graph) {
+                    let owner = AGSubgraph()
+                    let primary = AGSubgraph()
+                    let secondary = AGSubgraph()
+                    let shared = AGSubgraph(parent: primary)
+                    secondary.addSecondaryChild(shared)
+                    let nested = AGSubgraph(parent: shared)
+                    let groups = [primary, secondary, shared, nested]
+                    let value = AGSubgraph.withCurrent(shared) {
+                        graph.makeInput(value: 42)
+                    }
+                    XCTAssertEqual(primary.children.count, 1)
+                    XCTAssertEqual(secondary.children.count, 1)
+                    if deferred {
+                        let read = graph.makeRule {
+                            groups[target].invalidate()
+                            return true
+                        }
+                        XCTAssertTrue(read.value)
+                        XCTAssertTrue(graph.hasNode(value.identifier))
+                        XCTAssertEqual(shared.isValid, target != 2)
+                        XCTAssertTrue(nested.isValid)
+                        for parent in [primary, secondary] where parent.isValid {
+                            XCTAssertEqual(parent.children.count, target == 2 ? 0 : 1)
+                        }
+                        owner.update(flags: 0)
+                    } else {
+                        groups[target].invalidate()
+                    }
+                    XCTAssertEqual(groups.map(\.isValid), [target != 0, target != 1, false, false])
+                    XCTAssertFalse(graph.hasNode(value.identifier))
+                    XCTAssertTrue(primary.children.isEmpty)
+                    XCTAssertTrue(secondary.children.isEmpty)
+                    XCTAssertNil(shared.parent)
+                    XCTAssertNil(nested.parent)
+                }
+            }
+        }
+    }
+
+    func testImmediateInvalidationDrainsIndependentPendingRootsNewestFirst() {
+        let graph = _AGGraph()
+        let recorder = ObservedDestroyOrderRecorder()
+        _AGGraph.withCurrent(graph) {
+            let groups = ["first", "second", "immediate"].map { label in
+                let group = AGSubgraph()
+                AGSubgraph.withCurrent(group) {
+                    _ = graph.makeStatefulRule(
+                        ObservedDestroyOrderRule(label: label, recorder: recorder)
+                    )
+                }
+                return group
+            }
+            let output = graph.makeRule {
+                groups[0].invalidate()
+                groups[1].invalidate()
+                return 1
+            }
+            XCTAssertEqual(output.value, 1)
+            XCTAssertTrue(recorder.labels.isEmpty)
+            groups[2].invalidate()
+            XCTAssertEqual(recorder.labels, ["immediate", "second", "first"])
         }
     }
 

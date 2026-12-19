@@ -849,25 +849,25 @@ extension _AGGraph {
         guard subgraph._beginInvalidation() else {
             return
         }
-        if isUpdatingOnCurrentThread {
-            pendingSubgraphInvalidations.append(subgraph)
-        } else {
-            subgraph._finishInvalidation()
-        }
+        subgraph.removeFromParent()
+        pendingSubgraphInvalidations.append(subgraph)
+        drainPendingSubgraphInvalidations()
     }
 
     @discardableResult
     private func drainPendingSubgraphInvalidations() -> Bool {
-        var didInvalidate = false
-        while !pendingSubgraphInvalidations.isEmpty {
-            let pending = pendingSubgraphInvalidations
-            pendingSubgraphInvalidations.removeAll(keepingCapacity: true)
-            for subgraph in pending {
-                subgraph._finishInvalidation()
-                didInvalidate = true
-            }
+        guard !pendingSubgraphInvalidations.isEmpty,
+              !isInvalidatingSubgraphs, !isUpdatingOnCurrentThread else {
+            return false
         }
-        return didInvalidate
+        // Destruction hooks may request more removals. Finish both passes
+        // over this tree before starting the newest pending root.
+        isInvalidatingSubgraphs = true
+        defer { isInvalidatingSubgraphs = false }
+        while let subgraph = pendingSubgraphInvalidations.popLast() {
+            subgraph._finishInvalidation()
+        }
+        return true
     }
 
     private func evaluateSideEffectIfNeeded(_ id: AGAttribute) {
@@ -1498,7 +1498,7 @@ extension _AGGraph {
             // and returns to the preceding traversal afterward.
             updateNodeIfNeeded(id)
         } else {
-            withGraphUpdateCounterIfNeeded {
+            withGraphUpdateCounterIfNeeded(drainSubgraphs: false) {
                 updateNodeIfNeeded(id)
             }
         }
@@ -1850,8 +1850,9 @@ extension _AGGraph {
 
     func updateSubgraph(_ subgraph: AGSubgraph, flags: UInt32) {
         assert(_AGGraph.current === self)
-        guard flags != 0, subgraph.isValid else { return }
+        guard subgraph.isValid else { return }
         withGraphUpdateCounterIfNeeded {
+            guard flags != 0 else { return }
             repeat {
                 // Eager work can materialize transactional children. Consume it
                 // within this update, before the host advances the transaction.
@@ -1937,7 +1938,10 @@ extension _AGGraph {
         }
     }
 
-    func withGraphUpdateCounterIfNeeded<R>(_ body: () -> R) -> R {
+    func withGraphUpdateCounterIfNeeded<R>(
+        drainSubgraphs: Bool = true,
+        _ body: () -> R
+    ) -> R {
         let graphID = ObjectIdentifier(self)
         var activeGraphs = _AGGraph.currentlyUpdatingGraphs ?? []
         guard !activeGraphs.contains(graphID) else {
@@ -1950,7 +1954,7 @@ extension _AGGraph {
             drainPendingSideEffectEvaluations()
             return result
         }
-        if drainPendingSubgraphInvalidations() {
+        if drainSubgraphs && drainPendingSubgraphInvalidations() {
             drainActionOutbox()
         }
         return result

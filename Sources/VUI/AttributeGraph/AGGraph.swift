@@ -375,10 +375,10 @@ final class _AGGraph: Equatable, @unchecked Sendable {
     var pendingSideEffectEvaluations: [UInt32] = []
     var pendingSideEffectEvaluationSet: Set<UInt32> = []
 
-    // Subgraph destruction requested by a rule is delayed until the outer
-    // graph update has finished. This keeps values in the active update stack
-    // alive while their dependencies reconcile ownership.
+    // A value read may request removal while the caller still uses child
+    // attributes. Subgraph updates and immediate invalidations drain the roots.
     var pendingSubgraphInvalidations: [AGSubgraphRef] = []
+    var isInvalidatingSubgraphs = false
 
     // Monotonic marker used by markNeedsEvaluation's iterative graph walk.
     // A nested invalidation starts only after the current walk has finished.
