@@ -29,24 +29,34 @@ extension Scrollable {
         if let id = position._anyViewID {
             return scroll(to: id)
         }
+        // A position specifies an exact viewport origin, even when partly visible.
         if let edge = position.edge {
             return setContentTarget { geometry, layoutDirection in
-                ScrollTarget(rect: geometry.targetRect(edge: edge, layoutDirection: layoutDirection))
+                let rect = geometry.targetRect(edge: edge)
+                let target = geometry.resolved(rect, layoutDirection: layoutDirection)
+                return ScrollTarget(rect: target, anchor: .zero)
             }
         }
         if let point = position.point {
             return setContentTarget { geometry, layoutDirection in
-                ScrollTarget(rect: geometry.targetRect(point: point, layoutDirection: layoutDirection))
+                let rect = CGRect(origin: point, size: geometry.containerSize)
+                let target = geometry.resolved(rect, layoutDirection: layoutDirection)
+                return ScrollTarget(rect: target, anchor: .zero)
             }
         }
         if let x = position.x {
             return setContentTarget { geometry, layoutDirection in
-                ScrollTarget(rect: geometry.targetRect(x: x, layoutDirection: layoutDirection))
+                let origin = CGPoint(x: x, y: geometry.contentInsets.top)
+                let rect = CGRect(origin: origin, size: geometry.containerSize)
+                let target = geometry.resolved(rect, layoutDirection: layoutDirection)
+                return ScrollTarget(rect: target, anchor: .zero)
             }
         }
         if let y = position.y {
             return setContentTarget { geometry, _ in
-                ScrollTarget(rect: geometry.targetRect(y: y))
+                let origin = CGPoint(x: geometry.contentInsets.leading, y: y)
+                let rect = CGRect(origin: origin, size: geometry.containerSize)
+                return ScrollTarget(rect: rect, anchor: .zero)
             }
         }
         return true
@@ -101,62 +111,26 @@ extension ScrollableContainer {
 }
 
 private extension ScrollGeometry {
-    func targetRect(edge: Edge, layoutDirection: LayoutDirection) -> CGRect {
-        var rect = visibleRect
-        switch resolved(edge: edge, layoutDirection: layoutDirection) {
-        case .top:
-            rect.origin.y = 0
-        case .leading:
-            rect.origin.x = 0
-        case .bottom:
-            rect.origin.y = contentSize.height - containerSize.height
-        case .trailing:
-            rect.origin.x = contentSize.width - containerSize.width
-        }
-        return rect
-    }
-
-    func targetRect(point: CGPoint, layoutDirection: LayoutDirection) -> CGRect {
-        CGRect(
-            origin: CGPoint(
-                x: resolved(x: point.x, layoutDirection: layoutDirection),
-                y: point.y
-            ),
-            size: containerSize
-        )
-    }
-
-    func targetRect(x: CGFloat, layoutDirection: LayoutDirection) -> CGRect {
-        var rect = visibleRect
-        rect.origin.x = resolved(x: x, layoutDirection: layoutDirection)
-        return rect
-    }
-
-    func targetRect(y: CGFloat) -> CGRect {
-        var rect = visibleRect
-        rect.origin.y = y
-        return rect
-    }
-
-    func resolved(edge: Edge, layoutDirection: LayoutDirection) -> Edge {
-        guard layoutDirection == .rightToLeft else {
-            return edge
-        }
+    func targetRect(edge: Edge) -> CGRect {
+        let origin: CGPoint
         switch edge {
-        case .leading:
-            return .trailing
+        case .top, .leading:
+            origin = CGPoint(x: -contentInsets.leading, y: -contentInsets.top)
+        case .bottom:
+            let bottom = contentSize.height + contentInsets.bottom
+            origin = CGPoint(x: 0, y: bottom - containerSize.height)
         case .trailing:
-            return .leading
-        case .top, .bottom:
-            return edge
+            let trailing = contentSize.width + contentInsets.trailing
+            origin = CGPoint(x: trailing - containerSize.width, y: 0)
         }
+        return CGRect(origin: origin, size: containerSize)
     }
 
-    func resolved(x: CGFloat, layoutDirection: LayoutDirection) -> CGFloat {
-        guard layoutDirection == .rightToLeft else {
-            return x
-        }
-        return contentSize.width - x
+    func resolved(_ rect: CGRect, layoutDirection: LayoutDirection) -> CGRect {
+        guard layoutDirection == .rightToLeft else { return rect }
+        var result = rect
+        result.origin.x = contentSize.width - rect.maxX
+        return result
     }
 }
 
@@ -361,10 +335,10 @@ struct ScrollToScrollStateRequest: ScrollStateRequest, CustomStringConvertible {
     var id: ObjectIdentifier
     var value: ScrollPosition
     var baseTransaction: Transaction
-    var scrollableAttribute: Attribute<any Scrollable>?
+    var scrollableAttribute: WeakAttribute<any Scrollable>
 
     var scrollable: (any Scrollable)? {
-        scrollableAttribute?.value
+        scrollableAttribute.value
     }
 
     var transaction: Transaction {
@@ -399,17 +373,21 @@ struct ScrollToScrollStateRequest: ScrollStateRequest, CustomStringConvertible {
         self.id = id
         self.value = value
         self.baseTransaction = baseTransaction
-        self.scrollableAttribute = nil
+        self.scrollableAttribute = WeakAttribute()
     }
 
     mutating func updateScrollable(_ scrollable: Attribute<any Scrollable>) {
-        self.scrollableAttribute = scrollable
+        self.scrollableAttribute = scrollable.asWeak()
     }
 
     mutating func update() -> Bool {
-        guard let scrollable else { return false }
-        let didScroll = Transaction.withScopedThreadTransaction(transaction) {
-            scrollable.scrollToPosition(value)
+        // Deferred actions run after the originating graph scope has ended.
+        guard let graph = scrollableAttribute.graph else { return false }
+        let didScroll = _AGGraphContext(graph: graph).withCurrent {
+            guard let scrollable else { return false }
+            return Transaction.withScopedThreadTransaction(transaction) {
+                scrollable.scrollToPosition(value)
+            }
         }
         guard didScroll else { return false }
         binding.wrappedValue = value
@@ -461,54 +439,55 @@ struct ScrollStateEnqueueRequests: StatefulRule {
 
     mutating func updateValue() {
         let phaseState = phaseState.value
-        let pendingRequests = updateRequests(for: phaseState)
-
-        guard phaseState.shouldUpdateValue else {
-            _AGGraph.setStatefulOutput(())
-            return
+        // A phase change can re-evaluate this rule after a request has been consumed.
+        let explicit = inputs.base.updateScrollStateRequest.changedValue(options: [])
+        let adjusted = adjustedUpdateRequests(for: phaseState)
+        if let explicit, explicit.changed, let request = explicit.value {
+            enqueueRequests([request], phaseState: phaseState)
+        } else if adjusted.changed {
+            enqueueRequests(adjusted.requests, phaseState: phaseState)
         }
-
-        enqueueRequests(pendingRequests)
         _AGGraph.setStatefulOutput(())
     }
 
-    mutating func updateRequests(for phaseState: ScrollPhaseState) -> [any ScrollStateRequest] {
-        if let requestAttr = inputs.base.updateScrollStateRequest.attribute,
-           let request = requestAttr.value {
-            previousPhase = phaseState.phase
-            return [request]
-        }
-        return adjustedUpdateRequests(for: phaseState)
-    }
-
-    mutating func adjustedUpdateRequests(for phaseState: ScrollPhaseState) -> [any ScrollStateRequest] {
+    mutating func adjustedUpdateRequests(
+        for phaseState: ScrollPhaseState
+    ) -> (requests: [any ScrollStateRequest], changed: Bool) {
         defer { previousPhase = phaseState.phase }
 
         if let preferenceAttr = outputs.preferences.value(for: UpdateScrollStateRequestKey.self) {
-            let requests = Attribute<UpdateScrollStateRequestKey.Value>(preferenceAttr).value
-            if !requests.isEmpty {
-                return requests
+            let requests = Attribute<UpdateScrollStateRequestKey.Value>(preferenceAttr)
+                .changedValue(options: [])
+            if !requests.value.isEmpty {
+                return (requests.value, requests.changed)
             }
         }
 
         guard phaseState.shouldUpdateValue,
               previousPhase != phaseState.phase,
               let bindingAttr = inputs.base.scrollPositionBinding(kind: .scrollContent).attribute else {
-            return []
+            return ([], false)
         }
 
         let request = PositionedByUserScrollStateRequest(binding: bindingAttr.value)
-        return request.hasUpdate ? [request] : []
+        return request.hasUpdate ? ([request], true) : ([], false)
     }
 
-    mutating func enqueueRequests(_ newRequests: [any ScrollStateRequest]) {
-        guard !newRequests.isEmpty else { return }
+    func enqueueRequests(_ requests: [any ScrollStateRequest], phaseState: ScrollPhaseState) {
+        // Only writes from the view to its binding depend on user interaction.
+        let pending = requests.compactMap { request -> (any ScrollStateRequest)? in
+            if case .updateValue = request.kind, !phaseState.shouldUpdateValue {
+                return nil
+            }
+            var request = request
+            request.updateScrollable(scrollable)
+            return request
+        }
+        guard !pending.isEmpty else { return }
 
-        let scrollable = scrollable
         let requestStore = requestStore
         Update.enqueueAction {
-            for var request in newRequests {
-                request.updateScrollable(scrollable)
+            for var request in pending {
                 _ = Transaction.withScopedThreadTransaction(request.transaction) {
                     request.update()
                 }

@@ -563,32 +563,137 @@ final class ScrollStateRequestTests: XCTestCase {
         XCTAssertEqual(scrollable.contentTargets.count, 6)
         XCTAssertEqual(
             scrollable.contentTargets[0](geometry, .leftToRight)?.rect,
-            CGRect(x: 3, y: 180, width: 10, height: 20)
+            CGRect(x: 0, y: 180, width: 10, height: 20)
         )
         XCTAssertEqual(
             scrollable.contentTargets[1](geometry, .rightToLeft)?.rect,
-            CGRect(x: 90, y: 4, width: 10, height: 20)
+            CGRect(x: 90, y: 0, width: 10, height: 20)
         )
         XCTAssertEqual(
             scrollable.contentTargets[2](geometry, .rightToLeft)?.rect,
-            CGRect(x: 0, y: 4, width: 10, height: 20)
+            CGRect(x: 0, y: 0, width: 10, height: 20)
         )
         XCTAssertEqual(
             scrollable.contentTargets[3](geometry, .rightToLeft)?.rect,
-            CGRect(x: 88, y: 34, width: 10, height: 20)
+            CGRect(x: 78, y: 34, width: 10, height: 20)
         )
         XCTAssertEqual(
             scrollable.contentTargets[4](geometry, .rightToLeft)?.rect,
-            CGRect(x: 93, y: 4, width: 10, height: 20)
+            CGRect(x: 83, y: 0, width: 10, height: 20)
         )
         XCTAssertEqual(
             scrollable.contentTargets[5](geometry, .leftToRight)?.rect,
-            CGRect(x: 3, y: 8, width: 10, height: 20)
+            CGRect(x: 0, y: 8, width: 10, height: 20)
         )
         XCTAssertTrue(scrollable.contentTargets.allSatisfy { target in
-            target(geometry, .leftToRight)?.anchor == nil
+            target(geometry, .leftToRight)?.anchor == .zero
         })
         XCTAssertTrue(scrollable.scrolledIDs.isEmpty)
+    }
+
+    func testBoundTargetsUseInsetsAndMirrorTheEntireViewport() {
+        let scrollable = RecordingScrollable(shouldScroll: true)
+        let geometry = ScrollGeometry(
+            contentOffset: CGPoint(x: 12, y: 34),
+            contentSize: CGSize(width: 240, height: 360),
+            contentInsets: EdgeInsets(top: 7, leading: 11, bottom: 13, trailing: 17),
+            containerSize: CGSize(width: 52, height: 100)
+        )
+        func check(_ position: ScrollPosition, _ x: CGFloat, _ y: CGFloat, line: UInt = #line) {
+            XCTAssertTrue(scrollable.scrollToPosition(position), line: line)
+            let target = scrollable.contentTargets.last
+            let rect = CGRect(origin: CGPoint(x: x, y: y), size: geometry.containerSize)
+            XCTAssertEqual(target?(geometry, .leftToRight)?.rect, rect, line: line)
+            XCTAssertEqual(target?(geometry, .leftToRight)?.anchor, .zero, line: line)
+            var flipped = rect
+            if position.y == nil {
+                flipped.origin.x = geometry.contentSize.width - rect.maxX
+            }
+            XCTAssertEqual(target?(geometry, .rightToLeft)?.rect, flipped, line: line)
+        }
+
+        check(ScrollPosition(point: CGPoint(x: 12, y: 34)), 12, 34)
+        check(ScrollPosition(x: 29), 29, 7)
+        check(ScrollPosition(y: 70), 11, 70)
+        check(ScrollPosition(edge: .top), -11, -7)
+        check(ScrollPosition(edge: .leading), -11, -7)
+        check(ScrollPosition(edge: .bottom), 0, 273)
+        check(ScrollPosition(edge: .trailing), 205, 0)
+    }
+
+    func testExplicitScrollDoesNotReplayWhenOnlyThePhaseChanges() {
+        let graph = _AGGraph()
+        let context = _AGGraphContext(graph: graph)
+        let scrollable = RecordingScrollable(shouldScroll: true)
+        var stored = ScrollPosition()
+        let binding = Binding<ScrollPosition>(get: { stored }, set: { stored = $0 })
+
+        context.withCurrent {
+            let phase = graph.makeInput(value: ScrollPhaseState())
+            let request = ScrollToScrollStateRequest(binding: binding,
+                                                     anchor: nil,
+                                                     id: ObjectIdentifier(binding.location),
+                                                     value: ScrollPosition(id: "once"),
+                                                     baseTransaction: Transaction())
+            let change = graph.makeInput(value: Optional<any ScrollStateRequest>.some(request))
+            var inputs = makeViewInputs(graph: graph)
+            inputs.base.updateScrollStateRequest = OptionalAttribute(change)
+            let rule = graph.makeStatefulRule(ScrollStateEnqueueRequests(
+                phaseState: phase,
+                scrollable: graph.makeInput(value: scrollable as any Scrollable),
+                inputs: inputs,
+                outputs: _ViewOutputs()
+            ))
+            for newPhase in [ScrollPhase.idle, .tracking, .interacting, .decelerating, .idle] {
+                phase.value = ScrollPhaseState(phase: newPhase)
+                Update.begin()
+                _ = rule.value
+                Update.end()
+                XCTAssertEqual(scrollable.scrolledIDs, [AnyHashable("once")])
+            }
+            XCTAssertEqual(stored.viewID(type: String.self), "once")
+        }
+    }
+
+    func testDeferredScrollDropsAnExpiredOwnerBeforeSlotReuse() {
+        let graph = _AGGraph()
+        let context = _AGGraphContext(graph: graph)
+        let removed = RecordingScrollable(shouldScroll: true)
+        let replacement = RecordingScrollable(shouldScroll: true)
+        var stored = ScrollPosition()
+        let binding = Binding<ScrollPosition>(get: { stored }, set: { stored = $0 })
+
+        Update.begin()
+        context.withCurrent {
+            let original = graph.makeInput(value: removed as any Scrollable)
+            let request = ScrollToScrollStateRequest(binding: binding,
+                                                     anchor: nil,
+                                                     id: ObjectIdentifier(binding.location),
+                                                     value: ScrollPosition(id: "removed"),
+                                                     baseTransaction: Transaction())
+            let change = graph.makeInput(value: Optional<any ScrollStateRequest>.some(request))
+            var inputs = makeViewInputs(graph: graph)
+            inputs.base.updateScrollStateRequest = OptionalAttribute(change)
+            let rule = graph.makeStatefulRule(ScrollStateEnqueueRequests(
+                phaseState: graph.makeInput(value: ScrollPhaseState()),
+                scrollable: original,
+                inputs: inputs,
+                outputs: _ViewOutputs()
+            ))
+            _ = rule.value
+            XCTAssertEqual(Update.queuedActionReasons.count, 1)
+            let old = original.asWeak()
+            graph.removeNode(original.identifier)
+            let next = graph.makeInput(value: replacement as any Scrollable).asWeak()
+            XCTAssertEqual(old.base.identifier, next.base.identifier)
+            XCTAssertNotEqual(old.base.seed, next.base.seed)
+        }
+        Update.end()
+
+        XCTAssertTrue(removed.scrolledIDs.isEmpty)
+        XCTAssertTrue(replacement.scrolledIDs.isEmpty)
+        XCTAssertEqual(stored, ScrollPosition())
+        XCTAssertNil(_AGGraph.current)
     }
 
     func testScrollStateEnqueueRequestsQueuesReason11AndStoresRequest() {

@@ -3996,9 +3996,8 @@ final class ScrollViewSurfaceTests: XCTestCase {
             viewGraph.flushTransactions()
             _ = responders.value
             viewGraph.flushTransactions()
-            // An unanchored, partially visible target preserves the offset
-            // unless the request requires complete visibility.
-            XCTAssertEqual(geometryAttribute.value.first?.geometry.contentOffset, .zero)
+            // Point requests place the viewport even when the two rects overlap.
+            XCTAssertEqual(geometryAttribute.value.first?.geometry.contentOffset, target.point)
 
             request.baseTransaction.scrollToRequiresCompleteVisibility = true
             XCTAssertTrue(request.update())
@@ -4083,9 +4082,10 @@ final class ScrollViewSurfaceTests: XCTestCase {
             apply(ScrollPosition(idType: String.self, y: 28))
             XCTAssertEqual(
                 geometryAttribute.value.first?.geometry.contentOffset,
-                CGPoint(x: 14, y: 28)
+                CGPoint(x: 0, y: 28)
             )
 
+            apply(ScrollPosition(idType: String.self, x: 14, y: 28))
             XCTAssertTrue(scrollable.allowsContentOffsetAdjustments)
             XCTAssertTrue(scrollable.adjustContentOffset(by: CGSize(width: -4, height: 6), reason: .translation))
             viewGraph.flushTransactions()
