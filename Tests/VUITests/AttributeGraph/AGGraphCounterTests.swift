@@ -1646,6 +1646,44 @@ final class AGGraphCounterTests: XCTestCase {
         }
     }
 
+    func testNestedRuleUpdatesRestoreTheEvaluatorAndActiveGraphs() {
+        let graph = _AGGraph()
+        let other = _AGGraph()
+        let initial = _AGGraph.currentUpdateContext
+        _AGGraphContext(graph: graph).withCurrent {
+            let outer = graph.makeRule { 1 }
+            let inner = graph.makeRule { 2 }
+            RuleContext(attribute: outer).update {
+                let parent = _AGGraph.currentUpdateContext
+                XCTAssertTrue(graph.isUpdatingOnCurrentThread)
+                XCTAssertEqual(_AGGraph.currentlyEvaluatingNode, outer.identifier)
+
+                AnyRuleContext(attribute: inner.identifier).update {
+                    XCTAssertTrue(_AGGraph.currentUpdateContext?.predecessor === parent)
+                    XCTAssertEqual(_AGGraph.currentlyEvaluatingNode, inner.identifier)
+                    _AGGraphContext(graph: other).withCurrent {
+                        XCTAssertNil(_AGGraph.currentlyEvaluatingNode)
+                        let child = other.makeRule { 3 }
+                        RuleContext(attribute: child).update {
+                            XCTAssertTrue(graph.isUpdatingOnCurrentThread)
+                            XCTAssertTrue(other.isUpdatingOnCurrentThread)
+                            XCTAssertEqual(_AGGraph.currentlyEvaluatingNode, child.identifier)
+                        }
+                        XCTAssertNil(_AGGraph.currentlyEvaluatingNode)
+                    }
+                    XCTAssertFalse(other.isUpdatingOnCurrentThread)
+                    XCTAssertEqual(_AGGraph.currentlyEvaluatingNode, inner.identifier)
+                    _AGGraphCancelUpdate()
+                }
+                XCTAssertTrue(_AGGraph.currentUpdateContext === parent)
+                XCTAssertTrue(_AGGraphUpdateWasCancelled())
+                XCTAssertEqual(_AGGraph.currentlyEvaluatingNode, outer.identifier)
+            }
+            XCTAssertTrue(_AGGraph.currentUpdateContext === initial)
+            XCTAssertFalse(graph.isUpdatingOnCurrentThread)
+        }
+    }
+
     func testNestedDifferentGraphEvaluationAdvancesEachGraphCounter() {
         let outerGraph = _AGGraph()
         let outerRef = _AGGraphContext(graph: outerGraph)

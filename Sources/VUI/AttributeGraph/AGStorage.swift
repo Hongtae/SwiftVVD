@@ -415,36 +415,37 @@ extension _AGGraph {
         assert(_AGGraph.current === self)
 
         if options.contains(.withoutDependency) {
-            let value = _AGGraph.withoutTracking {
-                self.typedValue(for: input, dynamicInputFlags: 0)
+            return _AGGraph.withoutTracking {
+                self.readDynamicInput(input.identifier, flags: 0)
+                return (self.cachedTypedValueAfterRead(input), [])
             }
-            return (value, [])
         }
+        if let context, _AGGraph.currentlyEvaluatingNode != context {
+            return _AGGraph.withRuleContext(context) {
+                self.trackedValueAndFlags(for: input, relativeTo: context)
+            }
+        }
+        return trackedValueAndFlags(for: input, relativeTo: context)
+    }
 
-        let result: (Value, Bool)
-        if context == nil || _AGGraph.currentlyEvaluatingNode == context {
-            let value = self.typedValue(for: input, dynamicInputFlags: 0)
-            let changed = context.map {
-                self.inputChanged(
-                    input.identifier.rawValue,
-                    forNodeAt: Int($0.rawValue)
-                )
-            } ?? true
-            result = (value, changed)
-        } else {
-            result = _AGGraph.withRuleContext(context!) {
-                let value = self.typedValue(for: input, dynamicInputFlags: 0)
-                let changed = self.inputChanged(
-                    input.identifier.rawValue,
-                    forNodeAt: Int(context!.rawValue)
-                )
-                return (value, changed)
-            }
-        }
-        return (
-            result.0,
-            result.1 ? [.changed] : []
-        )
+    private func trackedValueAndFlags<Value>(
+        for input: Attribute<Value>,
+        relativeTo context: AGAttribute?
+    ) -> (value: Value, flags: AGChangedValueFlags) {
+        readDynamicInput(input.identifier, flags: 0)
+        return cachedValueAndFlags(for: input, relativeTo: context)
+    }
+
+    // These temporaries include the generic payload. Materialize them only
+    // after the nested input update has returned to its caller.
+    private func cachedValueAndFlags<Value>(
+        for input: Attribute<Value>,
+        relativeTo context: AGAttribute?
+    ) -> (value: Value, flags: AGChangedValueFlags) {
+        let value = cachedTypedValueAfterRead(input)
+        guard let context else { return (value, .changed) }
+        let changed = inputChanged(input.identifier.rawValue, forNodeAt: Int(context.rawValue))
+        return (value, changed ? .changed : [])
     }
 
     /// Called from within `StatefulRule.updateValue()` to publish the node's output value.
@@ -1252,14 +1253,14 @@ extension _AGGraph {
         value(for: id, dynamicInputFlags: 0)
     }
 
-    func updateValue(for id: AGAttribute) {
+    private func readDynamicInput(_ id: AGAttribute, flags: UInt8) {
         assert(_AGGraph.current === self)
         let evaluator = _AGGraph.currentlyEvaluatingNode
         let preparedRead = prepareValueRead(
             id,
             evaluator: evaluator,
             recordsDynamicInput: true,
-            dynamicInputFlags: 0
+            dynamicInputFlags: flags
         )
         if preparedRead.needsUpdate {
             updateValueForRead(id)
@@ -1269,6 +1270,10 @@ extension _AGGraph {
             evaluator: evaluator,
             edgeIndex: preparedRead.edgeIndex
         )
+    }
+
+    func updateValue(for id: AGAttribute) {
+        readDynamicInput(id, flags: 0)
         guard slots[Int(id.rawValue)].node?.pointee.value != nil else {
             fatalError(
                 "AGAttribute @\(id.rawValue) has no value after evaluation."
@@ -1276,50 +1281,13 @@ extension _AGGraph {
         }
     }
 
-    private func value(
-        for id: AGAttribute,
-        dynamicInputFlags: UInt8
-    ) -> Any {
-        assert(_AGGraph.current === self)
-        let evaluator = _AGGraph.currentlyEvaluatingNode
-        let preparedRead = prepareValueRead(
-            id,
-            evaluator: evaluator,
-            recordsDynamicInput: true,
-            dynamicInputFlags: dynamicInputFlags
-        )
-        if preparedRead.needsUpdate {
-            updateValueForRead(id)
-        }
-        recordValueRead(
-            id,
-            evaluator: evaluator,
-            edgeIndex: preparedRead.edgeIndex
-        )
+    private func value(for id: AGAttribute, dynamicInputFlags: UInt8) -> Any {
+        readDynamicInput(id, flags: dynamicInputFlags)
         return cachedValueAfterRead(id)
     }
 
-    private func typedValue<Value>(
-        for attribute: Attribute<Value>,
-        dynamicInputFlags: UInt8
-    ) -> Value {
-        let id = attribute.identifier
-        assert(_AGGraph.current === self)
-        let evaluator = _AGGraph.currentlyEvaluatingNode
-        let preparedRead = prepareValueRead(
-            id,
-            evaluator: evaluator,
-            recordsDynamicInput: true,
-            dynamicInputFlags: dynamicInputFlags
-        )
-        if preparedRead.needsUpdate {
-            updateValueForRead(id)
-        }
-        recordValueRead(
-            id,
-            evaluator: evaluator,
-            edgeIndex: preparedRead.edgeIndex
-        )
+    private func cachedTypedValueAfterRead<Value>(_ input: Attribute<Value>) -> Value {
+        let id = input.identifier
         guard let storage = slots[Int(id.rawValue)].node?.pointee.value
                 as? _AGValueStorage<Value> else {
             fatalError(
@@ -1670,21 +1638,28 @@ extension _AGGraph {
 
     private func evaluateNodeForUpdate(_ id: AGAttribute) {
         let index = Int(id.rawValue)
-        guard slots[index].node != nil else { return }
+        guard beginNodeEvaluation(index: index) else { return }
+        if let context = _AGGraph.currentUpdateContext {
+            evaluateNode(id, index: index, context: context)
+        } else {
+            let context = _AGUpdateContext(predecessor: nil)
+            _AGGraph.withCurrentUpdateContext(context) {
+                evaluateNode(id, index: index, context: context)
+            }
+        }
+    }
+
+    private func beginNodeEvaluation(index: Int) -> Bool {
         // Eager side effects can be invalidated by a dependency that mutates
         // while the side effect is still reading it. The current evaluation
         // already observes that dependency's completed value, so do not enter
         // the same side effect recursively.
-        guard !slots[index].node!.pointee.isEvaluating else { return }
-        slots[index].node!.pointee.isEvaluating = true
-        if _AGGraph.currentUpdateContext != nil {
-            evaluateNode(id)
-        } else {
-            let context = _AGUpdateContext(predecessor: nil)
-            _AGGraph.withCurrentUpdateContext(context) {
-                evaluateNode(id)
-            }
+        guard let node = slots[index].node, !node.pointee.isEvaluating else { return false }
+        if case .input = node.pointee.kind {
+            fatalError("Input node @\(index) must never be marked for evaluation.")
         }
+        node.pointee.isEvaluating = true
+        return true
     }
 
     private func updateNodeIfNeeded(_ rootID: AGAttribute) {
@@ -1972,14 +1947,19 @@ extension _AGGraph {
             )
         }
 
-        var activeGraphs = _AGGraph.currentlyUpdatingGraphs ?? []
-        activeGraphs.insert(ObjectIdentifier(self))
-        _AGGraph.withCurrentlyUpdatingGraphs(activeGraphs) {
-            let context = _AGUpdateContext(
-                predecessor: _AGGraph.currentUpdateContext
-            )
-            _AGGraph.withCurrentUpdateContext(context) {
-                _AGGraph.withRuleContext(attribute, body: body)
+        // A rule always owns a fresh context for its attribute and cancellation.
+        // Nested updates can reuse the existing set of active graphs.
+        let context = _AGUpdateContext(predecessor: _AGGraph.currentUpdateContext)
+        context.currentAttribute = attribute
+        defer { context.currentAttribute = nil }
+
+        if isUpdatingOnCurrentThread {
+            _AGGraph.withCurrentUpdateContext(context, body)
+        } else {
+            var activeGraphs = _AGGraph.currentlyUpdatingGraphs ?? []
+            activeGraphs.insert(ObjectIdentifier(self))
+            _AGGraph.withCurrentlyUpdatingGraphs(activeGraphs) {
+                _AGGraph.withCurrentUpdateContext(context, body)
             }
         }
     }
@@ -1988,20 +1968,8 @@ extension _AGGraph {
         _AGGraph.currentlyUpdatingGraphs?.contains(ObjectIdentifier(self)) == true
     }
 
-    private func evaluateNode(_ id: AGAttribute) {
-        let index = Int(id.rawValue)
-        guard slots[index].node != nil else {
-            fatalError("evaluateNode called on AGAttribute @\(id.rawValue) that does not exist.")
-        }
-
-        if case .input = slots[index].node!.pointee.kind {
-            fatalError("evaluateNode called on an input node @\(id.rawValue); input nodes must never be marked needsEvaluation.")
-        }
-
+    private func evaluateNode(_ id: AGAttribute, index: Int, context: _AGUpdateContext) {
         beginInputEvaluation(forNodeAt: index)
-        guard let context = _AGGraph.currentUpdateContext else {
-            fatalError("evaluateNode called outside of an attribute update.")
-        }
         let previous = context.currentAttribute
         context.currentAttribute = id
         defer { context.currentAttribute = previous }
