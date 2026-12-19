@@ -1019,7 +1019,6 @@ extension _AGGraph {
 
     struct PreparedNodeRemoval {
         var id: AGAttribute
-        var outputs: Set<UInt32>
         var replacementSeed: UInt32
     }
 
@@ -1054,6 +1053,11 @@ extension _AGGraph {
             defaultValue: defaultValue
         )
         addIndirectSourceDependency(from: indirect, to: replacement)
+
+        // Only the alias needs to resolve its restored target on the next
+        // read. Leave the dirty bit alone so a write to the restored source
+        // can still propagate to readers before that first read.
+        slots[index].node!.pointee.forceEvaluation = true
     }
 
     /// Disconnects a node while retaining its body and value for the later
@@ -1084,7 +1088,9 @@ extension _AGGraph {
         // each input record).
         clearInputs(for: id, includingPermanent: true)
 
-        // 2. Collect outputs and clean up their back-references.
+        // 2. Disconnect readers without publishing a value change. Cached
+        // results stay valid and pending changes on surviving inputs still
+        // take part in the next evaluation.
         let outputs = Set(slots[index].node!.pointee.outputs)
         let removedSource = AGWeakAttribute(id)
         for outputIndex in outputs {
@@ -1125,17 +1131,8 @@ extension _AGGraph {
         // Remove any cross-graph observers that were watching this node (it was a source).
         crossGraphObservers.removeValue(forKey: id.rawValue)
 
-        // 4. Mark former dependents as needing re-evaluation.
-        // evaluateSideEffects:false because the node is gone. Side-effect rules that depended
-        // on it must NOT fire now (they would crash reading a freed attribute).
-        // They are simply marked dirty and will be removed or re-evaluated later.
-        for outputIndex in outputs {
-            markNeedsEvaluation(AGAttribute(rawValue: outputIndex), evaluateSideEffects: false)
-        }
-
         return PreparedNodeRemoval(
             id: id,
-            outputs: outputs,
             replacementSeed: replacementSeed
         )
     }
@@ -1452,6 +1449,11 @@ extension _AGGraph {
         let index = Int(id.rawValue)
         guard slots.indices.contains(index), slots[index].node != nil else {
             fatalError("Invalid AGAttribute @\(id.rawValue): node does not exist.")
+        }
+        // An implicitly restored indirect target defers its local refresh
+        // until a reader actually asks for the new target's value.
+        if slots[index].node!.pointee.forceEvaluation {
+            slots[index].node!.pointee.needsEvaluation = true
         }
         if slots[index].node!.pointee.needsEvaluation
             && slots[index].node!.pointee.isEvaluating
@@ -2173,8 +2175,7 @@ extension _AGGraph {
     ///
     /// - Parameter evaluateSideEffects: When `true`, side-effect nodes are scheduled
     ///   for eager evaluation after invalidation traversal. When `false`, they are
-    ///   only marked dirty for later graph evaluation. Node removal uses the deferred
-    ///   form because an input may already be freed.
+    ///   only marked dirty for later graph evaluation.
     func markNeedsEvaluation(
         _ startID: AGAttribute,
         evaluateSideEffects: Bool = true,

@@ -4,6 +4,59 @@ import XCTest
 
 final class GraphOwnershipLifetimeTests: XCTestCase {
     @MainActor
+    func testFittingLayoutDoesNotRebuildMeasuredFallbackOnIdleUpdates() throws {
+        final class Counter {
+            var builds = 0
+        }
+        struct Fallback: View {
+            let counter: Counter
+
+            var body: some View {
+                counter.builds += 1
+                return Color.green.frame(height: 15)
+            }
+        }
+        let counter = Counter()
+        let content = VStack(spacing: 8) {
+            Color.red.frame(height: 40)
+            ViewThatFits(in: .vertical) {
+                Color.blue.frame(height: 40)
+                ScrollView { Fallback(counter: counter) }
+            }
+        }
+        let controller = WindowController(
+            content: content,
+            scene: WindowKey(namespace: .app, sceneID: SceneID(Self.self))
+        )
+        var tick: UInt64 = 0
+        func update(height: CGFloat, drawing: Bool) throws -> [CGFloat] {
+            controller.updateFrame(tick: tick,
+                                   delta: 1.0 / 60,
+                                   date: controller.date.addingTimeInterval(1.0 / 60),
+                                   contentSize: CGSize(width: 560, height: height),
+                                   shouldDrawFrame: drawing) { _, _ in }
+            tick += 1
+            return try controller.viewGraph.data.withCurrent {
+                let list = try XCTUnwrap(controller.viewGraph.rootDisplayList?.value)
+                return list.items.map { $0.frame.height }
+            }
+        }
+        // The stack measures the fallback for its minimum even though the
+        // final proposal fits the first candidate.
+        for height: CGFloat in [620, 87, 620] {
+            let expected: [CGFloat] = [40, height == 87 ? 15 : 40]
+            XCTAssertEqual(try update(height: height, drawing: true), expected)
+            XCTAssertEqual(try update(height: height, drawing: false), expected)
+            let builds = counter.builds
+            XCTAssertGreaterThan(builds, 0)
+            for _ in 0..<6 {
+                XCTAssertEqual(try update(height: height, drawing: false), expected)
+            }
+            XCTAssertEqual(counter.builds, builds, "Height \(height)")
+        }
+    }
+
+    @MainActor
     func testSwitchingFittingLayoutsReusesDisplayListRules() throws {
         for debug in [false, true] {
             let content = VStack(spacing: 8) {

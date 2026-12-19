@@ -1938,6 +1938,81 @@ final class AGGraphCounterTests: XCTestCase {
         XCTAssertEqual(initialPointer, changedStorage.rawPointer)
     }
 
+    func testRemovingAnInputPreservesTheCachedOutputAndPendingSurvivingInputs() {
+        for editChild in [false, true] {
+            for editParent in [false, true] {
+                let graph = _AGGraph()
+                _AGGraph.withCurrent(graph) {
+                    let parent = graph.makeInput(value: 10)
+                    let child = AGSubgraph(parent: nil)
+                    let source = AGSubgraph.withCurrent(child) {
+                        graph.makeInput(value: 2)
+                    }
+                    var calls = 0
+                    let output = graph.makeRule {
+                        calls += 1
+                        return parent.value + (child.isValid ? source.value : 0)
+                    }
+                    XCTAssertEqual(output.value, 12)
+                    source.setValue(4)
+                    XCTAssertEqual(output.value, 14)
+                    if editChild { source.setValue(5) }
+                    if editParent { parent.setValue(12) }
+                    let state = graph.valueState(for: output.identifier)
+                    child.invalidate()
+                    let after = graph.valueState(for: output.identifier)
+                    XCTAssertEqual(after.contains(.needsEvaluation), state.contains(.needsEvaluation))
+                    XCTAssertFalse(after.contains(.forcedEvaluation))
+                    XCTAssertEqual(output.value, editParent ? 12 : 14)
+                    XCTAssertEqual(calls, editParent ? 3 : 2)
+
+                    // The deleted input must no longer reach this output when
+                    // the same slot is used by a different source.
+                    let replacement = graph.makeInput(value: 40)
+                    replacement.setValue(50)
+                    XCTAssertEqual(output.value, editParent ? 12 : 14)
+                    parent.setValue(20)
+                    XCTAssertEqual(output.value, 20)
+                    XCTAssertEqual(calls, editParent ? 4 : 3)
+                }
+            }
+        }
+    }
+
+    func testImplicitIndirectRestorationKeepsReadersCleanUntilTheNextWrite() {
+        for readFallback in [false, true] {
+            let graph = _AGGraph()
+            _AGGraph.withCurrent(graph) {
+                let fallback = graph.makeInput(value: 3)
+                let indirect = graph.makeIndirectAttribute(source: fallback)
+                let child = AGSubgraph(parent: nil)
+                let source = AGSubgraph.withCurrent(child) {
+                    graph.makeInput(value: 2)
+                }
+                graph.setIndirectTarget(indirect, to: source)
+                var calls = 0
+                let output = graph.makeRule {
+                    calls += 1
+                    return 10 + indirect.value
+                }
+                XCTAssertEqual(output.value, 12)
+                source.setValue(4)
+                XCTAssertEqual(output.value, 14)
+                child.invalidate()
+                XCTAssertFalse(graph.valueState(for: output.identifier).contains(.needsEvaluation))
+                XCTAssertEqual(output.value, 14)
+                if readFallback {
+                    XCTAssertEqual(indirect.value, 3)
+                    XCTAssertEqual(output.value, 14)
+                }
+                XCTAssertEqual(calls, 2)
+                fallback.setValue(6)
+                XCTAssertEqual(output.value, 16)
+                XCTAssertEqual(calls, 3)
+            }
+        }
+    }
+
     func testRemovedIndirectSourceRestoresFallbackBeforeSlotReuse() {
         let graph = _AGGraph()
         let ref = _AGGraphContext(graph: graph)
