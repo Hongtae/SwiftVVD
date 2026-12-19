@@ -284,6 +284,111 @@ final class RootToolbarHostTests: XCTestCase {
         XCTAssertGreaterThan(counter.value, 0)
     }
 
+    @MainActor
+    func testChangingRootToolbarRetainsSceneStateAndContentBounds() throws {
+        final class Probe {
+            var events: [String] = []
+            var value: Binding<Int>?
+        }
+        struct SceneContent: View {
+            let probe: Probe
+            @State private var value = 0
+
+            init(probe: Probe) {
+                self.probe = probe
+            }
+
+            var body: some View {
+                let _ = probe.value = $value
+                Color.blue
+                    .onAppear { probe.events.append("appear") }
+                    .onDisappear { probe.events.append("disappear") }
+            }
+        }
+
+        let probe = Probe()
+        let bridge = RootToolbarBridge()
+        let controller = WindowController(
+            content: RootToolbarHost.hostRootView(
+                sceneContent: AnyView(SceneContent(probe: probe)),
+                bridge: bridge
+            ),
+            scene: WindowKey(namespace: .app, sceneID: SceneID(Self.self))
+        )
+        var tick: UInt64 = 0
+        func check(height: CGFloat, value: Int = 17) throws {
+            let size = CGSize(width: 320, height: 180 + height)
+            for _ in 0..<3 {
+                controller.updateFrame(tick: tick,
+                                       delta: 1.0 / 60,
+                                       date: controller.date.addingTimeInterval(1.0 / 60),
+                                       contentSize: size,
+                                       shouldDrawFrame: true) { _, _ in }
+                tick += 1
+            }
+            XCTAssertEqual(probe.events, ["appear"])
+            XCTAssertEqual(try XCTUnwrap(probe.value).wrappedValue, value)
+            try controller.viewGraph.data.withCurrent {
+                let list = try XCTUnwrap(controller.viewGraph.rootDisplayList?.value)
+                let scene = CGRect(x: 0, y: height, width: 320, height: 180)
+                XCTAssertTrue(list.items.contains { $0.frame == scene })
+                let bar = CGRect(x: 0, y: 0, width: 320, height: RootToolbarHost.toolbarHeight)
+                XCTAssertEqual(list.items.contains { $0.frame == bar }, height > 0)
+            }
+        }
+
+        try check(height: 0, value: 0)
+        try XCTUnwrap(probe.value).wrappedValue = 17
+        try check(height: 0)
+        XCTAssertTrue(bridge.update(storage: toolbarStorage(id: "first")))
+        try check(height: RootToolbarHost.toolbarHeight)
+        XCTAssertTrue(bridge.perform(.toggleVisibility))
+        try check(height: 0)
+        XCTAssertTrue(bridge.perform(.toggleVisibility))
+        try check(height: RootToolbarHost.toolbarHeight)
+        XCTAssertTrue(bridge.update(storage: ToolbarStorage()))
+        try check(height: 0)
+        XCTAssertTrue(bridge.update(storage: toolbarStorage(id: "second")))
+        try check(height: RootToolbarHost.toolbarHeight)
+    }
+
+    @MainActor
+    func testRootToolbarSpansWindowAboveFixedSizeSceneContent() throws {
+        let bridge = RootToolbarBridge()
+        let controller = WindowController(
+            content: RootToolbarHost.hostRootView(
+                sceneContent: AnyView(Color.blue.frame(width: 60, height: 20)),
+                bridge: bridge
+            ),
+            scene: WindowKey(namespace: .app, sceneID: SceneID(Self.self))
+        )
+        var tick: UInt64 = 0
+        func check(_ height: CGFloat) throws {
+            let size = CGSize(width: 320, height: 180 + height)
+            for _ in 0..<3 {
+                controller.updateFrame(tick: tick,
+                                       delta: 1.0 / 60,
+                                       date: controller.date.addingTimeInterval(1.0 / 60),
+                                       contentSize: size,
+                                       shouldDrawFrame: true) { _, _ in }
+                tick += 1
+            }
+            let frames = try controller.viewGraph.data.withCurrent {
+                try XCTUnwrap(controller.viewGraph.rootDisplayList?.value).items.map(\.frame)
+            }
+            let scene = CGRect(x: 130, y: 80 + height, width: 60, height: 20)
+            XCTAssertTrue(frames.contains(scene), "\(frames)")
+            let bar = CGRect(x: 0, y: 0, width: 320, height: RootToolbarHost.toolbarHeight)
+            XCTAssertEqual(frames.contains(bar), height > 0, "\(frames)")
+        }
+
+        try check(0)
+        XCTAssertTrue(bridge.update(storage: toolbarStorage(id: "action")))
+        try check(RootToolbarHost.toolbarHeight)
+        XCTAssertTrue(bridge.perform(.toggleVisibility))
+        try check(0)
+    }
+
     func testRootHostDoesNotConsumeSheetWeakGenerator() throws {
         let sourceHost = TestViewRendererHost()
         let sourceGraph = ViewGraph(

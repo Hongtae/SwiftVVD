@@ -78,18 +78,19 @@ final class NavigationStackSurfaceTests: XCTestCase {
         )
 
         update(controller, ticks: 0..<8)
-        XCTAssertEqual(Set(probe.events), Set([
+        XCTAssertEqual(probe.events.sorted(), [
             "root-appear",
             "destination-1-appear",
             "destination-2-appear",
-        ]))
+        ].sorted())
 
         let path = try XCTUnwrap(probe.path)
         path.wrappedValue = []
         settle(controller, ticks: 8..<16)
-        XCTAssertTrue(probe.events.contains("destination-1-disappear"))
-        XCTAssertTrue(probe.events.contains("destination-2-disappear"))
-        XCTAssertFalse(probe.events.contains("root-disappear"))
+        XCTAssertEqual(probe.events.dropFirst(3).sorted(), [
+            "destination-1-disappear",
+            "destination-2-disappear",
+        ])
 
         path.wrappedValue = [3]
         settle(controller, ticks: 16..<24)

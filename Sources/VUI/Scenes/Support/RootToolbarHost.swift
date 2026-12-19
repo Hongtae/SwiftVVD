@@ -298,46 +298,31 @@ struct RootToolbarHost: View {
     var bridge: RootToolbarBridge
 
     var body: some View {
-        content
+        // A scene can install its own toolbar through a preference. Keep its
+        // identity stable while reserving space for the changing chrome.
+        let height = bridge.allocatedHeight
+        sceneContent
+            .modifier(RootToolbarLayout(height: height))
+            .overlay(alignment: .top) {
+                if let snapshot = bridge.snapshot, height > 0 {
+                    ZStack(alignment: .top) {
+                        RootToolbarBar(snapshot: snapshot)
+                        if let session = bridge.customizationSession {
+                            RootToolbarCustomizationPalette(
+                                bridge: bridge,
+                                snapshot: snapshot,
+                                session: session
+                            )
+                            .padding(.top, height + 12)
+                        }
+                    }
+                }
+            }
             .focusedSceneValue(\.toolbarVisibility, bridge.snapshot?.visibility)
             .focusedSceneValue(
                 \.rootToolbarCommandContext,
                 bridge.commandContext
             )
-    }
-
-    @ViewBuilder private var content: some View {
-        if let snapshot = bridge.snapshot,
-           snapshot.visibility != .hidden {
-            ZStack(alignment: .top) {
-                VStack(spacing: 0) {
-                    RootToolbarBar(snapshot: snapshot)
-                    sceneContent
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                .frame(
-                    maxWidth: .infinity,
-                    maxHeight: .infinity,
-                    alignment: .topLeading
-                )
-
-                if let session = bridge.customizationSession {
-                    RootToolbarCustomizationPalette(
-                        bridge: bridge,
-                        snapshot: snapshot,
-                        session: session
-                    )
-                    .padding(.top, Self.toolbarHeight + 12)
-                }
-            }
-            .frame(
-                maxWidth: .infinity,
-                maxHeight: .infinity,
-                alignment: .topLeading
-            )
-        } else {
-            sceneContent
-        }
     }
 
     static func hostRootView(
@@ -350,6 +335,40 @@ struct RootToolbarHost: View {
                 bridge: bridge
             )
         )
+    }
+}
+
+// Toolbar chrome spans the window even when the scene has an intrinsic size.
+// Without a bar, pass the proposal and the scene's own dimensions through.
+private struct RootToolbarLayout: UnaryLayout {
+    typealias Body = Never
+    typealias AnimatableData = EmptyAnimatableData
+
+    let height: CGFloat
+
+    private func sceneProposal(_ proposal: _ProposedSize) -> _ProposedSize {
+        guard height > 0 else { return proposal }
+        return _ProposedSize(width: proposal.width,
+                             height: proposal.height.map { max(0, $0 - height) })
+    }
+
+    func sizeThatFits(
+        in proposal: _ProposedSize,
+        context: SizeAndSpacingContext,
+        child: LayoutProxy
+    ) -> CGSize {
+        let size = child.dimensions(in: sceneProposal(proposal)).size.value
+        guard height > 0 else { return size }
+        return CGSize(width: proposal.width ?? size.width,
+                      height: proposal.height ?? (size.height + height))
+    }
+
+    func placement(of child: LayoutProxy, in context: PlacementContext) -> _Placement {
+        let proposal = sceneProposal(context.proposedSize)
+        guard height > 0 else { return _Placement(proposedSize: proposal) }
+        let center = CGPoint(x: context.size.width * 0.5,
+                             y: height + max(0, context.size.height - height) * 0.5)
+        return _Placement(proposedSize: proposal, anchoring: .center, at: center)
     }
 }
 
