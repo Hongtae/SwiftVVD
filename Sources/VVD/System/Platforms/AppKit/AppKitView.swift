@@ -233,7 +233,7 @@ final class AppKitView: NSView, NSTextInputClient, NSWindowDelegate {
         switch event.type {
         case .magnify: type = .magnify
         case .rotate:  type = .rotate
-        default:       type = .pan  // scrollWheel with phase
+        default:       return
         }
 
         let phase: GestureEventPhase
@@ -246,19 +246,15 @@ final class AppKitView: NSView, NSTextInputClient, NSWindowDelegate {
         }
 
         let location = self.convert(event.locationInWindow, from: nil)
-        let delta = CGPoint(x: event.scrollingDeltaX, y: event.scrollingDeltaY)
 
-        let magnification = event.type == .magnify ? CGFloat(event.magnification) : 0.0
-        let rotation = event.type == .rotate ? CGFloat(event.rotation) : 0.0
-
+        // AppKit raises an exception if a pinch or rotation reads scroll wheel deltas.
         window.postGestureEvent(GestureEvent(
             type: type,
             window: window,
             phase: phase,
             location: location,
-            delta: delta,
-            magnification: magnification,
-            rotation: rotation
+            magnification: type == .magnify ? event.magnification : 0,
+            rotation: type == .rotate ? CGFloat(event.rotation) : 0
         ))
     }
 
@@ -364,7 +360,8 @@ final class AppKitView: NSView, NSTextInputClient, NSWindowDelegate {
             if let text = textBySelector[selector] {
                 self.insertText(text, replacementRange:NSMakeRange(NSNotFound, 0))
             } else {
-                if let event = self.window?.currentEvent {
+                if let event = self.window?.currentEvent,
+                   [.keyDown, .keyUp, .flagsChanged].contains(event.type) {
                     let key = VirtualKey.from(code: event.keyCode)
                     Log.err("[NSTextInput] doCommandBySelector:(\(selector)) for key:(\(key)) not processed.")
                 } else {
@@ -672,7 +669,9 @@ final class AppKitView: NSView, NSTextInputClient, NSWindowDelegate {
     func postMouseEvent(_ event: NSEvent) {
         if let window = self.proxyWindow {
             var deviceType: MouseEventDevice = .genericMouse
-            var eventType: MouseEventType
+            let eventType: MouseEventType
+            var buttonID = 0
+            var clickCount = 0
             var pressure: CGFloat = 0.0
             var tilt: CGPoint = .zero
             var scrollData: ScrollEventData?
@@ -680,10 +679,17 @@ final class AppKitView: NSView, NSTextInputClient, NSWindowDelegate {
             switch event.type {
             case .leftMouseDown, .rightMouseDown, .otherMouseDown:
                 eventType = .buttonDown
+                buttonID = event.buttonNumber
+                clickCount = event.clickCount
             case .leftMouseUp, .rightMouseUp, .otherMouseUp:
                 eventType = .buttonUp
-            case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+                buttonID = event.buttonNumber
+                clickCount = event.clickCount
+            case .mouseMoved:
                 eventType = .move
+            case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+                eventType = .move
+                buttonID = event.buttonNumber
             case .mouseEntered:
                 eventType = .entered
             case .mouseExited:
@@ -697,11 +703,15 @@ final class AppKitView: NSView, NSTextInputClient, NSWindowDelegate {
                     isPrecise: event.hasPreciseScrollingDeltas,
                     isDirectionInvertedFromDevice: event.isDirectionInvertedFromDevice
                 )
-            case .tabletPoint, .tabletProximity:
+            case .tabletPoint:
                 deviceType = .stylus
                 eventType = .pointing
                 pressure = CGFloat(event.pressure)
                 tilt = event.tilt
+            case .tabletProximity:
+                // Proximity reports the device entering or leaving, without point data.
+                deviceType = .stylus
+                eventType = .pointing
             case .pressure:
                 deviceType = .stylus
                 eventType = .pointing
@@ -721,14 +731,6 @@ final class AppKitView: NSView, NSTextInputClient, NSWindowDelegate {
             }
 
             let deviceID = 0
-            let buttonID = event.buttonNumber
-            let clickCount = switch eventType {
-            case .buttonDown, .buttonUp:
-                event.clickCount
-            default:
-                0
-            }
-
             window.postMouseEvent(MouseEvent(type: eventType,
                                              window: window,
                                              device: deviceType,
