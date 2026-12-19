@@ -95,6 +95,9 @@ with `swift build -c release --product TestApp1` or
 manifests and their release commands are documented in
 [SharedLibraries/README.md](SharedLibraries/README.md).
 
+VUI includes [prebuilt data](Sources/VUI/Resources/Data) and the
+[sources and generator](Sources/VUI/Resources/DataSource/README.md) for those files.
+
 Run `swift run VEditor` and select **Main.scene** in Project Explorer to
 open the 3D viewport. Right-drag to orbit the camera, middle-drag to pan,
 and scroll to zoom. **Reset View** restores the initial camera above the

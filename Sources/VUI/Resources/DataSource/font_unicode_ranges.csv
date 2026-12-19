@@ -1,0 +1,172 @@
+bit,first,last,block
+0,0000,007F,Basic Latin
+1,0080,00FF,Latin-1 Supplement
+2,0100,017F,Latin Extended-A
+3,0180,024F,Latin Extended-B
+4,0250,02AF,IPA Extensions
+5,02B0,02FF,Spacing Modifier Letters
+6,0300,036F,Combining Diacritical Marks
+7,0370,03FF,Greek and Coptic
+9,0400,04FF,Cyrillic
+9,0500,052F,Cyrillic Supplement
+10,0530,058F,Armenian
+11,0590,05FF,Hebrew
+13,0600,06FF,Arabic
+71,0700,074F,Syriac
+13,0750,077F,Arabic Supplement
+72,0780,07BF,Thaana
+14,07C0,07FF,NKo
+15,0900,097F,Devanagari
+16,0980,09FF,Bengali
+17,0A00,0A7F,Gurmukhi
+18,0A80,0AFF,Gujarati
+19,0B00,0B7F,Oriya
+20,0B80,0BFF,Tamil
+21,0C00,0C7F,Telugu
+22,0C80,0CFF,Kannada
+23,0D00,0D7F,Malayalam
+73,0D80,0DFF,Sinhala
+24,0E00,0E7F,Thai
+25,0E80,0EFF,Lao
+70,0F00,0FFF,Tibetan
+74,1000,109F,Myanmar
+26,10A0,10FF,Georgian
+28,1100,11FF,Hangul Jamo
+75,1200,137F,Ethiopic
+75,1380,139F,Ethiopic Supplement
+76,13A0,13FF,Cherokee
+77,1400,167F,Unified Canadian Aboriginal Syllabics
+78,1680,169F,Ogham
+79,16A0,16FF,Runic
+84,1700,171F,Tagalog
+84,1720,173F,Hanunoo
+84,1740,175F,Buhid
+84,1760,177F,Tagbanwa
+80,1780,17FF,Khmer
+81,1800,18AF,Mongolian
+93,1900,194F,Limbu
+94,1950,197F,Tai Le
+95,1980,19DF,New Tai Lue
+80,19E0,19FF,Khmer Symbols
+96,1A00,1A1F,Buginese
+27,1B00,1B7F,Balinese
+112,1B80,1BBF,Sundanese
+113,1C00,1C4F,Lepcha
+114,1C50,1C7F,Ol Chiki
+4,1D00,1D7F,Phonetic Extensions
+4,1D80,1DBF,Phonetic Extensions Supplement
+6,1DC0,1DFF,Combining Diacritical Marks Supplement
+29,1E00,1EFF,Latin Extended Additional
+30,1F00,1FFF,Greek Extended
+31,2000,206F,General Punctuation
+32,2070,209F,Superscripts and Subscripts
+33,20A0,20CF,Currency Symbols
+34,20D0,20FF,Combining Diacritical Marks for Symbols
+35,2100,214F,Letterlike Symbols
+36,2150,218F,Number Forms
+37,2190,21FF,Arrows
+38,2200,22FF,Mathematical Operators
+39,2300,23FF,Miscellaneous Technical
+40,2400,243F,Control Pictures
+41,2440,245F,Optical Character Recognition
+42,2460,24FF,Enclosed Alphanumerics
+43,2500,257F,Box Drawing
+44,2580,259F,Block Elements
+45,25A0,25FF,Geometric Shapes
+46,2600,26FF,Miscellaneous Symbols
+47,2700,27BF,Dingbats
+38,27C0,27EF,Miscellaneous Mathematical Symbols-A
+37,27F0,27FF,Supplemental Arrows-A
+82,2800,28FF,Braille Patterns
+37,2900,297F,Supplemental Arrows-B
+38,2980,29FF,Miscellaneous Mathematical Symbols-B
+38,2A00,2AFF,Supplemental Mathematical Operators
+37,2B00,2BFF,Miscellaneous Symbols and Arrows
+97,2C00,2C5F,Glagolitic
+29,2C60,2C7F,Latin Extended-C
+8,2C80,2CFF,Coptic
+26,2D00,2D2F,Georgian Supplement
+98,2D30,2D7F,Tifinagh
+75,2D80,2DDF,Ethiopic Extended
+9,2DE0,2DFF,Cyrillic Extended-A
+31,2E00,2E7F,Supplemental Punctuation
+59,2E80,2EFF,CJK Radicals Supplement
+59,2F00,2FDF,Kangxi Radicals
+59,2FF0,2FFF,Ideographic Description Characters
+48,3000,303F,CJK Symbols and Punctuation
+49,3040,309F,Hiragana
+50,30A0,30FF,Katakana
+51,3100,312F,Bopomofo
+52,3130,318F,Hangul Compatibility Jamo
+59,3190,319F,Kanbun
+51,31A0,31BF,Bopomofo Extended
+61,31C0,31EF,CJK Strokes
+50,31F0,31FF,Katakana Phonetic Extensions
+54,3200,32FF,Enclosed CJK Letters and Months
+55,3300,33FF,CJK Compatibility
+59,3400,4DBF,CJK Unified Ideographs Extension A
+99,4DC0,4DFF,Yijing Hexagram Symbols
+59,4E00,9FFF,CJK Unified Ideographs
+83,A000,A48F,Yi Syllables
+83,A490,A4CF,Yi Radicals
+12,A500,A63F,Vai
+9,A640,A69F,Cyrillic Extended-B
+5,A700,A71F,Modifier Tone Letters
+29,A720,A7FF,Latin Extended-D
+100,A800,A82F,Syloti Nagri
+53,A840,A87F,Phags-pa
+115,A880,A8DF,Saurashtra
+116,A900,A92F,Kayah Li
+117,A930,A95F,Rejang
+118,AA00,AA5F,Cham
+56,AC00,D7AF,Hangul Syllables
+57,DC00,DFFF,Low Surrogates
+57,D800,DB7F,High Surrogates
+57,DB80,DBFF,High Private Use Surrogates
+60,E000,F8FF,Private Use Area
+61,F900,FAFF,CJK Compatibility Ideographs
+62,FB00,FB4F,Alphabetic Presentation Forms
+63,FB50,FDFF,Arabic Presentation Forms-A
+91,FE00,FE0F,Variation Selectors
+65,FE10,FE1F,Vertical Forms
+64,FE20,FE2F,Combining Half Marks
+65,FE30,FE4F,CJK Compatibility Forms
+66,FE50,FE6F,Small Form Variants
+67,FE70,FEFF,Arabic Presentation Forms-B
+68,FF00,FFEF,Halfwidth and Fullwidth Forms
+69,FFF0,FFFF,Specials
+101,10000,1007F,Linear B Syllabary
+101,10080,100FF,Linear B Ideograms
+101,10100,1013F,Aegean Numbers
+102,10140,1018F,Ancient Greek Numbers
+119,10190,101CF,Ancient Symbols
+120,101D0,101FF,Phaistos Disc
+121,10280,1029F,Lycian
+121,102A0,102DF,Carian
+85,10300,1032F,Old Italic
+86,10330,1034F,Gothic
+103,10380,1039F,Ugaritic
+104,103A0,103DF,Old Persian
+87,10400,1044F,Deseret
+105,10450,1047F,Shavian
+106,10480,104AF,Osmanya
+107,10800,1083F,Cypriot Syllabary
+58,10900,1091F,Phoenician
+121,10920,1093F,Lydian
+108,10A00,10A5F,Kharoshthi
+110,12000,123FF,Cuneiform
+110,12400,1247F,Cuneiform Numbers and Punctuation
+88,1D000,1D0FF,Byzantine Musical Symbols
+88,1D100,1D1FF,Musical Symbols
+88,1D200,1D24F,Ancient Greek Musical Notation
+109,1D300,1D35F,Tai Xuan Jing Symbols
+111,1D360,1D37F,Counting Rod Numerals
+89,1D400,1D7FF,Mathematical Alphanumeric Symbols
+122,1F000,1F02F,Mahjong Tiles
+122,1F030,1F09F,Domino Tiles
+59,20000,2A6DF,CJK Unified Ideographs Extension B
+61,2F800,2FA1F,CJK Compatibility Ideographs Supplement
+92,E0000,E007F,Tags
+91,E0100,E01EF,Variation Selectors Supplement
+90,F0000,FFFFF,Supplementary Private Use Area-A
+90,100000,10FFFF,Supplementary Private Use Area-B

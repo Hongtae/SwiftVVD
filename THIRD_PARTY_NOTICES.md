@@ -41,6 +41,9 @@ notices and license texts required by each component.
 
 ## Bundled VUI resources
 
+- The [font data sources](Sources/VUI/Resources/DataSource/README.md)
+  include standard exemplar sets from ICU and Unicode character block data.
+  See the [Unicode License V3](Sources/VUI/Resources/DataSource/UNICODE-LICENSE.txt).
 - Every font family under `Sources/VUI/Resources/Fonts` includes its applicable
   `OFL.txt` or `LICENSE.txt` beside the font files.
 - SVG symbols under `Sources/VUI/Resources/Symbols` are derived from Google

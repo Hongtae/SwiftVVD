@@ -22,6 +22,7 @@ let package = Package(
                 .target(name: "VUIMacros"),
             ],
             exclude: [
+                "Resources/DataSource",
                 "Resources/Shaders/HLSL",
                 "Resources/Shaders/gen_hlsl_spv.py",
             ],
