@@ -165,6 +165,9 @@ let package = Package(
                 .target(name: "VVD"),
                 .target(name: "VUI"),
                 .target(name: "VGame"),
+            ],
+            resources: [
+                .copy("Resources/Shaders")
             ]),
         .testTarget(
             name: "VVDTests",
