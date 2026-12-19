@@ -37,7 +37,8 @@ let package = Package(
         .library(name: "VVD", targets: ["VVD"]),
         .library(name: "VUI", targets: ["VUI"]),
         .library(name: "VGame", targets: ["VGame"]),
-        .executable(name: "VEditor", targets: ["VEditor"])
+        .executable(name: "VEditor", targets: ["VEditor"]),
+        .executable(name: "UIDemo", targets: ["UIDemo"])
     ],
     dependencies: [
         // Dependencies declare other packages that this package depends on.
@@ -204,6 +205,9 @@ let package = Package(
                 .target(name: "VVD"),
             ],
             cSettings: vulkanPlatformCSettings),
+        .executableTarget(
+            name: "UIDemo",
+            dependencies: [.target(name: "VUI")]),
         .executableTarget(
             name: "TestApp1",
             dependencies: [

@@ -87,9 +87,10 @@ swift test
 swift test -c release
 ```
 
-`VVD`, `VUI`, and `VGame` are library products. `VEditor`, `TestApp1`, and
-`RenderTest` are executable targets. Build the samples with
-`swift build -c release --product TestApp1` or
+`VVD`, `VUI`, and `VGame` are library products. `UIDemo`, `VEditor`,
+`TestApp1`, and `RenderTest` are executable targets. Start with the
+[UI Demo](#ui-demo) for a small VUI application. Build the other samples
+with `swift build -c release --product TestApp1` or
 `swift build -c release --product RenderTest`. Separate dynamic-library
 manifests and their release commands are documented in
 [SharedLibraries/README.md](SharedLibraries/README.md).
@@ -113,6 +114,51 @@ toolchain and prerequisites listed above for each platform.
 ---
 
 ## Samples
+
+### UI Demo
+
+Build and run the interactive VUI samples from the package directory.
+
+```sh
+swift build --product UIDemo
+swift run UIDemo
+```
+
+The [entry point](Sources/UIDemo/UIDemo.swift) puts three examples in a
+`TabView`. Each window keeps its own state in memory as you switch tabs.
+
+- [**Controls**](Sources/UIDemo/Controls.swift) opens a pattern editor.
+  Select a wave, arch or ramp, then adjust the height, bar count, spacing,
+  color and roundness. The controls edit one `@State` value through bindings.
+  **Reset** restores the original pattern.
+- [**Packing List**](Sources/UIDemo/PackingList.swift) combines controls in
+  a small app. Press Return or choose **Add**, click a row to mark it packed,
+  hide completed items or remove a row with the trash button. Stable IDs
+  let `ForEach` track the rows as they move. Each row and its divider share
+  an asymmetric transition.
+- [**Settings**](Sources/UIDemo/DemoSettings.swift) switches the whole window
+  between light and dark and lets you compare changes with and without
+  animation. The form reads the current color scheme and display scale from
+  the environment. You can also open this tab with **Settings…** in the app menu.
+
+UIDemo depends only on `VUI`. For a smaller starting point, replace the
+sample entry point with this one to run just the packing list.
+
+```swift
+import VUI
+
+@main
+struct UIDemo: App {
+    var body: some Scene {
+        WindowGroup("UI Demo") {
+            PackingList()
+        }
+    }
+}
+```
+
+The full example sets the initial window size and draws on demand. Run
+`swift run TestApp1` for more detailed control, gesture and animation tests.
 
 ### The UI Framework
 
