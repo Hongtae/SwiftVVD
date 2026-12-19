@@ -234,7 +234,7 @@ final class RootToolbarBridge {
             RootToolbarCommandContext(
                 visibility: snapshot.visibility,
                 canToggleVisibility: customizationSession == nil,
-                canCustomize: snapshot.customizationID != nil,
+                canCustomize: snapshot.customizationID != nil && customizationSession == nil,
                 customizationIsPresented: customizationSession != nil
             )
         }

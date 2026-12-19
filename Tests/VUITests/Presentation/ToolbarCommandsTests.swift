@@ -70,7 +70,7 @@ final class ToolbarCommandsTests: XCTestCase {
         )
         XCTAssertEqual(context.visibility, .visible)
         XCTAssertFalse(context.canToggleVisibility)
-        XCTAssertTrue(context.canCustomize)
+        XCTAssertFalse(context.canCustomize)
         XCTAssertTrue(context.customizationIsPresented)
 
         items = try toolbarCommandItems(in: root)
@@ -81,7 +81,7 @@ final class ToolbarCommandsTests: XCTestCase {
             itemTitle($0) == "Customize Toolbar…"
         }))
         XCTAssertFalse(toggle.isEnabled)
-        XCTAssertTrue(customize.isEnabled)
+        XCTAssertFalse(customize.isEnabled)
     }
 
     func testToolbarCommandActionsDispatchToTheActiveRoot() throws {

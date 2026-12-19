@@ -177,6 +177,8 @@ final class RootToolbarHostTests: XCTestCase {
             bridge.commandContext?.canToggleVisibility,
             false
         )
+        XCTAssertEqual(bridge.commandContext?.canCustomize, false)
+        XCTAssertFalse(bridge.perform(.customize))
         XCTAssertFalse(bridge.perform(.toggleVisibility))
 
         XCTAssertEqual(
@@ -196,6 +198,7 @@ final class RootToolbarHostTests: XCTestCase {
             false
         )
         XCTAssertEqual(bridge.commandContext?.canToggleVisibility, true)
+        XCTAssertEqual(bridge.commandContext?.canCustomize, true)
 
         XCTAssertTrue(bridge.update(storage: ToolbarStorage()))
         XCTAssertNil(bridge.commandContext)
