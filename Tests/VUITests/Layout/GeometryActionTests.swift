@@ -61,6 +61,51 @@ final class GeometryActionTests: XCTestCase {
     }
 
     @MainActor
+    func testMountingWindowMenuUpdatesSceneMeasurements() {
+        let log = GeometryLog()
+        let scene = Color.blue
+            .onGeometryChange(for: Int.self) { Int($0.size.height) } action: { height in
+                log.rows.append("height \(height)")
+            }
+            .onAppear { log.rows.append("appear") }
+            .onDisappear { log.rows.append("disappear") }
+        let controller = WindowController(
+            content: HSplitView {
+                Color.gray.frame(width: 80)
+                scene
+            },
+            scene: WindowKey(namespace: .app, sceneID: SceneID(Self.self))
+        )
+        var tick: UInt64 = 0
+        func advance(_ height: CGFloat) {
+            log.rows.removeAll()
+            for _ in 0..<3 {
+                controller.updateFrame(tick: tick,
+                                       delta: 1 / 60,
+                                       date: controller.date,
+                                       contentSize: CGSize(width: 320, height: height),
+                                       shouldDrawFrame: false) { _, _ in }
+                tick += 1
+            }
+        }
+        advance(240)
+        XCTAssertEqual(log.rows.sorted(), ["appear", "height 240"])
+
+        // Adding the menu replaces the root branch. The new pane must
+        // receive both its initial size and subsequent layout changes.
+        controller.setWindowCommandMenuPresenter(WindowCommandMenuPresenter())
+        advance(240)
+        XCTAssertEqual(log.rows.sorted(), ["appear", "disappear", "height 212"])
+        advance(360)
+        XCTAssertEqual(log.rows, ["height 332"])
+        advance(360)
+        XCTAssertTrue(log.rows.isEmpty)
+        controller.setWindowCommandMenuPresenter(nil)
+        advance(360)
+        XCTAssertEqual(log.rows.sorted(), ["appear", "disappear", "height 360"])
+    }
+
+    @MainActor
     func testCallbackCanUpdateStateAfterLayout() {
         let log = GeometryLog()
         let controller = WindowController(

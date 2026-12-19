@@ -2639,8 +2639,14 @@ struct _ViewList_View {
             fatalError("_ViewList_View._makeView called outside an active _AGGraph context.")
         }
         let placeholders = inputs.makeIndirectOutputs()
+        guard let parentSubgraph = AGSubgraph.current else {
+            fatalError("_ViewList_View._makeView requires a current parent subgraph.")
+        }
         let infoAttr: Attribute<_ViewOutputs> = graph.makeStatefulRule(
-            PlaceholderInfo(view: view._attribute, inputs: inputs, placeholders: placeholders)
+            PlaceholderInfo(view: view._attribute,
+                            inputs: inputs,
+                            placeholders: placeholders,
+                            parentSubgraph: parentSubgraph)
         )
         _ = graph.makeSideEffectRule {
             _ = infoAttr.value
@@ -2659,6 +2665,7 @@ private struct PlaceholderInfo: StatefulRule, ObservedAttribute, AsyncAttribute 
     var view: Attribute<_ViewList_View>
     var inputs: _ViewInputs
     var placeholders: _ViewOutputs
+    let parentSubgraph: AGSubgraph
     var childSubgraph: AGSubgraph?
     var releaseElements: _ViewList_SubgraphRelease?
     var lastID: _ViewList_ID?
@@ -2677,7 +2684,9 @@ private struct PlaceholderInfo: StatefulRule, ObservedAttribute, AsyncAttribute 
 
         eraseItem()
 
-        let subgraph = AGSubgraph()
+        // Deferred materialization can run outside the original subgraph.
+        // Keep the child reachable by the owner's transaction and removal passes.
+        let subgraph = AGSubgraph(parent: parentSubgraph)
         childSubgraph = subgraph
         lastID = item.id
         lastIndex = item.index
