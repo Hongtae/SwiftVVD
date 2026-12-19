@@ -2406,10 +2406,7 @@ extension Layout {
         }
 
         var preferences = PreferencesOutputs.merge(allPreferences, in: graph)
-        preferences.append(
-            DisplayList.Key.self,
-            node: makeDebugLayoutDisplayList(inputs: inputs, in: graph).identifier
-        )
+        preferences.addDebugLayoutOverlay(.layoutContainer, inputs: inputs, in: graph)
         return _ViewOutputs(
             preferences: preferences,
             layoutComputer: OptionalAttribute(staticLayoutComputer)
@@ -2565,39 +2562,11 @@ extension Layout {
                 transform: transform
             )
         }
-        preferences.append(
-            DisplayList.Key.self,
-            node: makeDebugLayoutDisplayList(inputs: inputs, in: graph).identifier
-        )
+        preferences.addDebugLayoutOverlay(.layoutContainer, inputs: inputs, in: graph)
         return _ViewOutputs(
             preferences: preferences,
             layoutComputer: OptionalAttribute(dynamicLayoutComputer)
         )
-    }
-
-    private static func makeDebugLayoutDisplayList(
-        inputs: _ViewInputs,
-        in graph: _AGGraph
-    ) -> Attribute<DisplayList> {
-        let cachedEnvironment = inputs.base.cachedEnvironment
-        let position = inputs.position
-        let size = inputs.size
-        return graph.makeRule {
-            let debugLayout =
-                cachedEnvironment.value.environment.value._debugLayout
-            var displayList = DisplayList()
-            if debugLayout {
-                appendDebugOverlay(
-                    to: &displayList,
-                    frame: CGRect(
-                        origin: position.value,
-                        size: size.value.value
-                    ),
-                    category: .layoutContainer
-                )
-            }
-            return displayList
-        }
     }
 }
 

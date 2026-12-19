@@ -3,6 +3,63 @@ import XCTest
 @testable import VUI
 
 final class GraphOwnershipLifetimeTests: XCTestCase {
+    @MainActor
+    func testSwitchingFittingLayoutsReusesDisplayListRules() throws {
+        for debug in [false, true] {
+            let content = VStack(spacing: 8) {
+                Color.red.frame(height: 40)
+                ViewThatFits(in: .vertical) {
+                    VStack(spacing: 0) {
+                        Color.blue.frame(height: 40)
+                    }
+                    VStack(spacing: 0) {
+                        ForEach([1], id: \.self) { _ in
+                            Color.green.frame(height: 15)
+                        }
+                    }
+                }
+            }
+            .environment(\._debugLayout, debug)
+            let controller = WindowController(
+                content: content,
+                scene: WindowKey(namespace: .app, sceneID: SceneID(Self.self))
+            )
+            let data = controller.viewGraph.data
+            var liveAfterWarmup: [Int: Int] = [:]
+            for tick in 0..<20 {
+                let height = 87 + tick % 2
+                let size = CGSize(width: 560, height: height)
+                controller.updateFrame(tick: UInt64(tick),
+                                       delta: 1.0 / 60,
+                                       date: controller.date.addingTimeInterval(1.0 / 60),
+                                       contentSize: size,
+                                       shouldDrawFrame: true) { _, _ in }
+                try data.withCurrent {
+                    let list = try XCTUnwrap(controller.viewGraph.rootDisplayList?.value)
+                    let selected: CGFloat = height == 87 ? 15 : 40
+                    XCTAssertEqual(list.items.map { $0.frame.height }, [40, selected])
+                    let borders = list.debugItems.compactMap { $0.record.bounds?.height }
+                    XCTAssertEqual(borders.isEmpty, !debug)
+                    if debug {
+                        XCTAssertTrue(borders.contains(selected))
+                        XCTAssertEqual(borders.last, 40 + 8 + selected)
+                        XCTAssertEqual(borders.contains(15), selected == 15)
+                    }
+                    // Compare the same selection after both candidates have
+                    // been built. The backing array may contain reusable slots.
+                    if tick >= 2 {
+                        let live = data.graph.slots.count - data.graph.freeList.count
+                        if let baseline = liveAfterWarmup[height] {
+                            XCTAssertEqual(live, baseline, "Tick \(tick), debug \(debug)")
+                        } else {
+                            liveAfterWarmup[height] = live
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     func testMountedBindingTracksLocationChangesWithoutReplacingItsLocation() {
         let graph = _AGGraph()
         _AGGraph.withCurrent(graph) {

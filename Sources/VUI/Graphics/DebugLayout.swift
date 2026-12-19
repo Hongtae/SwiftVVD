@@ -63,3 +63,27 @@ func appendDebugOverlay(
                    lineWidth: 1)
     }
 }
+
+extension PreferencesOutputs {
+    mutating func addDebugLayoutOverlay(_ category: DebugLayoutCategory,
+                                        inputs: _ViewInputs,
+                                        in graph: _AGGraph) {
+        guard inputs.preferences.keys.contains(DisplayList.Key.self) else { return }
+
+        // Publish a single display list in the producing subgraph. Reattaching
+        // these outputs should only change the target of the indirect attribute.
+        let content = reducedValue(for: DisplayList.Key.self, in: graph)
+        let environment = inputs.base.cachedEnvironment
+        let position = inputs.position
+        let size = inputs.size
+        let displayList: Attribute<DisplayList> = graph.makeRule {
+            var list = content?.value ?? DisplayList()
+            if environment.value.environment.value._debugLayout {
+                let frame = CGRect(origin: position.value, size: size.value.value)
+                appendDebugOverlay(to: &list, frame: frame, category: category)
+            }
+            return list
+        }
+        setValue(displayList.identifier, for: DisplayList.Key.self)
+    }
+}

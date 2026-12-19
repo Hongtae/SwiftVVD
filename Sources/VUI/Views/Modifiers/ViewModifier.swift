@@ -1282,23 +1282,8 @@ extension UnaryLayout where PlacementContextType == PlacementContext {
                 geometry._childLayoutComputer = childOutputs._layoutComputer
             }
         }
-        let cachedEnvAttr = inputs.base.cachedEnvironment
-        let positionAttr  = inputs.position
-        let sizeAttr      = inputs.size
-        let debugDLAttr: Attribute<DisplayList> = graph.makeRule {
-            let debugLayout = cachedEnvAttr.value.environment.value._debugLayout
-            var dl = DisplayList()
-            if debugLayout {
-                let pos  = positionAttr.value
-                let size = sizeAttr.value.value
-                appendDebugOverlay(to: &dl,
-                                   frame: CGRect(origin: pos, size: size),
-                                   category: .layoutModifier)
-            }
-            return dl
-        }
         var prefs = childOutputs.preferences
-        prefs.append(DisplayList.Key.self, node: debugDLAttr.identifier)
+        prefs.addDebugLayoutOverlay(.layoutModifier, inputs: inputs, in: graph)
         return _ViewOutputs(
             preferences: prefs,
             layoutComputer: inputs.requestsLayoutComputer
