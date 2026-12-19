@@ -3040,18 +3040,26 @@ final class ScrollViewSurfaceTests: XCTestCase {
 
             let nearest = inputs.base.nearestScrollableAxes
             let all = inputs.base.allScrollableAxes
+            let environment = inputs.base.cachedEnvironment.value.environment
 
             XCTAssertEqual(nearest.value, .vertical)
             XCTAssertEqual(all.value, [.horizontal, .vertical])
+            let index = Int(environment.identifier.rawValue)
+            let dependencies = graph.slots[index].node?.pointee.inputs.map(\.attribute) ?? []
+            XCTAssertTrue(dependencies.contains(modifierAttribute.identifier.rawValue))
             XCTAssertEqual(inputs.base.nearestScrollableAxes.identifier, nearest.identifier)
             XCTAssertEqual(inputs.base.allScrollableAxes.identifier, all.identifier)
 
-            var updatedModifier = modifierAttribute.value
-            updatedModifier.scrollableAxes = .horizontal
-            modifierAttribute.setValue(updatedModifier)
-
-            XCTAssertEqual(nearest.value, .horizontal)
-            XCTAssertEqual(all.value, .horizontal)
+            // Evaluating the environment between layout passes must not
+            // allocate another projection for the same modifier.
+            let initial = graph.slots.count - graph.freeList.count
+            for index in 0..<16 {
+                let axes: Axis.Set = index.isMultiple(of: 2) ? .horizontal : .vertical
+                modifierAttribute.setValue(EnvironmentAxesModifier(scrollableAxes: axes))
+                XCTAssertEqual(nearest.value, axes)
+                XCTAssertEqual(all.value, axes.union(.horizontal))
+            }
+            XCTAssertEqual(graph.slots.count - graph.freeList.count, initial)
         }
     }
 

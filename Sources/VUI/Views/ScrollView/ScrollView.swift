@@ -1644,7 +1644,7 @@ struct EnvironmentAxesModifier: ViewModifier, EnvironmentModifier {
         modifier: Attribute<Self>,
         environment: inout EnvironmentValues
     ) {
-        let axes = modifier.scrollableAxes.value
+        let axes = modifier.value.scrollableAxes
         environment.nearestScrollableAxes = axes
         environment.allScrollableAxes.formUnion(axes)
     }
