@@ -16,6 +16,14 @@ private struct UnaryBodyProbe: View, UnaryView {
     var body: EmptyView { EmptyView() }
 }
 
+private enum UnaryChildKey: PreferenceKey {
+    static var defaultValue: Int { 0 }
+
+    static func reduce(value: inout Int, nextValue: () -> Int) {
+        value = nextValue()
+    }
+}
+
 private struct UnaryStoredInput: GraphInput {
     static var defaultValue: Int { 0 }
 }
@@ -214,6 +222,69 @@ final class PrimitiveViewTests: XCTestCase {
                 ObjectIdentifier(body.body.viewType),
                 ObjectIdentifier(UnaryBodyProbe.self)
             )
+        }
+    }
+
+    func testViewListPlaceholderMaterializesOnceOnFirstOutputRead() throws {
+        let graph = _AGGraph()
+        try _AGGraph.withCurrent(graph) {
+            let parent = AGSubgraph()
+            try AGSubgraph.withCurrent(parent) {
+                var inputs = makeViewInputs(graph: graph)
+                inputs.requestsLayoutComputer = true
+                inputs.preferences.keys.add(UnaryChildKey.self)
+                let size = CGSize(width: 32, height: 16)
+                let layout = graph.makeInput(value: LayoutComputer.fixed(size))
+                let value = graph.makeInput(value: 7)
+                var calls = 0
+                let generator = BodyUnaryViewGenerator(body: { _ in
+                    calls += 1
+                    var result = _ViewOutputs(layoutComputer: OptionalAttribute(layout))
+                    result.preferences.append(UnaryChildKey.self, node: value.identifier)
+                    return result
+                }, viewType: UnaryBodyProbe.self)
+                let elements = UnaryElements(body: generator, baseInputs: inputs.base)
+                let item = _ViewList_View(elements: _ViewList_SubgraphElements(base: elements),
+                                          id: _ViewList_ID(),
+                                          index: 0,
+                                          count: 1,
+                                          contentSubgraph: nil)
+                let view = _GraphValue(_attribute: graph.makeInput(value: item))
+
+                // A fitting pass may discard a candidate before any output is read.
+                graph.withGraphUpdateCounterIfNeeded {
+                    let candidate = AGSubgraph()
+                    AGSubgraph.withCurrent(candidate) {
+                        _ = _ViewList_View._makeView(view: view, inputs: inputs)
+                    }
+                    candidate.invalidate()
+                }
+                XCTAssertEqual(calls, 0)
+
+                for layoutFirst in [true, false] {
+                    calls = 0
+                    let outputs = _ViewList_View._makeView(view: view, inputs: inputs)
+                    let computer = try XCTUnwrap(outputs._layoutComputer.attribute)
+                    let key = try XCTUnwrap(outputs.preferences.value(for: UnaryChildKey.self))
+                    let owner = try XCTUnwrap(computer.identifier.indirectDependency)
+                    XCTAssertEqual(key.indirectDependency, owner)
+                    XCTAssertNil(graph.indirectTarget(computer.identifier))
+                    XCTAssertNil(graph.indirectTarget(key))
+                    XCTAssertEqual(calls, 0)
+
+                    if layoutFirst {
+                        _ = computer.value
+                    } else {
+                        _ = Attribute<Int>(key).value
+                    }
+                    XCTAssertEqual(calls, 1)
+                    XCTAssertEqual(graph.indirectTarget(computer.identifier), layout.identifier)
+                    XCTAssertEqual(graph.indirectTarget(key), value.identifier)
+                    XCTAssertEqual(computer.value.sizeThatFits(.unspecified), size)
+                    XCTAssertEqual(Attribute<Int>(key).value, 7)
+                    XCTAssertEqual(calls, 1)
+                }
+            }
         }
     }
 

@@ -2648,10 +2648,9 @@ struct _ViewList_View {
                             placeholders: placeholders,
                             parentSubgraph: parentSubgraph)
         )
-        _ = graph.makeSideEffectRule {
-            _ = infoAttr.value
-            return ()
-        }
+        // A fitting pass may discard this child before any output is read.
+        // Let the first consumer materialize it through the shared dependency.
+        placeholders.setIndirectDependency(infoAttr.identifier)
         return placeholders
     }
 }

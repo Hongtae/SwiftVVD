@@ -4,6 +4,57 @@ import XCTest
 
 final class MenuResponderLayoutTests: XCTestCase {
     @MainActor
+    func testViewThatFitsDrawsFirstFrameAndSwitchesMenuPickerAtFitBoundary() throws {
+        let content = VStack(spacing: 8) {
+            Color.red.frame(height: 40)
+            ViewThatFits(in: .vertical) {
+                Color.blue.frame(height: 40)
+                Picker("Fallback", selection: Binding.constant(1)) {
+                    Text("One").tag(1)
+                }
+                .pickerStyle(.menu)
+            }
+        }
+        let controller = WindowController(
+            content: content,
+            scene: WindowKey(namespace: .app, sceneID: SceneID(Self.self))
+        )
+        var tick: UInt64 = 0
+        func check(height: CGFloat, showsPicker: Bool) throws {
+            var draws = 0
+            // The window requests a draw at launch and on every surface resize.
+            controller.updateFrame(tick: tick,
+                                   delta: 1.0 / 60,
+                                   date: controller.date.addingTimeInterval(1.0 / 60),
+                                   contentSize: CGSize(width: 560, height: height),
+                                   shouldDrawFrame: true) { request, _ in
+                if case .drawing = request { draws += 1 }
+            }
+            tick += 1
+            XCTAssertEqual(draws, 1, "Height \(height)")
+            let list = try controller.viewGraph.data.withCurrent {
+                try XCTUnwrap(controller.viewGraph.rootDisplayList?.value)
+            }
+            let blocks = list.items.filter { $0.frame.size == CGSize(width: 560, height: 40) }
+            XCTAssertEqual(blocks.count, showsPicker ? 1 : 2, "Height \(height)")
+            let root = try XCTUnwrap(controller.viewGraph.responderNode as? MultiViewResponder)
+            let menus = responderTree(root).compactMap { $0 as? MenuControlResponder }
+            XCTAssertEqual(menus.count, showsPicker ? 1 : 0, "Height \(height)")
+            if let menu = menus.first {
+                let center = menuControlPoint(menu, localX: menu.helper.size.width / 2)
+                XCTAssertTrue(root.respondersContaining(point: center).contains { $0 === menu })
+            }
+        }
+
+        // The stack reserves 40 points for its sibling and 8 for spacing.
+        try check(height: 620, showsPicker: false)
+        try check(height: 87, showsPicker: true)
+        try check(height: 88, showsPicker: false)
+        try check(height: 87, showsPicker: true)
+        try check(height: 620, showsPicker: false)
+    }
+
+    @MainActor
     func testConditionalPrimaryActionMenuBuildsWithoutParentLayoutCycle() throws {
         let controller = WindowController(
             content: ConditionalPrimaryActionMenuRoot(),
