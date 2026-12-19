@@ -55,9 +55,11 @@ public struct SpatialEventCollection: Collection, Equatable, ~Sendable {
         public var selectionRay: Spatial.Ray3D?
         #endif
         public var chirality: Chirality?
+        let details: Details?
 
         init(id: EventID, touch: TouchEvent) {
             self.id = ID(value: id.serial)
+            details = touch.details
             timestamp = touch.timestamp.seconds
             location = touch.location
             modifierKeys = touch.modifiers
@@ -145,6 +147,7 @@ public struct SpatialEventGesture: Gesture, PubliclyPrimitiveGesture, ~Sendable 
 
     public let coordinateSpace: CoordinateSpace
     private var _action: ((Value) -> Void)?
+    var eventMask: SpatialEventMask = .contacts
 
     public init(coordinateSpace: any CoordinateSpaceProtocol = .local) {
         self.coordinateSpace = coordinateSpace.coordinateSpace
@@ -165,7 +168,7 @@ public struct SpatialEventGesture: Gesture, PubliclyPrimitiveGesture, ~Sendable 
     >
 
     var internalBody: InternalBody {
-        MultiEventListener<TouchEvent>(allowsFailure: false)
+        MultiEventListener<TouchEvent>(allowsFailure: false, eventMask: eventMask)
             .coordinateSpace(coordinateSpace)
             .dependency(.pausedUntilFailed)
             .modifier(MapGesture { phase in
@@ -184,6 +187,9 @@ public struct SpatialEventGesture: Gesture, PubliclyPrimitiveGesture, ~Sendable 
         gesture: _GraphValue<Self>,
         inputs: _GestureInputs
     ) -> _GestureOutputs<Value> {
-        makeGesture(gesture: gesture, inputs: inputs)
+        var outputs = makeGesture(gesture: gesture, inputs: inputs)
+        outputs.preferences.setValue(gesture[\.eventMask]._attribute.identifier,
+                                     for: SpatialEventMask.Key.self)
+        return outputs
     }
 }

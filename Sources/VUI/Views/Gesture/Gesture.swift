@@ -320,6 +320,7 @@ struct MouseEvent: EventType,
     var modifiers: EventModifiers
     // Preserves backend click granularity for controls that own text selection.
     var clickCount: Int = 0
+    var pointer: SpatialEventCollection.Event.PointerInfo?
 
     var radius: CGFloat { 0.0 }
     var kind: SpatialEvent.Kind? { .mouse }
@@ -348,6 +349,8 @@ struct HoverEvent: EventType, HitTestableEventType, NonGestureEventType, Equatab
     var phase: EventPhase
     var binding: EventBinding?
     var globalLocation: CGPoint
+    var pointer: SpatialEventCollection.Event.PointerInfo?
+    var modifiers: EventModifiers = []
 
     var hitTestLocation: CGPoint { globalLocation }
     var hitTestRadius: CGFloat { 0.0 }

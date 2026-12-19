@@ -237,6 +237,10 @@ struct HoverEventDispatcher: ForwardedEventDispatcher {
             let oldBinding = bindings[eventID]
             let oldObserverBinding = observerBindings[eventID]
             if hoverEvent.phase.isTerminal {
+                if let pointer = hoverEvent.pointer,
+                   let host = manager.host as? WindowController {
+                    host.spatialPointers.endHover(deviceID: pointer.deviceID, at: hoverEvent.timestamp)
+                }
                 if let oldBinding {
                     dispatchHoverCallbacks(
                         oldResponder: oldBinding.responder,
@@ -262,6 +266,10 @@ struct HoverEventDispatcher: ForwardedEventDispatcher {
             }
 
             let boundResponder = rootResponder.bindEvent(hoverEvent)
+            if let pointer = hoverEvent.pointer,
+               let host = manager.host as? WindowController {
+                host.spatialPointers.hover(hoverEvent, pointer: pointer, over: boundResponder)
+            }
             let newResponder = boundResponder?
                 .firstAncestor(ofType: HoverResponder.self)
 

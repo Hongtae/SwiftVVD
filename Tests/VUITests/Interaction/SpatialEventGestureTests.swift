@@ -147,6 +147,269 @@ final class SpatialEventGestureTests: XCTestCase {
     }
 }
 
+final class SpatialPointerTests: XCTestCase {
+    @MainActor
+    func testPointerSnapshotsKeepInitiatingButtons() throws {
+        let host = SpatialEventHost()
+        for button in [0, 1, 2, 3, 4, 5, 6, 7, 12] {
+            host.clear()
+            host.send(.buttonDown, button: button, clicks: 2)
+            let down = try XCTUnwrap(host.changes.last?.first)
+            let info = try XCTUnwrap(down.pointer)
+            XCTAssertEqual(info.buttonNumber, button)
+            XCTAssertEqual(info.clickCount, 2)
+            XCTAssertEqual(info.pressedButtonNumbers, [button])
+            XCTAssertNil(down.scroll)
+            XCTAssertNil(down.touch)
+            host.send(.move, at: CGPoint(x: 170, y: 99), delta: CGPoint(x: 40, y: 4))
+            let move = try XCTUnwrap(host.changes.last?[down.id]?.pointer)
+            XCTAssertEqual(move.delta, CGPoint(x: 40, y: 4))
+            XCTAssertEqual(move.button, info.button)
+            host.send(.buttonUp, button: button)
+            let up = try XCTUnwrap(host.endings.last?[down.id]?.pointer)
+            XCTAssertEqual(up.buttonNumber, button)
+            XCTAssertEqual(up.pressedButtons, [])
+            XCTAssertEqual(down.pointer?.pressedButtonNumbers, [button])
+            switch button {
+            case 0: XCTAssertEqual(info.button, .primary)
+            case 1: XCTAssertEqual(info.button, .secondary)
+            case 2: XCTAssertEqual(info.button, .middle)
+            #if os(Windows)
+            case 3: XCTAssertEqual(info.button, .back)
+            case 4: XCTAssertEqual(info.button, .forward)
+            #elseif os(Linux)
+            case 5: XCTAssertEqual(info.button, .forward)
+            case 6: XCTAssertEqual(info.button, .back)
+            #endif
+            default: XCTAssertEqual(info.button, .other(button))
+            }
+        }
+    }
+
+    @MainActor
+    func testPressedButtonsBelongToOneDevice() throws {
+        let host = SpatialEventHost()
+        host.send(.buttonDown, id: 8, button: 1)
+        host.send(.buttonDown, id: 9, button: 1)
+        host.send(.buttonDown, id: 8, button: 2)
+        let pair = try XCTUnwrap(host.changes.last)
+        let middle = try XCTUnwrap(pair.first { $0.pointer?.button == .middle })
+        XCTAssertEqual(middle.pointer?.pressedButtons, [.secondary, .middle])
+        let other = try XCTUnwrap(pair.first { $0.pointer?.deviceID == 9 })
+        XCTAssertEqual(other.pointer?.pressedButtons, [.secondary])
+        host.send(.cancelled, id: 8, button: 2)
+        let cancel = try XCTUnwrap(host.changes.last?[middle.id])
+        XCTAssertEqual(cancel.pointer?.pressedButtons, [.secondary])
+        XCTAssertEqual(cancel.phase, .cancelled)
+        host.send(.buttonUp, id: 9, button: 1)
+        host.send(.move, id: 8)
+        XCTAssertEqual(host.changes.last?.first?.pointer?.button, .secondary)
+        host.send(.buttonUp, id: 8, button: 1)
+        XCTAssertEqual(host.endings.last?.first?.pointer?.pressedButtons, [])
+        XCTAssertEqual(middle.pointer?.pressedButtons, [.secondary, .middle])
+    }
+
+    @MainActor
+    func testTouchMetadataIsNotAMouseButton() throws {
+        let host = SpatialEventHost()
+        host.send(.buttonDown, device: .touch, id: 8)
+        let contact = try XCTUnwrap(host.changes.first?.first)
+        XCTAssertNil(contact.pointer)
+        XCTAssertNil(contact.scroll)
+        XCTAssertEqual(contact.touch?.deviceID, 8)
+        XCTAssertEqual(contact.touch?.pressure, 2)
+        XCTAssertEqual(contact.touch?.maximumPossiblePressure, 4)
+        XCTAssertEqual(contact.touch?.majorRadius, 3)
+        XCTAssertEqual(contact.touch?.majorRadiusTolerance, 1)
+        host.send(.buttonUp, device: .touch, id: 8)
+    }
+
+    @MainActor
+    func testHoverLifetimeIsIndependentOfContact() throws {
+        let host = SpatialEventHost(SpatialEventGesture(including: .all))
+        let key = ViewResponder.hitTestKey
+        host.send(.move, modifiers: [.shift])
+        XCTAssertEqual(ViewResponder.hitTestKey, key &+ 1)
+        let hover = try XCTUnwrap(host.changes.last?.first)
+        XCTAssertEqual(hover.location, CGPoint(x: 20, y: 25))
+        XCTAssertEqual(hover.modifierKeys, .shift)
+        XCTAssertNotNil(hover.pointer)
+        XCTAssertNil(hover.pointer?.button)
+        XCTAssertNil(hover.scroll)
+        host.send(.move, at: CGPoint(x: 141, y: 101))
+        XCTAssertEqual(host.changes.last?[hover.id]?.location, CGPoint(x: 31, y: 31))
+        host.send(.buttonDown, button: 1)
+        XCTAssertEqual(host.endings.last?[hover.id]?.phase, .ended)
+        let press = try XCTUnwrap(host.changes.last?.first)
+        XCTAssertEqual(press.pointer?.button, .secondary)
+        XCTAssertNotEqual(press.id, hover.id)
+        let count = host.changes.count
+        host.send(.move)
+        XCTAssertEqual(host.changes.count, count + 1)
+        host.send(.buttonUp, button: 1)
+        XCTAssertEqual(host.endings.last?[press.id]?.phase, .ended)
+        let resumed = try XCTUnwrap(host.changes.last?.first)
+        XCTAssertNotEqual(resumed.id, hover.id)
+        XCTAssertNil(resumed.pointer?.button)
+        host.send(.move, at: CGPoint(x: 412, y: 137))
+        XCTAssertEqual(host.endings.last?[resumed.id]?.phase, .ended)
+        XCTAssertEqual(host.endings.count, 3)
+    }
+
+    @MainActor
+    func testDiscreteWheelAppliesEachDeltaOnce() throws {
+        let host = SpatialEventHost(SpatialEventGesture(including: .scroll))
+        host.send(.move)
+        host.send(.buttonDown, button: 2)
+        host.send(.buttonUp, button: 2)
+        host.send(.wheel, at: CGPoint(x: 419, y: 121))
+        XCTAssertTrue(host.changes.isEmpty)
+        XCTAssertTrue(host.endings.isEmpty)
+        host.send(.wheel, button: 2, modifiers: [.option], delta: CGPoint(x: 2, y: 10))
+        let start = try XCTUnwrap(host.changes.first?.first)
+        let end = try XCTUnwrap(host.endings.first?[start.id])
+        XCTAssertNil(start.pointer?.button)
+        XCTAssertEqual(start.pointer?.delta, .zero)
+        XCTAssertEqual(start.modifierKeys, .option)
+        XCTAssertEqual(start.scroll?.delta, CGPoint(x: 2, y: 10))
+        XCTAssertEqual(end.scroll?.delta, .zero)
+        XCTAssertEqual(end.phase, .ended)
+        XCTAssertEqual(host.changes.count, 1)
+        XCTAssertEqual(host.endings.count, 1)
+    }
+
+    @MainActor
+    func testContinuousWheelCapturesThroughMomentumAndCancellation() throws {
+        let host = SpatialEventHost(SpatialEventGesture(coordinateSpace: .global, including: .scroll))
+        host.send(.wheel, data: ScrollEventData(phase: .mayBegin))
+        XCTAssertTrue(host.changes.isEmpty)
+        host.send(.wheel, data: ScrollEventData(phase: .began, source: .finger, isPrecise: true))
+        let start = try XCTUnwrap(host.changes.first?.first)
+        XCTAssertEqual(start.scroll?.source, .finger)
+        XCTAssertEqual(start.scroll?.isPrecise, true)
+        let outside = CGPoint(x: 350, y: 185)
+        host.send(.wheel, at: outside, data: ScrollEventData(phase: .ended,
+                                                            nativeMomentumPhase: .began))
+        let handoff = try XCTUnwrap(host.changes.last?[start.id])
+        XCTAssertEqual(handoff.location, outside)
+        XCTAssertEqual(handoff.scroll?.phase, .ended)
+        XCTAssertEqual(handoff.scroll?.momentumPhase, .began)
+        XCTAssertEqual(handoff.scroll?.delta.y, 10)
+        XCTAssertEqual(host.changes.count, 2)
+        host.send(.wheel, at: outside, delta: .zero, data: ScrollEventData(nativeMomentumPhase: .ended))
+        XCTAssertEqual(host.endings.first?[start.id]?.phase, .ended)
+        host.send(.wheel, data: ScrollEventData(phase: .began))
+        host.send(.wheel, data: ScrollEventData(phase: .cancelled))
+        XCTAssertEqual(host.endings.last?.first?.phase, .cancelled)
+        XCTAssertEqual(host.endings.count, 2)
+    }
+
+    @MainActor
+    func testDiscreteScrollDuringDragKeepsOnlyCurrentContacts() throws {
+        let host = SpatialEventHost(SpatialEventGesture(including: [.contacts, .scroll]))
+        host.send(.buttonDown, button: 1)
+        let drag = try XCTUnwrap(host.changes.first?.first)
+        for _ in 0..<12 {
+            host.send(.wheel)
+            let active = try XCTUnwrap(host.changes.dropLast().last)
+            XCTAssertEqual(active.count, 2)
+            XCTAssertEqual(active[drag.id]?.timestamp, drag.timestamp)
+            let wheel = try XCTUnwrap(active.first { $0.scroll != nil })
+            XCTAssertEqual(wheel.pointer?.pressedButtons, [.secondary])
+            XCTAssertEqual(wheel.scroll?.delta.y, 10)
+            XCTAssertEqual(host.changes.last?[wheel.id]?.phase, .ended)
+            XCTAssertEqual(host.changes.last?[wheel.id]?.scroll?.delta, .zero)
+        }
+        host.send(.move)
+        XCTAssertEqual(host.changes.last?.count, 1)
+        XCTAssertEqual(host.changes.last?.first?.id, drag.id)
+        host.controller.resetGestureHandlers()
+        XCTAssertEqual(host.endings.first?[drag.id]?.phase, .cancelled)
+        host.send(.buttonUp, button: 1)
+        XCTAssertEqual(host.endings.count, 1)
+    }
+
+    @MainActor
+    func testWheelSubscriptionOnlyCapturesTheHitBranch() throws {
+        let point = CGPoint(x: 210, y: 120)
+        for mask: SpatialEventMask in [.contacts, .hover, .scroll, .all] {
+            let host = SpatialEventHost { log in
+                ScrollView(.vertical) {
+                    Color.blue
+                        .frame(width: 160, height: 500)
+                        .contentShape(Rectangle())
+                        .gesture(SpatialEventGesture(including: mask)
+                            .onChanged { log.changes.append($0) })
+                }
+                .frame(width: 200, height: 160)
+            }
+            let binding = try XCTUnwrap(host.controller.gestureEnvironment.eventBinding(
+                at: point,
+                accepting: SystemWheelEvent.self
+            ))
+            let parent = try XCTUnwrap(binding.responder as? HostingScrollViewResponder)
+            host.send(.wheel, at: point, delta: CGPoint(x: 0, y: -40))
+            host.update()
+            let scroll = try XCTUnwrap(parent.hostContainer?.scrollView)
+            let offset = try XCTUnwrap(scroll.pendingContext).contentOffset.y
+            let captured = mask.contains(.scroll)
+            XCTAssertEqual(offset, captured ? 0 : 40, accuracy: 0.001)
+            XCTAssertEqual(host.changes.count, captured ? 1 : 0)
+        }
+        let covered = SpatialEventHost { log in
+            ZStack {
+                Color.blue.gesture(SpatialEventGesture(including: .all)
+                    .onChanged { log.changes.append($0) })
+                Color.red.gesture(TapGesture())
+            }
+        }
+        covered.send(.move, at: point)
+        covered.send(.wheel, at: point)
+        XCTAssertTrue(covered.changes.isEmpty)
+    }
+
+    @MainActor
+    func testHoverRemovalAndResetReleaseTheirBindings() throws {
+        let host = SpatialEventHost { log in RemovingHoverSurface(log: log) }
+        host.send(.move)
+        XCTAssertEqual(host.changes.count, 1)
+        host.update()
+        host.send(.move)
+        host.send(.exited)
+        XCTAssertEqual(host.changes.count, 1)
+        let other = SpatialEventHost(SpatialEventGesture(including: .all))
+        other.send(.move)
+        let hover = try XCTUnwrap(other.changes.last?.first)
+        other.controller.resetGestureHandlers()
+        XCTAssertEqual(other.endings.first?[hover.id]?.phase, .cancelled)
+        other.send(.wheel, data: ScrollEventData(phase: .began))
+        let wheel = try XCTUnwrap(other.changes.last?.first)
+        other.controller.resetGestureHandlers()
+        XCTAssertEqual(other.endings.last?[wheel.id]?.phase, .cancelled)
+        XCTAssertEqual(other.endings.last?[wheel.id]?.scroll?.delta, .zero)
+        other.send(.wheel, data: ScrollEventData(phase: .ended))
+        XCTAssertEqual(other.endings.count, 2)
+    }
+}
+
+private struct RemovingHoverSurface: View {
+    @State private var visible = true
+    let log: SpatialEventLog
+
+    var body: some View {
+        if visible {
+            Color.blue
+                .contentShape(Rectangle())
+                .gesture(SpatialEventGesture(including: .hover).onChanged {
+                    log.changes.append($0)
+                    visible = false
+                })
+        } else {
+            Color.red
+        }
+    }
+}
+
 private final class SpatialEventLog: @unchecked Sendable {
     var changes: [SpatialEventCollection] = []
     var endings: [SpatialEventCollection] = []
@@ -177,13 +440,21 @@ private final class SpatialEventHost {
     var changes: [SpatialEventCollection] { log.changes }
     var endings: [SpatialEventCollection] { log.endings }
 
-    init(_ gesture: SpatialEventGesture = SpatialEventGesture()) {
-        controller = WindowController(content: SpatialEventRoot(gesture: gesture, log: log),
+    convenience init(_ gesture: SpatialEventGesture = SpatialEventGesture()) {
+        self.init { SpatialEventRoot(gesture: gesture, log: $0) }
+    }
+
+    init<Content: View>(_ makeContent: (SpatialEventLog) -> Content) {
+        controller = WindowController(content: makeContent(log),
                                       scene: WindowKey(namespace: .app,
-                                                       sceneID: SceneID(SpatialEventRoot.self)))
+                                                       sceneID: SceneID(Content.self)))
+        update()
+    }
+
+    func update() {
         var redraw = false
-        controller.updateView(tick: 0,
-                              delta: 0,
+        controller.updateView(tick: UInt64(tick),
+                              delta: tick == 0 ? 0 : 1 / 60,
                               date: controller.date,
                               contentSize: CGSize(width: 420, height: 240),
                               redraw: &redraw) { _, _ in }
@@ -200,18 +471,27 @@ private final class SpatialEventHost {
         id: Int = 0,
         button: Int = 0,
         at point: CGPoint = CGPoint(x: 130, y: 95),
-        modifiers: KeyboardModifierFlags = []
+        modifiers: KeyboardModifierFlags = [],
+        clicks: Int = 0,
+        delta: CGPoint = CGPoint(x: 0, y: 10),
+        data: ScrollEventData? = nil
     ) {
         tick += 1
         let event = VVD.MouseEvent(type: type,
                                    device: device,
                                    deviceID: id,
                                    buttonID: button,
+                                   clickCount: clicks,
                                    modifiers: modifiers,
                                    location: point,
-                                   delta: CGPoint(x: 0, y: 10),
+                                   delta: delta,
                                    tilt: CGPoint(x: 0.75, y: 0.5),
-                                   timestamp: tick)
+                                   pressure: 2,
+                                   timestamp: tick,
+                                   scrollData: data,
+                                   touchData: TouchEventData(majorRadius: 3,
+                                                             majorRadiusTolerance: 1,
+                                                             maximumPossiblePressure: 4))
         controller.onMouseEvent(event: event, at: Time(seconds: tick))
     }
 }

@@ -795,13 +795,15 @@ final class ModalWindowController: WindowController, @unchecked Sendable {
     override func handleMouseHover(at location: CGPoint,
                                    deviceID: Int,
                                    isTopMost: Bool,
-                                   at time: Time) -> Bool {
+                                   at time: Time,
+                                   sample: PlatformMouseEvent? = nil) -> Bool {
         presentationContext.prepareForInput(controller: self)
         if presentationContext.isAnimating { return true }
         return super.handleMouseHover(at: location,
                                       deviceID: deviceID,
                                       isTopMost: isTopMost,
-                                      at: time)
+                                      at: time,
+                                      sample: sample)
     }
 
     override func presentationPointInParent(forLocalPoint point: CGPoint) -> CGPoint {

@@ -253,7 +253,11 @@ class EventBindingManager {
                 binding = existingBinding
             } else {
                 let responder: ResponderNode?
-                if event.isFocusEvent,
+                if event is SpatialPointerEvent, event.binding?.responder === rootNode {
+                    // The window has already hit-tested this sample and
+                    // selected this graph's subscription on the hit branch.
+                    responder = rootNode
+                } else if event.isFocusEvent,
                    let focusedResponder = host.focusedResponder {
                     responder = focusedResponder.bindEvent(event)
                 } else {
@@ -632,6 +636,7 @@ class GestureGraph: GraphHost, EventGraphHost, CustomStringConvertible,
     var _gestureResetSeed: Attribute<UInt32>
     var _rootPhase: OptionalAttribute<GesturePhase<Void>>
     var _gestureCategoryAttr: OptionalAttribute<GestureCategory>
+    var _spatialEventMaskAttr = OptionalAttribute<SpatialEventMask>()
     var _gestureLabelAttr: OptionalAttribute<String?>
     var _isCancellableAttr: OptionalAttribute<Bool>
     var _requiredTapCountAttr: OptionalAttribute<Int?>
@@ -753,6 +758,7 @@ class GestureGraph: GraphHost, EventGraphHost, CustomStringConvertible,
         )
         inputs.options = .gestureGraph
         inputs.preferences.add(GestureCategory.Key.self)
+        inputs.preferences.add(SpatialEventMask.Key.self)
         inputs.preferences.add(ScrollViewDragAutoScrollKey.self)
         inputs.preferences.add(GestureLabelKey.self)
         inputs.preferences.add(IsCancellableGestureKey.self)
@@ -770,6 +776,7 @@ class GestureGraph: GraphHost, EventGraphHost, CustomStringConvertible,
         }
         _rootPhase = OptionalAttribute(outputs.phase)
         _gestureCategoryAttr = preferenceAttribute(GestureCategory.Key.self)
+        _spatialEventMaskAttr = preferenceAttribute(SpatialEventMask.Key.self)
         _gestureLabelAttr = preferenceAttribute(GestureLabelKey.self)
         _isCancellableAttr = preferenceAttribute(IsCancellableGestureKey.self)
         _requiredTapCountAttr = preferenceAttribute(RequiredTapCountKey.self)
@@ -818,6 +825,13 @@ class GestureGraph: GraphHost, EventGraphHost, CustomStringConvertible,
         data.withCurrent {
             instantiateIfNeeded()
             return _gestureCategoryAttr.attribute?.value
+        }
+    }
+
+    func spatialEventMask() -> SpatialEventMask {
+        data.withCurrent {
+            instantiateIfNeeded()
+            return _spatialEventMaskAttr.attribute?.value ?? []
         }
     }
 

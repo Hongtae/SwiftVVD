@@ -215,6 +215,7 @@ class WindowController: WindowDelegate,
     }
 
     private var pointerContacts: [PointerKey: PointerContact] = [:]
+    private(set) lazy var spatialPointers = SpatialPointerRouter(host: self)
     private var _scrollEventID: EventID?
     private var _scrollTranslation: CGSize = .zero
     private var _wheelScrollEventID: EventID?
@@ -232,7 +233,7 @@ class WindowController: WindowDelegate,
     private var _hostForwardedEventIDs: Set<EventID> = []
     private var _lastHoverRefresh: (location: CGPoint, deviceID: Int, isTopMost: Bool)?
 
-    private func nextEventSerial() -> Int {
+    func nextEventSerial() -> Int {
         _nextEventSerial.wrappingAdd(1, ordering: .relaxed).oldValue
     }
 
@@ -300,6 +301,14 @@ class WindowController: WindowDelegate,
         }
     }
 
+    func pressedButtons(device: MouseEventDevice, id: Int) -> Set<Int> {
+        var buttons = Set<Int>()
+        for key in pointerContacts.keys where key.device == device && key.deviceID == id {
+            buttons.insert(key.buttonID)
+        }
+        return buttons
+    }
+
     private func pointerEvent(
         from event: PlatformMouseEvent,
         phase: EventPhase,
@@ -323,7 +332,12 @@ class WindowController: WindowDelegate,
                 modifiers: EventModifiers(platformFlags: event.modifiers),
                 altitude: Angle(radians: Double(event.tilt.y)),
                 azimuth: Angle(radians: Double(event.tilt.x)),
-                touchType: event.device == .stylus ? .pencil : .direct
+                touchType: event.device == .stylus ? .pencil : .direct,
+                details: .touch(.init(deviceID: event.deviceID,
+                                      pressure: event.pressure,
+                                      maximumPossiblePressure: touchData?.maximumPossiblePressure ?? 1,
+                                      majorRadius: touchData?.majorRadius ?? 0,
+                                      majorRadiusTolerance: touchData?.majorRadiusTolerance ?? 0))
             )
         }
         return MouseEvent(
@@ -334,7 +348,12 @@ class WindowController: WindowDelegate,
             location: event.location,
             globalLocation: event.location,
             modifiers: EventModifiers(platformFlags: event.modifiers),
-            clickCount: event.clickCount
+            clickCount: event.clickCount,
+            pointer: .init(deviceID: event.deviceID,
+                           buttonNumber: event.buttonID,
+                           pressedButtonNumbers: pressedButtons(device: event.device, id: event.deviceID),
+                           delta: phase == .active ? event.delta : .zero,
+                           clickCount: phase == .failed ? 0 : event.clickCount)
         )
     }
 
@@ -2034,7 +2053,8 @@ class WindowController: WindowDelegate,
                     at: event.location,
                     deviceID: event.deviceID,
                     isTopMost: event.type == .entered,
-                    at: eventTime
+                    at: eventTime,
+                    sample: event
                 )
             }
 
@@ -2056,14 +2076,16 @@ class WindowController: WindowDelegate,
                         at: event.location,
                         deviceID: event.deviceID,
                         isTopMost: true,
-                        at: eventTime
+                        at: eventTime,
+                        sample: event
                     )
                 } else if event.type == .cancelled && !hasActivePointerGesture {
                     self.handleMouseHover(
                         at: event.location,
                         deviceID: event.deviceID,
                         isTopMost: false,
-                        at: eventTime
+                        at: eventTime,
+                        sample: event
                     )
                 }
             }
@@ -2197,6 +2219,9 @@ class WindowController: WindowDelegate,
         switch event.type {
         case .buttonDown:
             guard pointerContacts[key] == nil else { return false }
+            if event.device != .touch {
+                spatialPointers.endHover(deviceID: event.deviceID, at: time)
+            }
             let isTouch = event.device == .touch ||
                 (event.device == .stylus && event.buttonID == 0)
             let id = EventID(type: isTouch ? TouchEvent.self : MouseEvent.self,
@@ -2416,6 +2441,9 @@ class WindowController: WindowDelegate,
                 return true
             }
         }
+        if spatialPointers.scroll(at: location, delta: delta, sample: nil, time: time) {
+            return true
+        }
         return dispatchDiscreteWheel(at: location, delta: delta, time: time)
     }
 
@@ -2434,6 +2462,12 @@ class WindowController: WindowDelegate,
             }
         }
 
+        if spatialPointers.scroll(at: event.location,
+                                  delta: event.delta,
+                                  sample: event,
+                                  time: time) {
+            return true
+        }
         guard let scrollData = event.scrollData else {
             return dispatchDiscreteWheel(
                 at: event.location,
@@ -2742,7 +2776,8 @@ class WindowController: WindowDelegate,
     func handleMouseHover(at location: CGPoint,
                           deviceID: Int,
                           isTopMost: Bool,
-                          at time: Time) -> Bool {
+                          at time: Time,
+                          sample: PlatformMouseEvent? = nil) -> Bool {
         _lastHoverRefresh = (location: location, deviceID: deviceID, isTopMost: isTopMost)
         var topMost = isTopMost
         self.presentationChildren.withLock({ $0.reversed() }).forEach { entry in
@@ -2763,7 +2798,8 @@ class WindowController: WindowDelegate,
                     at: loc,
                     deviceID: deviceID,
                     isTopMost: childOwnsTopMost,
-                    at: time
+                    at: time,
+                    sample: sample
                 )
                 if childOwnsTopMost {
                     topMost = false
@@ -2777,10 +2813,19 @@ class WindowController: WindowDelegate,
                 at: time
             )
         }
+        let pointer = SpatialEventCollection.Event.PointerInfo(
+            deviceID: deviceID,
+            buttonNumber: nil,
+            pressedButtonNumbers: pressedButtons(device: sample?.device ?? .genericMouse, id: deviceID),
+            delta: sample?.delta ?? .zero,
+            clickCount: 0
+        )
         if sendHoverEvent(at: location,
                           deviceID: deviceID,
                           isTopMost: topMost,
-                          at: time) {
+                          at: time,
+                          pointer: pointer,
+                          modifiers: EventModifiers(platformFlags: sample?.modifiers ?? [])) {
             topMost = false
         }
         return isTopMost != topMost
@@ -2817,7 +2862,9 @@ class WindowController: WindowDelegate,
     private func sendHoverEvent(at location: CGPoint,
                                 deviceID: Int,
                                 isTopMost: Bool,
-                                at time: Time) -> Bool {
+                                at time: Time,
+                                pointer: SpatialEventCollection.Event.PointerInfo? = nil,
+                                modifiers: EventModifiers = []) -> Bool {
         let eventID: EventID
         let phase: EventPhase
         if isTopMost {
@@ -2840,7 +2887,9 @@ class WindowController: WindowDelegate,
             timestamp: time,
             phase: phase,
             binding: nil,
-            globalLocation: location
+            globalLocation: location,
+            pointer: pointer,
+            modifiers: modifiers
         )
         let consumed = sendHostEvents(
             [eventID: hoverEvent],
@@ -2862,6 +2911,7 @@ class WindowController: WindowDelegate,
         // A late platform release must not terminate the next interaction.
         let contacts = pointerContacts
         pointerContacts.removeAll()
+        spatialPointers.reset(at: currentTimestamp)
         for contact in contacts.values {
             _ = sendPointer(contact, phase: .failed, at: currentTimestamp)
         }

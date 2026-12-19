@@ -359,6 +359,26 @@ final class WindowGestureEnvironment {
         return EventBinding(responder: responder)
     }
 
+    func spatialBinding(for sample: SpatialPointerEvent) -> EventBinding? {
+        Update.ensure {
+            spatialBinding(from: rootResponder?.bindEvent(sample), including: sample.mask)
+        }
+    }
+
+    func spatialBinding(from hit: ResponderNode?, including mask: SpatialEventMask) -> EventBinding? {
+        guard let hit else { return nil }
+        // Only the innermost subscriber on the selected branch receives
+        // the stream. A sibling behind the hit view must not capture it.
+        for case let target as any AnyGestureResponder in hit.sequence {
+            if target.mask.contains(.gesture),
+               target.viewSubgraph.isValid,
+               target.gestureGraph.spatialEventMask().contains(mask) {
+                return EventBinding(responder: target)
+            }
+        }
+        return nil
+    }
+
     @discardableResult
     func send(
         _ events: [EventID: any EventType],
@@ -449,6 +469,7 @@ final class WindowGestureEnvironment {
         let eventSerials = Set(events.keys.map(\.serial))
         let candidates = gestureCandidates(for: events)
         let activeCandidates = candidates.filter { responder in
+            guard responder.viewSubgraph.isValid else { return false }
             let identifier = ObjectIdentifier(responder as AnyObject)
             return !eventSerials.contains { serial in
                 cancelledGestureResponders[serial]?.contains(identifier) == true
@@ -825,6 +846,10 @@ final class WindowGestureEnvironment {
     private func initialGestureCandidates(
         for events: [EventID: any EventType]
     ) -> [any AnyGestureResponder] {
+        if let sample = events.values.first as? SpatialPointerEvent,
+           let target = sample.binding?.responder as? any AnyGestureResponder {
+            return [target]
+        }
         if events.contains(where: { eventID, event in
             hasExclusiveEventConsumer(for: eventID, event: event)
         }) {

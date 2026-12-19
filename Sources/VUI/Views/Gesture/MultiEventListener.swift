@@ -12,6 +12,7 @@ struct MultiEventListener<E: EventType>: Gesture, PrimitiveGesture {
     typealias Body = Never
 
     var allowsFailure: Bool
+    var eventMask: SpatialEventMask = .contacts
 
     static func _makeGesture(
         gesture: _GraphValue<Self>,
@@ -58,9 +59,17 @@ struct MultiEventListenerPhase<E: EventType>: StatefulRule, ResettableGestureRul
 
     mutating func updateValue() {
         guard resetIfNeeded() else { return }
+        let listener = _listener.value
+        let sources = _events.value
+        // A long drag can span many short wheel streams. Once a terminal
+        // ID leaves the input batch, release its snapshot and binding.
+        for id in endedEventIDs where sources[id] == nil {
+            latestEvents.removeValue(forKey: id)
+            endedEventIDs.remove(id)
+        }
         var changed = false
-        for (id, source) in _events.value {
-            guard let event = convert(source) else { continue }
+        for (id, source) in sources {
+            guard let event = convert(source, including: listener.eventMask) else { continue }
             if let previous = latestEvents[id] {
                 guard previous.binding == event.binding else {
                     value = .failed
@@ -76,7 +85,13 @@ struct MultiEventListenerPhase<E: EventType>: StatefulRule, ResettableGestureRul
             latestEvents[id] = event
             changed = true
         }
-        guard changed else { return }
+        guard changed else {
+            // A different event type may reach this graph first.
+            if !hasValue {
+                value = .possible(nil)
+            }
+            return
+        }
 
         // A partial release belongs to this callback only. Contacts that did
         // not move retain their last sample, including its original timestamp.
@@ -106,26 +121,27 @@ struct MultiEventListenerPhase<E: EventType>: StatefulRule, ResettableGestureRul
         case .ended:
             value = .ended(events)
         case .failed:
-            value = _listener.value.allowsFailure ? .failed : .ended(events)
+            value = listener.allowsFailure ? .failed : .ended(events)
         }
     }
 
-    private func convert(_ event: any EventType) -> E? {
+    private func convert(_ event: any EventType, including mask: SpatialEventMask) -> E? {
         // Only the multi-contact listener unifies mouse and touch. A control
         // with separate mouse and touch recognizers must still fire just once.
-        if E.self == TouchEvent.self, let mouse = event as? MouseEvent {
-            return TouchEvent(timestamp: mouse.timestamp,
-                              phase: mouse.phase,
-                              binding: mouse.binding,
-                              location: mouse.location,
-                              globalLocation: mouse.globalLocation,
-                              radius: 0,
-                              force: 0,
-                              maximumPossibleForce: 1,
+        guard E.self == TouchEvent.self else { return E(event) }
+        if let sample = event as? SpatialPointerEvent {
+            guard mask.contains(sample.mask) else { return nil }
+            return TouchEvent(pointer: sample,
+                              modifiers: sample.modifiers,
+                              info: sample.pointer,
+                              scroll: sample.scroll) as? E
+        }
+        guard mask.contains(.contacts) else { return nil }
+        if let mouse = event as? MouseEvent {
+            return TouchEvent(pointer: mouse,
                               modifiers: mouse.modifiers,
-                              altitude: .zero,
-                              azimuth: .zero,
-                              touchType: .indirectPointer) as? E
+                              info: mouse.pointer,
+                              scroll: nil) as? E
         }
         return E(event)
     }

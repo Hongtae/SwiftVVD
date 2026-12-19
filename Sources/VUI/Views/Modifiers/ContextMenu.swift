@@ -783,7 +783,8 @@ final class ContextMenuWindowController: PopupWindowController, @unchecked Senda
         at location: CGPoint,
         deviceID: Int,
         isTopMost: Bool,
-        at time: Time
+        at time: Time,
+        sample: PlatformMouseEvent? = nil
     ) -> Bool {
         // A submenu overlaps its parent to avoid a diagonal tracking gap at
         // their shared edge. Route that external strip to the nearest child
@@ -794,7 +795,8 @@ final class ContextMenuWindowController: PopupWindowController, @unchecked Senda
             at: routedLocation,
             deviceID: deviceID,
             isTopMost: isTopMost,
-            at: time
+            at: time,
+            sample: sample
         )
     }
 

@@ -60,6 +60,7 @@ struct TouchEvent: EventType,
     var altitude: Angle
     var azimuth: Angle
     var touchType: TouchType
+    var details: SpatialEventCollection.Event.Details?
 
     var kind: SpatialEvent.Kind? { .touch }
 
