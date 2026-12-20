@@ -2355,8 +2355,9 @@ extension Font {
                 if let read = stream.pointee.read {
                     let position = stream.pointee.pos
                     defer {
-                        _ = read(stream, position, nil, 0)
-                        stream.pointee.pos = position
+                        if read(stream, position, nil, 0) == 0 {
+                            stream.pointee.pos = position
+                        }
                     }
                     // Compressed streams can publish a sentinel size until EOF.
                     // Read in bounded chunks rather than allocating that size.
@@ -2369,6 +2370,9 @@ extension Font {
                         }
                         guard received <= count else { return nil }
                         result.append(contentsOf: buffer.prefix(Int(received)))
+                        // Direct callbacks leave the logical position to the
+                        // caller. File streams skip a seek when it matches.
+                        stream.pointee.pos = FT_ULong(result.count)
                         if received < count {
                             guard stream.pointee.size == 0x7fffffff else { return nil }
                             break

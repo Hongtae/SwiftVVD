@@ -12,6 +12,24 @@ final class FontCopyTests: XCTestCase {
             .appendingPathComponent("Sources/VUI/Resources/Fonts/\(name)")
     }
 
+    func testCopyPreservesOriginalDesignMetricsAfterReadingTheSource() throws {
+        let url = resource("Roboto/Roboto-VariableFont_wdth,wght.ttf")
+        let data = try Data(contentsOf: url)
+        let expected = try XCTUnwrap(Font(data: data)?.designMetrics)
+        XCTAssertNotNil(expected.clipping)
+
+        for memory in [false, true] {
+            let font = try XCTUnwrap(memory ? Font(data: data) : Font(path: url.path))
+            // Reading the variation table leaves the stream exactly at the
+            // start of OS/2 in this font. The next read can skip a seek.
+            XCTAssertEqual(font.designMetrics, expected)
+            let copy = try XCTUnwrap(font.copy(pointSize: 23))
+            XCTAssertEqual(font.designMetrics, expected, "Original after copy, memory=\(memory)")
+            XCTAssertEqual(copy.designMetrics, expected)
+            XCTAssertEqual(font.designMetrics, expected)
+        }
+    }
+
     func testCopiesRetainLoadedSourceAfterFileReplacementAndParentRelease() throws {
         let url = resource("Roboto/Roboto-VariableFont_wdth,wght.ttf")
         let originalData = try Data(contentsOf: url)
