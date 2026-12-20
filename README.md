@@ -7,40 +7,57 @@ A cross-platform game engine written in Swift.
 - Declarative UI framework similar to SwiftUI
 - Tools and Utilities
 
-
-> **Warning**  
-> ***It is not recommended for products as it is still in a very early stage in development and many features have not been implemented yet.***
+> [!WARNING]
+> SwiftVVD is in early development. Many features are incomplete, and we
+> do not recommend it for production use yet.
 
 ---
+
+## Quick start
+
+Install the [prerequisites](#prerequisites) for your platform and clone this
+repository with Git LFS enabled. Run these commands from the repository root
+to build and launch the [UI Demo](#ui-demo).
+
+```sh
+git lfs pull
+swift run UIDemo
+```
+
+Try adjusting the wave in **Controls**, then switch to **Settings** to
+enable dark mode.
 
 ## Prerequisites
 
 All platforms require [Git](https://git-scm.com/) with
-[Git LFS](https://git-lfs.com/). Materialize the LFS objects before building;
-they include shader binaries, fonts, and other runtime resources.
+[Git LFS](https://git-lfs.com/). Run `git lfs pull` before building to fetch
+shader binaries, fonts, and other runtime resources.
 
 * Windows 10 (version 1903 or later) / Windows 11 x64
-  * [Swift 6.4 or later](https://www.swift.org/)
+  * Install the Visual Studio C++ build tools for x64 and the Windows SDK
+    before installing [Swift 6.4 or later for Windows](https://www.swift.org/install/windows/).
   * [Vulkan SDK](https://vulkan.lunarg.com/)
-    * Requires a graphics driver installed that supports Vulkan 1.3 or later.
+    and a graphics driver that supports Vulkan 1.4 or later.
 
 * macOS
   * [Xcode 27 or later](https://developer.apple.com/xcode/) (Swift 6.4 or later)
-  * Deployment targets: macOS 27.0, iOS 27.0, and Mac Catalyst 27.0 or later.
-  * The default Apple backend is Metal; ordinary builds do not require the
+  * Minimum deployment targets are macOS 27.0, iOS 27.0, and Mac Catalyst 27.0.
+  * Apple platforms use Metal by default. Ordinary builds do not require the
     Vulkan SDK.
 
 * Linux / WSL2
+  * [Swift 6.4 or later for Linux](https://www.swift.org/install/linux/)
   * [Vulkan SDK](https://vulkan.lunarg.com/)
-    * Requires a graphics driver installed that supports Vulkan 1.3 or later.
-  * [Swift 6.4 or later](https://www.swift.org/)
-  * [Wayland-1.20 or later (libwayland-dev)](https://wayland.freedesktop.org/)
+    and a graphics driver that supports Vulkan 1.4 or later.
+  * [Wayland](https://wayland.freedesktop.org/) development headers and library
+    version 1.22 or later (`libwayland-dev`)
   * xkbcommon development headers and library (`libxkbcommon-dev`)
-  * [ICU development headers and library (libicu-dev)](https://icu.unicode.org/)
+  * [ICU](https://icu.unicode.org/) development headers and library (`libicu-dev`)
 
   > **Note**
   >
-  > A [devcontainer and Dockerfile](.devcontainer) are provided for development.
+  > The [devcontainer](.devcontainer) uses a [Dockerfile](.devcontainer/Dockerfile)
+  > that downloads the x86_64 Vulkan SDK.
   > Running graphical samples also requires access to a Wayland display and
   > a compatible Vulkan device from the Linux or WSL2 environment.
 
@@ -75,44 +92,64 @@ provenance locations.
 
 ## Build and test
 
-Clone with Git LFS enabled and materialize all LFS objects before building:
+### Release builds
+
+Run the command for the library or executable you want. SwiftPM builds its
+dependencies automatically.
 
 ```sh
-git lfs pull
 swift build -c release --target VVD
 swift build -c release --target VUI
 swift build -c release --target VGame
 swift build -c release --product VEditor
-swift test
-swift test -c release
+swift build -c release --product UIDemo
+swift build -c release --product TestApp1
+swift build -c release --product RenderTest
 ```
 
-`VVD`, `VUI`, and `VGame` are library products. `UIDemo`, `VEditor`,
-`TestApp1`, and `RenderTest` are executable targets. Start with the
-[UI Demo](#ui-demo) for a small VUI application. Build the other samples
-with `swift build -c release --product TestApp1` or
-`swift build -c release --product RenderTest`. Separate dynamic-library
-manifests and their release commands are documented in
-[SharedLibraries/README.md](SharedLibraries/README.md).
+`VVD`, `VUI`, and `VGame` are library products. See
+[SharedLibraries/README.md](SharedLibraries/README.md) for the separate
+dynamic-library builds.
 
 VUI includes [prebuilt data](Sources/VUI/Resources/Data) and the
 [sources and generator](Sources/VUI/Resources/DataSource/README.md) for those files.
 
-Run `swift run VEditor` and select **Main.scene** in Project Explorer to
-open the 3D viewport. Right-drag to orbit the camera, middle-drag to pan,
-and scroll to zoom. **Reset View** restores the initial camera above the
-10 × 10 grid. On a touch screen, drag with one finger to orbit or use two
-fingers to pan and pinch. Other sample files open in the text preview.
-The workspace uses sample data. Project loading, object editing, and build
-execution are still in development.
+### Using SwiftVVD in another Swift package
 
-`Sources/VEditor/Core` owns the UI-independent editor models, services,
-camera and renderer. `Sources/VEditor/UI` hosts the VUI workspace and calls
-Core or the engine's public API. Core code must not import or depend on VUI.
+Keep the entire checkout, including [SupportPackages](SupportPackages).
+The [root package](Package.swift) uses local dependencies such as `VVDSupport`.
+SwiftPM 6.4 rejects these dependencies when another package selects SwiftVVD
+by Git branch, revision, or version tag. See
+[SwiftPM issue #9258](https://github.com/swiftlang/swift-package-manager/issues/9258).
 
-Platform success is established per host and SDK; a successful macOS or Apple
-cross-build does not imply a Windows or Linux runtime pass. Use the native
-toolchain and prerequisites listed above for each platform.
+For a macOS app, place the app package and the `SwiftVVD` checkout in the
+same parent directory. Configure the app's `Package.swift` to use the local checkout.
+
+- Set the deployment target to macOS 27 or later.
+- Add `.package(path: "../SwiftVVD")` to the package dependencies.
+- Add `.product(name: "VUI", package: "SwiftVVD")` to the app target's dependencies.
+
+SwiftPM builds VVD and the supporting libraries through VUI.
+
+### Tests
+
+The full Swift test suite includes rendering tests that require a working
+Metal or Vulkan device. Run each configuration on the platform you intend
+to test.
+
+```sh
+swift test
+swift test -c release
+```
+
+The generator tests use Python 3.9 or later. The
+[data tools](Sources/VUI/Resources/DataSource/README.md) also need Clang
+or a compatible C compiler.
+
+```sh
+python3 -B -m unittest discover -s Tests/DataTools
+python3 -B -m unittest discover -s Tests/ShaderTools
+```
 
 ---
 
@@ -120,15 +157,30 @@ toolchain and prerequisites listed above for each platform.
 
 ### UI Demo
 
-Build and run the interactive VUI samples from the package directory.
+The same Swift code runs on macOS with Metal and Windows with Vulkan.
 
-```sh
-swift build --product UIDemo
-swift run UIDemo
-```
+<p align="center">
+  <img width="42%" alt="UIDemo on macOS showing Controls in light mode" src="https://github.com/user-attachments/assets/37cf9696-9a52-4ddc-8e5a-1ed2070fb398" />
+  &nbsp;
+  <img width="42%" alt="UIDemo on Windows 11 showing Packing List in dark mode" src="https://github.com/user-attachments/assets/f419e604-9702-4ade-ad7a-434a9f0b1817" />
+</p>
 
-The [entry point](Sources/UIDemo/UIDemo.swift) puts three examples in a
-`TabView`. Each window keeps its own state in memory as you switch tabs.
+<details>
+<summary>See Controls on Windows and Packing List on macOS</summary>
+
+<p align="center">
+  <img width="42%" alt="UIDemo on Windows 11 showing Controls in light mode" src="https://github.com/user-attachments/assets/af91f8c3-98c8-4f09-ab2e-59380eea81e0" />
+  &nbsp;
+  <img width="42%" alt="UIDemo on macOS showing Packing List in dark mode" src="https://github.com/user-attachments/assets/13db53fd-6fe1-4fc4-b270-8c311e61f21d" />
+</p>
+
+</details>
+
+<br>
+
+Run `swift run UIDemo` from the repository root. The
+[entry point](Sources/UIDemo/UIDemo.swift) puts three examples in a `TabView`.
+Each window keeps its own state in memory as you switch tabs.
 
 - [**Controls**](Sources/UIDemo/Controls.swift) opens a pattern editor.
   Select a wave, arch or ramp, then adjust the height, bar count, spacing,
@@ -144,8 +196,10 @@ The [entry point](Sources/UIDemo/UIDemo.swift) puts three examples in a
   animation. The form reads the current color scheme and display scale from
   the environment. You can also open this tab with **Settings…** in the app menu.
 
-UIDemo depends only on `VUI`. For a smaller starting point, replace the
-sample entry point with this one to run just the packing list.
+UIDemo depends directly on `VUI`, which uses `VVD` for rendering. To run
+just the packing list, keep [PackingList.swift](Sources/UIDemo/PackingList.swift)
+and replace the contents of [UIDemo.swift](Sources/UIDemo/UIDemo.swift)
+with this entry point.
 
 ```swift
 import VUI
@@ -163,13 +217,51 @@ struct UIDemo: App {
 The full example sets the initial window size and draws on demand. Run
 `swift run TestApp1` for more detailed control, gesture and animation tests.
 
-### The UI Framework
+### VUI in action
 
-VUI is a SwiftUI-style declarative UI framework for games, game editors, and
-cross-platform applications, built on VVD's Metal and Vulkan backends.
+VUI is a declarative UI framework with a SwiftUI-style API for games,
+editors, and cross-platform apps. It renders through VVD using Metal or Vulkan.
 
-![SwiftVVD_UI](https://github.com/user-attachments/assets/d6cecf08-5f82-4cec-b509-7e5965394624)
-<img width="797" alt="SwiftVVD_UI_Mac" src="https://github.com/user-attachments/assets/a19a6c70-a2fa-4727-ace1-1c0696c7f615" />
+**The same Swift source code produces the same layout and controls on
+Windows and macOS.** Both captures show the source for `ContentView`
+alongside the running app.
+
+In the Windows recording, each click increments an `@State` counter and
+VUI updates the button label. A custom `ButtonStyle` uses `isPressed` to
+darken the button while it is pressed.
+
+*VUI was called `XGUI` when these captures were made. Use `import VUI` in new code.*
+
+<p align="center">
+  <img width="738" alt="Windows recording of the Swift source and a live counter increasing with each button click" src="https://github.com/user-attachments/assets/d6cecf08-5f82-4cec-b509-7e5965394624" />
+</p>
+
+<details>
+<summary>See the same Swift code running on macOS</summary>
+
+<p align="center">
+  <img width="797" alt="The same ContentView source code and counter window on macOS" src="https://github.com/user-attachments/assets/a19a6c70-a2fa-4727-ace1-1c0696c7f615" />
+</p>
+
+</details>
+
+### VEditor
+
+Run `swift run -c release VEditor` and select **Main.scene** in Project
+Explorer to open the 3D viewport. **Reset View** restores the initial camera
+above the 10 × 10 grid.
+
+- With a mouse, right-drag to orbit, middle-drag to pan, and scroll to zoom.
+  Viewport navigation on Wayland currently requires a mouse.
+- The Win32 and UIKit backends also support touch input. Drag with one finger
+  to orbit, drag with two fingers to pan, or pinch to zoom.
+
+Other sample files open in the text preview. The workspace uses sample data.
+Project loading, object editing, and build execution are still in development.
+
+`Sources/VEditor/Core` owns the UI-independent editor models, services,
+camera and renderer. `Sources/VEditor/UI` hosts the VUI workspace and calls
+Core or the engine's public API. Core code must not import or depend on VUI.
 
 ### A very simple glTF viewer
 
