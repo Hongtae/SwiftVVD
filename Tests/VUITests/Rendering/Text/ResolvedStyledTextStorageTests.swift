@@ -122,6 +122,85 @@ final class ResolvedStyledTextStorageTests: XCTestCase {
         )
     }
 
+    func testAdjacentDecoratedRunsKeepValuesAndUTF16RangesAcrossCopies() throws {
+        let face = ResolvedStorageTestTypeface()
+        let line = Text.LineStyle(pattern: .dash, color: .green)
+        let small = VUI.Font.system(size: 23)
+        let large = VUI.Font.system(size: 31)
+        func run(_ text: String, _ font: VUI.Font, _ color: VUI.Color) -> ResolvedTextSource.Run {
+            let style = _ResolvedTextRunAttributes(font: font,
+                                                   foregroundColor: color,
+                                                   underlineStyle: line)
+            return .styledText([face], text, _TextAttributeValues(), style)
+        }
+
+        let source = ResolvedTextSource(
+            runs: [run("A🍎", small, .red), run(" B", small, .blue), run("C", large, .blue)],
+            scaleFactor: 1)
+        let storage = source.attributedStorage
+        let copy = try XCTUnwrap(storage.copy() as? NSAttributedString)
+        let dynamic = try XCTUnwrap(storage.mutableCopy() as? NSMutableAttributedString)
+        let fullRange = NSRange(location: 0, length: 6)
+        dynamic.addAttribute(.updateSchedule, value: true, range: fullRange)
+        XCTAssertNil(storage.attribute(.updateSchedule, at: 0, effectiveRange: nil))
+        XCTAssertEqual(dynamic.attribute(.updateSchedule, at: 0, effectiveRange: nil) as? Bool, true)
+
+        for text in [storage, copy, dynamic] {
+            XCTAssertEqual(text.string, "A🍎 BC")
+            var ranges: [NSRange] = []
+            text.enumerateAttributes(in: fullRange) { attributes, range, _ in
+                ranges.append(range)
+                XCTAssertEqual(attributes[.coreFont] as? VUI.Font, range.location < 5 ? small : large)
+                XCTAssertEqual(attributes[.coreUnderlineStyle] as? Text.LineStyle, line)
+            }
+            XCTAssertEqual(ranges, [NSRange(location: 0, length: 3),
+                                    NSRange(location: 3, length: 2),
+                                    NSRange(location: 5, length: 1)])
+            var range = NSRange()
+            let font = text.attribute(.coreFont, at: 3, longestEffectiveRange: &range, in: fullRange)
+            XCTAssertEqual(font as? VUI.Font, small)
+            XCTAssertEqual(range, NSRange(location: 0, length: 5))
+            let sub = text.attributedSubstring(from: NSRange(location: 1, length: 4))
+            XCTAssertEqual(sub.string, "🍎 B")
+            XCTAssertEqual(sub.attribute(.coreForegroundColor, at: 0, effectiveRange: &range) as? VUI.Color, .red)
+            XCTAssertEqual(range, NSRange(location: 0, length: 2))
+            XCTAssertEqual(sub.attributes(at: 2, effectiveRange: &range)[.coreForegroundColor] as? VUI.Color, .blue)
+            XCTAssertEqual(range, NSRange(location: 2, length: 2))
+        }
+    }
+
+    #if !canImport(ObjectiveC)
+    func testOwnedRunSliceReleasesOpaqueValuesWithItsLastReader() throws {
+        final class Payload: NSObject {
+            let value: Int
+            init(_ value: Int) { self.value = value }
+        }
+
+        let key = NSAttributedString.Key("payload")
+        weak var first: Payload?
+        weak var second: Payload?
+        func slice() -> NSAttributedString {
+            let a = Payload(23)
+            let b = Payload(31)
+            first = a
+            second = b
+            let text = AttributedTextStorage(string: "")
+            text.append(AttributedTextRun(string: "AB", attributes: [key: a]))
+            text.append(AttributedTextRun(string: "CD", attributes: [key: b]))
+            return text.attributedSubstring(from: NSRange(location: 1, length: 2))
+        }
+
+        func read(_ text: NSAttributedString) throws {
+            XCTAssertEqual(text.string, "BC")
+            XCTAssertTrue(try XCTUnwrap(text.attribute(key, at: 0, effectiveRange: nil) as? Payload) === first)
+            XCTAssertTrue(try XCTUnwrap(text.attribute(key, at: 1, effectiveRange: nil) as? Payload) === second)
+        }
+        try read(slice())
+        XCTAssertNil(first)
+        XCTAssertNil(second)
+    }
+    #endif
+
     func testResolvedTextStorageRestoresCoreAttributedRuns() throws {
         let face = ResolvedStorageTestTypeface()
         let firstStyle = _ResolvedTextRunAttributes(

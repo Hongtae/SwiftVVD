@@ -20,6 +20,84 @@ typealias AttributedTextRun = AttributedTextStorage
 // is released. Clear only storage we create, when its final reader is
 // gone. Temporary runs also own values independently of the destination.
 final class AttributedTextStorage: NSMutableAttributedString {
+    // Corelibs compares adjacent run dictionaries through CFEqual. For a
+    // boxed Swift value this can trap before equality reaches the value.
+    // Let NSArray compare opaque payloads and expose their original types
+    // to readers. Keep strings and numbers directly usable by Foundation.
+    override init(string: String, attributes: [Key: Any]?) {
+        let stored = attributes?.mapValues { value -> Any in
+            if value is NSNumber || value is NSString { return value }
+            return [value] as NSArray
+        }
+        super.init(string: string, attributes: stored)
+    }
+
+    override init(string: String) {
+        super.init(string: string)
+    }
+
+    override init(attributedString: NSAttributedString) {
+        super.init(attributedString: attributedString)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+    }
+
+    private static func unpack(_ value: Any) -> Any {
+        guard let payload = value as? [Any], payload.count == 1 else { return value }
+        return payload[0]
+    }
+
+    override func attributes(at location: Int,
+                             effectiveRange range: NSRangePointer?) -> [Key: Any] {
+        super.attributes(at: location, effectiveRange: range).mapValues(Self.unpack)
+    }
+
+    override func attributes(at location: Int,
+                             longestEffectiveRange range: NSRangePointer?,
+                             in limit: NSRange) -> [Key: Any] {
+        super.attributes(at: location, longestEffectiveRange: range, in: limit).mapValues(Self.unpack)
+    }
+
+    override func attribute(_ name: Key,
+                            at location: Int,
+                            effectiveRange range: NSRangePointer?) -> Any? {
+        super.attribute(name, at: location, effectiveRange: range).map(Self.unpack)
+    }
+
+    override func attribute(_ name: Key,
+                            at location: Int,
+                            longestEffectiveRange range: NSRangePointer?,
+                            in limit: NSRange) -> Any? {
+        super.attribute(name, at: location, longestEffectiveRange: range, in: limit).map(Self.unpack)
+    }
+
+    override func attributedSubstring(from range: NSRange) -> NSAttributedString {
+        // The inherited substring owns an additional run array that can
+        // retain its attributes. Copy the covered runs into owned storage.
+        let text = (string as NSString).substring(with: range)
+        let result = Self(string: text)
+        var index = range.location
+        while index < range.upperBound {
+            var run = NSRange()
+            let attributes = super.attributes(at: index, effectiveRange: &run)
+            let end = min(run.upperBound, range.upperBound)
+            let target = NSRange(location: index - range.location, length: end - index)
+            result.setAttributes(attributes, range: target)
+            index = end
+        }
+        return result
+    }
+
+    override func copy(with zone: NSZone? = nil) -> Any {
+        Self(attributedString: self)
+    }
+
+    override func mutableCopy(with zone: NSZone? = nil) -> Any {
+        Self(attributedString: self)
+    }
+
     deinit {
         if length > 0 {
             setAttributes([:], range: NSRange(location: 0, length: length))

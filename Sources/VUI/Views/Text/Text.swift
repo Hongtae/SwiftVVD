@@ -289,7 +289,7 @@ private func _dynamicArchiveStorage(
     enabled: Bool
 ) -> NSAttributedString? {
     guard enabled else { return nil }
-    let dynamicStorage = NSMutableAttributedString(attributedString: storage)
+    let dynamicStorage = AttributedTextStorage(attributedString: storage)
     if dynamicStorage.length > 0 {
         dynamicStorage.addAttribute(
             .updateSchedule,
