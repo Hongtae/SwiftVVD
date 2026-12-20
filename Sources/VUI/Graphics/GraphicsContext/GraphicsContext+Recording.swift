@@ -390,13 +390,16 @@ extension RBDisplayList.Item {
             context.draw(image, in: rect, style: style)
         case let .text(value, shading):
             var drawing = value
-            if context.recording != nil,
-               let item = self as? RBDisplayList.GenericItem1<RBCoverage.Glyphs, RBFill.Color>,
+            if let item = self as? RBDisplayList.GenericItem1<RBCoverage.Glyphs, RBFill.Color>,
                let font = item.coverage.font, let basis = drawing.glyphBasis {
-                drawing.glyphSource = RBGlyphSource(font: font,
-                    glyphs: Array(item.coverage.glyphs), positions: Array(item.coverage.positions), transform: basis,
-                    dilationVector: item.coverage.dilationVector,
-                    shouldDrawBitmapRuns: item.coverage.flags & 1 != 0)
+                if context.recording != nil {
+                    drawing.glyphSource = RBGlyphSource(font: font,
+                        glyphs: Array(item.coverage.glyphs), positions: Array(item.coverage.positions), transform: basis,
+                        dilationVector: item.coverage.dilationVector,
+                        shouldDrawBitmapRuns: item.coverage.flags & 1 != 0)
+                } else if context.drawGlyphRoot(drawing, shading: shading, retained: item) {
+                    return
+                }
             }
             context.draw(drawing, shading: shading)
         case let .layer(contents, frame):

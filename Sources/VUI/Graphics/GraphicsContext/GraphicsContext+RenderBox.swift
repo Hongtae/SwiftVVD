@@ -23,8 +23,16 @@ extension GraphicsContext {
               storage.state.pointee.maskTexture == nil || receiverClip != nil,
               storage.state.pointee.clipScissorRect == nil || receiverClip != nil,
               RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
-              blendMode == .normal, !drawingBackend.copiesLayerContents,
-              !drawingBackend.discardsColor else { return .rejected }
+              blendMode == .normal, !drawingBackend.discardsColor else { return .rejected }
+        // A mixed layer may need command replay even though individual glyph
+        // runs and strokes still have prepared coverage. Keep their rasterizer
+        // when drawing into the child attachment.
+        if drawingBackend.copiesLayerContents {
+            guard let item = layer.singleItem,
+                  item is RBDisplayList.GenericItem1<RBCoverage.Glyphs, RBFill.Color> ||
+                  item is RBDisplayList.GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color>
+            else { return .rejected }
+        }
         let profiledSource = sourceProfile.map { $0.rawValue != 0 } == true
         let singleColorSource = (profiledSource || fromSingleColorFunctionSource) && layer.permitsSingleColorFunctionSource
         let target = renderTargets.backdrop
@@ -306,23 +314,35 @@ extension GraphicsContext {
         return true
     }
 
-    func drawGlyphRoot(_ drawing: TextDrawing, shading: Shading) -> Bool {
-        guard drawing.glyphSource != nil, !drawing.clipBounds,
+    func drawGlyphRoot(_ drawing: TextDrawing, shading: Shading,
+                       retained: RBDisplayList.GenericItem1<RBCoverage.Glyphs, RBFill.Color>? = nil) -> Bool {
+        guard !drawing.clipBounds,
               case .glyphs = drawing.contents, storage.state.pointee.style == nil,
               case let .color(color)? = shading.singleProperty
         else { return false }
-        var state = DrawingState(self)
-        state.transform = .identity
-        state.opacity = 1
-        state.clip = nil
-        state.style = nil
-        var command = RBDisplayList.Item.Recording(state: state,
-            contents: .text(drawing, shading), geometryBounds: drawing.bounds)
-        command.color = RecordedColor(color.resolveHDR(in: environment))
-        let item = RBDisplayList.Item.make(recording: command, using: storage.destinationList.builder.heap)
-        guard item is RBDisplayList.GenericItem1<RBCoverage.Glyphs, RBFill.Color> else { return false }
+        let item: RBDisplayList.GenericItem1<RBCoverage.Glyphs, RBFill.Color>
+        if let retained, let basis = drawing.glyphBasis {
+            // The replay context already has the recorded state. Borrow the
+            // run for this submission without relinking the original item.
+            item = RBDisplayList.GenericItem(coverage: retained.coverage, fill: retained.fill,
+                                             transform: basis, clip: nil)
+        } else {
+            guard drawing.glyphSource != nil else { return false }
+            var state = DrawingState(self)
+            state.transform = .identity
+            state.opacity = 1
+            state.clip = nil
+            state.style = nil
+            var command = RBDisplayList.Item.Recording(state: state,
+                contents: .text(drawing, shading), geometryBounds: drawing.bounds)
+            command.color = RecordedColor(color.resolveHDR(in: environment))
+            guard let glyphs = RBDisplayList.Item.make(
+                recording: command, using: storage.destinationList.builder.heap
+            ) as? RBDisplayList.GenericItem1<RBCoverage.Glyphs, RBFill.Color> else { return false }
+            item = glyphs
+        }
         return drawPreparedItem(item) {
-            recordContentBounds(drawing.bounds, transparent: command.color!.components.w * Float(opacity) == 0)
+            recordContentBounds(drawing.bounds, transparent: item.fill.value.components.w * Float(opacity) == 0)
         }
     }
 

@@ -259,7 +259,8 @@ extension RBDisplayList {
             guard source.style == nil else { return false }
             return source is GenericItem<RBCoverage.Primitive, RBFill.Color> ||
                 source is GenericItem<RBCoverage.Primitive, RBFill.Image> ||
-                extendedTarget && (source is GenericItem<RBCoverage.Path, RBFill.Color> ||
+                extendedTarget && (source is GenericItem<RBCoverage.Glyphs, RBFill.Color> ||
+                    source is GenericItem<RBCoverage.Path, RBFill.Color> ||
                     source is GenericItem<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color>) ||
                 floatingCustomFilter
         }
