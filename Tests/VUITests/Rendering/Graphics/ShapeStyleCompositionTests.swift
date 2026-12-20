@@ -179,33 +179,57 @@ final class ShapeStyleCompositionTests: XCTestCase {
         XCTAssertEqual(outputs[3][(10 * 96 + 10) * 4 + 3], 255)
     }
 
-    func testPublicTextBlendUsesBothForegroundAndIndexedLayers() throws {
-        #if canImport(Metal)
-        let device = try XCTUnwrap(makeGraphicsDeviceContext(api: .metal))
-        let previous = appContext
-        appContext = StyleTestAppContext(graphicsDeviceContext: device)
-        defer { appContext = previous }
-        let color = Color(.sRGBLinear, red: 0.8, green: 0.1, blue: 0.2)
-        let backdrop = Color(.sRGBLinear, red: 0.2, green: 0.5, blue: 0.7)
-        let text = Text("Abg").font(.system(size: 24))
-        var outputs: [[UInt8]] = []
-        for mode: VUI.BlendMode in [.normal, .multiply, .screen, .destinationOut] {
-            let inline = CompositionHost(ZStack { backdrop; text.foregroundStyle(color.blendMode(mode)) })
-            let foreground = CompositionHost(ZStack { backdrop; AnyView(text).foregroundStyle(color.blendMode(mode)) })
-            let reference = CompositionHost(ZStack { backdrop; text.foregroundColor(color).blendMode(mode) })
-            let expected = try pixels(reference.list().items, resources: reference.rendererHost.sceneResources, device: device)
-            for host in [inline, foreground] {
-                let actual = try pixels(host.list().items, resources: host.rendererHost.sceneResources, device: device)
-                XCTAssertLessThanOrEqual(zip(actual, expected).map { abs(Int($0) - Int($1)) }.max()!, 1,
-                    "Styled and View blend should differ only by offscreen rounding: \(mode)")
+    @MainActor
+    func testPublicTextBlendUsesBothForegroundAndIndexedLayers() async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let previous = appContext
+            appContext = StyleTestAppContext(graphicsDeviceContext: device)
+            defer { appContext = previous }
+            let color = Color(.sRGBLinear, red: 0.8, green: 0.1, blue: 0.2)
+            let backdrop = Color(.sRGBLinear, red: 0.2, green: 0.5, blue: 0.7)
+            let text = Text("Abg").font(.system(size: 24))
+            // Normal folds to a solid source. Other modes shade a mask after
+            // resolving the glyphs. Use the same pixel-aligned layout in both.
+            let mask = Canvas { context, size in
+                var resolved = context.resolve(text)
+                resolved.shading = .color(color)
+                let bounds = resolved.measure()
+                let origin = CGPoint(x: ((size.width - bounds.width) / 2).rounded(),
+                                     y: ((size.height - bounds.height) / 2).rounded())
+                context.draw(resolved, at: origin, anchor: .topLeading)
             }
-            outputs.append(expected)
+            var outputs: [[UInt8]] = []
+            for mode: VUI.BlendMode in [.normal, .multiply, .screen, .destinationOut] {
+                let inline = CompositionHost(ZStack {
+                    backdrop
+                    text.foregroundStyle(color.blendMode(mode))
+                })
+                let foreground = CompositionHost(ZStack {
+                    backdrop
+                    AnyView(text).foregroundStyle(color.blendMode(mode))
+                })
+                let reference = CompositionHost(ZStack {
+                    backdrop
+                    if mode == .normal {
+                        text.foregroundColor(color)
+                    } else {
+                        mask.blendMode(mode)
+                    }
+                })
+                let expected = try pixels(reference.list().items,
+                    resources: reference.rendererHost.sceneResources, device: device)
+                for host in [inline, foreground] {
+                    let actual = try pixels(host.list().items, resources: host.rendererHost.sceneResources, device: device)
+                    XCTAssertEqual(actual.count, expected.count)
+                    XCTAssertLessThanOrEqual(zip(actual, expected).map { abs(Int($0) - Int($1)) }.max()!, 1,
+                        "Styled and View blend should differ only by offscreen rounding: \(mode)")
+                }
+                outputs.append(expected)
+            }
+            XCTAssertNotEqual(outputs[0], outputs[1])
+            XCTAssertNotEqual(outputs[1], outputs[2])
+            XCTAssertTrue(stride(from: 3, to: outputs[3].count, by: 4).contains { outputs[3][$0] == 0 })
         }
-        XCTAssertNotEqual(outputs[0], outputs[1])
-        XCTAssertNotEqual(outputs[1], outputs[2])
-        #else
-        throw XCTSkip("Metal is required for Text blend rendering")
-        #endif
     }
 
     func testImplicitPublicShadowCopiesForegroundAndOuterOpacityForMetal() throws {
@@ -355,6 +379,9 @@ final class ShapeStyleCompositionTests: XCTestCase {
     private func pixels(_ items: [DisplayList.Item], resources: SceneResources = SceneResources(), device: GraphicsDeviceContext? = nil, transform: CGAffineTransform = .identity) throws -> [UInt8] {
         #if canImport(Metal)
         let device = try XCTUnwrap(device ?? makeGraphicsDeviceContext(api: .metal))
+        #else
+        guard let device else { throw XCTSkip("Metal is required for this rendering boundary") }
+        #endif
         let queue = try XCTUnwrap(device.renderQueue())
         let commands = try XCTUnwrap(queue.makeCommandBuffer())
         let size = CGSize(width: 96, height: 80)
@@ -371,9 +398,6 @@ final class ShapeStyleCompositionTests: XCTestCase {
         XCTAssertNoThrow(try commands.commit())
         wait(for: [done], timeout: 15)
         return try readGraphicsRGBA8(context.backdrop, device: device)
-        #else
-        throw XCTSkip("Metal is required for this rendering boundary")
-        #endif
     }
 }
 
@@ -384,6 +408,10 @@ private final class CompositionHost {
         graph = ViewGraph(rootViewType: V.self, content: view, rendererHost: rendererHost)
         rendererHost.storage = graph
         graph.setSize(CGSize(width: 96, height: 80))
+    }
+    deinit {
+        // Release drawing rules before the test drains the device services.
+        graph.invalidate()
     }
     func list() throws -> DisplayList {
         graph.updateOutputs(at: .zero)

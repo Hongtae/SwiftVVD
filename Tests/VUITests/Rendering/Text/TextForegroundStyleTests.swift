@@ -245,23 +245,73 @@ final class TextForegroundStyleTests: XCTestCase {
     }
 
     @MainActor
+    func testKeyedAndInheritedMasksChooseDilationBeforeTinting() async throws {
+        try await withDevice { _ in
+            let host = ForegroundTextHost(Text("fixture"))
+            try host.graph.data.withCurrent {
+                typealias GlyphItem = RBDisplayList.GenericItem1<RBCoverage.Glyphs, RBFill.Color>
+                let style = Color.blue.shadow(.drop(color: .clear, radius: 0))
+                var environment = EnvironmentValues()
+                environment.defaultFontRenderingMode = .bitmap()
+                environment.foregroundStyleLevels = .init(primary: AnyShapeStyle(style))
+                let text = Text("Abg").font(.system(size: 22))
+                let source = text + text.foregroundStyle(style) + text.foregroundColor(.blue)
+                var helper = ResolvedTextHelper(includeDefaultAttributes: true, allowsKeyColors: true)
+                let owner = try XCTUnwrap(helper.resolve(source, with: environment, sizeFitting: false))
+                let layers = owner.layers(for: size, renderer: nil, deviceScale: 1,
+                    environment: environment, inputs: drawingInputs(host))
+                func dilation(_ contents: (any RBDisplayListContents)?) throws -> SIMD2<Float> {
+                    let group = try XCTUnwrap(contents as? any RBLayerExecutionContents)
+                    let glyph = try XCTUnwrap(group.rootLayer?.singleItem as? GlyphItem)
+                    return glyph.coverage.dilationVector
+                }
+                XCTAssertEqual(layers.keyed.map(\.index), [0])
+                let mask = SIMD2<Float>(repeating: 0.019333332777023315)
+                XCTAssertEqual(try dilation(layers.foreground), mask)
+                XCTAssertEqual(try dilation(layers.keyed.first?.contents), mask)
+                XCTAssertEqual(try dilation(layers.unstyled), SIMD2(repeating: 0.027666665613651276))
+            }
+        }
+    }
+
+    @MainActor
     func testKeyedMaskKeepsTextPlacementAndFillInBothDrawingModes() async throws {
         try await withDevice { device in
             for mode: VUI.Font.DefaultRenderingMode in [.bitmap(), .vector()] {
+                func render<V: View>(_ view: V) throws -> [UInt8] {
+                    let host = ForegroundTextHost(view.environment(\.defaultFontRenderingMode, mode)
+                        .frame(width: 128, height: 80, alignment: .bottomTrailing))
+                    return try pixels(host.list(), device: device, resources: host.rendererHost.sceneResources)
+                }
                 let text = Text("Abg").font(.system(size: 22)).italic().underline()
-                let direct = ForegroundTextHost(text.foregroundColor(.blue)
-                    .environment(\.defaultFontRenderingMode, mode)
-                    .frame(width: 128, height: 80, alignment: .bottomTrailing))
-                let keyed = ForegroundTextHost(text.foregroundStyle(Color.blue.shadow(.drop(color: .clear, radius: 0)))
-                    .environment(\.defaultFontRenderingMode, mode)
-                    .frame(width: 128, height: 80, alignment: .bottomTrailing))
-                let expected = try pixels(direct.list(), device: device, resources: direct.rendererHost.sceneResources)
-                let actual = try pixels(keyed.list(), device: device, resources: keyed.rendererHost.sceneResources)
-                // Normalized and Half offscreen targets can differ by one byte.
-                // Keep the occupied pixels identical and bound all RGBA channels.
-                XCTAssertEqual(stride(from: 3, to: actual.count, by: 4).map { actual[$0] != 0 },
-                    stride(from: 3, to: expected.count, by: 4).map { expected[$0] != 0 })
-                XCTAssertLessThanOrEqual(zip(actual, expected).map { abs(Int($0) - Int($1)) }.max()!, 1)
+                let style = Color.blue.shadow(.drop(color: .clear, radius: 0))
+                let keyed: Text = text.foregroundStyle(style)
+                // Resolve an uncolored source and tint it after choosing glyph
+                // coverage. A blue source can have different dilation.
+                let expected = try render(Canvas { context, size in
+                    var resolved = context.resolve(text)
+                    resolved.shading = .color(.blue)
+                    context.draw(resolved, at: CGPoint(x: size.width, y: size.height), anchor: .bottomTrailing)
+                })
+                let index = try XCTUnwrap(stride(from: 0, to: expected.count, by: 4).first { expected[$0 + 3] == 255 })
+                let blue = Color.blue.resolve(in: EnvironmentValues())
+                for (channel, value) in [blue.red, blue.green, blue.blue].enumerated() {
+                    XCTAssertEqual(Float(expected[index + channel]), value * 255, accuracy: 1)
+                }
+                func check(_ actual: [UInt8], file: StaticString = #filePath, line: UInt = #line) {
+                    XCTAssertEqual(actual.count, expected.count)
+                    // Normalized and Half offscreen targets can differ by one byte.
+                    XCTAssertEqual(stride(from: 3, to: actual.count, by: 4).map { actual[$0] != 0 },
+                        stride(from: 3, to: expected.count, by: 4).map { expected[$0] != 0 }, file: file, line: line)
+                    XCTAssertLessThanOrEqual(zip(actual, expected).map { abs(Int($0) - Int($1)) }.max()!, 1,
+                        file: file, line: line)
+                }
+                try check(render(keyed))
+                try check(render(AnyView(keyed)))
+                try check(render(AnyView(text).foregroundStyle(style)))
+                for parent in [Color.black, .white, .red, .blue] {
+                    try check(render(AnyView(keyed).foregroundStyle(parent)))
+                }
             }
         }
     }

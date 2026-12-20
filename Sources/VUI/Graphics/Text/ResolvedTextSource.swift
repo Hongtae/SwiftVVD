@@ -850,20 +850,11 @@ struct ResolvedTextSource {
     }
 
     private func glyphDilationVector(for foreground: Color?) -> SIMD2<Float> {
-        var color = foreground?.resolve(
+        // Dilation belongs to the submitted foreground. A style key
+        // supplies a mask before its palette entry is painted.
+        let color = foreground?.resolve(
             in: fontResolutionContext?.environment ?? EnvironmentValues()
         )
-        // A keyed solid style still owns its original foreground. The
-        // unstyled placeholder has black coverage even if shaded later.
-        if let key = color, key.linearRed == -1, key.linearGreen == -1 {
-            if let styles = resolvedProperties?.styles,
-               let index = Int(exactly: key.linearBlue * 1024), styles.indices.contains(index),
-               case let .color(original) = styles[index].fill {
-                color = original.base
-            } else {
-                color = nil
-            }
-        }
 
         // Quantize unpremultiplied linear luminance before interpolating
         // the font dilation. Both the drawing and its ink bounds use it.

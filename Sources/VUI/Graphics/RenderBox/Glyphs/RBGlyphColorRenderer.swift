@@ -129,7 +129,8 @@ extension RBDisplayList.GenericItem1 where Coverage == RBCoverage.Glyphs, Fill =
         let pixels = options.pixelTransform(for: transform)
         let linear = SIMD4(Double(pixels.a), -Double(pixels.b), Double(pixels.c), -Double(pixels.d))
         guard style == nil, blendMode == .normal, coverage.mode == 0, coverage.renderingStyle == 0x43d,
-              alpha.isFinite, (0...1).contains(alpha), fill.value.colorSpace == .sRGB,
+              alpha.isFinite, (0...1).contains(alpha),
+              fill.value.colorSpace == .sRGB || fill.value.colorSpace == .linearSRGB,
               fill.value.components.indices.allSatisfy({
                   let value = fill.value.components[$0]
                   return value.isFinite && (0...1).contains(value)
