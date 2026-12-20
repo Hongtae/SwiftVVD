@@ -14,13 +14,13 @@ final class GridRendererTests: XCTestCase {
                                              displayScale: 1))
         let first = try await renderer.render(grid, camera: camera, size: size)
         let revision = first.revision
-        let pixels = try readback(first, context: context)
+        let pixels = try readViewport(first, context: context)
         checkGrid(pixels, size: size, camera: camera)
         camera.orbit(by: CGSize(width: 64, height: 10), in: size)
         let moved = try await renderer.render(grid, camera: camera, size: size)
         XCTAssertTrue(first === moved)
         XCTAssertEqual(moved.revision, revision.nextRevision())
-        let nextPixels = try readback(moved, context: context)
+        let nextPixels = try readViewport(moved, context: context)
         checkGrid(nextPixels, size: size, camera: camera)
         XCTAssertNotEqual(pixels, nextPixels)
 
@@ -30,18 +30,8 @@ final class GridRendererTests: XCTestCase {
         XCTAssertNotEqual(resized.revision.textureID, revision.textureID)
         XCTAssertEqual(resized.width, 480)
         XCTAssertEqual(resized.height, 800)
-        checkGrid(try readback(resized, context: context), size: portrait, camera: camera)
-        XCTAssertEqual(try readback(first, context: context), nextPixels)
-    }
-
-    private func readback(_ texture: Texture, context: GraphicsDeviceContext) throws -> Data {
-        XCTAssertEqual(texture.pixelFormat, .rgba8Unorm)
-        let buffer = try XCTUnwrap(context.makeCPUAccessible(texture: texture))
-        let count = texture.width * texture.height * 4
-        XCTAssertEqual(buffer.length, count)
-        return try withExtendedLifetime(buffer) {
-            Data(bytes: try XCTUnwrap(buffer.contents()), count: buffer.length)
-        }
+        checkGrid(try readViewport(resized, context: context), size: portrait, camera: camera)
+        XCTAssertEqual(try readViewport(first, context: context), nextPixels)
     }
 
     private func checkGrid(_ pixels: Data, size: ViewportSize, camera: ViewportCamera) {

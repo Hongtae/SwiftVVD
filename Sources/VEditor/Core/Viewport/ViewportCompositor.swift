@@ -120,7 +120,8 @@ final class ViewportCompositor {
     }
 
     nonisolated(nonsending)
-    func render(_ group: ViewportGroup, camera: ViewportCamera?, size: ViewportSize) async throws -> Texture {
+    func render(_ group: ViewportGroup, camera: ViewportCamera?, size: ViewportSize,
+                shading: ViewportShading = .lit) async throws -> Texture {
         try prepare(group)
         try Task.checkCancellation()
         let pass = try makePass(size: size)
@@ -137,7 +138,7 @@ final class ViewportCompositor {
             }
             for draw in draws {
                 scene.model = draw.model
-                try draw.drawable.draw(encoder: encoder, scene: scene, size: size)
+                try draw.drawable.draw(encoder: encoder, scene: scene, size: size, shading: shading)
             }
         }
 

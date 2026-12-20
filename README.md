@@ -247,16 +247,19 @@ darken the button while it is pressed.
 
 ### VEditor
 
-Run `swift run -c release VEditor` and select **Main.scene** in Project
-Explorer to open the 3D viewport. **Reset View** restores the initial camera
-above the 10 × 10 grid.
+Run `swift run -c release VEditor`. In Project Explorer, select **Main.scene**
+to explore a 10 × 10 grid or **Duck.mesh** to inspect the textured glTF duck.
+Both previews let you move the camera around a stationary subject.
+In **Duck.mesh**, open the **Lit** menu next to **Perspective** and choose
+**Unlit** to inspect the original texture without lighting.
+**Reset View** restores the initial camera and keeps the selected shading mode.
 
 - With a mouse, right-drag to orbit, middle-drag to pan, and scroll to zoom.
   Viewport navigation on Wayland currently requires a mouse.
 - The Win32 and UIKit backends also support touch input. Drag with one finger
   to orbit, drag with two fingers to pan, or pinch to zoom.
 
-Other sample files open in the text preview. The workspace uses sample data.
+The source and shader files open in the text preview. The workspace uses sample data.
 Project loading, object editing, and build execution are still in development.
 
 `Sources/VEditor/Core` owns the UI-independent editor models, services,
@@ -265,8 +268,9 @@ Core or the engine's public API. Core code must not import or depend on VUI.
 
 ### A very simple glTF viewer
 
-`RenderTest` loads glTF resources with TinyGLTF's C API and renders through VVD's
-Metal or Vulkan backend.
+Run `swift run RenderTest` to see a textured glTF duck rotate in a standalone
+window. `RenderTest` loads its own model and shaders and manages the window
+and render loop through VVD.
 
 <img width="671" alt="simple glTF" src="https://github.com/user-attachments/assets/0d4571af-0b94-41fb-a611-18de87e0add1" />
 

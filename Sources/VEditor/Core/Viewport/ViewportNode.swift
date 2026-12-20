@@ -7,6 +7,11 @@
 
 import VVD
 
+enum ViewportShading: Hashable, Sendable {
+    case lit
+    case unlit
+}
+
 /// Compose editor tools and scene renderers without loading resources in a view.
 protocol ViewportNode: Sendable {
     var viewportGroup: ViewportGroup { get }
@@ -35,6 +40,7 @@ extension ViewportNode {
 protocol ViewportRenderer: ViewportNode, Hashable {
     var label: String { get }
     var needsDepth: Bool { get }
+    var supportsShading: Bool { get }
     func makeDrawable(in context: ViewportRenderContext) throws -> any ViewportDrawable
 }
 
@@ -44,12 +50,14 @@ extension ViewportRenderer {
     }
 
     var needsDepth: Bool { true }
+    var supportsShading: Bool { false }
     var key: AnyHashable { AnyHashable(self) }
 }
 
 protocol ViewportDrawable {
     var bounds: AABB { get }
-    func draw(encoder: RenderCommandEncoder, scene: SceneState, size: ViewportSize) throws
+    func draw(encoder: RenderCommandEncoder, scene: SceneState,
+              size: ViewportSize, shading: ViewportShading) throws
 }
 
 extension ViewportDrawable {
@@ -71,6 +79,7 @@ struct ViewportGroup: ViewportNode, Equatable {
 
     fileprivate(set) var items: [Item]
     var viewportGroup: Self { self }
+    var supportsShading: Bool { items.contains { $0.renderer.supportsShading } }
     var label: String {
         if items.count == 1 { return items[0].renderer.label }
         return "\(items.count) renderers"

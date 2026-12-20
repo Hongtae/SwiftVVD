@@ -13,6 +13,7 @@ struct SceneViewport: View {
     @Environment(\.graphicsDeviceContext) private var context
     @Environment(\.displayScale) private var displayScale
     @State private var session: Session?
+    @State private var shading: ViewportShading = .lit
     private let content: ViewportGroup
 
     init(@ViewportBuilder content: () -> ViewportGroup) {
@@ -54,11 +55,14 @@ struct SceneViewport: View {
                 if let session {
                     session.resize(to: size)
                 } else {
-                    session = Session(context: context, size: size, content: content)
+                    session = Session(context: context, size: size, content: content, shading: shading)
                 }
             }
             .onChange(of: content) { _, group in
                 session?.update(group)
+            }
+            .onChange(of: shading) { _, mode in
+                session?.setShading(mode)
             }
             .gesture(SpatialEventGesture(including: [.contacts, .scroll])
                 .onChanged(handle)
@@ -67,6 +71,9 @@ struct SceneViewport: View {
             HStack(spacing: 12) {
                 Text("Perspective")
                     .font(.system(.caption, weight: .semibold))
+                if content.supportsShading {
+                    ViewportShadingPicker(selection: $shading)
+                }
                 Text(content.label)
                     .font(.system(.caption))
                     .foregroundColor(.secondary)
@@ -89,17 +96,26 @@ struct SceneViewport: View {
         let surface: ViewportSurface
         private var size: ViewportSize
         private var content: ViewportGroup
+        private var shading: ViewportShading
         private var navigation: ViewportNavigation?
 
-        init(context: GraphicsDeviceContext, size: ViewportSize, content: ViewportGroup) {
+        init(context: GraphicsDeviceContext, size: ViewportSize, content: ViewportGroup,
+             shading: ViewportShading) {
             self.surface = ViewportSurface(context: context)
             self.size = size
             self.content = content
+            self.shading = shading
             request()
         }
 
         private func request() {
-            surface.request(content, camera: navigation?.camera, size: size)
+            surface.request(content, camera: navigation?.camera, size: size, shading: shading)
+        }
+
+        func setShading(_ mode: ViewportShading) {
+            guard mode != shading else { return }
+            shading = mode
+            request()
         }
 
         func update(_ content: ViewportGroup) {
@@ -135,5 +151,28 @@ struct SceneViewport: View {
             navigation = nil
             request()
         }
+    }
+}
+
+private struct ViewportShadingPicker: View {
+    @Binding var selection: ViewportShading
+
+    var body: some View {
+        Picker(selection: $selection) {
+            Text("Lit").tag(ViewportShading.lit)
+            Text("Unlit").tag(ViewportShading.unlit)
+        } label: {
+            EmptyView()
+        } currentValueLabel: {
+            HStack(spacing: 4) {
+                Text(selection == .lit ? "Lit" : "Unlit")
+                    .font(.system(.caption, weight: .medium))
+                    .frame(width: 30, alignment: .leading)
+                Image(systemName: "arrowtriangle.down.fill")
+                    .resizable()
+                    .frame(width: 13, height: 13)
+            }
+        }
+        .pickerStyle(.menu)
     }
 }

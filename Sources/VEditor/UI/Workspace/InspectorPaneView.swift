@@ -23,12 +23,15 @@ struct InspectorPaneView: View {
                     GroupBox("Selected File") {
                         VStack(alignment: .leading, spacing: 10) {
                             LabeledContent("Name", value: file.name)
-                            LabeledContent("Type", value: file.kind.rawValue)
+                            LabeledContent("Type", value: file.kind.title)
                             LabeledContent("Path", value: file.path)
+                            if case let .mesh(url) = file.kind {
+                                LabeledContent("Source", value: url.lastPathComponent)
+                            }
                         }
                     }
 
-                    if file.kind == .scene {
+                    if file.kind.hasViewport {
                         GroupBox("Camera") {
                             VStack(alignment: .leading, spacing: 10) {
                                 LabeledContent("Orbit", value: "Right drag")

@@ -167,9 +167,11 @@ let package = Package(
                 .target(name: "VVD"),
                 .target(name: "VUI"),
                 .target(name: "VGame"),
+                .product(name: "TinyGLTF", package: "TinyGLTF"),
             ],
             resources: [
-                .copy("Resources/Shaders")
+                .copy("Resources/Shaders"),
+                .copy("Resources/MeshPreview"),
             ]),
         .testTarget(
             name: "VVDTests",

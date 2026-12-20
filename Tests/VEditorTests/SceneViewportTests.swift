@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import XCTest
 @testable import VEditor
 @testable import VUI
@@ -11,8 +12,9 @@ final class SceneViewportTests: XCTestCase {
         let queue = try XCTUnwrap(context.renderQueue())
         var environment = EnvironmentValues()
         environment.graphicsDeviceContext = context
+        let placement = GridPlacement()
         let controller = WindowController(
-            content: SceneViewport { GridRenderer(10, 10) },
+            content: GridPreview(placement: placement),
             environment: environment,
             scene: WindowKey(namespace: .app, sceneID: SceneID(SceneViewport.self))
         )
@@ -88,5 +90,32 @@ final class SceneViewportTests: XCTestCase {
         XCTAssertFalse(initial === resized)
         XCTAssertEqual(resized.height, initial.height)
         XCTAssertEqual(initial.revision, revision.nextRevision())
+
+        let before = resized.revision
+        let pixels = try readViewport(resized, context: context)
+        placement.offset = 1.5
+        let translated = try await waitForFrame { $0.revision != before }
+        XCTAssertTrue(resized === translated)
+        XCTAssertEqual(translated.revision, before.nextRevision())
+        XCTAssertNotEqual(try readViewport(translated, context: context), pixels)
+        placement.offset = 0
+        let restored = try await waitForFrame { $0.revision != before.nextRevision() }
+        XCTAssertTrue(restored === translated)
+        XCTAssertEqual(try readViewport(restored, context: context), pixels)
+    }
+}
+
+@Observable
+private final class GridPlacement {
+    var offset = 0.0
+}
+
+private struct GridPreview: View {
+    let placement: GridPlacement
+
+    var body: some View {
+        SceneViewport {
+            GridRenderer(10, 10).translate(placement.offset, 0, 0)
+        }
     }
 }

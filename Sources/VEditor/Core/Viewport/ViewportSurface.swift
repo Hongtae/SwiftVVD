@@ -23,6 +23,7 @@ final class ViewportSurface: Sendable {
         let content: ViewportGroup
         let camera: ViewportCamera?
         let size: ViewportSize
+        let shading: ViewportShading
     }
 
     private let display = Display()
@@ -43,7 +44,8 @@ final class ViewportSurface: Sendable {
                     let active = try renderer ?? ViewportCompositor(context: context)
                     let texture = try await active.render(request.content,
                                                          camera: request.camera,
-                                                         size: request.size)
+                                                         size: request.size,
+                                                         shading: request.shading)
                     renderer = active
                     guard !Task.isCancelled else { break }
                     previous = request
@@ -64,8 +66,10 @@ final class ViewportSurface: Sendable {
 
     var output: Output { display.output }
 
-    func request(_ content: ViewportGroup, camera: ViewportCamera?, size: ViewportSize) {
-        requests.yield(Request(content: content, camera: camera, size: size))
+    func request(_ content: ViewportGroup, camera: ViewportCamera?, size: ViewportSize,
+                 shading: ViewportShading = .lit) {
+        requests.yield(Request(content: content, camera: camera, size: size,
+                               shading: content.supportsShading ? shading : .lit))
     }
 
     /// Replacing the texture, home camera or error state changes the view.

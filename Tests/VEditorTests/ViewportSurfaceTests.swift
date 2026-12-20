@@ -71,10 +71,30 @@ final class ViewportSurfaceTests: XCTestCase {
                                                  displayScale: 1))
         let sameGrid = ViewportGroup { GridRenderer(10, 10) }
         let movedGrid = sameGrid.translate(1, 0, 0)
-        surface.request(sameGrid, camera: camera, size: lastSize)
+        surface.request(sameGrid, camera: camera, size: lastSize, shading: .unlit)
         surface.request(movedGrid, camera: camera, size: lastSize)
         let updated = try await waitForImage { $0.revision != lastRevision }
         XCTAssertTrue(last === updated)
         XCTAssertEqual(updated.revision, lastRevision.nextRevision())
+
+        let file = try XCTUnwrap(EditorWorkspace.sample.file(id: "Assets/Duck.mesh"))
+        guard case let .mesh(url) = file.kind else { return XCTFail("Expected a mesh") }
+        let mesh = MeshRenderer(url: url).viewportGroup
+        let gridRevision = updated.revision
+        surface.request(mesh, camera: nil, size: lastSize)
+        let lit = try await waitForImage { $0.revision != gridRevision }
+        let litRevision = lit.revision
+        let shaded = try readViewport(lit, context: context)
+        surface.request(mesh, camera: nil, size: lastSize, shading: .unlit)
+        let unlit = try await waitForImage { $0.revision != litRevision }
+        XCTAssertTrue(unlit === lit)
+        XCTAssertEqual(unlit.revision, litRevision.nextRevision())
+        XCTAssertNotEqual(try readViewport(unlit, context: context), shaded)
+        let unlitRevision = unlit.revision
+        surface.request(mesh, camera: nil, size: lastSize, shading: .unlit)
+        surface.request(mesh, camera: nil, size: lastSize, shading: .lit)
+        let restored = try await waitForImage { $0.revision != unlitRevision }
+        XCTAssertEqual(restored.revision, unlitRevision.nextRevision())
+        XCTAssertEqual(try readViewport(restored, context: context), shaded)
     }
 }

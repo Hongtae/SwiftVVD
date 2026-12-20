@@ -26,6 +26,16 @@ extension XCTestCase {
         return context
     }
 
+    func readViewport(_ texture: Texture, context: GraphicsDeviceContext) throws -> Data {
+        XCTAssertEqual(texture.pixelFormat, .rgba8Unorm)
+        let buffer = try XCTUnwrap(context.makeCPUAccessible(texture: texture))
+        let count = texture.width * texture.height * 4
+        XCTAssertEqual(buffer.length, count)
+        return try withExtendedLifetime(buffer) {
+            Data(bytes: try XCTUnwrap(buffer.contents()), count: buffer.length)
+        }
+    }
+
     @MainActor
     private static func waitForRelease(_ services: Set<Foundation.UUID>) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))

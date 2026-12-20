@@ -8,11 +8,27 @@
 import Foundation
 
 struct EditorFile: Identifiable, Hashable, Sendable {
-    enum Kind: String, Hashable, Sendable {
-        case scene = "Scene"
-        case swiftSource = "Swift Source"
-        case shader = "Shader"
-        case asset = "Asset"
+    enum Kind: Hashable, Sendable {
+        case scene
+        case swiftSource
+        case shader
+        case mesh(URL)
+
+        var title: String {
+            switch self {
+            case .scene: "Scene"
+            case .swiftSource: "Swift Source"
+            case .shader: "Shader"
+            case .mesh: "Mesh"
+            }
+        }
+
+        var hasViewport: Bool {
+            switch self {
+            case .scene, .mesh: true
+            case .swiftSource, .shader: false
+            }
+        }
     }
 
     let id: String
@@ -47,6 +63,11 @@ struct EditorWorkspace: Sendable {
 }
 
 extension EditorWorkspace {
+    private static var sampleMeshURL: URL {
+        let resources = Bundle.module.resourceURL ?? Bundle.module.bundleURL
+        return resources.appendingPathComponent("MeshPreview/Duck.glb")
+    }
+
     static let sample = EditorWorkspace(
         projectName: "SampleGame",
         files: [
@@ -105,14 +126,11 @@ extension EditorWorkspace {
                 ]
             ),
             EditorFile(
-                id: "Assets/Player.mesh",
-                name: "Player.mesh",
-                path: "Assets/Player.mesh",
-                kind: .asset,
-                previewLines: [
-                    "Asset preview is not implemented.",
-                    "The editor pane will host a type-specific editor here.",
-                ]
+                id: "Assets/Duck.mesh",
+                name: "Duck.mesh",
+                path: "Assets/Duck.mesh",
+                kind: .mesh(sampleMeshURL),
+                previewLines: []
             ),
         ],
         logs: [

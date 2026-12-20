@@ -58,7 +58,8 @@ private struct GridDrawable: ViewportDrawable {
         self.pipeline = pipeline
     }
 
-    func draw(encoder: RenderCommandEncoder, scene: SceneState, size: ViewportSize) throws {
+    func draw(encoder: RenderCommandEncoder, scene: SceneState,
+              size: ViewportSize, shading: ViewportShading) throws {
         guard grid.columns > 0, grid.rows > 0 else { return }
         // Four row vectors in memory are the four columns of the shader's
         // transposed matrix. The shader multiplies it by a column vector.

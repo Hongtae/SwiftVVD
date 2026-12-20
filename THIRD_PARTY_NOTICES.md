@@ -53,7 +53,8 @@ notices and license texts required by each component.
 
 ## Sample assets
 
-- The glTF Duck sample and its license notice are distributed in
-  `Sources/RenderTest/Resources/glTF/Duck/README.md`.
+- The glTF Duck sample is bundled separately with RenderTest and VEditor.
+  See the license notices in `Sources/RenderTest/Resources/glTF/Duck/README.md`
+  and `Sources/VEditor/Resources/MeshPreview/NOTICE.md`.
 - The TestApp1 painting sample is documented in
   `Sources/TestApp1/Resources/NOTICE.md`.

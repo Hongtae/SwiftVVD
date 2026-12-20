@@ -17,7 +17,7 @@ struct EditorPaneView: View {
                     .font(.system(.headline))
                 Spacer()
                 if let file {
-                    Text(file.kind.rawValue)
+                    Text(file.kind.title)
                         .font(.system(.caption))
                         .foregroundColor(.secondary)
                 }
@@ -26,9 +26,13 @@ struct EditorPaneView: View {
 
             Divider()
 
-            if let file, file.kind == .scene {
+            if let file, file.kind.hasViewport {
                 SceneViewport {
-                    GridRenderer(10, 10)
+                    if case let .mesh(url) = file.kind {
+                        MeshRenderer(url: url)
+                    } else {
+                        GridRenderer(10, 10)
+                    }
                 }
                 .id(file.id)
             } else if let file {
