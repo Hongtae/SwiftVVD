@@ -264,9 +264,11 @@ final class TextDrawingMarginTests: XCTestCase {
                         let drawing = source.makeDrawing(lineGlyphs: [line], origin: CGPoint(
                             x: x + owner.drawingMargins.leading,
                             y: metrics.baselineAdjustment + owner.drawingMargins.top))
+                        // A display item positions its lines without clipping ink
+                        // to the layout rectangle, including overhanging marks.
                         context.draw(drawing, in: rect, shading: .color(.red), snappingOrigin: CGPoint(
                             x: requestedOriginX + owner.drawingMargins.leading,
-                            y: rect.minY + metrics.baselineAdjustment + owner.drawingMargins.top))
+                            y: rect.minY + metrics.baselineAdjustment + owner.drawingMargins.top), clipBounds: false)
                     }
                 }
                 let prepared = try XCTUnwrap(item.makeDrawing())

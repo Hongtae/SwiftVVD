@@ -1546,7 +1546,7 @@ final class TextForegroundStyleTests: XCTestCase {
                                 content = AnyView(Canvas { context, _ in
                                     context.concatenate(transform)
                                     if reference {
-                                        context.fill(decorationReferencePath(drawing.ordinary), with: .color(.green))
+                                        drawReferenceDecorations(drawing.ordinary, in: context)
                                         return
                                     }
                                     let resolved = context.resolve(text)
@@ -1592,7 +1592,7 @@ final class TextForegroundStyleTests: XCTestCase {
                                         && pixels[$0 + 1] > pixels[$0 + 2]
                                 }
                             }
-                            XCTAssertTrue(greenMask(decorationPixels) == greenMask(expected), "Decoration rectangles: \(label)")
+                            XCTAssertTrue(greenMask(decorationPixels) == greenMask(expected), "Decoration strokes: \(label)")
                         }
                         let retained = try pixels(list, device: device, resources: host.rendererHost.sceneResources,
                             scale: drawing.scale, replay: true, canvasSize: canvas)
@@ -2247,9 +2247,9 @@ private final class FittingDrawingBox: TextRendererBoxBase {
     }
 }
 
-private func decorationReferencePath(_ owner: TextDecorationMultilineFixture.Owner,
-                                     origins: [CGPoint]? = nil) -> Path {
-    var path = Path()
+private func drawReferenceDecorations(_ owner: TextDecorationMultilineFixture.Owner,
+                                      in context: GraphicsContext,
+                                      origins: [CGPoint]? = nil) {
     for (index, line) in owner.lines.enumerated() {
         var strokes: [TextDecorationMultilineFixture.Stroke]
         if let local = line.strokes {
@@ -2270,26 +2270,16 @@ private func decorationReferencePath(_ owner: TextDecorationMultilineFixture.Own
             }
         }
         for stroke in strokes where stroke.color[1] > max(stroke.color[0], stroke.color[2]) {
-            if stroke.dashes.isEmpty {
-                path.addRect(CGRect(x: stroke.points[0], y: stroke.points[1] - stroke.width / 2,
-                                    width: stroke.points[2] - stroke.points[0], height: stroke.width))
-                continue
-            }
-            precondition(stroke.dashes.count == 2)
-            let start = stroke.points[0], end = stroke.points[2]
-            let period = stroke.dashes[0] + stroke.dashes[1], base = start - stroke.phase
-            let first = Int(floor((start - base) / period)), last = Int(ceil((end - base) / period))
-            for cycle in first..<last {
-                let lower = max(start, base + CGFloat(cycle) * period)
-                let upper = min(end, base + CGFloat(cycle) * period + stroke.dashes[0])
-                if lower < upper {
-                    path.addRect(CGRect(x: lower, y: stroke.points[1] - stroke.width / 2,
-                                        width: upper - lower, height: stroke.width))
-                }
-            }
+            // Stroke each independent reference fragment. A filled rectangle
+            // has a different edge rasterizer, even with identical bounds.
+            var path = Path()
+            path.move(to: CGPoint(x: stroke.points[0], y: stroke.points[1]))
+            path.addLine(to: CGPoint(x: stroke.points[2], y: stroke.points[3]))
+            let style = StrokeStyle(lineWidth: stroke.width, lineCap: .butt,
+                                    dash: stroke.dashes, dashPhase: stroke.phase)
+            context.stroke(path, with: .color(.green), style: style)
         }
     }
-    return path
 }
 
 private struct DecorationReferenceRenderer: TextRenderer {
@@ -2297,7 +2287,7 @@ private struct DecorationReferenceRenderer: TextRenderer {
     let transform: CGAffineTransform
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {
         context.concatenate(transform)
-        context.fill(decorationReferencePath(owner, origins: layout.map { $0.origin }), with: .color(.green))
+        drawReferenceDecorations(owner, in: context, origins: layout.map { $0.origin })
     }
 }
 
