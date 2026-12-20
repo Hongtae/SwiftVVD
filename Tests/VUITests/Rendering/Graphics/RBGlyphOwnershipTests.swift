@@ -51,8 +51,13 @@ final class RBGlyphOwnershipTests: XCTestCase {
             (.black, 0), (.white, 4), (VUI.Color(.sRGB, red: 0, green: 0, blue: 1), 0),
             (VUI.Color(.sRGB, red: 1, green: 0, blue: 0), 1), (.red.opacity(0.6), 1),
             (gray(-0.25), 0), (gray(0.124), 0), (gray(0.125), 1), (gray(0.126), 1),
-            (gray(0.374), 1), (gray(0.376), 2), (gray(0.624), 2), (gray(0.626), 3),
-            (gray(0.874), 3), (gray(0.876), 4), (gray(1.25), 4)
+            (gray(0.374), 1), (gray(0.375), 1), (gray(0.376), 2),
+            (gray(0.624), 2), (gray(0.625), 2), (gray(0.626), 3),
+            (gray(0.874), 3), (gray(0.875), 3), (gray(0.876), 4), (gray(1.25), 4),
+            // Both inputs are just above 1/8 before the profile conversion.
+            // The converted values fall on opposite sides of the boundary.
+            (VUI.Color(.sRGBLinear, red: 0.005, green: 0.15259509, blue: 0.205), 0),
+            (VUI.Color(.sRGBLinear, red: 0.005, green: 0.15259513, blue: 0.205), 1)
         ]
         for (color, step) in cases {
             let list = RBDisplayList(viewport: viewport)

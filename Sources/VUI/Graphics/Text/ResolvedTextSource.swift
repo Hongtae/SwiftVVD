@@ -869,14 +869,65 @@ struct ResolvedTextSource {
         // the font dilation. Both the drawing and its ink bounds use it.
         var level: Double = 0
         if let color {
-            let red = Double(min(1, max(0, color.linearRed)))
-            let green = Double(min(1, max(0, color.linearGreen)))
-            let blue = Double(min(1, max(0, color.linearBlue)))
+            let red = Self.glyphLinearComponent(color.red)
+            let green = color.linearRed == color.linearGreen ? red : Self.glyphLinearComponent(color.green)
+            let blue = color.linearGreen == color.linearBlue ? green : Self.glyphLinearComponent(color.blue)
             let luminance = (green * 0.7152).addingProduct(red, 0.2126).addingProduct(blue, 0.0722)
             level = (luminance * 4).rounded() * 0.25
         }
         let dilation = 0.0058.addingProduct(level, 0.0158 - 0.0058) / Double(Float(0.3))
         return SIMD2(repeating: Float(dilation))
+    }
+
+    // Glyph coverage is selected after conversion from the submitted
+    // sRGB foreground into a linear profile. Both transfer curves round
+    // independently, even when the destination has unit gamma.
+    private static func glyphLinearComponent(_ encoded: Float) -> Double {
+        guard encoded > 0 else { return 0 }
+        guard encoded < 1 else { return 1 }
+        let linear: Float
+        if encoded < 0.04045 {
+            linear = encoded * Float(1.0 / 12.92)
+        } else {
+            let base = Float(0.055 / 1.055).addingProduct(encoded, Float(1.0 / 1.055))
+            linear = glyphTransferPower(base, gamma: 2.4)
+        }
+        return Double(glyphTransferPower(linear, gamma: 1))
+    }
+
+    // A last-bit change across a luminance boundary selects another
+    // dilation step. Keep the Float range reduction and fused operations
+    // here, separate from the color used to shade the glyph.
+    private static func glyphTransferPower(_ value: Float, gamma: Float) -> Float {
+        guard value > 0 else { return 0 }
+
+        // log2(value) on either side of 1, with mantissa in [1/√2, √2).
+        let m = value.significand
+        let upper = m >= Float(2).squareRoot()
+        let exponent = value.exponent + (upper ? 1 : 0)
+        let z = upper ? m * 0.5 - 1 : m - 1
+        let square = z * z
+        var odd: Float = upper ? 0.5719912 : 0.068463914
+        odd = Float(upper ? 0.32821524 : 0.27361158).addingProduct(odd, square)
+        odd = Float(upper ? 0.48112187 : 0.48076934).addingProduct(odd, square)
+        odd = Float(1.442695).addingProduct(odd, square)
+        var even: Float = upper ? 0.06115606 : 0.17991029
+        even = Float(upper ? 0.35632285 : 0.35868642).addingProduct(even, square)
+        even = Float(upper ? 0.7213432 : 0.72134435).addingProduct(even, square)
+        let logarithm = Float(exponent) + odd.addingProduct(-z, even) * z
+
+        // exp2(gamma * log2(value)) on [0, 1), then restore the exponent.
+        let power = gamma * logarithm
+        let integral = power.rounded(.down)
+        let fraction = power - integral
+        var polynomial: Float = 0.0002084048
+        polynomial = Float(0.001268653).addingProduct(polynomial, fraction)
+        polynomial = Float(0.009652687).addingProduct(polynomial, fraction)
+        polynomial = Float(0.055495847).addingProduct(polynomial, fraction)
+        polynomial = Float(0.24022722).addingProduct(polynomial, fraction)
+        polynomial = Float(0.6931472).addingProduct(polynomial, fraction)
+        let scale = Float(sign: .plus, exponent: Int(integral), significand: 1)
+        return scale.addingProduct(scale, polynomial * fraction)
     }
 
     final class Drawing {
