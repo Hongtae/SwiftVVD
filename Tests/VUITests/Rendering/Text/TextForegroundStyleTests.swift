@@ -67,8 +67,9 @@ final class TextForegroundStyleTests: XCTestCase {
         XCTAssertTrue(properties.features.contains(.keyColor))
     }
 
-    func testPreparationKeepsOriginalTextAndForegroundKeySeparateFromInlinePalette() throws {
-        try withDevice { _ in
+    @MainActor
+    func testPreparationKeepsOriginalTextAndForegroundKeySeparateFromInlinePalette() async throws {
+        try await withDevice { _ in
             let host = ForegroundTextHost(Text("fixture"))
             try host.graph.data.withCurrent {
                 var environment = EnvironmentValues()
@@ -98,8 +99,9 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testSuffixPaletteIsImportedBeforeBodyAndUnusedEntriesDoNotProduceLayers() throws {
-        try withDevice { _ in
+    @MainActor
+    func testSuffixPaletteIsImportedBeforeBodyAndUnusedEntriesDoNotProduceLayers() async throws {
+        try await withDevice { _ in
             let host = ForegroundTextHost(Text("fixture"))
             try host.graph.data.withCurrent {
                 var helper = ResolvedTextHelper(includeDefaultAttributes: true, allowsKeyColors: true,
@@ -126,8 +128,9 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testMountedForegroundStylePartitionsInheritedAndExplicitRuns() throws {
-        try withDevice { device in
+    @MainActor
+    func testMountedForegroundStylePartitionsInheritedAndExplicitRuns() async throws {
+        try await withDevice { device in
             let content = AnyView(Text("A") + Text("B").foregroundColor(.green))
                 .foregroundStyle(gradient).font(.system(size: 24))
             let host = ForegroundTextHost(content)
@@ -142,8 +145,9 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testMountedViewForegroundColorKeepsSourceOrderAndRunOverrides() throws {
-        try withDevice { device in
+    @MainActor
+    func testMountedViewForegroundColorKeepsSourceOrderAndRunOverrides() async throws {
+        try await withDevice { device in
             func rendered<V: View>(_ view: V) throws -> [UInt8] {
                 let host = ForegroundTextHost(view)
                 return try pixels(
@@ -216,8 +220,9 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testAlphaOnlyReplayIgnoresRecordedRGBAndPreservesCoverage() throws {
-        try withDevice { device in
+    @MainActor
+    func testAlphaOnlyReplayIgnoresRecordedRGBAndPreservesCoverage() async throws {
+        try await withDevice { device in
             let host = ForegroundTextHost(Text("fixture"))
             func list(_ color: VUI.Color) -> DisplayList {
                 let context = GraphicsContext(recording: RBDisplayList(viewport: CGRect(origin: .zero, size: size)),
@@ -239,8 +244,9 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testKeyedMaskKeepsTextPlacementAndFillInBothDrawingModes() throws {
-        try withDevice { device in
+    @MainActor
+    func testKeyedMaskKeepsTextPlacementAndFillInBothDrawingModes() async throws {
+        try await withDevice { device in
             for mode: VUI.Font.DefaultRenderingMode in [.bitmap(), .vector()] {
                 let text = Text("Abg").font(.system(size: 22)).italic().underline()
                 let direct = ForegroundTextHost(text.foregroundColor(.blue)
@@ -260,8 +266,9 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testCustomRendererRecordsOnceAndStyleLayersUseReversePaletteOrder() throws {
-        try withDevice { device in
+    @MainActor
+    func testCustomRendererRecordsOnceAndStyleLayersUseReversePaletteOrder() async throws {
+        try await withDevice { device in
             let host = ForegroundTextHost(Text("fixture"))
             try host.graph.data.withCurrent {
                 var environment = EnvironmentValues()
@@ -306,8 +313,9 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testMixedFontMetricsPreserveEngineAdvancesThroughBothOwners() throws {
-        try withDevice { _ in
+    @MainActor
+    func testMixedFontMetricsPreserveEngineAdvancesThroughBothOwners() async throws {
+        try await withDevice { _ in
             var root = URL(fileURLWithPath: #filePath)
             for _ in 0..<5 { root.deleteLastPathComponent() }
             let file = root.appendingPathComponent("Sources/VUI/Resources/Fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf")
@@ -388,8 +396,9 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testOrdinaryMixedFittingReachesMountedAndRecordedDrawingInBothModes() throws {
-        try withDevice { device in
+    @MainActor
+    func testOrdinaryMixedFittingReachesMountedAndRecordedDrawingInBothModes() async throws {
+        try await withDevice { device in
             var root = URL(fileURLWithPath: #filePath)
             for _ in 0..<5 { root.deleteLastPathComponent() }
             let file = root.appendingPathComponent("Sources/VUI/Resources/Fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf")
@@ -449,8 +458,9 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testMixedFontFittingReachesMountedRendererDrawingInBothModes() throws {
-        try withDevice { device in
+    @MainActor
+    func testMixedFontFittingReachesMountedRendererDrawingInBothModes() async throws {
+        try await withDevice { device in
             var root = URL(fileURLWithPath: #filePath)
             for _ in 0..<5 { root.deleteLastPathComponent() }
             let file = root.appendingPathComponent("Sources/VUI/Resources/Fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf")
@@ -505,16 +515,19 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testMixedSeparatorMultilineFittingReachesDrawingAndReplay() throws {
-        try checkSeparatorFittingDrawing(lineLimit: 2)
+    @MainActor
+    func testMixedSeparatorMultilineFittingReachesDrawingAndReplay() async throws {
+        try await checkSeparatorFittingDrawing(lineLimit: 2)
     }
 
-    func testSingleLineSeparatorFittingReachesDrawingAndReplay() throws {
-        try checkSeparatorFittingDrawing(lineLimit: 1)
+    @MainActor
+    func testSingleLineSeparatorFittingReachesDrawingAndReplay() async throws {
+        try await checkSeparatorFittingDrawing(lineLimit: 1)
     }
 
-    private func checkSeparatorFittingDrawing(lineLimit: Int) throws {
-        try withDevice { device in
+    @MainActor
+    private func checkSeparatorFittingDrawing(lineLimit: Int) async throws {
+        try await withDevice { device in
             var root = URL(fileURLWithPath: #filePath)
             for _ in 0..<5 { root.deleteLastPathComponent() }
             let file = root.appendingPathComponent("Sources/VUI/Resources/Fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf")
@@ -631,8 +644,9 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testParagraphPublicationReachesDrawingAndReplay() throws {
-        try withDevice { device in
+    @MainActor
+    func testParagraphPublicationReachesDrawingAndReplay() async throws {
+        try await withDevice { device in
             var root = URL(fileURLWithPath: #filePath)
             for _ in 0..<5 { root.deleteLastPathComponent() }
             let file = root.appendingPathComponent("Sources/VUI/Resources/Fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf")
@@ -737,8 +751,9 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testInsetTextInkIsNotClippedToItsMeasurementBounds() throws {
-        try withDevice { device in
+    @MainActor
+    func testInsetTextInkIsNotClippedToItsMeasurementBounds() async throws {
+        try await withDevice { device in
             var root = URL(fileURLWithPath: #filePath)
             for _ in 0..<5 { root.deleteLastPathComponent() }
             let file = root.appendingPathComponent("Sources/VUI/Resources/Fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf")
@@ -864,8 +879,9 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testTerminalWhitespaceFragmentExtentReachesDrawingAndReplay() throws {
-        try withDevice { device in
+    @MainActor
+    func testTerminalWhitespaceFragmentExtentReachesDrawingAndReplay() async throws {
+        try await withDevice { device in
             var root = URL(fileURLWithPath: #filePath)
             for _ in 0..<5 { root.deleteLastPathComponent() }
             let file = root.appendingPathComponent("Sources/VUI/Resources/Fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf")
@@ -990,8 +1006,9 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testTailTruncationWhitespaceReachesDrawingAndReplay() throws {
-        try withDevice { device in
+    @MainActor
+    func testTailTruncationWhitespaceReachesDrawingAndReplay() async throws {
+        try await withDevice { device in
             var root = URL(fileURLWithPath: #filePath)
             for _ in 0..<5 { root.deleteLastPathComponent() }
             let file = root.appendingPathComponent("Sources/VUI/Resources/Fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf")
@@ -1107,8 +1124,9 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testTailTokenRunAttributesReachDrawingAndReplay() throws {
-        try withDevice { device in
+    @MainActor
+    func testTailTokenRunAttributesReachDrawingAndReplay() async throws {
+        try await withDevice { device in
             var root = URL(fileURLWithPath: #filePath)
             for _ in 0..<5 { root.deleteLastPathComponent() }
             let file = root.appendingPathComponent("Sources/VUI/Resources/Fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf")
@@ -1227,8 +1245,9 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testDecoratedTailTokensPreserveBitmapVectorRecording() throws {
-        try withDevice { device in
+    @MainActor
+    func testDecoratedTailTokensPreserveBitmapVectorRecording() async throws {
+        try await withDevice { device in
             var root = URL(fileURLWithPath: #filePath)
             for _ in 0..<5 { root.deleteLastPathComponent() }
             let file = root.appendingPathComponent("Sources/VUI/Resources/Fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf")
@@ -1353,29 +1372,34 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testDecorationSelectionsPreserveBitmapVectorDrawingAndFreshRecordings() throws {
-        try checkDecorationRecordings()
+    @MainActor
+    func testDecorationSelectionsPreserveBitmapVectorDrawingAndFreshRecordings() async throws {
+        try await checkDecorationRecordings()
     }
 
-    func testSpacingDecorationsPreserveBitmapVectorDrawingAndFreshRecordings() throws {
-        try checkDecorationRecordings(spacing: "tracking")
-        try checkDecorationRecordings(spacing: "kern")
+    @MainActor
+    func testSpacingDecorationsPreserveBitmapVectorDrawingAndFreshRecordings() async throws {
+        try await checkDecorationRecordings(spacing: "tracking")
+        try await checkDecorationRecordings(spacing: "kern")
     }
 
-    func testExplicitDecorationColorsPreserveBitmapVectorDrawingAndFreshRecordings() throws {
-        try checkDecorationRecordings(spacing: "tracking", decorationColors: (.green, .green))
-        try checkDecorationRecordings(spacing: "tracking", decorationColors: (.green, .blue))
-        try checkDecorationRecordings(spacing: "tracking", decorationColors: (nil, .red))
+    @MainActor
+    func testExplicitDecorationColorsPreserveBitmapVectorDrawingAndFreshRecordings() async throws {
+        try await checkDecorationRecordings(spacing: "tracking", decorationColors: (.green, .green))
+        try await checkDecorationRecordings(spacing: "tracking", decorationColors: (.green, .blue))
+        try await checkDecorationRecordings(spacing: "tracking", decorationColors: (nil, .red))
     }
 
-    func testPatternedDecorationsPreserveBitmapVectorDrawingAndFreshRecordings() throws {
+    @MainActor
+    func testPatternedDecorationsPreserveBitmapVectorDrawingAndFreshRecordings() async throws {
         for pattern: Text.LineStyle.Pattern in [.dot, .dash, .dashDot, .dashDotDot] {
-            try checkDecorationRecordings(spacing: "tracking", decorationColors: (.green, .green), pattern: pattern)
+            try await checkDecorationRecordings(spacing: "tracking", decorationColors: (.green, .green), pattern: pattern)
         }
     }
 
-    func testDecorationDashPhaseScalesWithStoredGeometry() throws {
-        try withDevice { device in
+    @MainActor
+    func testDecorationDashPhaseScalesWithStoredGeometry() async throws {
+        try await withDevice { device in
             let resources = SceneResources()
             let canvas = CGSize(width: 256, height: 100)
             let bounds = CGRect(origin: .zero, size: canvas)
@@ -1422,77 +1446,92 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testCombinedDecorationsPreserveBitmapVectorDrawingAndFreshRecordings() throws {
-        try checkDecorationRecordings(spacing: "tracking", combined: true)
-        try checkDecorationRecordings(spacing: "tracking", decorationColors: (.green, .green),
+    @MainActor
+    func testCombinedDecorationsPreserveBitmapVectorDrawingAndFreshRecordings() async throws {
+        try await checkDecorationRecordings(spacing: "tracking", combined: true)
+        try await checkDecorationRecordings(spacing: "tracking", decorationColors: (.green, .green),
                                       pattern: .dash, combined: true)
     }
 
-    func testMultilineDecorationsPreserveBitmapVectorDrawingAndFreshRecordings() throws {
+    @MainActor
+    func testMultilineDecorationsPreserveBitmapVectorDrawingAndFreshRecordings() async throws {
         for separator in ["\n", "\u{2028}"] {
-            try checkDecorationRecordings(spacing: "tracking", decorationColors: (.green, .green),
+            try await checkDecorationRecordings(spacing: "tracking", decorationColors: (.green, .green),
                 pattern: .dash, combined: true, multilineSeparator: separator)
         }
     }
 
-    func testAlignedDecorationsPreserveBitmapVectorDrawingAndFreshRecordings() throws {
+    @MainActor
+    func testAlignedDecorationsPreserveBitmapVectorDrawingAndFreshRecordings() async throws {
         let placements: [(String, TextAlignment, CGFloat)] = [
             ("\n", .center, 0), ("\n", .trailing, 6), ("\n", .center, -6),
             ("\u{2028}", .trailing, 0), ("\u{2028}", .center, 6), ("\u{2028}", .trailing, -6)
         ]
         for (separator, alignment, spacing) in placements {
-            try checkDecorationRecordings(decorationColors: (.green, .green), pattern: .dash,
+            try await checkDecorationRecordings(decorationColors: (.green, .green), pattern: .dash,
                 combined: true, multilineSeparator: separator, placement: (alignment, spacing))
         }
     }
 
-    func testTransformedDecorationsPreserveCanvasRendererAndFreshRecordings() throws {
-        try checkTransformedDecorationRecordings(TextDecorationTransformFixture.decode())
+    @MainActor
+    func testTransformedDecorationsPreserveCanvasRendererAndFreshRecordings() async throws {
+        try await checkTransformedDecorationRecordings(TextDecorationTransformFixture.decode())
     }
 
-    func testOrientedDecorationsPreserveDashInkAndFreshRecordings() throws {
-        try checkTransformedDecorationRecordings(TextDecorationTransformFixture.decodeOriented(), referenceInk: true)
+    @MainActor
+    func testOrientedDecorationsPreserveDashInkAndFreshRecordings() async throws {
+        try await checkTransformedDecorationRecordings(TextDecorationTransformFixture.decodeOriented(), referenceInk: true)
     }
 
-    func testTransformedOutlineGapsPreserveDashInkAndFreshRecordings() throws {
-        try checkTransformedDecorationRecordings(TextDecorationTransformFixture.decodeGapTransforms(), referenceInk: true)
+    @MainActor
+    func testTransformedOutlineGapsPreserveDashInkAndFreshRecordings() async throws {
+        try await checkTransformedDecorationRecordings(TextDecorationTransformFixture.decodeGapTransforms(), referenceInk: true)
     }
 
-    func testMultilineOutlineGapsPreserveDashInkAndFreshRecordings() throws {
-        try checkTransformedDecorationRecordings(TextDecorationTransformFixture.decodeMultilineGaps(), referenceInk: true)
+    @MainActor
+    func testMultilineOutlineGapsPreserveDashInkAndFreshRecordings() async throws {
+        try await checkTransformedDecorationRecordings(TextDecorationTransformFixture.decodeMultilineGaps(), referenceInk: true)
     }
 
-    func testSpacedOutlineGapsPreserveDashInkAndFreshRecordings() throws {
-        try checkTransformedDecorationRecordings(TextDecorationTransformFixture.decodeSpacedGaps(), referenceInk: true)
+    @MainActor
+    func testSpacedOutlineGapsPreserveDashInkAndFreshRecordings() async throws {
+        try await checkTransformedDecorationRecordings(TextDecorationTransformFixture.decodeSpacedGaps(), referenceInk: true)
     }
 
-    func testDescenderGapsPreserveInkAndFreshRecordings() throws {
-        try checkTransformedDecorationRecordings(TextDecorationTransformFixture.decodeDescenders(), referenceInk: true)
+    @MainActor
+    func testDescenderGapsPreserveInkAndFreshRecordings() async throws {
+        try await checkTransformedDecorationRecordings(TextDecorationTransformFixture.decodeDescenders(), referenceInk: true)
     }
 
-    func testSignedDescenderOffsetsPreserveInkAndFreshRecordings() throws {
-        try checkTransformedDecorationRecordings(TextDecorationTransformFixture.decodeDescenderOffsets(), referenceInk: true)
+    @MainActor
+    func testSignedDescenderOffsetsPreserveInkAndFreshRecordings() async throws {
+        try await checkTransformedDecorationRecordings(TextDecorationTransformFixture.decodeDescenderOffsets(), referenceInk: true)
     }
 
-    func testScopedDescenderOffsetsPreserveInkAndFreshRecordings() throws {
-        try checkTransformedDecorationRecordings(TextDecorationTransformFixture.decodeDescenderScopes(), referenceInk: true)
+    @MainActor
+    func testScopedDescenderOffsetsPreserveInkAndFreshRecordings() async throws {
+        try await checkTransformedDecorationRecordings(TextDecorationTransformFixture.decodeDescenderScopes(), referenceInk: true)
     }
 
-    func testScopedDescenderSelectionsPreserveInkAndFreshRecordings() throws {
-        try checkTransformedDecorationRecordings(TextDecorationTransformFixture.decodeDescenderSelections(), referenceInk: true)
+    @MainActor
+    func testScopedDescenderSelectionsPreserveInkAndFreshRecordings() async throws {
+        try await checkTransformedDecorationRecordings(TextDecorationTransformFixture.decodeDescenderSelections(), referenceInk: true)
     }
 
-    func testScopedDescenderOrientationsPreserveInkAndFreshRecordings() throws {
-        try checkTransformedDecorationRecordings(TextDecorationTransformFixture.decodeDescenderOrientations(), referenceInk: true)
+    @MainActor
+    func testScopedDescenderOrientationsPreserveInkAndFreshRecordings() async throws {
+        try await checkTransformedDecorationRecordings(TextDecorationTransformFixture.decodeDescenderOrientations(), referenceInk: true)
     }
 
-    func testOrientedDescenderSelectionsPreserveInkAndFreshRecordings() throws {
-        try checkTransformedDecorationRecordings(TextDecorationTransformFixture.decodeDescenderOrientedSelections(), referenceInk: true)
+    @MainActor
+    func testOrientedDescenderSelectionsPreserveInkAndFreshRecordings() async throws {
+        try await checkTransformedDecorationRecordings(TextDecorationTransformFixture.decodeDescenderOrientedSelections(), referenceInk: true)
     }
 
+    @MainActor
     private func checkTransformedDecorationRecordings(_ fixtures: [TextDecorationTransformFixture],
-                                                      referenceInk: Bool = false) throws {
-        try withDevice { device in
+                                                      referenceInk: Bool = false) async throws {
+        try await withDevice { device in
             var root = URL(fileURLWithPath: #filePath)
             for _ in 0..<5 { root.deleteLastPathComponent() }
             let file = root.appendingPathComponent("Sources/VUI/Resources/Fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf")
@@ -1615,13 +1654,14 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
+    @MainActor
     private func checkDecorationRecordings(spacing: String? = nil,
                                           decorationColors: (VUI.Color?, VUI.Color?)? = nil,
                                           pattern: Text.LineStyle.Pattern = .solid,
                                           combined: Bool = false,
                                           multilineSeparator: String? = nil,
-                                          placement: (alignment: TextAlignment, lineSpacing: CGFloat)? = nil) throws {
-        try withDevice { device in
+                                          placement: (alignment: TextAlignment, lineSpacing: CGFloat)? = nil) async throws {
+        try await withDevice { device in
             var root = URL(fileURLWithPath: #filePath)
             for _ in 0..<5 { root.deleteLastPathComponent() }
             let file = root.appendingPathComponent("Sources/VUI/Resources/Fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf")
@@ -1735,8 +1775,9 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testBaselineOffsetTailTokensReachBitmapVectorDrawingAndReplay() throws {
-        try withDevice { device in
+    @MainActor
+    func testBaselineOffsetTailTokensReachBitmapVectorDrawingAndReplay() async throws {
+        try await withDevice { device in
             var root = URL(fileURLWithPath: #filePath)
             for _ in 0..<5 { root.deleteLastPathComponent() }
             let file = root.appendingPathComponent("Sources/VUI/Resources/Fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf")
@@ -1852,8 +1893,9 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testTrackedTailWidthsPreserveBitmapVectorDrawingAndReplay() throws {
-        try withDevice { device in
+    @MainActor
+    func testTrackedTailWidthsPreserveBitmapVectorDrawingAndReplay() async throws {
+        try await withDevice { device in
             var root = URL(fileURLWithPath: #filePath)
             for _ in 0..<5 { root.deleteLastPathComponent() }
             let file = root.appendingPathComponent("Sources/VUI/Resources/Fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf")
@@ -1967,8 +2009,9 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testExplicitLineTailTokensReachDrawingAndReplay() throws {
-        try withDevice { device in
+    @MainActor
+    func testExplicitLineTailTokensReachDrawingAndReplay() async throws {
+        try await withDevice { device in
             var root = URL(fileURLWithPath: #filePath)
             for _ in 0..<5 { root.deleteLastPathComponent() }
             let file = root.appendingPathComponent("Sources/VUI/Resources/Fonts/Roboto/Roboto-VariableFont_wdth,wght.ttf")
@@ -2087,8 +2130,9 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testFontWidthReachesMountedBitmapAndVectorDrawingAtBothScales() throws {
-        try withDevice { device in
+    @MainActor
+    func testFontWidthReachesMountedBitmapAndVectorDrawingAtBothScales() async throws {
+        try await withDevice { device in
             let font = VUI.Font.system(size: 23)
             let text = Text(verbatim: "Hg0123")
             let controls: [(AnyView, VUI.Font)] = [
@@ -2118,8 +2162,9 @@ final class TextForegroundStyleTests: XCTestCase {
         }
     }
 
-    func testChangingViewWidthInvalidatesTheMountedTextResolution() throws {
-        try withDevice { device in
+    @MainActor
+    func testChangingViewWidthInvalidatesTheMountedTextResolution() async throws {
+        try await withDevice { device in
             let text = Text(verbatim: "Hg0123")
             let font = VUI.Font.system(size: 23)
             func content(_ width: VUI.Font.Width?) -> some View {
@@ -2157,12 +2202,14 @@ final class TextForegroundStyleTests: XCTestCase {
     }
     private enum XCTUnwrapError: Error { case missingStyle }
 
-    private func withDevice(_ body: (GraphicsDeviceContext) throws -> Void) throws {
-        let device = try makeGraphicsTestDeviceContext()
-        let previous = appContext
-        appContext = StyleTestAppContext(graphicsDeviceContext: device)
-        defer { appContext = previous }
-        try body(device)
+    @MainActor
+    private func withDevice(_ body: (GraphicsDeviceContext) throws -> Void) async throws {
+        try await withGraphicsTestDeviceContext { device in
+            let previous = appContext
+            appContext = StyleTestAppContext(graphicsDeviceContext: device)
+            defer { appContext = previous }
+            try body(device)
+        }
     }
 
     private func drawingInputs(_ host: ForegroundTextHost) -> GraphicsContext.DrawingInputs {

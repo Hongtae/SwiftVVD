@@ -35,8 +35,9 @@ final class RBGlyphOwnershipTests: XCTestCase {
         }
     }
 
-    func testGlyphDilationUsesOriginalLinearForegroundLuminance() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testGlyphDilationUsesOriginalLinearForegroundLuminance() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let previous = appContext
         appContext = TestAppContext(device)
         defer { appContext = previous }
@@ -74,8 +75,9 @@ final class RBGlyphOwnershipTests: XCTestCase {
         }
     }
 
-    func testResolvedShadingAndReceivingCopyPreserveDefaultSourceDilation() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testResolvedShadingAndReceivingCopyPreserveDefaultSourceDilation() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let previous = appContext
         appContext = TestAppContext(device)
         defer { appContext = previous }
@@ -112,8 +114,9 @@ final class RBGlyphOwnershipTests: XCTestCase {
         }
     }
 
-    func testGradientTextRecordsLayerClipAndKeepsOpacityOnEnclosingLayer() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testGradientTextRecordsLayerClipAndKeepsOpacityOnEnclosingLayer() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let previous = appContext
         appContext = TestAppContext(device)
         defer { appContext = previous }
@@ -272,8 +275,9 @@ final class RBGlyphOwnershipTests: XCTestCase {
         withExtendedLifetime(heap) {}
     }
 
-    func testDeletedSlotPreservesPositionedMarkInRecordedGlyphs() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testDeletedSlotPreservesPositionedMarkInRecordedGlyphs() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let previous = appContext
         appContext = TestAppContext(device)
         defer { appContext = previous }
@@ -300,8 +304,9 @@ final class RBGlyphOwnershipTests: XCTestCase {
         }
     }
 
-    func testPublicTextRecordsRawGlyphsAndReceivingCopiesPreserveTheirFontBasis() throws {
-        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+    @MainActor
+    func testPublicTextRecordsRawGlyphsAndReceivingCopiesPreserveTheirFontBasis() async throws {
+        let device = try await makeScopedGraphicsDevice()
         let previous = appContext
         appContext = TestAppContext(device)
         defer { appContext = previous }
