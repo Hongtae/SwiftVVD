@@ -6304,7 +6304,7 @@ final class AnimatableAGGraphSmokeTests: XCTestCase {
             harness.setSourceUsingCurrentTransaction(_OpacityEffect(opacity: 2))
         }
         let afterRetarget = harness.currentValue().opacity
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        Transaction.dispatchPendingListeners()
         harness.flushCompletionActions()
         XCTAssertGreaterThan(afterRetarget, beforeRetarget)
         XCTAssertLessThan(afterRetarget, 2)
@@ -6736,7 +6736,7 @@ final class AnimatableAGGraphSmokeTests: XCTestCase {
             harness.setSourceUsingCurrentTransaction(_OpacityEffect(opacity: 0.75))
         }
         let afterNil = harness.currentValue().opacity
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        Transaction.dispatchPendingListeners()
         harness.flushCompletionActions()
         XCTAssertGreaterThan(afterNil, 0.75)
         XCTAssertTrue(sampleRecorder.samples.contains { $0.label == "old" })
@@ -6827,7 +6827,7 @@ final class AnimatableAGGraphSmokeTests: XCTestCase {
             harness.setSourceUsingCurrentTransaction(_OpacityEffect(opacity: 0.75))
         }
         let afterNil = harness.currentValue().opacity
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        Transaction.dispatchPendingListeners()
         harness.flushCompletionActions()
         XCTAssertGreaterThan(afterNil, 0.75)
         XCTAssertTrue(sampleRecorder.samples.contains { $0.label == "old" })
@@ -6918,7 +6918,7 @@ final class AnimatableAGGraphSmokeTests: XCTestCase {
             harness.setSourceUsingCurrentTransaction(_OpacityEffect(opacity: 0.75))
         }
         let afterNil = harness.currentValue().opacity
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        Transaction.dispatchPendingListeners()
         harness.flushCompletionActions()
         XCTAssertGreaterThan(afterNil, 0.75)
         XCTAssertTrue(sampleRecorder.samples.contains { $0.label == "old" })
@@ -7050,7 +7050,7 @@ final class AnimatableAGGraphSmokeTests: XCTestCase {
             harness.setSourceUsingCurrentTransaction(_OpacityEffect(opacity: 0.75))
         }
         let afterNil = harness.currentValue().opacity
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        Transaction.dispatchPendingListeners()
         harness.flushCompletionActions()
         XCTAssertGreaterThan(afterNil, 0.75)
         XCTAssertTrue(sampleRecorder.samples.contains { $0.label == "old" })
@@ -10501,7 +10501,7 @@ final class AnimatableAGGraphSmokeTests: XCTestCase {
         withTransaction(nilTransaction) {
             harness.setSourceUsingCurrentTransaction(_OpacityEffect(opacity: 2))
         }
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        Transaction.dispatchPendingListeners()
         harness.flushCompletionActions()
         XCTAssertEqual(
             recorder.events,
