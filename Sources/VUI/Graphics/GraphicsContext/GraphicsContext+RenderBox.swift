@@ -24,14 +24,18 @@ extension GraphicsContext {
               storage.state.pointee.clipScissorRect == nil || receiverClip != nil,
               RBDrawingStateGetDefaultColorSpace(storage.state) == .sRGB,
               blendMode == .normal, !drawingBackend.discardsColor else { return .rejected }
-        // A mixed layer may need command replay even though individual glyph
-        // runs and strokes still have prepared coverage. Keep their rasterizer
-        // when drawing into the child attachment.
+        // A mixed layer can fall back to command replay. Preserve coverage
+        // for glyphs and dashed lines, including text decorations. General
+        // paths keep the child pass that owns their smooth stroke mask.
         if drawingBackend.copiesLayerContents {
-            guard let item = layer.singleItem,
-                  item is RBDisplayList.GenericItem1<RBCoverage.Glyphs, RBFill.Color> ||
-                  item is RBDisplayList.GenericItem1<RBCoverage.Stroke<RBCoverage.StrokeablePath>, RBFill.Color>
-            else { return .rejected }
+            guard let item = layer.singleItem else { return .rejected }
+            typealias Stroke = RBCoverage.Stroke<RBCoverage.StrokeablePath>
+            if let stroke = item as? RBDisplayList.GenericItem1<Stroke, RBFill.Color> {
+                let path = stroke.coverage.path
+                guard !path.dash.isEmpty, path.path.isSingleLine else { return .rejected }
+            } else if !(item is RBDisplayList.GenericItem1<RBCoverage.Glyphs, RBFill.Color>) {
+                return .rejected
+            }
         }
         let profiledSource = sourceProfile.map { $0.rawValue != 0 } == true
         let singleColorSource = (profiledSource || fromSingleColorFunctionSource) && layer.permitsSingleColorFunctionSource
