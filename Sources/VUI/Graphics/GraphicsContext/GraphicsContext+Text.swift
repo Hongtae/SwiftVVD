@@ -265,7 +265,9 @@ extension GraphicsContext {
                 width: abs(start.x - end.x), height: abs(start.y - end.y))
         }
 
-        var bounds: CGRect {
+        var bounds: CGRect { bounds(in: frame) }
+
+        func bounds(in frame: CGRect) -> CGRect {
             var bounds = CGRect.null
             var clipped = true
             func include(_ batches: [ResolvedTextSource.Drawing.Batch]) {
@@ -545,10 +547,12 @@ extension GraphicsContext {
         }
         switch drawing.contents {
         case .glyphs, .vectorGlyphs:
-            recordContentBounds(rect, transparent: !hasDrawnGlyphs ||
+            // A line can have zero advance and still draw ink. Use the same
+            // geometry as the recording, with the final snapped placement.
+            recordContentBounds(drawing.bounds(in: rect), transparent: !hasDrawnGlyphs ||
                 glyphColor?.opacity == 0 || isTransparentNormalSource(glyphShading))
         case .images:
-            recordContentBounds(rect)
+            recordContentBounds(drawing.bounds(in: rect))
         case .background, .decoration:
             // Their fill/stroke command already classified its contribution.
             recordContentBounds(rect, transparent: true)

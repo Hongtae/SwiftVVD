@@ -154,7 +154,10 @@ final class TextGlyphCompositionTests: XCTestCase {
                     }
                     let label = "\(backend) scale=\(scale) \(sample)"
                     for flavor in ["opaque", "color-half", "context-half"] {
-                        compare(images[flavor + "-line"]!, images[flavor + "-run"]!, label: "line/run \(flavor) " + label)
+                        let line = images[flavor + "-line"]!
+                        XCTAssertTrue(stride(from: 3, to: line.count, by: 4).contains { line[$0] > 0 },
+                                      "visible line \(flavor) " + label)
+                        compare(line, images[flavor + "-run"]!, label: "line/run \(flavor) " + label)
                     }
                     compare(images["opaque-line"]!, images["opaque-slice"]!, label: "opaque line/slice " + label)
                     for mode in modes {
