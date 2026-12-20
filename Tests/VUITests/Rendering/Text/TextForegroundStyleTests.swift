@@ -2158,15 +2158,11 @@ final class TextForegroundStyleTests: XCTestCase {
     private enum XCTUnwrapError: Error { case missingStyle }
 
     private func withDevice(_ body: (GraphicsDeviceContext) throws -> Void) throws {
-        #if canImport(Metal)
-        let device = try XCTUnwrap(makeGraphicsDeviceContext(api: .metal))
+        let device = try makeGraphicsTestDeviceContext()
         let previous = appContext
         appContext = StyleTestAppContext(graphicsDeviceContext: device)
         defer { appContext = previous }
         try body(device)
-        #else
-        throw XCTSkip("Metal is required for this rendering fixture")
-        #endif
     }
 
     private func drawingInputs(_ host: ForegroundTextHost) -> GraphicsContext.DrawingInputs {

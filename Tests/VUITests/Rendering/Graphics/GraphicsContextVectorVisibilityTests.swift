@@ -287,13 +287,16 @@ final class GraphicsContextVectorVisibilityTests: GraphicsDeviceTestCase {
     }
 
     func testFractionalClipUsesUnclippedOutlineBoundsBeforeCompositing() throws {
+        let queue = try XCTUnwrap(device.renderQueue())
+        let resources = try XCTUnwrap(RenderDeviceResources.sharedInstance(commandQueue: queue))
+        defer { withExtendedLifetime(resources) {} }
         let frame = CGRect(x: 0, y: 0, width: 24, height: 24)
         let shape = Path(CGRect(x: 4.375, y: 4, width: 10, height: 12))
         let drawing = GraphicsContext.TextDrawing(contents: .vectorGlyphs([shape]),
             origin: .zero, scale: 1, frame: frame, snapOrigin: false, snappingOrigin: nil, clipBounds: false)
 
         func render(left: CGFloat?, layer: Bool, replay: Bool) throws -> [UInt8] {
-            let buffer = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+            let buffer = try XCTUnwrap(queue.makeCommandBuffer())
             let target = try context(buffer)
             target.clear(with: .clear)
             var source = replay ? target.recordingContext(size: frame.size) : target
