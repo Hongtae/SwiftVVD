@@ -766,6 +766,10 @@ final class TextForegroundStyleTests: XCTestCase {
             for mode: VUI.Font.DefaultRenderingMode in [.bitmap(), .vector()] {
                 for scale: CGFloat in [1, 2] {
                     for origin in [CGPoint.zero, CGPoint(x: 4, y: 10), CGPoint(x: 4.25, y: 10.25)] {
+                        // Layout rounds the mounted origin to the device grid.
+                        // The independent viewport clip stays at the requested point.
+                        let placement = CGPoint(x: (origin.x * scale).rounded() / scale,
+                                                y: (origin.y * scale).rounded() / scale)
                         for clipped in [false, true] {
                             for (name, text) in samples {
                                 let label = "\(name) \(mode) scale=\(scale) origin=\(origin) clipped=\(clipped)"
@@ -782,6 +786,9 @@ final class TextForegroundStyleTests: XCTestCase {
                                         .frame(width: size.width, height: size.height, alignment: .topLeading), scale: scale)
                                     let hostList = try host.list()
                                     let textValue = try XCTUnwrap(custom ? capture.drawingValue : textValues(hostList).first)
+                                    if !custom {
+                                        XCTAssertEqual(hostList.items.first?.frame.origin, placement, label)
+                                    }
                                     var list = hostList
                                     if clipped {
                                         // Keep the outer clip in viewport coordinates;
@@ -812,10 +819,10 @@ final class TextForegroundStyleTests: XCTestCase {
                                     var freshList = DisplayList()
                                     freshList.appendTextItem(foreground: .color(.black), bounds: viewport) { context in
                                         var context = context
-                                        context.translateBy(x: origin.x, y: origin.y)
                                         if clipped {
-                                            context.clip(to: Path(CGRect(origin: .zero, size: textValue.size)))
+                                            context.clip(to: Path(CGRect(origin: origin, size: textValue.size)))
                                         }
+                                        context.translateBy(x: placement.x, y: placement.y)
                                         contents.draw(in: context)
                                     }
                                     let fresh = try pixels(freshList, device: device,
@@ -825,10 +832,10 @@ final class TextForegroundStyleTests: XCTestCase {
                                         var immediateList = DisplayList()
                                         immediateList.appendTextItem(foreground: .color(.black), bounds: viewport) { context in
                                             var context = context
-                                            context.translateBy(x: origin.x, y: origin.y)
                                             if clipped {
-                                                context.clip(to: Path(CGRect(origin: .zero, size: textValue.size)))
+                                                context.clip(to: Path(CGRect(origin: origin, size: textValue.size)))
                                             }
+                                            context.translateBy(x: placement.x, y: placement.y)
                                             textValue.draw(in: context)
                                         }
                                         let immediate = try pixels(immediateList, device: device,

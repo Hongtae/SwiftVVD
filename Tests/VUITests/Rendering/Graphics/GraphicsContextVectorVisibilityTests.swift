@@ -286,6 +286,49 @@ final class GraphicsContextVectorVisibilityTests: GraphicsDeviceTestCase {
         try checkPixels(scenes: 0..<8)
     }
 
+    func testFractionalClipUsesUnclippedOutlineBoundsBeforeCompositing() throws {
+        let frame = CGRect(x: 0, y: 0, width: 24, height: 24)
+        let shape = Path(CGRect(x: 4.375, y: 4, width: 10, height: 12))
+        let drawing = GraphicsContext.TextDrawing(contents: .vectorGlyphs([shape]),
+            origin: .zero, scale: 1, frame: frame, snapOrigin: false, snappingOrigin: nil, clipBounds: false)
+
+        func render(left: CGFloat?, layer: Bool, replay: Bool) throws -> [UInt8] {
+            let buffer = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
+            let target = try context(buffer)
+            target.clear(with: .clear)
+            var source = replay ? target.recordingContext(size: frame.size) : target
+            if let left {
+                source.clip(to: Path(CGRect(x: left, y: 1, width: 18, height: 19)))
+            }
+            if layer {
+                source.drawLayer { $0.draw(drawing, shading: .color(.black)) }
+            } else {
+                source.draw(drawing, shading: .color(.black))
+            }
+            if replay { try XCTUnwrap(source.recording).draw(in: target) }
+            let completed = expectation(description: "Outline clip readback")
+            buffer.addCompletedHandler { _ in completed.fulfill() }
+            try buffer.commit()
+            wait(for: [completed], timeout: 10)
+            return try readGraphicsRGBA8(target.backdrop, device: device)
+        }
+
+        let original = try render(left: nil, layer: false, replay: false)
+        let partial = try render(left: 4.75, layer: false, replay: false)
+        let edge = (8 * 32 + 4) * 4 + 3
+        XCTAssertGreaterThan(partial[edge], 0)
+        XCTAssertLessThan(partial[edge], original[edge])
+        for layer in [false, true] {
+            for replay in [false, true] {
+                let label = "layer=\(layer), replay=\(replay)"
+                let contained = try render(left: 4.25, layer: layer, replay: replay)
+                let clipped = try render(left: 4.75, layer: layer, replay: replay)
+                XCTAssertTrue(contained == original, label)
+                XCTAssertTrue(clipped == partial, label)
+            }
+        }
+    }
+
     func testVectorVisibilityPreservesMasksFiltersAndDestinationBlends() throws {
         try checkPixels(scenes: 8..<16)
     }

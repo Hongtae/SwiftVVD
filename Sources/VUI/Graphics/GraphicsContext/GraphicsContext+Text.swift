@@ -354,6 +354,18 @@ extension GraphicsContext {
         return (rect, scissorRect)
     }
 
+    // Resolve a single antialiased rectangle against the outline. Compound
+    // clips, effects and other masks keep their existing coverage.
+    var vectorGlyphClip: RBDisplayList.ClipNode? {
+        guard blendMode == .normal, storage.state.pointee.style == nil,
+              storage.state.pointee.maskTexture != nil,
+              let clip = storage.state.pointee.clip, clip.next == nil,
+              let primitive = clip.clip as? RBDisplayList.GenericClip<RBCoverage.Primitive>,
+              primitive.mode == 0, primitive.alpha == 1,
+              primitive.coverage.kind == 2, primitive.coverage.mode == 0 else { return nil }
+        return clip
+    }
+
     func draw(_ drawing: TextDrawing, shading: Shading) {
         var shading = shading
         if drawing.glyphSource != nil, case .foreground = shading.storage,
@@ -384,12 +396,20 @@ extension GraphicsContext {
         let transform = CGAffineTransform(translationX: offset.x, y: offset.y)
             .scaledBy(x: scale, y: scale)
         var glyphContext = self
+        if case .vectorGlyphs = drawing.contents, let clip = vectorGlyphClip {
+            // Layer.append tests the original outline bounds before clipping.
+            // A mask over an already contained edge would attenuate it twice.
+            let ink = RBRect(drawing.bounds(in: rect)).applying(self.transform)
+            let retained = clip.clip.contains(ink) ? nil : clip
+            guard let receiver = resolvingClips(retained, primitiveBounds: ink.cgRect) else { return }
+            glyphContext = receiver
+        }
         var glyphShading = shading
         var glyphColor: Color.Resolved?
         switch drawing.contents {
         case .glyphs, .vectorGlyphs:
             if storage.state.pointee.style == nil,
-               storage.state.pointee.maskTexture == nil,
+               glyphContext.storage.state.pointee.maskTexture == nil,
                blendMode == .normal, opacity.isFinite, (0...1).contains(opacity),
                case let .color(color) = resolvedDrawingShading(shading, bounds: rect).properties.first {
                 var resolved = color.resolve(in: environment)
@@ -556,12 +576,14 @@ extension GraphicsContext {
         }
         switch drawing.contents {
         case .glyphs, .vectorGlyphs:
-            // A line can have zero advance and still draw ink. Use the same
-            // geometry as the recording, with the final snapped placement.
-            recordContentBounds(drawing.bounds(in: rect), transparent: !hasDrawnGlyphs ||
+            // Direct drawing reports the placed frame. An isolated layer
+            // receives the actual ink, including overhangs and zero advances.
+            let bounds = (drawingBackend.copiesLayerContents || rect.isEmpty) ? drawing.bounds(in: rect) : rect
+            recordContentBounds(bounds, transparent: !hasDrawnGlyphs ||
                 glyphColor?.opacity == 0 || isTransparentNormalSource(glyphShading))
         case .images:
-            recordContentBounds(drawing.bounds(in: rect))
+            let bounds = (drawingBackend.copiesLayerContents || rect.isEmpty) ? drawing.bounds(in: rect) : rect
+            recordContentBounds(bounds)
         case .background, .decoration:
             // Their fill/stroke command already classified its contribution.
             recordContentBounds(rect, transparent: true)

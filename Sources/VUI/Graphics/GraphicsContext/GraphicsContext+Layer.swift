@@ -381,8 +381,22 @@ extension GraphicsContext {
         } else {
             pixelExtent = nil
         }
-        rasterizeLayer(hasContents: contents.hasLayerContents, pixelExtent: pixelExtent,
-                       effect: effect, inputBounds: effect.projection == nil ? nil : bounds, isMaskPlane: isMaskPlane) { layer in
+        var receiver = self
+        if effect.isEmpty, let clip = vectorGlyphClip, clip.clip.contains(RBRect(bounds)),
+           contents.rootLayer?.firstFilter == nil,
+           contents.linkedItems.allSatisfy({ item in
+               guard item.style == nil, case let .text(drawing, _)? = item.recording?.contents,
+                     case .vectorGlyphs = drawing.contents else { return false }
+               return true
+           }) {
+            // Test the layer's original geometry, before its ink has been
+            // intersected with the receiving clip during rasterization.
+            guard let unclipped = resolvingClips(nil, primitiveBounds: bounds) else { return }
+            receiver = unclipped
+        }
+        receiver.rasterizeLayer(hasContents: contents.hasLayerContents, pixelExtent: pixelExtent,
+                                effect: effect, inputBounds: effect.projection == nil ? nil : bounds,
+                                isMaskPlane: isMaskPlane) { layer in
             layer.transform = contentsTransform
             contents.draw(in: layer)
         }
