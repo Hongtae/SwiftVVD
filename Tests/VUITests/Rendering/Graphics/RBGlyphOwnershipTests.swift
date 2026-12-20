@@ -233,6 +233,34 @@ final class RBGlyphOwnershipTests: XCTestCase {
         withExtendedLifetime(heap) {}
     }
 
+    func testDeletedSlotPreservesPositionedMarkInRecordedGlyphs() throws {
+        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+        let previous = appContext
+        appContext = TestAppContext(device)
+        defer { appContext = previous }
+        let file = fontURL.deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Roboto/Roboto-VariableFont_wdth,wght.ttf")
+        let text = Text(verbatim: "q\u{034F}\u{0301}").font(.file(file, size: 23)).foregroundColor(.blue)
+        for scale: CGFloat in [1, 2] {
+            var environment = EnvironmentValues()
+            environment.defaultFontRenderingMode = .bitmap()
+            environment.displayScale = scale
+            environment._contentScaleFactor = scale
+            let list = RBDisplayList(viewport: viewport)
+            let context = GraphicsContext(recording: list, environment: environment, inputs: .init(
+                sceneResources: SceneResources(), viewport: viewport,
+                contentScaleFactor: scale, resourceCommandQueue: nil))
+            context.draw(text, at: .zero, anchor: .topLeading)
+            let contents = list.moveContents()
+            let item = try XCTUnwrap(contents.rootLayer?.singleItem as? GlyphItem)
+            // The joiner occupies a source slot. The acute's origin is
+            // 0.68505859375 points to the left of the 13.072265625 pen.
+            XCTAssertEqual(Array(item.coverage.glyphs), [85, 169])
+            XCTAssertEqual(Array(item.coverage.positions), [.zero, SIMD2(12.38720703125 / 23, 0)])
+            withExtendedLifetime(contents) {}
+        }
+    }
+
     func testPublicTextRecordsRawGlyphsAndReceivingCopiesPreserveTheirFontBasis() throws {
         let device = try XCTUnwrap(makeGraphicsDeviceContext())
         let previous = appContext

@@ -384,7 +384,6 @@ extension GraphicsContext {
         case .glyphs, .vectorGlyphs:
             if storage.state.pointee.style == nil,
                storage.state.pointee.maskTexture == nil,
-               storage.state.pointee.clipScissorRect == nil,
                blendMode == .normal, opacity.isFinite, (0...1).contains(opacity),
                case let .color(color) = resolvedDrawingShading(shading, bounds: rect).properties.first {
                 var resolved = color.resolve(in: environment)
@@ -467,7 +466,11 @@ extension GraphicsContext {
             }
             if let glyphColor, glyphColor.opacity == 1 {
                 guard let pass = glyphContext.beginRenderPassBackdropTarget() else { return }
-                if let scissor = placement.scissor { pass.encoder.setScissorRect(glyphContext.clippedSourceScissor(scissor)) }
+                // A pixel-aligned clip can restrict the original draw without
+                // quantizing glyph coverage through an intermediate texture.
+                if let scissor = placement.scissor.map(glyphContext.clippedSourceScissor) ?? glyphContext.sourceScissorRect {
+                    pass.encoder.setScissorRect(scissor)
+                }
                 hasDrawnGlyphs = glyphContext.encodeDrawTextCommand(
                     renderPass: pass, batches: batches, vertices: vertices, colorGlyphs: false) > 0
                 pass.end()

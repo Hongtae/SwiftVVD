@@ -1554,14 +1554,18 @@ struct ResolvedTextSource {
                     currentRun += 1
                 }
                 defer { glyphIndex += 1 }
+                // Deleted shaping slots still participate in layout and run
+                // indexing, but contribute no glyph to the drawing command.
+                guard glyph.glyphIndex != 65535 else { return }
                 // Capture source operands before glyph lookup prepares an
                 // atlas entry or the following code constructs ready quads.
                 let key = Drawing.GlyphRunKey(line: index, run: currentRun)
                 if !unsupportedRuns.contains(key) {
                     if let id = glyph.glyphIndex.flatMap(UInt16.init(exactly:)),
-                       id != UInt16.max, glyph.positionOffset == .zero,
                        let input = glyph.face.glyphSourceInput,
                        input.shouldDrawBitmapRuns != nil {
+                        // The baseline already includes the shaper's mark
+                        // offset. Only the artwork bearing is atlas-specific.
                         let point = CGPoint(x: baseline.x - glyph.contentOffset.x, y: baseline.y)
                         var run = rawRuns[key] ?? RawRun(input: input, anchor: point,
                                                         foregroundColor: glyph.foregroundColor)
