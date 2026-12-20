@@ -355,6 +355,12 @@ extension GraphicsContext {
     }
 
     func draw(_ drawing: TextDrawing, shading: Shading) {
+        var shading = shading
+        if drawing.glyphSource != nil, case .foreground = shading.storage,
+           case let .color(color)? = shading.resolve(in: storage, levels: 1) {
+            // Resolve the receiving paint without replacing the run's coverage.
+            shading = .color(Color(color))
+        }
         if case let .backdrop(color) = shading.properties.first {
             switch drawing.contents {
             case .glyphs, .vectorGlyphs:

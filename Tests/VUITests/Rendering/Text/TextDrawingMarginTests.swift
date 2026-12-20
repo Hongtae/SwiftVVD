@@ -371,9 +371,16 @@ final class TextDrawingMarginTests: XCTestCase {
                 _ = try render(device: device, environment: environment) { resolved = $0.resolve(Text(verbatim: "HHH")) }
                 var receiver = environment
                 receiver.foregroundStyleLevels = .init(primary: AnyShapeStyle(red))
-                let source = try resolve(Text(verbatim: "HHH").foregroundColor(red), environment: receiver)
-                let expected = try render(device: device, environment: receiver) { $0.draw(source, in: rect) }
-                let actual = try render(device: device, environment: receiver) { $0.draw(resolved!, in: rect) }
+                // Isolate paint selection. A red source can have different
+                // glyph coverage from an unstyled source painted in red.
+                let original = try XCTUnwrap(resolved)
+                var painted = original
+                painted.shading = .color(red)
+                let expected = try render(device: device, environment: receiver) { $0.draw(painted, in: rect) }
+                let actual = try render(device: device, environment: receiver) { $0.draw(original, in: rect) }
+                XCTAssertTrue(stride(from: 0, to: actual.count, by: 4).contains {
+                    actual[$0] > 0 && actual[$0 + 1] == 0 && actual[$0 + 2] == 0
+                })
                 XCTAssertEqual(actual, expected, "Foreground resolves in the receiving context")
 
                 var shaded = try XCTUnwrap(resolved)

@@ -850,14 +850,33 @@ struct ResolvedTextSource {
     }
 
     private func glyphDilationVector(for foreground: Color?) -> SIMD2<Float> {
-        let color = foreground?.resolve(
+        var color = foreground?.resolve(
             in: fontResolutionContext?.environment ?? EnvironmentValues()
         )
-        let defaultForeground = color.map {
-            $0.linearRed == -1 && $0.linearGreen == -1 && $0.linearBlue == -1
-        } ?? true
-        // Keep the source coverage even if draw-time shading is replaced.
-        return SIMD2(repeating: defaultForeground ? 0.019333332777023315 : 0.027666665613651276)
+        // A keyed solid style still owns its original foreground. The
+        // unstyled placeholder has black coverage even if shaded later.
+        if let key = color, key.linearRed == -1, key.linearGreen == -1 {
+            if let styles = resolvedProperties?.styles,
+               let index = Int(exactly: key.linearBlue * 1024), styles.indices.contains(index),
+               case let .color(original) = styles[index].fill {
+                color = original.base
+            } else {
+                color = nil
+            }
+        }
+
+        // Quantize unpremultiplied linear luminance before interpolating
+        // the font dilation. Both the drawing and its ink bounds use it.
+        var level: Double = 0
+        if let color {
+            let red = Double(min(1, max(0, color.linearRed)))
+            let green = Double(min(1, max(0, color.linearGreen)))
+            let blue = Double(min(1, max(0, color.linearBlue)))
+            let luminance = (green * 0.7152).addingProduct(red, 0.2126).addingProduct(blue, 0.0722)
+            level = (luminance * 4).rounded() * 0.25
+        }
+        let dilation = 0.0058.addingProduct(level, 0.0158 - 0.0058) / Double(Float(0.3))
+        return SIMD2(repeating: Float(dilation))
     }
 
     final class Drawing {

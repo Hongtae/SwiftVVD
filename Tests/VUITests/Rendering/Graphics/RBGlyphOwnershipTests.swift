@@ -35,6 +35,40 @@ final class RBGlyphOwnershipTests: XCTestCase {
         }
     }
 
+    func testGlyphDilationUsesOriginalLinearForegroundLuminance() throws {
+        let device = try XCTUnwrap(makeGraphicsDeviceContext())
+        let previous = appContext
+        appContext = TestAppContext(device)
+        defer { appContext = previous }
+        var environment = EnvironmentValues()
+        environment.defaultFontRenderingMode = .bitmap()
+        let steps: [Float] = [0.019333332777023315, 0.027666665613651276, 0.035999998450279236,
+                              0.044333331286907196, 0.052666664123535156]
+        func gray(_ level: Double) -> VUI.Color {
+            VUI.Color(.sRGBLinear, red: level, green: level, blue: level)
+        }
+        let cases: [(VUI.Color, Int)] = [
+            (.black, 0), (.white, 4), (VUI.Color(.sRGB, red: 0, green: 0, blue: 1), 0),
+            (VUI.Color(.sRGB, red: 1, green: 0, blue: 0), 1), (.red.opacity(0.6), 1),
+            (gray(-0.25), 0), (gray(0.124), 0), (gray(0.125), 1), (gray(0.126), 1),
+            (gray(0.374), 1), (gray(0.376), 2), (gray(0.624), 2), (gray(0.626), 3),
+            (gray(0.874), 3), (gray(0.876), 4), (gray(1.25), 4)
+        ]
+        for (color, step) in cases {
+            let list = RBDisplayList(viewport: viewport)
+            let context = GraphicsContext(recording: list, environment: environment, inputs: .init(
+                sceneResources: SceneResources(), viewport: viewport,
+                contentScaleFactor: 1, resourceCommandQueue: nil))
+            var text = context.resolve(Text("I").font(.file(fontURL, size: 21)).foregroundColor(color))
+            text.shading = .color(.white)
+            context.draw(text, at: .zero, anchor: .topLeading)
+            let contents = list.moveContents()
+            let item = try XCTUnwrap(contents.rootLayer?.singleItem as? GlyphItem)
+            XCTAssertEqual(item.coverage.dilationVector, SIMD2(repeating: steps[step]), "\(color)")
+            withExtendedLifetime(contents) {}
+        }
+    }
+
     func testResolvedShadingAndReceivingCopyPreserveDefaultSourceDilation() throws {
         let device = try XCTUnwrap(makeGraphicsDeviceContext())
         let previous = appContext
