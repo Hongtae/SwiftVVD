@@ -496,10 +496,8 @@ final class ResolvedStyledTextStorageTests: XCTestCase {
     }
 
     @MainActor
-    func testSystemFontKeepsLogicalMetricsAcrossDisplayScales() throws {
-        guard let deviceContext = makeGraphicsDeviceContext(api: .metal) else {
-            throw XCTSkip("Metal graphics device unavailable")
-        }
+    func testSystemFontKeepsLogicalMetricsAcrossDisplayScales() async throws {
+        let deviceContext = try await makeScopedGraphicsDevice()
         let previousAppContext = appContext
         let testAppContext = ResolvedTextScaleTestAppContext(
             graphicsDeviceContext: deviceContext
