@@ -15,12 +15,13 @@ import VVD
 final class ViewportSurface: Sendable {
     enum Output: Sendable {
         case loading
-        case image(Texture)
+        case image(Texture, home: ViewportCamera)
         case failed(String)
     }
 
     private struct Request: Equatable, Sendable {
-        let camera: ViewportCamera
+        let content: ViewportGroup
+        let camera: ViewportCamera?
         let size: ViewportSize
     }
 
@@ -33,19 +34,20 @@ final class ViewportSurface: Sendable {
                                                         bufferingPolicy: .bufferingNewest(1))
         self.requests = requests
         worker = Task.detached(priority: .userInitiated) { [weak display] in
-            var renderer: GridRenderer?
+            var renderer: ViewportCompositor?
             var previous: Request?
             for await request in stream {
                 guard !Task.isCancelled else { break }
                 guard request != previous else { continue }
                 do {
-                    var active = try renderer ?? GridRenderer(context: context)
-                    let texture = try await active.render(camera: request.camera,
-                                                          size: request.size)
+                    let active = try renderer ?? ViewportCompositor(context: context)
+                    let texture = try await active.render(request.content,
+                                                         camera: request.camera,
+                                                         size: request.size)
                     renderer = active
                     guard !Task.isCancelled else { break }
                     previous = request
-                    display?.publish(.image(texture))
+                    display?.publish(.image(texture, home: active.home))
                 } catch {
                     guard !Task.isCancelled else { break }
                     previous = nil
@@ -62,11 +64,11 @@ final class ViewportSurface: Sendable {
 
     var output: Output { display.output }
 
-    func request(camera: ViewportCamera, size: ViewportSize) {
-        requests.yield(Request(camera: camera, size: size))
+    func request(_ content: ViewportGroup, camera: ViewportCamera?, size: ViewportSize) {
+        requests.yield(Request(content: content, camera: camera, size: size))
     }
 
-    /// Only replacing the texture or reporting an error changes the view.
+    /// Replacing the texture, home camera or error state changes the view.
     /// The renderer publishes new pixels in the same texture by revision.
     private final class Display: Observable, Sendable {
         private let observation = ObservationRegistrar()
@@ -81,7 +83,9 @@ final class ViewportSurface: Sendable {
             // Publish before notifying. A consumer on another thread can
             // drain its observation inbox as soon as the first callback runs.
             let changed = storage.withLock { current in
-                if case let .image(old) = current, case let .image(new) = output, old === new {
+                if case let .image(old, oldHome) = current,
+                   case let .image(new, newHome) = output,
+                   old === new, oldHome == newHome {
                     return false
                 }
                 current = output

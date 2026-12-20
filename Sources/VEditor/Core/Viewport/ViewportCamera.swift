@@ -38,7 +38,21 @@ struct ViewportCamera: Equatable, Sendable {
 
     // Keep a 50 degree field of view across the shorter edge, even when
     // the editor is split into tall, narrow panes.
-    private static let halfExtent = tan(25 * Double.pi / 180)
+    private static let halfAngle = 25 * Double.pi / 180
+    private static let halfExtent = tan(halfAngle)
+
+    init() {}
+
+    init(framing bounds: AABB) {
+        self.init()
+        guard !bounds.isNull else { return }
+        let radius = bounds.extents.length * 0.5
+        guard radius.isFinite, radius > 0 else { return }
+        // Fit the bounding sphere even when the viewport changes orientation.
+        target = bounds.center
+        distance = max(0.5, radius / sin(Self.halfAngle))
+        elevation = .pi / 12
+    }
 
     var position: Vector3 {
         let horizontal = distance * cos(elevation)
@@ -53,13 +67,13 @@ struct ViewportCamera: Equatable, Sendable {
                       up: Vector3(0.0, 1.0, 0.0))
     }
 
-    func viewProjection(for size: ViewportSize) -> Matrix4 {
+    func projection(for size: ViewportSize) -> ProjectionTransform {
         let fov = 2 * atan(Self.halfExtent / min(size.aspectRatio, 1))
-        let projection = ProjectionTransform.perspectiveRH(aspect: size.aspectRatio,
-                                                           fov: fov,
-                                                           near: 0.05,
-                                                           far: 256)
-        return view.matrix4.concatenating(projection.matrix)
+        return .perspectiveRH(aspect: size.aspectRatio, fov: fov, near: 0.05, far: 256)
+    }
+
+    func viewProjection(for size: ViewportSize) -> Matrix4 {
+        view.matrix4.concatenating(projection(for: size).matrix)
     }
 
     mutating func orbit(by delta: CGSize, in size: ViewportSize) {

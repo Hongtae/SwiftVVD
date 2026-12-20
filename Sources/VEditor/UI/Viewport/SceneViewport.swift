@@ -13,6 +13,11 @@ struct SceneViewport: View {
     @Environment(\.graphicsDeviceContext) private var context
     @Environment(\.displayScale) private var displayScale
     @State private var session: Session?
+    private let content: ViewportGroup
+
+    init(@ViewportBuilder content: () -> ViewportGroup) {
+        self.content = content()
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -24,14 +29,14 @@ struct SceneViewport: View {
                 } else if let session {
                     switch session.surface.output {
                     case .loading:
-                        Text("Preparing grid…")
+                        Text("Preparing viewport…")
                             .foregroundColor(.white)
-                    case .image(let texture):
+                    case .image(let texture, _):
                         Image(decorative: texture, scale: 1)
                             .resizable()
                             .interpolation(.low)
                     case .failed(let message):
-                        Text("Could not draw grid. \(message)")
+                        Text("Could not draw viewport. \(message)")
                             .foregroundColor(.white)
                             .padding(16)
                     }
@@ -49,8 +54,11 @@ struct SceneViewport: View {
                 if let session {
                     session.resize(to: size)
                 } else {
-                    session = Session(context: context, size: size)
+                    session = Session(context: context, size: size, content: content)
                 }
+            }
+            .onChange(of: content) { _, group in
+                session?.update(group)
             }
             .gesture(SpatialEventGesture(including: [.contacts, .scroll])
                 .onChanged(handle)
@@ -59,7 +67,7 @@ struct SceneViewport: View {
             HStack(spacing: 12) {
                 Text("Perspective")
                     .font(.system(.caption, weight: .semibold))
-                Text("10 × 10 grid")
+                Text(content.label)
                     .font(.system(.caption))
                     .foregroundColor(.secondary)
                 Spacer()
@@ -80,32 +88,52 @@ struct SceneViewport: View {
     private final class Session {
         let surface: ViewportSurface
         private var size: ViewportSize
-        private var navigation = ViewportNavigation()
+        private var content: ViewportGroup
+        private var navigation: ViewportNavigation?
 
-        init(context: GraphicsDeviceContext, size: ViewportSize) {
+        init(context: GraphicsDeviceContext, size: ViewportSize, content: ViewportGroup) {
             self.surface = ViewportSurface(context: context)
             self.size = size
-            surface.request(camera: navigation.camera, size: size)
+            self.content = content
+            request()
+        }
+
+        private func request() {
+            surface.request(content, camera: navigation?.camera, size: size)
+        }
+
+        func update(_ content: ViewportGroup) {
+            guard content != self.content else { return }
+            // Moving the subject must not also move the camera to follow it.
+            if navigation == nil, case let .image(_, home) = surface.output {
+                navigation = ViewportNavigation(camera: home)
+            }
+            self.content = content
+            request()
         }
 
         func resize(to size: ViewportSize) {
             guard size != self.size else { return }
             self.size = size
-            navigation.cancel()
-            surface.request(camera: navigation.camera, size: size)
+            navigation?.cancel()
+            request()
         }
 
         func handle(_ events: SpatialEventCollection, displayScale: CGFloat) {
-            let previous = navigation.camera
-            navigation.handle(events, in: size, displayScale: displayScale)
-            if navigation.camera != previous {
-                surface.request(camera: navigation.camera, size: size)
+            if navigation == nil {
+                guard case let .image(_, home) = surface.output else { return }
+                navigation = ViewportNavigation(camera: home)
+            }
+            let previous = navigation?.camera
+            navigation?.handle(events, in: size, displayScale: displayScale)
+            if navigation?.camera != previous {
+                request()
             }
         }
 
         func reset() {
-            navigation = ViewportNavigation()
-            surface.request(camera: navigation.camera, size: size)
+            navigation = nil
+            request()
         }
     }
 }

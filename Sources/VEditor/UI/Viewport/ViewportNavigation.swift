@@ -37,9 +37,13 @@ struct ViewportNavigation {
         }
     }
 
-    private(set) var camera = ViewportCamera()
+    private(set) var camera: ViewportCamera
     private var interaction = Interaction.idle
     private var previous: SpatialEventCollection?
+
+    init(camera: ViewportCamera = ViewportCamera()) {
+        self.camera = camera
+    }
 
     mutating func cancel() {
         interaction = .idle

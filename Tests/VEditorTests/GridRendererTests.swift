@@ -7,16 +7,17 @@ final class GridRendererTests: XCTestCase {
     @MainActor
     func testProjectedGridAndTexturePublication() async throws {
         let context = try await makeViewportDevice()
-        var renderer = try GridRenderer(context: context)
+        let renderer = try ViewportCompositor(context: context)
+        let grid = ViewportGroup { GridRenderer(10, 10) }
         var camera = ViewportCamera()
         let size = try XCTUnwrap(ViewportSize(points: CGSize(width: 640, height: 480),
                                              displayScale: 1))
-        let first = try await renderer.render(camera: camera, size: size)
+        let first = try await renderer.render(grid, camera: camera, size: size)
         let revision = first.revision
         let pixels = try readback(first, context: context)
         checkGrid(pixels, size: size, camera: camera)
         camera.orbit(by: CGSize(width: 64, height: 10), in: size)
-        let moved = try await renderer.render(camera: camera, size: size)
+        let moved = try await renderer.render(grid, camera: camera, size: size)
         XCTAssertTrue(first === moved)
         XCTAssertEqual(moved.revision, revision.nextRevision())
         let nextPixels = try readback(moved, context: context)
@@ -25,7 +26,7 @@ final class GridRendererTests: XCTestCase {
 
         let portrait = try XCTUnwrap(ViewportSize(points: CGSize(width: 240, height: 400),
                                                  displayScale: 2))
-        let resized = try await renderer.render(camera: camera, size: portrait)
+        let resized = try await renderer.render(grid, camera: camera, size: portrait)
         XCTAssertNotEqual(resized.revision.textureID, revision.textureID)
         XCTAssertEqual(resized.width, 480)
         XCTAssertEqual(resized.height, 800)

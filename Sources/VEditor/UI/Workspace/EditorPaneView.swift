@@ -27,7 +27,10 @@ struct EditorPaneView: View {
             Divider()
 
             if let file, file.kind == .scene {
-                SceneViewport().id(file.id)
+                SceneViewport {
+                    GridRenderer(10, 10)
+                }
+                .id(file.id)
             } else if let file {
                 ScrollView([.horizontal, .vertical]) {
                     VStack(alignment: .leading, spacing: 5) {

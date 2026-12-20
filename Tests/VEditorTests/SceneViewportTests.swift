@@ -12,7 +12,7 @@ final class SceneViewportTests: XCTestCase {
         var environment = EnvironmentValues()
         environment.graphicsDeviceContext = context
         let controller = WindowController(
-            content: SceneViewport(),
+            content: SceneViewport { GridRenderer(10, 10) },
             environment: environment,
             scene: WindowKey(namespace: .app, sceneID: SceneID(SceneViewport.self))
         )
