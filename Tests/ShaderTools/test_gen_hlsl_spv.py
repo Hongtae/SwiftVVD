@@ -97,13 +97,15 @@ class ShaderGenerationTests(unittest.TestCase):
             root = Path(directory)
             source = root / "paint.wout.p16c.rte16.32.frag.hlsl"
             with patch.object(shader.subprocess, "run", side_effect=run), \
+                 patch.object(shader, "require_float32_fma_rounding", side_effect=lambda _: events.append("fma32")) as fma, \
                  patch.object(shader, "require_half_rounding", side_effect=lambda _: events.append("rte16")), \
                  patch.object(shader, "preserve_half_conversions", side_effect=lambda _: events.append("p16c")), \
                  patch.object(shader, "widen_half_fragment_outputs", side_effect=lambda _: events.append("wout")), \
                  patch.object(shader, "validate_output_width", side_effect=lambda *_: events.append("width")):
                 shader.compile_shader(source, shader.shader_configuration(source), root,
                                       root / "SPIRV", Path("dxc"), Path("spirv-val"))
-        self.assertEqual(events, ["compile", "rte16", "p16c", "wout", "width", "validate"])
+            fma.assert_called_once_with(root / "SPIRV" / source.with_suffix(".spv").name)
+        self.assertEqual(events, ["compile", "fma32", "rte16", "p16c", "wout", "width", "validate"])
 
     def test_actual_output_interfaces_preserve_auxiliary_widths(self):
         resources = SCRIPT.parent / "SPIRV"
