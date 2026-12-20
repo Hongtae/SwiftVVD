@@ -5,6 +5,8 @@
 //  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
+#include "half_rounding.hlsli"
+
 #ifndef COLOR_OUTPUT
 #define COLOR_OUTPUT SV_Target0
 #endif
@@ -30,10 +32,10 @@ struct GlyphColorOutput {
 GlyphColorOutput glyph_color_plane_task() {
     float2 previous = accumulator.SubpassLoad();
     float clip = globals.flags & 1 ? previous.x : 1;
-    float coverage = f16tof32(f32tof16(clip * previous.y));
+    float coverage = round_to_half_rte(clip * previous.y);
     float4 color = f16tof32(uint4(globals.color01, globals.color01 >> 16, globals.color23, globals.color23 >> 16));
     GlyphColorOutput result;
-    result.color = f16tof32(f32tof16(color * coverage));
+    result.color = roundColorHalf(color * coverage);
     if (globals.flags & 2) { result.color = result.color.aaaa; }
     result.coverage = 0;
     return result;

@@ -5,6 +5,10 @@
 //  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
+// Keep mask, clip and color products at separate binary16 boundaries.
+// A pack immediately followed by an unpack can lose the rounding step.
+#include "half_rounding.hlsli"
+
 #ifndef COLOR_OUTPUT
 #define COLOR_OUTPUT SV_Target0
 #endif
@@ -29,11 +33,11 @@ float4 glyph_color_mask_task(noperspective float offset : TEXCOORD0,
     if (index >= 0 && index < size) {
         uint address = uint(int(offset) + int(index));
         uint byteValue = (bitmap.Load(address & ~3u) >> ((address & 3u) * 8)) & 255;
-        glyph = f16tof32(f32tof16(float(byteValue) * f16tof32(0x1c04)));
+        glyph = round_to_half_rte(float(byteValue) * f16tof32(0x1c04));
     }
     float clip = globals.flags & 1 ? accumulator.SubpassLoad().x : 1;
-    float coverage = f16tof32(f32tof16(clip * glyph));
+    float coverage = round_to_half_rte(clip * glyph);
     float4 color = f16tof32(uint4(globals.color01, globals.color01 >> 16, globals.color23, globals.color23 >> 16));
-    float4 result = f16tof32(f32tof16(color * coverage));
+    float4 result = roundColorHalf(color * coverage);
     return globals.flags & 2 ? result.aaaa : result;
 }
