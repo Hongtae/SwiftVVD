@@ -5,7 +5,7 @@ an index to the license and provenance material distributed with the source;
 it does not replace those terms. Binary redistributors must preserve the
 notices and license texts required by each component.
 
-## Bundled source dependencies
+## Bundled dependencies
 
 | Component | Repository location | License evidence |
 | --- | --- | --- |
@@ -22,7 +22,7 @@ notices and license texts required by each component.
 | minimp3 | `SupportPackages/VVDSupport/Sources/minimp3` | `SupportPackages/VVDSupport/Sources/minimp3/LICENSE` |
 | SPIRV-Cross | `SupportPackages/SPIRV-Cross/Sources` | `SupportPackages/SPIRV-Cross/Sources/LICENSE` and `LICENSES/` |
 | TinyGLTF | `SupportPackages/TinyGLTF/tinygltf` | `SupportPackages/TinyGLTF/tinygltf/LICENSE` |
-| Vulkan Headers | `SupportPackages/Vulkan/include` | Per-file `Apache-2.0 OR MIT` SPDX notices |
+| Vulkan headers, Linux loaders and Windows import library | `SupportPackages/Vulkan` | [Vulkan SDK and component notices](SupportPackages/Vulkan/NOTICE.md) including cJSON |
 | Wayland protocol bindings | `SupportPackages/Wayland/Sources/protocols` | Copyright and MIT-style permission notices embedded in each generated protocol file |
 | zlib | `SupportPackages/VVDSupport/Sources/zlib` | `SupportPackages/VVDSupport/Sources/zlib/LICENSE` |
 | Zstandard | `SupportPackages/VVDSupport/Sources/zstd` | `SupportPackages/VVDSupport/Sources/zstd/LICENSE` and `COPYING` |
