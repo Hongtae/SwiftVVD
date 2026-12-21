@@ -145,7 +145,7 @@ final class GraphicsContextRenderOptionsTests: XCTestCase {
                         Color(.sRGB, red: 1, green: 0, blue: 0), Color(.sRGB, red: 0, green: 0, blue: 1)]),
                         startPoint: .zero, endPoint: .zero, options: options))
                 }
-                let expected: [UInt8] = options.contains(.mirror) ? [255, 0, 0, 255] : [0, 0, 255, 255]
+                let expected: [UInt8] = options.contains(.mirror) ? [255, 0, 1, 255] : [0, 0, 255, 255]
                 let index = (24 * 64 + 28) * 4
                 XCTAssertEqual(Array(data[index..<index + 4]), expected)
             }

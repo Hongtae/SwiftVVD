@@ -20,10 +20,14 @@ The three masks also need Clang (or a compatible `CC`) to build the temporary
 | [srgb8_transport.csv](srgb8_transport.csv) | 8-bit sRGB to 12-bit linear codes and the reverse mapping | [sRGB transport](../Shaders/HLSL/srgb8_transport.hlsli) |
 | [font_unicode_ranges.csv](font_unicode_ranges.csv) | Unicode blocks and OpenType OS/2 range bits | [FontUnicodeRanges](../../Graphics/Font/FontUnicodeRanges.swift) |
 | [font_language_exemplars.ini](font_language_exemplars.ini) | Character ranges and connected-script flags by language | [FontDesignLanguages](../../Graphics/Font/FontDesignLanguages.swift) |
-| [gradient_noise.bmp](gradient_noise.bmp) | 32 × 32 dithering tile restored from the original RenderBox noise samples, packed as B, G, R, zero | [RenderDeviceResources](../../Graphics/RenderBox/RenderDeviceResources.swift) |
+| [gradient_noise.bmp](gradient_noise.bmp) | 32 × 32 dithering tile packed as B, G, R, zero | [RenderDeviceResources](../../Graphics/RenderBox/RenderDeviceResources.swift) |
 | [clip_reciprocal.bmp](clip_reciprocal.bmp) | Clipping span reciprocal corrections | [RBRasterAxis](../../Graphics/RenderBox/RBRasterAxis.swift) |
 | [stroke_axis_reciprocal.bmp](stroke_axis_reciprocal.bmp) | Stroke axis inverse length corrections | [RBRasterAxis](../../Graphics/RenderBox/RBRasterAxis.swift) |
 | [raster_reciprocal.bmp](raster_reciprocal.bmp) | Normalized triangle area reciprocal corrections | [RBRasterAxis](../../Graphics/RenderBox/RBRasterAxis.swift) |
+
+The optional [tile generator](generate_noise.py) recreates the default
+bitmap from a fixed seed. Running it replaces `gradient_noise.bmp` by default.
+`generate.py` always reads the current bitmap, including local edits.
 
 The monochrome masks store one rounding decision per input at index
 `y * 4096 + x` from the top left. White selects the adjacent result and
