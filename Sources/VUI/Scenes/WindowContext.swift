@@ -16,7 +16,6 @@ typealias PlatformWindowStyle = VVD.WindowStyle
 // Does not know about View content, AG graph, or aux/modal windows.
 // Completely decoupled from WindowController: no back-reference.
 class WindowContext: @unchecked Sendable {
-    private(set) var swapChain: SwapChain?
     private(set) var window: (any PlatformWindow)?
     private var task: Task<Void, Never>?
 
@@ -102,8 +101,6 @@ class WindowContext: @unchecked Sendable {
 
     deinit {
         self.task?.cancel()
-        self.swapChain = nil
-        self.window = nil
     }
 
     // Creates the OS window and SwapChain if not already present.
@@ -115,7 +112,6 @@ class WindowContext: @unchecked Sendable {
 
             self.task?.cancel()
             self.task = nil
-            self.swapChain = nil
 
             if let window = VVD.makeWindow(name: title,
                                            style: style,
@@ -141,8 +137,8 @@ class WindowContext: @unchecked Sendable {
                             if let self = self { self.onWindowEvent(event: event) }
                         }
 
-                        self.swapChain = swapChain
                         self.task = self.runUpdateTask(
+                            swapChain: swapChain,
                             pendingResourceCache: resourcesReady ? nil : graphicsDevice)
                     } else {
                         Log.error("Failed to create swapChain.")
@@ -192,7 +188,10 @@ class WindowContext: @unchecked Sendable {
     }
 
     @MainActor
-    private func runUpdateTask(pendingResourceCache: GraphicsDeviceContext?) -> Task<Void, Never> {
+    func runUpdateTask(
+        swapChain initialSwapChain: SwapChain,
+        pendingResourceCache: GraphicsDeviceContext?
+    ) -> Task<Void, Never> {
         struct PeriodicFrameTiming {
             struct Summary {
                 var minimum = 0.0
@@ -241,6 +240,9 @@ class WindowContext: @unchecked Sendable {
         let timingSummaryInterval = 1.0
 
         let task = Task.detached(priority: .userInitiated) { @Sendable [weak self] in
+            // Closing a window cancels its task without waiting for an active
+            // frame. Keep this window's chain with the task until it finishes.
+            var swapChain = initialSwapChain
             var pendingResourceCache = pendingResourceCache
             var onFinalize = self?.onFinalize
             defer {
@@ -264,6 +266,7 @@ class WindowContext: @unchecked Sendable {
             var additionalDeltaNanoseconds: UInt64 = 0
             var displaySyncEnabled = true
             var wasDrawingContinuously = false
+            var retryPresentation = false
             var presentedImages: RBRenderFrame.ImageRevisions?
 
             var debugFrameCount: UInt64 = 1
@@ -274,12 +277,15 @@ class WindowContext: @unchecked Sendable {
 
             // Establish the default presentation policy before the first
             // configuration snapshot and render-pass acquisition.
-            self?.swapChain?.displaySyncEnabled = displaySyncEnabled
+            guard !Task.isCancelled else { return }
+            swapChain.displaySyncEnabled = displaySyncEnabled
 
             mainLoop: while true {
                 guard let self = self else { break }
                 if Task.isCancelled { break }
                 onFinalize = self.onFinalize
+                let isRetry = retryPresentation
+                retryPresentation = false
 
                 let (state, config) = self.storage.withLock {
                     ($0.state, $0.configuration)
@@ -309,7 +315,7 @@ class WindowContext: @unchecked Sendable {
                     surfaceRevision = state.surfaceRevision
                     shouldDrawFrame = true
                 }
-                if renderTargets == nil {
+                if renderTargets == nil || isRetry {
                     shouldDrawFrame = true
                 }
                 // Present the new policy once when continuous drawing stops.
@@ -326,7 +332,7 @@ class WindowContext: @unchecked Sendable {
                     // Swap-chain presentation policy is render-thread-owned.
                     // Apply changes before acquiring the next drawable or
                     // backend render-pass descriptor.
-                    self.swapChain?.displaySyncEnabled = displaySyncEnabled
+                    swapChain.displaySyncEnabled = displaySyncEnabled
                     shouldDrawFrame = true
                 }
 
@@ -343,7 +349,8 @@ class WindowContext: @unchecked Sendable {
                    RenderDeviceResources.cache(in: deviceContext, requiredForWindow: true) {
                     pendingResourceCache = nil
                 }
-                if let swapChain, pendingResourceCache == nil {
+                if Task.isCancelled { break }
+                if pendingResourceCache == nil {
                     // An idle update must not reserve the next drawable. Forced
                     // frames (including resize and scale changes) need its size
                     // before layout. Other updates can use the last known size.
@@ -493,7 +500,7 @@ class WindowContext: @unchecked Sendable {
 
                         // The overlay describes a content frame. It must never
                         // request a frame of its own, even to update its counter.
-                        if present, !debugDrawInfo.isEmpty {
+                        if present, !Task.isCancelled, !debugDrawInfo.isEmpty {
                             withGC(.drawing(clearColor: nil)) { context in
                                 var debugTexts: [Text] = []
                                 let appendText = { (text: Text) in
@@ -586,7 +593,10 @@ class WindowContext: @unchecked Sendable {
                         }
                         
                         var nextImages: RBRenderFrame.ImageRevisions?
-                        if present {
+                        // A close can arrive during the graph update. Finish
+                        // work already encoded without acquiring another image
+                        // or presenting to the closed window.
+                        if present, !Task.isCancelled {
                             // Acquire outside the graph update lock. A resize
                             // can race an update that started with cached bounds.
                             var renderPass = initialPass ?? swapChain.currentRenderPassDescriptor()
@@ -624,7 +634,7 @@ class WindowContext: @unchecked Sendable {
                                 nextImages = nil
                                 Log.error("Command submission failed: \(error)")
                             }
-                            if present {
+                            if present, !Task.isCancelled {
                                 let presentStart = measurePresentTiming
                                     ? timestamp(0)
                                     : nil
@@ -643,6 +653,11 @@ class WindowContext: @unchecked Sendable {
                                     // Only an accepted presentation replaces the
                                     // previous window-local set, including removal.
                                     if let nextImages { presentedImages = nextImages }
+                                } else if !config.drawEveryFrames && !isRetry {
+                                    // A surface can be replaced during the first
+                                    // present. Redraw once without waiting for
+                                    // input, then let a new event drive recovery.
+                                    retryPresentation = true
                                 }
                             }
                         }
@@ -660,7 +675,7 @@ class WindowContext: @unchecked Sendable {
                             } catch {
                                 Log.error("Command submission failed: \(error)")
                             }
-                            _=swapChain.present()
+                            if !Task.isCancelled { _ = swapChain.present() }
                         }
                     }
                 }
@@ -738,7 +753,6 @@ class WindowContext: @unchecked Sendable {
         case .closed:
             self.task?.cancel()
             self.window?.removeEventObserver(self)
-            self.swapChain = nil
             self.window = nil
             self.task = nil
 
