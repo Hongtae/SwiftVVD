@@ -294,21 +294,31 @@ final class PathPickerTests: XCTestCase {
     }
 
     @MainActor
-    func testFolderBrowserCanNavigateAndChooseTheCurrentFolder() async throws {
+    func testFolderBrowserOnlyValidatesAnExplicitlySelectedChild() async throws {
         let files = try PickerFixtures()
-        let selection = PathPickerSelection(.folder(showsHiddenFolders: true), validate: nil)
+        var calls: [URL] = []
+        let selection = PathPickerSelection(.folder(showsHiddenFolders: true)) { calls.append($0) }
         let browser = PathPickerBrowser(selection: selection, directory: files.root)
         let task = Task { try await browser.pick { $0?.start { _ in } } }
         defer { task.cancel() }
-        try await waitUntil { browser.snapshot.canConfirm }
-        XCTAssertEqual(browser.snapshot.candidate, files.root)
+        try await waitUntil { !browser.snapshot.loading }
+        XCTAssertNil(browser.snapshot.candidate)
+        XCTAssertFalse(browser.snapshot.canConfirm)
         XCTAssertTrue(browser.snapshot.showsHidden)
         XCTAssertTrue(browser.snapshot.entries.allSatisfy(\.isFolder))
-        XCTAssertEqual(browser.snapshot.entries.first?.url, files.root)
-        XCTAssertTrue(browser.snapshot.entries.contains {
+        XCTAssertFalse(browser.snapshot.entries.contains { $0.url == files.root })
+        let child = try XCTUnwrap(browser.snapshot.entries.first {
             $0.url.lastPathComponent == files.folder.lastPathComponent
-        })
+        }?.url)
         XCTAssertTrue(browser.snapshot.entries.contains { $0.url.lastPathComponent == files.hidden.lastPathComponent })
+        browser.select(files.root)
+        browser.confirm()
+        XCTAssertNil(browser.snapshot.candidate)
+        XCTAssertTrue(calls.isEmpty)
+        browser.select(child)
+        try await waitUntil { browser.snapshot.canConfirm }
+        XCTAssertEqual(browser.snapshot.directory, files.root)
+        XCTAssertEqual(browser.snapshot.candidate, child)
         browser.browse(files.root, showsHidden: false)
         try await waitUntil { browser.snapshot.canConfirm }
         XCTAssertFalse(browser.snapshot.showsHidden)
@@ -316,13 +326,160 @@ final class PathPickerTests: XCTestCase {
         // A leading dot alone does not set the Windows hidden attribute.
         XCTAssertFalse(browser.snapshot.entries.contains { $0.url.lastPathComponent == files.hidden.lastPathComponent })
 #endif
-        browser.browse(files.folder)
+        XCTAssertEqual(calls, [child])
+        browser.browse(child)
+        try await waitUntil { !browser.snapshot.loading }
+        XCTAssertTrue(browser.snapshot.entries.isEmpty)
+        XCTAssertNil(browser.snapshot.candidate)
         XCTAssertFalse(browser.snapshot.canConfirm)
+        browser.confirm()
+        let parent = try XCTUnwrap(browser.snapshot.parentDirectory)
+        browser.select(parent)
+        XCTAssertNil(browser.snapshot.candidate)
+        browser.browse(parent)
+        try await waitUntil { !browser.snapshot.loading }
+        XCTAssertNil(browser.snapshot.candidate)
+        XCTAssertEqual(calls, [child])
+        browser.select(child)
         try await waitUntil { browser.snapshot.canConfirm }
-        XCTAssertEqual(browser.snapshot.candidate, files.folder)
         browser.confirm()
         let result = try await task.value
-        XCTAssertEqual(result, files.folder)
+        XCTAssertEqual(result, child)
+        XCTAssertEqual(calls, [child, child])
+    }
+
+    @MainActor
+    func testFolderShortcutsCanLeaveHomeWithoutConfirmingASelection() async throws {
+        let home = try PickerFixtures()
+        let documents = try PickerFixtures()
+        let downloads = try PickerFixtures()
+        let locations = PathPickerBrowser.Locations(home: home.root,
+                                                    documents: documents.root,
+                                                    downloads: downloads.root)
+        var calls: [URL] = []
+        let selection = PathPickerSelection(.folder(showsHiddenFolders: true)) { calls.append($0) }
+        let browser = PathPickerBrowser(selection: selection, locations: locations)
+        let task = Task { try await browser.pick { $0?.start { _ in } } }
+        defer { task.cancel() }
+        try await waitUntil { !browser.snapshot.loading }
+        XCTAssertEqual(browser.snapshot.directory, home.root)
+        let selected = try XCTUnwrap(browser.snapshot.entries.first?.url)
+        browser.select(selected)
+        try await waitUntil { browser.snapshot.canConfirm }
+
+        // These locations are siblings, not children named "Documents" or "Downloads".
+        for target in [browser.locations.documents, browser.locations.downloads, browser.locations.home] {
+            let directory = try XCTUnwrap(target)
+            browser.browse(directory)
+            browser.confirm()
+            try await waitUntil { !browser.snapshot.loading }
+            XCTAssertEqual(browser.snapshot.directory, directory)
+            XCTAssertTrue(browser.snapshot.showsHidden)
+            XCTAssertNil(browser.snapshot.error)
+            XCTAssertNil(browser.snapshot.candidate)
+            XCTAssertFalse(browser.snapshot.canConfirm)
+            XCTAssertTrue(browser.snapshot.entries.allSatisfy(\.isFolder))
+        }
+        XCTAssertEqual(calls, [selected])
+        browser.cancel()
+        let result = try await task.value
+        XCTAssertNil(result)
+    }
+
+    @MainActor
+    func testFilePickerHighlightsTheDepartingRowWithoutValidatingTheFolder() async throws {
+        let files = try PickerFixtures()
+        var calls: [URL] = []
+        let selection = PathPickerSelection(.file(allowedExtensions: ["json"])) { calls.append($0) }
+        let browser = PathPickerBrowser(selection: selection, directory: files.root)
+        var pages = PathPickerView.Pages(browser.initial)
+        let task = Task { try await browser.pick { $0?.start { pages.update($0) } } }
+        defer { task.cancel() }
+        try await waitUntil { !browser.snapshot.loading }
+        let original = browser.snapshot
+        XCTAssertNil(pages.previous)
+        let folder = try XCTUnwrap(original.entries.first { $0.isFolder }?.url)
+        let file = try XCTUnwrap(original.entries.first { !$0.isFolder }?.url)
+        browser.select(file)
+        try await waitUntil { browser.snapshot.canConfirm }
+
+        browser.browse(folder)
+        XCTAssertTrue(browser.snapshot.loading)
+        XCTAssertEqual(browser.snapshot.listingID, original.listingID)
+        XCTAssertEqual(browser.snapshot.directory, original.directory)
+        XCTAssertEqual(browser.snapshot.entries, original.entries)
+        XCTAssertEqual(browser.snapshot.highlightedRow, folder)
+        XCTAssertEqual(browser.snapshot.navigation, .enter(folder))
+        XCTAssertNil(browser.snapshot.candidate)
+        XCTAssertFalse(browser.snapshot.canConfirm)
+        browser.confirm()
+        try await waitUntil { !browser.snapshot.loading }
+        let childID = browser.snapshot.listingID
+        XCTAssertNotEqual(childID, original.listingID)
+        XCTAssertEqual(browser.snapshot.directory, folder)
+        XCTAssertNil(browser.snapshot.highlightedRow)
+        XCTAssertEqual(pages.distance, 1)
+        XCTAssertEqual(pages.listings.map(\.listingID), [original.listingID, childID])
+        XCTAssertEqual(pages.previous?.highlightedRow, folder)
+        pages.finishTransition(to: childID)
+        XCTAssertNil(pages.previous)
+
+        browser.browse(try XCTUnwrap(browser.snapshot.parentDirectory))
+        XCTAssertEqual(browser.snapshot.navigation, .up)
+        try await waitUntil { !browser.snapshot.loading }
+        XCTAssertEqual(pages.distance, -1)
+        pages.finishTransition(to: childID)
+        XCTAssertEqual(pages.previous?.listingID, childID)
+        pages.finishTransition(to: browser.snapshot.listingID)
+        XCTAssertEqual(pages.distance, 0)
+        XCTAssertEqual(pages.listings.count, 1)
+        XCTAssertEqual(browser.snapshot.entries, original.entries)
+        XCTAssertNil(browser.snapshot.candidate)
+        XCTAssertEqual(calls, [file])
+        browser.cancel()
+        let result = try await task.value
+        XCTAssertNil(result)
+    }
+
+    @MainActor
+    func testParentNavigationStaysAvailableWithoutMatchingFiles() async throws {
+        let files = try PickerFixtures()
+        let selection = PathPickerSelection(.file(allowedExtensions: ["json"])) { _ in
+            XCTFail("Navigation must not validate a file")
+        }
+        let browser = PathPickerBrowser(selection: selection, directory: files.folder)
+        let task = Task { try await browser.pick { $0?.start { _ in } } }
+        defer { task.cancel() }
+        try await waitUntil { !browser.snapshot.loading }
+        XCTAssertTrue(browser.snapshot.entries.isEmpty)
+        let parent = try XCTUnwrap(browser.snapshot.parentDirectory)
+        XCTAssertEqual(parent, files.root)
+        browser.browse(parent)
+        try await waitUntil { !browser.snapshot.loading }
+        XCTAssertNil(browser.snapshot.candidate)
+        XCTAssertFalse(browser.snapshot.canConfirm)
+        XCTAssertTrue(browser.snapshot.entries.contains {
+            $0.url.lastPathComponent == files.first.lastPathComponent
+        })
+        browser.cancel()
+        let result = try await task.value
+        XCTAssertNil(result)
+    }
+
+    @MainActor
+    func testParentNavigationStopsAtTheRoot() throws {
+#if os(Windows)
+        let roots = ["file:///C:/", "file://server/share/", "file:////server/share/"]
+#else
+        let roots = ["file:///"]
+#endif
+        for root in roots {
+            let directory = try XCTUnwrap(URL(string: root))
+            var snapshot = PathPickerBrowser.Snapshot(directory: directory, showsHidden: false)
+            XCTAssertNil(snapshot.parentDirectory)
+            snapshot.directory = directory.appendingPathComponent("subfolder", isDirectory: true)
+            XCTAssertEqual(snapshot.parentDirectory, directory)
+        }
     }
 
     @MainActor
@@ -364,25 +521,37 @@ final class PathPickerTests: XCTestCase {
     @MainActor
     func testNavigatingDuringValidationDiscardsThePreviousResult() async throws {
         let files = try PickerFixtures()
+        let nested = files.folder.appendingPathComponent("Nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: false)
         let gate = ValidationGate()
         let selection = PathPickerSelection(.folder(showsHiddenFolders: nil), validate: gate.wait)
         let browser = PathPickerBrowser(selection: selection, directory: files.root)
         let task = Task { try await browser.pick { $0?.start { _ in } } }
         defer { task.cancel() }
+        try await waitUntil { !browser.snapshot.loading }
+        let folder = try XCTUnwrap(browser.snapshot.entries.first {
+            $0.url.lastPathComponent == files.folder.lastPathComponent
+        }?.url)
+        browser.select(folder)
         try await waitUntil { gate.calls.count == 1 }
-        browser.browse(files.folder)
+        browser.browse(folder)
+        try await waitUntil { !browser.snapshot.loading }
+        XCTAssertNil(browser.snapshot.candidate)
+        let child = try XCTUnwrap(browser.snapshot.entries.first?.url)
+        XCTAssertEqual(child.lastPathComponent, nested.lastPathComponent)
+        browser.select(child)
         try await waitUntil { gate.calls.count == 2 }
         gate.finish(0, error: InvalidProject())
         try await waitUntil { gate.finished == 1 }
-        XCTAssertEqual(browser.snapshot.candidate, files.folder)
+        XCTAssertEqual(browser.snapshot.candidate, child)
         XCTAssertNil(browser.snapshot.error)
         XCTAssertFalse(browser.snapshot.canConfirm)
         gate.finish(1)
         try await waitUntil { browser.snapshot.canConfirm }
         browser.confirm()
         let result = try await task.value
-        XCTAssertEqual(gate.calls, [files.root, files.folder])
-        XCTAssertEqual(result, files.folder)
+        XCTAssertEqual(gate.calls, [folder, child])
+        XCTAssertEqual(result, child)
     }
 
     @MainActor

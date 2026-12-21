@@ -9,6 +9,15 @@ import Foundation
 
 @MainActor
 final class PathPickerBrowser: Identifiable {
+    // Resolve the user's folders once per picker. They can live outside Home.
+    struct Locations: Sendable {
+        var home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        var documents = FileManager.default.urls(for: .documentDirectory,
+                                                 in: .userDomainMask).first
+        var downloads = FileManager.default.urls(for: .downloadsDirectory,
+                                                 in: .userDomainMask).first
+    }
+
     struct Entry: Identifiable, Equatable, Sendable {
         let url: URL
         let isFolder: Bool
@@ -16,6 +25,11 @@ final class PathPickerBrowser: Identifiable {
     }
 
     struct Snapshot: Sendable {
+        enum Navigation: Sendable, Equatable {
+            case enter(URL)
+            case up
+        }
+
         // Each directory read has its own rows and scroll position.
         // Selection and validation updates keep the same listing.
         let listingID = UUID()
@@ -27,9 +41,43 @@ final class PathPickerBrowser: Identifiable {
         var checking = false
         var canConfirm = false
         var error: String?
+        var navigation: Navigation?
+
+        // Navigating a folder in a file picker never makes it an Open candidate.
+        var highlightedRow: URL? {
+            if case .enter(let url) = navigation { return url }
+            return candidate
+        }
+
+        func navigation(to url: URL) -> Navigation? {
+            if url == parentDirectory { return .up }
+            if entries.contains(where: { $0.isFolder && $0.url == url }) {
+                return .enter(url)
+            }
+            return nil
+        }
+
+        // Parent navigation is independent of the filtered, selectable rows.
+        var parentDirectory: URL? {
+            let url = directory.absoluteURL
+            let path = url.path(percentEncoded: false)
+            guard !path.isEmpty, path != "/" else { return nil }
+#if os(Windows)
+            // Stay inside the current drive or UNC share. A UNC server may
+            // appear in the URL host or in the first segment of its path.
+            let parts = path.split(separator: "/")
+            if path.hasPrefix("//") {
+                guard parts.count > 2 else { return nil }
+            } else if url.host?.isEmpty == false || parts.first?.hasSuffix(":") == true {
+                guard parts.count > 1 else { return nil }
+            }
+#endif
+            return url.deletingLastPathComponent()
+        }
     }
 
     nonisolated let request: PathPickerRequest
+    nonisolated let locations: Locations
     nonisolated let initial: Snapshot
     private(set) var snapshot: Snapshot {
         didSet { update?(snapshot) }
@@ -41,15 +89,19 @@ final class PathPickerBrowser: Identifiable {
     private var listing: Task<Void, Never>?
 
     init(selection: PathPickerSelection,
-         directory: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)) {
+         directory: URL? = nil,
+         locations: Locations = Locations()) {
         self.selection = selection
+        self.locations = locations
         request = selection.request
         let showHidden: Bool
         switch request {
         case .file: showHidden = false
         case .folder(let visible): showHidden = visible ?? false
         }
-        initial = Snapshot(directory: directory, showsHidden: showHidden, loading: true)
+        initial = Snapshot(directory: directory ?? locations.home,
+                           showsHidden: showHidden,
+                           loading: true)
         snapshot = initial
     }
 
@@ -80,26 +132,42 @@ final class PathPickerBrowser: Identifiable {
         let retained = directory == snapshot.directory ? snapshot.candidate : nil
         if retained == nil { selection.select(nil) }
         let hidden = showsHidden ?? snapshot.showsHidden
-        snapshot = Snapshot(directory: directory, candidate: retained,
-                            showsHidden: hidden, loading: true)
-        listing = Task { [weak self, request] in
+        var highlightUntil: ContinuousClock.Instant?
+        if let navigation = snapshot.navigation(to: directory) {
+            // Keep the current rows and scroll position while reading the next page.
+            var current = snapshot
+            current.navigation = navigation
+            current.loading = true
+            current.candidate = nil
+            current.canConfirm = false
+            current.checking = false
+            current.error = nil
+            snapshot = current
+            // A file picker enters a folder on the first click. Give the
+            // highlight time to appear while directory enumeration runs.
+            if case .enter = navigation, !request.picksFolder {
+                highlightUntil = .now + .milliseconds(110)
+            }
+        } else {
+            snapshot = Snapshot(directory: directory, candidate: retained,
+                                showsHidden: hidden, loading: true)
+        }
+        listing = Task { [weak self, request, highlightUntil] in
             var next = Snapshot(directory: directory, showsHidden: hidden)
             do {
                 next.entries = try await Self.contents(of: directory,
                                                        request: request,
                                                        showsHidden: hidden)
-                if request.picksFolder {
-                    next.entries.insert(Entry(url: directory, isFolder: true), at: 0)
-                }
             } catch {
                 next.error = error.localizedDescription
+            }
+            if let highlightUntil {
+                try? await Task.sleep(until: highlightUntil, clock: .continuous)
             }
             guard !Task.isCancelled, let self, completion != nil else { return }
             snapshot = next
             if let retained, next.entries.contains(where: { $0.url == retained }) {
                 select(retained)
-            } else if request.picksFolder && next.error == nil {
-                select(directory)
             } else {
                 selection.select(nil)
             }
