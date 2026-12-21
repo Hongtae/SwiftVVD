@@ -53,7 +53,8 @@ extension RBRenderPass {
                     ShaderBinding(binding: 0, type: .storageBuffer, arrayLength: 1),
                     ShaderBinding(binding: 1, type: .storageBuffer, arrayLength: 1)
                 ])
-                guard let bindings = globals.buffer.device.makeShaderBindingSet(layout: layout) else {
+                guard let transfer = resources.imageTransferBindings,
+                      let bindings = globals.buffer.device.makeShaderBindingSet(layout: layout) else {
                     throw RBRenderQueue.EncodingFailure.unavailablePipeline
                 }
                 bindings.setBuffer(stopBuffer.buffer, offset: stops.identifier == 0 ? offset : Int(stops.offset),
@@ -67,6 +68,7 @@ extension RBRenderPass {
                 encoder.setScissorRect(ScissorRect(x: Int(scissor.x), y: Int(scissor.y),
                     width: Int(scissor.z), height: Int(scissor.w)))
                 encoder.setResource(bindings, index: 0)
+                encoder.setResource(transfer, index: 1)
                 encoder.pushConstant(stages: [.vertex, .fragment], offset: 0,
                     data: UnsafeRawBufferPointer(start: globals.contents.advanced(by: offset), count: length))
                 withUnsafeBytes(of: logicalState) {
@@ -188,7 +190,8 @@ extension RBRenderPass {
                         ShaderBinding(binding: 0, type: .storageBuffer, arrayLength: 1),
                         ShaderBinding(binding: 1, type: .storageBuffer, arrayLength: 1),
                         ShaderBinding(binding: 2, type: .storageBuffer, arrayLength: 1)])
-                    guard let bindings = globals.buffer.device.makeShaderBindingSet(layout: layout) else {
+                    guard let transfer = resources.imageTransferBindings,
+                          let bindings = globals.buffer.device.makeShaderBindingSet(layout: layout) else {
                         throw RBRenderQueue.EncodingFailure.unavailablePipeline
                     }
                     // Inline palettes do not read their placeholder descriptor.
@@ -211,6 +214,7 @@ extension RBRenderPass {
                     encoder.setScissorRect(ScissorRect(x: Int(scissor.x), y: Int(scissor.y),
                         width: Int(scissor.z), height: Int(scissor.w)))
                     encoder.setResource(bindings, index: 0)
+                    encoder.setResource(transfer, index: 1)
                     encoder.pushConstant(stages: [.vertex, .fragment], offset: 0,
                         data: UnsafeRawBufferPointer(start: globals.contents.advanced(by: offset), count: length))
                     withUnsafeBytes(of: SIMD2(stateWord, blendWord)) {

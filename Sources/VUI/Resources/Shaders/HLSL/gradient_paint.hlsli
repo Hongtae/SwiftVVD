@@ -5,7 +5,6 @@
 //  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
-#include "color_transfer.hlsli"
 #include "gradient_color.hlsli"
 [[vk::binding(0, 0)]] ByteAddressBuffer stops;
 [[vk::binding(1, 0)]] StructuredBuffer<uint> noiseSamples;
@@ -33,7 +32,7 @@ float gradientValue(float2 p, uint kind) {
     if (angle < paint.parameter1) angle += 6.2831854820251465;
     return halfColor(saturate(mad(angle, 0.15915493667125702, paint.parameter0)));
 }
-float4 gradientColor(float value, uint fill) {
+float4 gradientColor(float value, uint fill, uint2 position) {
     uint kind = (fill >> 3) & 15;
     if (kind != 6) {
         uint wrap = kind % 3;
@@ -80,26 +79,7 @@ float4 gradientColor(float value, uint fill) {
         color = mixColor(unpackColor(stops.Load2(index * 16 + 8)),
             unpackColor(stops.Load2((index + 1) * 16 + 8)), t);
     }
-    if ((fill & 1) != 0) {
-        bool opaque = (fill & 2) != 0;
-        if (!opaque) {
-            if (!(color.a > f16tof32(0x1419))) return 0;
-            color.rgb = halfColor(color.rgb / color.a);
-        }
-        if ((fill & 4) != 0) {
-            float3 cubed = halfColor(color.rgb * halfColor(color.rgb * color.rgb));
-            float3 result = halfColor(cubed.y * f16tof32(uint3(0xc29e, 0x4138, 0xb9a1)));
-            result = halfColor(mad(cubed.x, f16tof32(uint3(0x4414, 0xbd13, 0x9c4c)), result));
-            color.rgb = halfColor(mad(cubed.z, f16tof32(uint3(0x3364, 0xb576, 0x3ed5)), result));
-        }
-        uint3 bins = f32tof16(abs(color.rgb)) >> 3;
-        float3 midpoint = f16tof32((bins << 3) | 4);
-        float3 encoded = halfColor(linearToSrgb(midpoint));
-        encoded = float3(bins.x == 0 ? 0 : bins.x == 1920 ? 1 : encoded.x,
-            bins.y == 0 ? 0 : bins.y == 1920 ? 1 : encoded.y,
-            bins.z == 0 ? 0 : bins.z == 1920 ? 1 : encoded.z);
-        color.rgb = sign(color.rgb) * encoded;
-        if (!opaque) color.rgb = halfColor(color.rgb * color.a);
-    }
-    return color;
+    uint2 pixel = position & 31u;
+    uint packed = noiseSamples[pixel.y * 32u + pixel.x];
+    return gradientOutput(color, packed, (fill & 1) != 0, (fill & 2) != 0, (fill & 4) != 0);
 }

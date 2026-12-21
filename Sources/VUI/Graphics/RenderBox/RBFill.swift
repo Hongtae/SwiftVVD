@@ -365,12 +365,8 @@ final class RBFill {
             let space: RBColorSpace = gradient.colorSpace == .linear ? .linearSRGB : .sRGB
             colorSpace = space
             let values = gradient.stops.enumerated().map { index, stop in
-                let color = stop.color
-                let rgb = space == .sRGB
-                    ? SIMD3(color.red, color.green, color.blue)
-                    : SIMD3(color.linearRed, color.linearGreen, color.linearBlue)
-                return Stop(color: SIMD4<Float16>(SIMD4(rgb, color.opacity)),
-                    location: uniform ? Float(index) * interval : Float(stop.location))
+                Stop(stop.color, in: space,
+                     location: uniform ? Float(index) * interval : Float(stop.location))
             }
             stopStorage = Self.allocate(values, in: heap)
         }

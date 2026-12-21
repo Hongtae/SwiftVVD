@@ -23,41 +23,8 @@ extension RenderBackend {
             precondition(!stops.isEmpty)
             let first = stops[0], last = stops[stops.count - 1]
             func half(_ value: Float) -> Float { Float(Float16(value)) }
-            func color(_ stop: ResolvedGradient.Stop) -> SIMD4<Float> {
-                let value = Color.ResolvedHDR(
-                    stop.color, headroom: gradient.headroom)
-                let alpha = half(half(value.opacity) * paintOpacity)
-                var r: Float, g: Float, b: Float
-                if space == .device {
-                    r = half(value.red)
-                    g = half(value.green)
-                    b = half(value.blue)
-                } else {
-                    r = half(value.linearRed)
-                    g = half(value.linearGreen)
-                    b = half(value.linearBlue)
-                    if space == .perceptual {
-                        func root(_ value: Float) -> Float {
-                            let result = half(pow(abs(value), 1 / 3))
-                            return value.sign == .minus ? -result : result
-                        }
-                        let l = (r * 0.4122214615345001).addingProduct(
-                            g, 0.5363325476646423
-                        ).addingProduct(b, 0.05144599452614784)
-                        let m = (r * 0.21190349757671356).addingProduct(
-                            g, 0.6806995272636414
-                        ).addingProduct(b, 0.10739696025848389)
-                        let s = (r * 0.08830246329307556).addingProduct(
-                            g, 0.2817188501358032
-                        ).addingProduct(b, 0.6299787163734436)
-                        r = root(l)
-                        g = root(m)
-                        b = root(s)
-                    }
-                }
-                return SIMD4(
-                    half(r * alpha), half(g * alpha), half(b * alpha), alpha)
-            }
+            let source: RBColorSpace = gradient.colorSpace == .linear ? .linearSRGB : .sRGB
+            let interpolation: RBColorSpace = space == .device ? .sRGB : .linearSRGB
             let data = stops.indices.map { index -> Stop in
                 let start = Float(stops[index].location)
                 let end =
@@ -68,8 +35,11 @@ extension RenderBackend {
                     ? inverse : Float(Float16.greatestFiniteMagnitude)
                 let simple =
                     stops.count == 2 && first.location == 0 && last.location == 1
+                let input = RBFill.Gradient.Stop(stops[index].color, in: source, location: start)
+                let color = input.preparedColor(from: source, to: interpolation,
+                                                perceptual: space == .perceptual, alpha: paintOpacity)
                 return Stop(
-                    color: color(stops[index]),
+                    color: SIMD4<Float>(color),
                     coefficients: SIMD4(
                         half(scale), half(-start * scale), simple ? 1 : 0, 0))
             }
@@ -403,6 +373,7 @@ extension RenderBackend {
             let depth = depthStencilState(stencil),
             let vertexBuffer = primitive == nil ? upload(vertices) : upload(primitiveVertices),
             let stopBuffer = upload(data),
+            let transfer = deviceResources.imageTransferBindings,
             let bindings = commandBuffer.device.makeShaderBindingSet(layout: ShaderBindingSetLayout(bindings: shaderBindings))
         else { return .failed }
         for draw in primitiveIndexDraws {
@@ -428,6 +399,7 @@ extension RenderBackend {
         encoder.setRenderPipelineState(state)
         encoder.setDepthStencilState(depth)
         encoder.setResource(bindings, index: 0)
+        encoder.setResource(transfer, index: 1)
         withUnsafeBytes(of: constants) {
             encoder.pushConstant(stages: .fragment, offset: 0, data: $0)
         }

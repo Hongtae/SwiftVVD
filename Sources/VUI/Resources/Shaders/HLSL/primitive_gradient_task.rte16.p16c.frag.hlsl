@@ -9,6 +9,7 @@
 #define COLOR_OUTPUT SV_Target0
 #endif
 #include "primitive_gradient_task.hlsli"
+#define PRIMITIVE_GRADIENT
 #include "gradient_paint.hlsli"
 #include "gradient_raster_coordinates.hlsli"
 #include "primitive_distance.hlsli"
@@ -59,12 +60,8 @@ float4 primitive_gradient_task(GradientInput input) : COLOR_OUTPUT {
     float2 coordinate = input.coordinate;
     if (kind == 6 && paint.parameter2 == 1)
         coordinate = gradientRasterCoordinate(input.position.xy, coordinate);
-    float4 color = gradientColor(gradientValue(coordinate, kind), fill);
-    uint2 pixel = uint2(input.position.xy) & 31u;
-    uint noise = noiseSamples[pixel.y * 32 + pixel.x];
-    float3 n = halfColor(float3((noise >> 16) & 255, (noise >> 8) & 255, noise & 255) / 255.0);
-    float3 offset = halfColor(mad(n, f16tof32(0x2004), f16tof32(0x9c04)));
-    color.rgb = halfColor(mad(offset, color.a, color.rgb));
+    float4 color = gradientColor(
+        gradientValue(coordinate, kind), fill, uint2(input.position.xy));
     float coverage = primitiveCoverage(input.primitivePosition);
     if ((paint.blendState & 16384) != 0) coverage = halfColor(coverage * accumulator.SubpassLoad().x);
 #ifdef GRADIENT_BLEND

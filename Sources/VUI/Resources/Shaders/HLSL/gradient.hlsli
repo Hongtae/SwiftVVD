@@ -5,7 +5,6 @@
 //  Copyright (c) 2022-2026 Hongtae Kim. All rights reserved.
 //
 
-#include "color_transfer.hlsli"
 #include "gradient_color.hlsli"
 
 struct FragmentInput
@@ -127,14 +126,8 @@ float4 ditherGradient(float4 color, FragmentInput input)
 {
     uint2 pixel = uint2(input.position.xy) & 31u;
     uint packed = noiseSamples[pixel.y * 32u + pixel.x];
-    float3 noise = halfColor(float3(
-        (packed >> 16) & 255u, (packed >> 8) & 255u, packed & 255u) / 255.0);
-    float3 offset = halfColor(mad(
-        noise, f16tof32(0x2004), f16tof32(0x9c04)));
-    float3 dithered = mad(offset, color.a, color.rgb);
-    color.rgb = float3(round_to_half_rte(dithered.r), round_to_half_rte(dithered.g),
-                       round_to_half_rte(dithered.b));
-    return color;
+    return gradientOutput(color, packed, constants.colorSpace != 0,
+                          constants.opaque != 0, constants.colorSpace == 2);
 }
 
 float4 sampleGradient(float value)
@@ -163,29 +156,5 @@ float4 sampleGradient(float value)
     float4 lower = stops[0].coefficients.z != 0
         ? halfColor(mad(-stops[index].color, fraction, stops[index].color))
         : halfColor(stops[index].color * halfColor(1.0 - fraction));
-    float4 color = halfColor(mad(stops[index + 1].color, fraction, lower));
-    if (constants.colorSpace == 0) return color;
-    if (constants.opaque == 0)
-    {
-        if (!(color.a > f16tof32(0x1419))) return 0.0;
-        color.rgb = halfColor(color.rgb / color.a);
-    }
-    if (constants.colorSpace == 2)
-    {
-        float3 cubed = halfColor(color.rgb * halfColor(color.rgb * color.rgb));
-        float3 result = halfColor(cubed.y * f16tof32(uint3(0xc29e, 0x4138, 0xb9a1)));
-        result = halfColor(mad(cubed.x, f16tof32(uint3(0x4414, 0xbd13, 0x9c4c)), result));
-        color.rgb = halfColor(mad(cubed.z, f16tof32(uint3(0x3364, 0xb576, 0x3ed5)), result));
-    }
-    // Evaluate the midpoint of each half-color transfer-table bin. Zero and
-    // unit bins have exact endpoints, independently of the midpoint value.
-    uint3 bins = f32tof16(abs(color.rgb)) >> 3;
-    float3 midpoint = f16tof32((bins << 3) | 4);
-    float3 encoded = halfColor(linearToSrgb(midpoint));
-    encoded = float3(bins.x == 0 ? 0 : bins.x == 1920 ? 1 : encoded.x,
-                     bins.y == 0 ? 0 : bins.y == 1920 ? 1 : encoded.y,
-                     bins.z == 0 ? 0 : bins.z == 1920 ? 1 : encoded.z);
-    color.rgb = sign(color.rgb) * encoded;
-    if (constants.opaque == 0) color.rgb = halfColor(color.rgb * color.a);
-    return color;
+    return halfColor(mad(stops[index + 1].color, fraction, lower));
 }

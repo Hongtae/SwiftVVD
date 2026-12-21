@@ -7,6 +7,94 @@ final class GraphicsContextGradientColorModeTests: GraphicsDeviceTestCase {
     private var retainedDeviceResources: AnyObject?
     override func tearDownWithError() throws { retainedDeviceResources = nil }
 
+    func testLinearInterpolationUsesHalfStopsAndTheDeviceTransferTable() throws {
+        let device = try XCTUnwrap(self.device)
+        let queue = try XCTUnwrap(device.renderQueue())
+        let size = CGSize(width: 32, height: 32)
+        let rect = CGRect(origin: .zero, size: size)
+        let tables = RBColorTransferTables.shared
+
+        // Hold two channels constant while blue varies across the tile. These
+        // inputs straddle rounding boundaries at stop storage or output. The
+        // extended red also exercises the immediate gradient command.
+        for (red, green) in [(1070, 884), (1920, 858)] {
+            func input(_ bin: Int) -> Double {
+                Double(Float16(bitPattern: UInt16(bin * 8 + 4)))
+            }
+            func output(_ bin: Int) -> Float16 {
+                let stored = Float16(1.055 * pow(input(bin), 0.41667) - 0.055)
+                let linear = tables.transfer(stored, linear: true)
+                return tables.transfer(linear, linear: false)
+            }
+            let gradient = Gradient(colors: [0.0, 1.0].map {
+                Color(.sRGBLinear, red: input(red), green: input(green), blue: $0)
+            })
+            let channels = [output(red), output(green)]
+            let center = CGPoint(x: 16, y: 16)
+            let shadings: [(String, GraphicsContext.Shading)] = [
+                ("linear", .linearGradient(gradient, startPoint: .zero,
+                                           endPoint: CGPoint(x: 32, y: 0), options: .linearColor)),
+                ("radial", .radialGradient(gradient, center: center, startRadius: 0,
+                                           endRadius: 24, options: .linearColor)),
+                ("two centers", .radialGradient(gradient, startCenter: CGPoint(x: 12, y: 16),
+                                                startRadius: 1, endCenter: center, endRadius: 24,
+                                                options: .linearColor)),
+                ("conic", .conicGradient(gradient, center: center,
+                                         angle: .degrees(45), options: .linearColor))
+            ]
+            for (name, shading) in shadings {
+                func paint(_ target: inout GraphicsContext) {
+                    target.fill(Path(rect), with: shading, style: .init(antialiased: false))
+                }
+                var direct: [UInt8] = []
+                for recorded in [false, true] {
+                    let commands = try XCTUnwrap(queue.makeCommandBuffer())
+                    var context = try XCTUnwrap(GraphicsContext(
+                        sceneResources: SceneResources(), environment: .init(),
+                        viewport: rect, contentOffset: .zero, contentScaleFactor: 1,
+                        resolution: size, commandBuffer: commands))
+                    retainedDeviceResources = context.deviceResources
+                    context.clear(with: .clear)
+                    if recorded {
+                        var recorder = context.recordingContext(size: size)
+                        paint(&recorder)
+                        try XCTUnwrap(recorder.recording).moveContents().draw(in: context)
+                    } else {
+                        paint(&context)
+                    }
+                    context.finish()
+                    let done = expectation(description: "gradient transfer")
+                    commands.addCompletedHandler { _ in done.fulfill() }
+                    try commands.commit()
+                    wait(for: [done], timeout: 10)
+                    let pixels = try readGraphicsRGBA8(context.backdrop, device: device)
+                    XCTAssertEqual(pixels.count, 32 * 32 * 4)
+                    if recorded {
+                        XCTAssertEqual(pixels, direct)
+                        continue
+                    }
+                    direct = pixels
+                    let noise = try XCTUnwrap(context.deviceResources.gradientNoiseBuffer.contents())
+                    for pixel in 0..<(32 * 32) {
+                        let sample = noise.load(fromByteOffset: pixel * 4, as: UInt32.self)
+                        for channel in channels.indices {
+                            let byte = UInt8(truncatingIfNeeded: sample >> (16 - channel * 8))
+                            let unit = Float16(Float(byte) / 255)
+                            let offset = Float16(-1 / 255.0).addingProduct(unit, Float16(2 / 255.0))
+                            let value = Float(channels[channel] + offset) * 255
+                            let expected = UInt8(clamping: Int(value.rounded(.toNearestOrEven)))
+                            let actual = pixels[pixel * 4 + channel]
+                            guard actual == expected else {
+                                return XCTFail("\(name) bins \(red), \(green), pixel \(pixel), channel \(channel), " +
+                                               "expected \(expected), received \(actual)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     func testPublicCanvasGradientColorsAndExplicitResolution() throws {
         let device = try XCTUnwrap(self.device)
         var firstMode: [[UInt8]] = []
@@ -29,7 +117,7 @@ final class GraphicsContextGradientColorModeTests: GraphicsDeviceTestCase {
     private func render(_ scene: Int, device: GraphicsDeviceContext) throws -> [UInt8] {
         let commands = try XCTUnwrap(device.renderQueue()?.makeCommandBuffer())
         let size = CGSize(width: 32, height: 32)
-        var context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
+        let context = try XCTUnwrap(GraphicsContext(sceneResources: SceneResources(), environment: .init(),
             viewport: CGRect(origin: .zero, size: size), contentOffset: .zero, contentScaleFactor: 1,
             resolution: size, commandBuffer: commands))
         retainedDeviceResources = context.deviceResources

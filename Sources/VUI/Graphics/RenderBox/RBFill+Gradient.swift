@@ -22,6 +22,48 @@ extension RBShader {
     }
 }
 
+extension RBFill.Gradient.Stop {
+    init(_ color: Color.Resolved, in space: RBColorSpace, location: Float) {
+        // The device stop encoder precedes the Half transfer lookup. Its
+        // exponent and fused bias affect which bin is selected.
+        func component(_ value: Float) -> Float16 {
+            guard space == .sRGB else { return Float16(value) }
+            let magnitude = abs(value)
+            let encoded: Float = magnitude <= 0.0031308
+                ? magnitude * 12.92
+                : Float(-0.055).addingProduct(1.055, pow(magnitude, 0.41667))
+            return Float16(value.sign == .minus ? -encoded : encoded)
+        }
+        self.init(color: SIMD4(component(color.linearRed), component(color.linearGreen),
+                               component(color.linearBlue), Float16(color.opacity)),
+                  location: location)
+    }
+
+    func preparedColor(from colorSpace: RBColorSpace, to interpolation: RBColorSpace,
+                       perceptual: Bool, alpha: Float) -> SIMD4<Float16> {
+        let value = RecordedColor(SIMD4<Float>(color), colorSpace: colorSpace)
+        var paint = RBFill.Color(value: value)
+        paint.convert(to: interpolation, usingHalfTransfer: true)
+        var result = SIMD4<Float16>(paint.value.components)
+        if perceptual {
+            let rgb = SIMD3<Float>(Float(result.x), Float(result.y), Float(result.z))
+            let coefficients: [SIMD3<Float>] = [
+                SIMD3(0.4122214615345001, 0.5363325476646423, 0.05144599452614784),
+                SIMD3(0.21190349757671356, 0.6806995272636414, 0.10739696025848389),
+                SIMD3(0.08830246329307556, 0.2817188501358032, 0.6299787163734436)]
+            for i in 0..<3 {
+                let c = coefficients[i]
+                let value = (rgb.x * c.x).addingProduct(rgb.y, c.y).addingProduct(rgb.z, c.z)
+                let root = pow(abs(value), Float(1) / 3)
+                result[i] = Float16(value < 0 ? -root : root)
+            }
+        }
+        result.w = Float16(Float(color.w) * alpha)
+        for i in 0..<3 { result[i] *= result.w }
+        return result
+    }
+}
+
 extension RBFill.Gradient {
     func setGradient(_ globals: inout RBShader.GradientGlobals, transform: RBAffineTransform,
                      alpha: Float, in pass: RBRenderPass, params: RBRenderParams) -> Bool {
@@ -35,26 +77,8 @@ extension RBFill.Gradient {
         precondition(stopStorage.count >= 2)
         let perceptual = usesPerceptualInterpolation
         let interpolation: RBColorSpace = options.contains(.linearColor) || perceptual ? .linearSRGB : colorSpace
-        let colors = stopStorage.map { stop -> SIMD4<Float16> in
-            var color = RBFill.Color(value: RecordedColor(SIMD4<Float>(stop.color), colorSpace: colorSpace))
-            color.convert(to: interpolation, usingHalfTransfer: true)
-            var result = SIMD4<Float16>(color.value.components)
-            if perceptual {
-                let rgb = SIMD3<Float>(Float(result.x), Float(result.y), Float(result.z))
-                let coefficients: [SIMD3<Float>] = [
-                    SIMD3(0.4122214615345001, 0.5363325476646423, 0.05144599452614784),
-                    SIMD3(0.21190349757671356, 0.6806995272636414, 0.10739696025848389),
-                    SIMD3(0.08830246329307556, 0.2817188501358032, 0.6299787163734436)]
-                for i in 0..<3 {
-                    let c = coefficients[i]
-                    let value = (rgb.x * c.x).addingProduct(rgb.y, c.y).addingProduct(rgb.z, c.z)
-                    let root = pow(abs(value), Float(1) / 3)
-                    result[i] = Float16(value < 0 ? -root : root)
-                }
-            }
-            result.w = Float16(Float(stop.color.w) * alpha)
-            for i in 0..<3 { result[i] *= result.w }
-            return result
+        let colors = stopStorage.map {
+            $0.preparedColor(from: colorSpace, to: interpolation, perceptual: perceptual, alpha: alpha)
         }
         func store<T>(_ value: T, at offset: Int) {
             withUnsafeBytes(of: value) { globals.replaceSubrange(offset..<(offset + $0.count), with: $0) }

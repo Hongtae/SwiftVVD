@@ -201,6 +201,8 @@ final class RBDefaultLibrary: Sendable {
             shaderFunctions[.primitiveGradientTask] = ShaderFunctions(
                 vertexFunction: try loader.loadShader("primitive_gradient_task.vert"),
                 fragmentFunction: try loader.loadShader("primitive_gradient_task.rte16.p16c.frag"))
+            shaderFunctions[.primitiveGradientTask]?.unorm8FragmentFunction =
+                try loader.loadShader("primitive_gradient_task_unorm8.rte16.p16c.frag")
             shaderFunctions[.pathImageTask] = ShaderFunctions(
                 vertexFunction: try loader.loadShader("path_image_task.rte16.vert"),
                 fragmentFunction: try loader.loadShader("path_image_task.rte16.frag"))
@@ -254,30 +256,25 @@ final class RBDefaultLibrary: Sendable {
             shaderFunctions[.radial2Gradient] = try loadFragmentFunction("draw_radial2_gradient.frag")
             shaderFunctions[.conicGradient] = try loadFragmentFunction("draw_conic_gradient.frag")
             let primitiveGradientVertex = try loader.loadShader("primitive_gradient.vert")
-            for (shader, name, halfName) in [
-                (_Shader.primitiveLinearGradient, "primitive_linear_gradient.frag",
-                 "primitive_linear_gradient.16.frag"),
-                (.primitiveRadialGradient, "primitive_radial_gradient.frag",
-                 "primitive_radial_gradient.16.frag"),
-                (.primitiveRadial2Gradient, "primitive_radial2_gradient.frag",
-                 "primitive_radial2_gradient.16.frag"),
-                (.primitiveConicGradient, "primitive_conic_gradient.frag",
-                 "primitive_conic_gradient.16.frag")
-            ] {
-                shaderFunctions[shader] = ShaderFunctions(
-                    vertexFunction: primitiveGradientVertex,
-                    fragmentFunction: try loader.loadShader(primitiveOutputUsesFloat16 ? halfName : name))
-            }
-            shaderFunctions[.primitiveLinearGradient]?.unorm8FragmentFunction =
-                try loader.loadShader("primitive_linear_gradient_unorm8.frag")
+            var gradients: [(_Shader, String)] = [
+                (.primitiveLinearGradient, "primitive_linear_gradient"),
+                (.primitiveRadialGradient, "primitive_radial_gradient"),
+                (.primitiveRadial2Gradient, "primitive_radial2_gradient"),
+                (.primitiveConicGradient, "primitive_conic_gradient")
+            ]
 #if os(Windows) || os(Linux) || os(Android)
-            for (shader, name) in [(_Shader.primitiveRadial2GradientRaster, "primitive_radial2_gradient_raster"),
-                                   (.primitiveConicGradientRaster, "primitive_conic_gradient_raster")] {
+            gradients.append((.primitiveRadial2GradientRaster, "primitive_radial2_gradient_raster"))
+            gradients.append((.primitiveConicGradientRaster, "primitive_conic_gradient_raster"))
+#endif
+            // Keep the original stage width for blends and floating-point targets.
+            // A byte replacement rounds once after coverage and dithering.
+            let suffix = primitiveOutputUsesFloat16 ? ".16.frag" : ".frag"
+            for (shader, name) in gradients {
                 shaderFunctions[shader] = ShaderFunctions(
                     vertexFunction: primitiveGradientVertex,
-                    fragmentFunction: try loader.loadShader(primitiveOutputUsesFloat16 ? "\(name).16.frag" : "\(name).frag"))
+                    fragmentFunction: try loader.loadShader(name + suffix),
+                    unorm8FragmentFunction: try loader.loadShader(name + "_unorm8.frag"))
             }
-#endif
         }
 
         func registerPrimitiveColors(in shaderFunctions: inout FunctionTable) throws {

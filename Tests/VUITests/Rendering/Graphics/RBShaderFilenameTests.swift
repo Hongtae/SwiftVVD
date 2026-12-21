@@ -95,6 +95,8 @@ final class RBShaderFilenameTests: XCTestCase {
             (.bgra8Unorm, 4, .premultipliedAlphaBlend),
             (.bgra8Unorm, 1, .opaque),
             (.rgba8Unorm, 1, .opaque),
+            (.rgba8Unorm, 4, .opaque),
+            (.rgba8Unorm_srgb, 1, .opaque),
             (.rgba8Unorm_srgb, 1, .premultipliedAlphaBlend),
             (.rgba8Unorm, 4, .premultipliedAlphaBlend),
             (.rgba8Unorm, 1, .alphaBlend)
@@ -109,6 +111,10 @@ final class RBShaderFilenameTests: XCTestCase {
             (.layerSpill, wide, [0, 2])
         ] {
             let functions = try XCTUnwrap(library.shaderFunctions[shader])
+            if shader == .primitiveGradientTask {
+                let store = try XCTUnwrap(functions.unorm8FragmentFunction)
+                XCTAssertEqual(store.colorAttachmentInputIndices.sorted(), [1])
+            }
             let over = functions.normalizedSourceOverFragmentFunction
             XCTAssertEqual(over != nil, available, "\(shader)")
             if let over {
@@ -175,7 +181,14 @@ final class RBShaderFilenameTests: XCTestCase {
                 XCTAssertEqual(request.colorAttachments[2].blendState, replaced ? .opaque : blend)
             }
         }
-        for shader: _Shader in [.blendNormal, .primitiveLinearGradient] {
+        var replacements: [_Shader] = [
+            .blendNormal, .primitiveLinearGradient, .primitiveRadialGradient,
+            .primitiveRadial2Gradient, .primitiveConicGradient
+        ]
+#if os(Windows) || os(Linux) || os(Android)
+        replacements.append(contentsOf: [.primitiveRadial2GradientRaster, .primitiveConicGradientRaster])
+#endif
+        for shader in replacements {
             let functions = try XCTUnwrap(library.shaderFunctions[shader])
             let store = try XCTUnwrap(functions.unorm8FragmentFunction)
             for (format, samples, blend): (PixelFormat, Int, BlendState) in [

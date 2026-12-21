@@ -38,12 +38,8 @@ GradientOutput path_gradient_task(GradientInput input) {
         float whole = halfColor(winding - part);
         coverage = uint(whole) & 1 ? halfColor(1 - part) : part;
     } else coverage = saturate(winding);
-    float4 color = gradientColor(gradientValue(input.coordinate, (fill >> 3) & 15), fill);
-    uint2 pixel = uint2(input.position.xy) & 31u;
-    uint noise = noiseSamples[pixel.y * 32 + pixel.x];
-    float3 n = halfColor(float3((noise >> 16) & 255, (noise >> 8) & 255, noise & 255) / 255.0);
-    float3 offset = halfColor(mad(n, f16tof32(0x2004), f16tof32(0x9c04)));
-    color.rgb = halfColor(mad(offset, color.a, color.rgb));
+    float4 color = gradientColor(
+        gradientValue(input.coordinate, (fill >> 3) & 15), fill, uint2(input.position.xy));
     GradientOutput result;
 #ifdef GRADIENT_BLEND
     if (paint.flags & 1) {
