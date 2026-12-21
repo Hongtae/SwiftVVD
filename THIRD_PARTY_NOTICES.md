@@ -46,15 +46,18 @@ notices and license texts required by each component.
   See the [Unicode License V3](Sources/VUI/Resources/DataSource/UNICODE-LICENSE.txt).
 - Every font family under `Sources/VUI/Resources/Fonts` includes its applicable
   `OFL.txt` or `LICENSE.txt` beside the font files.
-- SVG symbols under `Sources/VUI/Resources/Symbols` are derived from Google
-  Material Design Icons. Their Apache-2.0 text, notice, and per-resource source
-  mapping are in `LICENSE-APACHE-2.0.txt`, `NOTICE`, and `SOURCES.md` in that
-  directory.
+- VUI's SVG symbols are derived from Google Material Design Icons. See the
+  [Apache 2.0 license](Sources/VUI/Resources/Symbols/LICENSE-APACHE-2.0.txt),
+  [notice](Sources/VUI/Resources/Symbols/NOTICE), and
+  [symbol sources and modifications](Sources/VUI/Resources/Symbols/SOURCES.md).
 
 ## Sample assets
 
-- The glTF Duck sample is bundled separately with RenderTest and VEditor.
-  See the license notices in `Sources/RenderTest/Resources/glTF/Duck/README.md`
-  and `Sources/VEditor/Resources/MeshPreview/NOTICE.md`.
-- The TestApp1 painting sample is documented in
-  `Sources/TestApp1/Resources/NOTICE.md`.
+- RenderTest and VEditor each bundle the glTF Duck model under the SCEA
+  Shared Source License, Version 1.0.
+  - RenderTest includes the [Duck notice](Sources/RenderTest/Resources/glTF/Duck/README.md)
+    and [license](Sources/RenderTest/Resources/glTF/Duck/SCEA.txt).
+  - VEditor includes the [Duck notice](Sources/VEditor/Resources/MeshPreview/NOTICE.md)
+    and [license](Sources/VEditor/Resources/MeshPreview/SCEA.txt).
+- The [TestApp1 resource notices](Sources/TestApp1/Resources/NOTICE.md)
+  cover the painting and the Vulkan logos.
