@@ -70,6 +70,7 @@ The bundled copies are covered by `NOTICE` and `LICENSE-APACHE-2.0.txt`.
 | `play.svg` | `material-design-icons/src/av/play_arrow/materialicons/24px.svg` |
 | `recycle.svg` | `material-design-icons/src/social/recycling/materialicons/24px.svg` |
 | `square.svg` | `material-design-icons/symbols/web/check_box_outline_blank/materialsymbolsoutlined/check_box_outline_blank_24px.svg` |
+| `text.document.svg` | `material-design-icons/src/action/description/materialiconsoutlined/24px.svg` |
 | `trash.svg` | `material-design-icons/src/action/delete/materialiconsoutlined/24px.svg` |
 | `trash.fill.svg` | `material-design-icons/src/action/delete/materialicons/24px.svg` |
 | `visibility.off.svg` | `material-design-icons/src/action/visibility_off/materialiconsoutlined/24px.svg` |

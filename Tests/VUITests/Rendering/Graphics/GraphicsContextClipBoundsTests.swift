@@ -213,6 +213,7 @@ final class GraphicsContextClipBoundsTests: XCTestCase {
             "star.fill",
             "stop",
             "square",
+            "text.document",
             "trash",
             "trash.fill",
             "upload",

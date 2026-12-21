@@ -105,6 +105,22 @@ final class SymbolEffectsTests: XCTestCase {
         )
     }
 
+    func testPortableDirectoryShortcutsUseDistinctVectorSymbols() throws {
+        let names = ["home", "text.document", "download", "file"]
+        var paths: [VUI.Path] = []
+        for name in names {
+            let symbol = try XCTUnwrap(SymbolAssetCatalog.resolve(
+                name: name,
+                variableValue: nil,
+                bundle: nil
+            ), name)
+            let path = try XCTUnwrap(symbol.layers.first?.path, name)
+            XCTAssertFalse(path.isEmpty, name)
+            XCTAssertFalse(paths.contains(path), name)
+            paths.append(path)
+        }
+    }
+
     func testPortableCheckboxSymbolsLoadCanonicalOutlinedAssets() throws {
         let names = [
             "checkmark.square",
