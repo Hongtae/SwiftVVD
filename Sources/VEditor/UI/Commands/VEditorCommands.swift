@@ -41,6 +41,14 @@ struct VEditorCommands: Commands {
                 .keyboardShortcut(",", modifiers: .command)
                 .disabled(!canPresent)
         }
+        CommandGroup(replacing: .appTermination) {
+            Button("Quit VEditor") {
+                Task { @MainActor in
+                    _ = await GameEditorApp.requestQuit()
+                }
+            }
+            .keyboardShortcut("q", modifiers: .command)
+        }
         CommandGroup(after: .newItem) {
             Button("Open File...") { openPath?(.openFile) }
                 .disabled(!canPresent)

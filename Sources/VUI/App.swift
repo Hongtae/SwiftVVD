@@ -141,16 +141,41 @@ class AppMain<A>: ApplicationDelegate, AppContext where A: App {
     private var isTerminating = false
 
     @MainActor
+    private weak var application: (any Application)?
+
+    @MainActor
+    private var isRunning: Bool {
+        devicePhase == .ready && !isTerminating && application != nil
+    }
+
+    @MainActor
+    func canQuit() async -> Bool {
+        isRunning
+    }
+
+    @MainActor
+    func requestQuit(force: Bool) async -> Bool {
+        // Even a forced request cannot restart a shutdown in progress.
+        beginTermination()
+    }
+
+    @MainActor
     func checkWindowStates() {
-        guard devicePhase == .ready, !isTerminating,
-              terminateAfterLastWindowClosed, activeWindows.isEmpty else { return }
+        guard isRunning, terminateAfterLastWindowClosed,
+              activeWindows.isEmpty else { return }
+        _ = beginTermination()
+    }
+
+    @MainActor
+    private func beginTermination() -> Bool {
+        guard isRunning else { return false }
         isTerminating = true
         Task { @MainActor [weak self] in
             await WindowContext.cancelAndWaitForAllUpdateTasks()
-            guard self?.devicePhase == .ready else { return }
-            sharedApplication()?.terminate(exitCode: 0)
-            Log.debug("window closed, request app exit!")
+            guard let self, devicePhase == .ready else { return }
+            application?.terminate(exitCode: 0)
         }
+        return true
     }
 
     @MainActor
@@ -168,6 +193,7 @@ class AppMain<A>: ApplicationDelegate, AppContext where A: App {
                     makeAudio: () -> AudioDeviceContext?) {
         guard devicePhase == .pending, var app else { return }
         devicePhase = .preparing
+        self.application = application
         let devices: SharedDeviceContexts
         do {
             let supplied = try app.provideSharedDevices()
@@ -224,7 +250,7 @@ class AppMain<A>: ApplicationDelegate, AppContext where A: App {
             application.activationPolicy = .regular
         }
         Task { @MainActor [weak self] in
-            guard let self, devicePhase == .ready else { return }
+            guard let self, isRunning else { return }
             for window in windowsController?.allWindowControllers ?? [] {
                 if let win = window.makeWindow() {
                     win.activate()
@@ -239,6 +265,7 @@ class AppMain<A>: ApplicationDelegate, AppContext where A: App {
         let phase = devicePhase
         guard phase != .finished, phase != .callingApp else { return }
         devicePhase = .finished
+        self.application = nil
         let hasPublishedDevices = phase == .ready || phase == .published
         WindowContext.finishUpdateTasksForAppTermination()
         if hasPublishedDevices {
@@ -302,6 +329,14 @@ class AppLifetimeResource: @unchecked Sendable {
 }
 
 extension App {
+    // A policy check can suspend. Never send its approval to a replacement host.
+    @MainActor
+    package static func requestQuit() async -> Bool {
+        guard let context = appContext, await context.canQuit(),
+              context === appContext, !Task.isCancelled else { return false }
+        return await context.requestQuit(force: false)
+    }
+
     @MainActor
     public static func main() {
         let app = AppMain<Self>()
