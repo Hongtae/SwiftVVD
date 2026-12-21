@@ -4,6 +4,48 @@ import XCTest
 
 final class PresentationChildWindowPlacementTests: XCTestCase {
     @MainActor
+    func testPresentationWindowUsesTheNearestAttachedOwner() {
+        let size = CGSize(width: 640, height: 480)
+        let root = PresentationPlacementHostController(contentSize: size)
+        let other = PresentationPlacementHostController(contentSize: size)
+        XCTAssertNil(EnvironmentValues().presentationWindow())
+        root.setRootSceneEnvironment(other.environment)
+        XCTAssertTrue(root.environment.presentationWindow() === root.window)
+        XCTAssertTrue(other.environment.presentationWindow() === other.window)
+
+        let overlay = WindowController(content: EmptyView(), scene: root.scene)
+        let resolve = overlay.environment.presentationWindow
+        XCTAssertNil(resolve())
+        overlay.parentWindow = root
+        XCTAssertTrue(resolve() === root.window)
+        let attached = DeferredPresentationWindow()
+        overlay.windowContext = DeferredModalWindowContext(
+            window: attached,
+            sceneResources: overlay.sceneResources
+        )
+        overlay.setPresentationEnvironment(other.environment, viewPhase: .init())
+        overlay.viewGraph.data.withCurrent { overlay.viewGraph.data.graph.inbox.drain() }
+        XCTAssertTrue(overlay.environment.presentationWindow() === attached)
+        XCTAssertTrue(resolve() === attached)
+        overlay.windowContext = nil
+        overlay.parentWindow = nil
+        XCTAssertNil(resolve())
+    }
+
+    @MainActor
+    func testPresentationWindowDoesNotKeepTheControllerAlive() {
+        var host: PresentationPlacementHostController? = .init(
+            contentSize: CGSize(width: 640, height: 480)
+        )
+        weak let reference = host
+        let resolve = host!.environment.presentationWindow
+        XCTAssertNotNil(resolve())
+        host = nil
+        XCTAssertNil(reference)
+        XCTAssertNil(resolve())
+    }
+
+    @MainActor
     func testInitialPlatformPopupFitsVisibleScreenBeforeWindowAttachment() async throws {
         let host = PresentationPlacementHostController(
             contentSize: CGSize(width: 688, height: 368)

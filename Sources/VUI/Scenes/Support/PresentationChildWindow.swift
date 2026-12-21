@@ -66,6 +66,25 @@ private func presentationHostWindow(for controller: WindowController) -> (any Pl
     return nil
 }
 
+private struct PresentationWindowKey: EnvironmentKey {
+    static let defaultValue: @MainActor @Sendable () -> (any VVD.Window)? = { nil }
+}
+
+extension EnvironmentValues {
+    // The platform window may be attached after the graph is created.
+    // Resolve it on demand without retaining the controller or its window.
+    package var presentationWindow: @MainActor @Sendable () -> (any VVD.Window)? {
+        self[PresentationWindowKey.self]
+    }
+
+    mutating func setPresentationWindowSource(_ controller: WindowController) {
+        self[PresentationWindowKey.self] = { [weak controller] in
+            guard let controller else { return nil }
+            return presentationHostWindow(for: controller)
+        }
+    }
+}
+
 @MainActor
 private func presentationHostSurfaceFrame(for controller: WindowController) -> CGRect? {
     if let platformWindow = controller.window {

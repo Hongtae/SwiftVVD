@@ -1235,6 +1235,7 @@ class WindowController: WindowDelegate,
     }
 
     private func installWindowActions() {
+        environment.setPresentationWindowSource(self)
         // A settings control may run in a presentation child. Apply the two
         // policy fields together on the owning window's update lane.
         let inbox = viewGraph.data.graph.inbox
@@ -3067,6 +3068,7 @@ class WindowController: WindowDelegate,
         viewGraph.data.graph.inbox.enqueue { [weak self, snapshot] in
             guard let self else { return }
             var environment = snapshot.value.environment.trackingCopy()
+            environment.setPresentationWindowSource(self)
             let contentScaleFactor = self.contentScaleFactor
             environment.displayScale = contentScaleFactor
             environment._contentScaleFactor = contentScaleFactor
