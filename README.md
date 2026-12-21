@@ -259,8 +259,21 @@ In **Duck.mesh**, open the **Lit** menu next to **Perspective** and choose
 - The Win32 and UIKit backends also support touch input. Drag with one finger
   to orbit, drag with two fingers to pan, or pinch to zoom.
 
-The source and shader files open in the text preview. The workspace uses sample data.
-Project loading, object editing, and build execution are still in development.
+Open **Settings…** from the application menu to adjust the content scale,
+switch between **On Demand** and **Continuous** rendering, or try dark mode
+and vector fonts. You can also choose popups or overlays separately for VUI
+dialogs and menus. These settings reset when you close the editor window.
+
+Try **File → Open File...** or **File → Open Folder...**. With **File Picker**
+set to **Automatic** (the default), VEditor uses the system dialog on macOS
+and Windows and the VUI picker elsewhere. Choose **VUI** in **Settings…** to
+use the built-in picker on any platform. The **Log** pane shows validation
+messages as you browse. Confirming a selection logs the path without loading
+a project or importing assets.
+
+The workspace uses sample data. Select a source or shader file in Project
+Explorer to preview its text. Object editing and build execution are still
+in development.
 
 `Sources/VEditor/Core` owns the UI-independent editor models, services,
 camera and renderer. `Sources/VEditor/UI` hosts the VUI workspace and calls
