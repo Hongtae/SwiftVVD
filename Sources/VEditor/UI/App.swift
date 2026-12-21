@@ -15,6 +15,7 @@ struct GameEditorApp: App {
         }
         .defaultSize(width: 1280, height: 800)
         .defaultPosition(.zero)
+        .defaultPresentationHostMode(.platformWindow)
         .updateFrameRate(
             forActiveState: 60,
             forInactiveState: 30,

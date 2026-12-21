@@ -5,16 +5,34 @@ import XCTest
 import VVD
 
 final class EditorWindowTests: XCTestCase {
+    func testEditorStartsWithIndependentPopupSettings() {
+        var settings = EditorSettings()
+        XCTAssertEqual(settings.filePicker, .automatic)
+        XCTAssertTrue(settings.modalWindows)
+        XCTAssertTrue(settings.menuWindows)
+        XCTAssertFalse(settings.darkMode)
+        XCTAssertFalse(settings.vectorFont)
+        XCTAssertEqual(settings.rendering, .onDemand)
+        XCTAssertNil(settings.scale)
+
+        settings.menuWindows = false
+        XCTAssertTrue(settings.modalWindows)
+        settings.modalWindows = false
+        settings.menuWindows = true
+        XCTAssertFalse(settings.modalWindows)
+        settings.filePicker = .vui
+        XCTAssertEqual(EditorSettings().filePicker, .automatic)
+        XCTAssertTrue(EditorSettings().modalWindows)
+    }
+
     func testFirstWorkspaceFrameOnUpdateWorker() async {
         let previous = appContext
         appContext = EditorWindowAppContext()
         defer { appContext = previous }
 
-        var environment = EnvironmentValues()
-        environment.defaultFontRenderingMode = .vector()
         let controller = WindowController(
-            content: ContentView(),
-            environment: environment,
+            content: ContentView(settings: EditorSettings(vectorFont: true)),
+            environment: EnvironmentValues(),
             scene: WindowKey(namespace: .app, sceneID: SceneID(ContentView.self))
         )
         controller.baseConfiguration.drawEveryFrames = false

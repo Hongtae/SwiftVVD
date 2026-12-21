@@ -9,6 +9,7 @@ import VUI
 
 struct EditorWorkspaceView: View {
     let workspace: EditorWorkspace
+    let logs: [EditorLogEntry]
     @Binding var selectedFileID: EditorFile.ID?
 
     private var selectedFile: EditorFile? {
@@ -52,7 +53,7 @@ struct EditorWorkspaceView: View {
                     maxHeight: .infinity
                 )
 
-                LogPaneView(entries: workspace.logs)
+                LogPaneView(entries: logs)
                     .frame(
                         maxWidth: .infinity,
                         minHeight: 100,
