@@ -185,26 +185,23 @@ extension GraphicsContext {
         if drawWithGradientColorFunctions(shading: shading, content: {
             $0.draw(shading: $1, bounds: bounds)
         }) { return }
+        var minimumScale: Float?
         if hasRecordedClips {
-            let shadowMinimum = recordedClips.reduce(Optional<Float>(0)) { minimum, clip in
-                guard let minimum, let child = clip.sampledInputMinimumScale else { return nil }
-                return max(minimum, child)
-            }
-            if let shadowMinimum,
-               drawWithSampledShadowInput(bounds: bounds, minimumScale: shadowMinimum,
-                   content: { $0.draw(shading: shading, bounds: bounds) }) { return }
-        }
-        var minimumScale: Float? = nil
-        if drawingBackend.discardsColor, hasRecordedClips {
             minimumScale = recordedClips.reduce(Optional<Float>(0)) { minimum, clip in
                 guard let minimum, let child = clip.sampledInputMinimumScale else { return nil }
                 return max(minimum, child)
             }
+            if let minimumScale,
+               drawWithSampledShadowInput(bounds: bounds, minimumScale: minimumScale,
+                   content: { $0.draw(shading: shading, bounds: bounds) }) { return }
         }
+        // A clipped plane takes its finite sampling domain from the mask.
+        // Re-expanding the entire destination can change which side of a
+        // repeated image tile is sampled before the blur.
         if storage.state.pointee.style != nil,
-           drawWithExtendedFilterInput(bounds: bounds, minimumScale: minimumScale, content: {
-               $0.draw(shading: shading, bounds: bounds)
-           }) { return }
+           drawWithExtendedFilterInput(bounds: bounds, minimumScale: minimumScale,
+               requiresInputLayer: minimumScale != nil,
+               content: { $0.draw(shading: shading, bounds: bounds) }) { return }
         let drawing: GraphicsContext
         if !hasRecordedClips {
             drawing = self

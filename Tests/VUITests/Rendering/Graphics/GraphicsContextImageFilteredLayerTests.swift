@@ -1032,6 +1032,44 @@ final class GraphicsContextImageFilteredLayerTests: XCTestCase {
             }
         }
     }
+
+    func testBlurredTiledImageMaskKeepsItsSamplingGridWhenTheTargetGrows() throws {
+        let device = try makeGraphicsTestDeviceContext()
+        let queue = try XCTUnwrap(device.renderQueue())
+        let texture = try XCTUnwrap(VVD.Image(width: 4, height: 2, pixelFormat: .rgba8,
+            data: Data(filteredImageBytes())).makeTexture(commandQueue: queue))
+        let image = VUI.Image(decorative: texture, scale: 1, orientation: .up)
+
+        func render(side: Int) throws -> [UInt8] {
+            let commands = try XCTUnwrap(queue.makeCommandBuffer())
+            let size = CGSize(width: side, height: side)
+            var context = try XCTUnwrap(GraphicsContext(
+                sceneResources: SceneResources(), environment: .init(),
+                viewport: CGRect(origin: .zero, size: size), contentOffset: .zero,
+                contentScaleFactor: 1, resolution: size, commandBuffer: commands))
+            context.clear(with: .clear)
+            // The transformed tiled mask and both blur margins fit in 32 x 32.
+            // Growing the receiver must not shift a sample across a tile edge.
+            draw(&context, image: image, scene: 1264)
+            let output = context.backdrop
+            let done = expectation(description: "blurred image mask")
+            commands.addCompletedHandler { _ in done.fulfill() }
+            try commands.commit()
+            wait(for: [done], timeout: 10)
+            let pixels = try readGraphicsRGBA8(output, device: device)
+            return (0..<32).flatMap { row in
+                let start = row * side * 4
+                return pixels[start..<(start + 32 * 4)]
+            }
+        }
+
+        let original = try render(side: 32)
+        let expanded = try render(side: 64)
+        XCTAssertGreaterThan(original[(12 * 32 + 15) * 4 + 3], original[3])
+        let delta = zip(original, expanded).map { abs(Int($0) - Int($1)) }.max()
+        XCTAssertLessThanOrEqual(try XCTUnwrap(delta), 1)
+    }
+
     private func filteredImageBytes() -> [UInt8] {
         (0..<8).flatMap { i -> [UInt8] in
             let channels = [32 + (i % 4) * 60, 24 + (i / 4) * 128,

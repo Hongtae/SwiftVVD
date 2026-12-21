@@ -133,8 +133,9 @@ extension GraphicsContext {
         }
         var destination = self
         destination.transform = .identity
-        destination.deviceClipBoundingRect = deviceClipBoundingRect.intersectionBounds(
-            style.clipBoundingRect)
+        // The input mask limits the source. Its blur extends beyond that
+        // mask and is clipped only by the filter's receiving clip.
+        destination.deviceClipBoundingRect = style.clipBoundingRect
         guard let destination = destination.resolvingClips(style.clipValues,
             primitiveBounds: destination.deviceClipBoundingRect, solidFillCoverage: true)
         else { return true }
